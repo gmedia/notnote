@@ -35,7 +35,7 @@ status:in-review                            │
 status:done  ── claims.mjs release ─────────┘
 ```
 
-Lease default: 60 minutes. Heartbeat default: 15 minutes. An expired lease is reclaimable after the grace period (30 minutes).
+Lease default: 60 minutes. Heartbeat default: 15 minutes. An expired lease is reclaimable after the grace period (30 minutes). Until then only its holder can claim the issue again, and its `write_set` stays reserved. `claims.mjs list` shows this state as `grace`. After it, a heartbeat still renews the lease unless another claim has taken the paths.
 
 ## Commands
 
