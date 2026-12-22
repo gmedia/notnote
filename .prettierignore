@@ -5,5 +5,5 @@ coverage/
 .next/
 pnpm-lock.yaml
 .omo/
-fixtures/real/
+**/fixtures/real/
 exports/
