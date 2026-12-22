@@ -52,26 +52,32 @@ export function parseAddedLines(diff) {
 }
 
 function readDiff(base) {
+  const range = `origin/${base}...HEAD`;
   try {
-    return execFileSync('git', ['diff', `--unified=0`, `origin/${base}...HEAD`], {
+    return execFileSync('git', ['diff', '--unified=0', range], {
       encoding: 'utf8',
+      maxBuffer: Infinity,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-  } catch {
-    return '';
+  } catch (error) {
+    // An empty diff passes the scan, so an unreadable one must not look empty.
+    const reason = String(error.stderr ?? '').trim() || error.message;
+    throw new Error(`cannot read the diff ${range}: ${reason.split('\n')[0]}`, { cause: error });
   }
 }
 
 function upsertComment(prNumber, body) {
   const existing = ghJson(['pr', 'view', String(prNumber), '--json', 'comments'], true);
   const mine = existing?.comments?.find((entry) => entry.body?.includes('<!-- notnote-review -->'));
+  // `id` is a GraphQL node ID; the REST endpoint needs the number that ends the URL.
+  const commentId = mine?.url?.match(/#issuecomment-(\d+)$/)?.[1];
 
-  if (mine) {
+  if (commentId) {
     gh([
       'api',
       '-X',
       'PATCH',
-      `repos/{owner}/{repo}/issues/comments/${mine.id}`,
+      `repos/{owner}/{repo}/issues/comments/${commentId}`,
       '-f',
       `body=${body}`,
     ]);
