@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isExpired, planAssignments } from './dispatch.mjs';
+import { planAssignments } from './dispatch.mjs';
 
 const HOUR = 60 * 60 * 1000;
+
+const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 const issue = (number, overrides = {}) => ({
   number,
@@ -75,6 +77,26 @@ describe('planAssignments', () => {
     assert.equal(assignments.length, 1);
   });
 
+  it('skips an issue whose claim is in its grace period', () => {
+    const { assignments, skipped } = planAssignments({
+      issues: [issue(1)],
+      claims: [claim(1, 'beta-1', ['packages/area-1/**'], minutesAgo(10))],
+      agents,
+    });
+    assert.equal(assignments.length, 0);
+    assert.equal(skipped[0].reason, 'already claimed');
+  });
+
+  it('skips when the write_set collides with a claim in its grace period', () => {
+    const { assignments, skipped } = planAssignments({
+      issues: [issue(2, { writeSet: ['packages/area-1/src/x.ts'] })],
+      claims: [claim(1, 'beta-1', ['packages/area-1/**'], minutesAgo(10))],
+      agents,
+    });
+    assert.equal(assignments.length, 0);
+    assert.match(skipped[0].reason, /overlaps #1/);
+  });
+
   it('skips when the write_set collides with a live claim', () => {
     const { assignments, skipped } = planAssignments({
       issues: [issue(2, { writeSet: ['packages/area-1/src/x.ts'] })],
@@ -135,15 +157,5 @@ describe('planAssignments', () => {
       agents,
     });
     assert.equal(assignments.length, 0);
-  });
-});
-
-describe('isExpired', () => {
-  it('treats a malformed lease as expired', () => {
-    assert.equal(isExpired({ lease_until: 'not-a-date' }), true);
-  });
-
-  it('treats a future lease as live', () => {
-    assert.equal(isExpired({ lease_until: new Date(Date.now() + HOUR).toISOString() }), false);
   });
 });
