@@ -1,0 +1,67 @@
+name: notnote
+
+services:
+  postgres:
+    image: postgres:18.7-trixie
+    environment:
+      POSTGRES_USER: notnote
+      POSTGRES_PASSWORD: notnote
+      POSTGRES_DB: notnote
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'notnote', '-d', 'notnote']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  valkey:
+    image: valkey/valkey:9.2.2-alpine
+    command: ['valkey-server', '--save', '', '--appendonly', 'no']
+    ports:
+      - '127.0.0.1:${VALKEY_PORT:-6379}:6379'
+    healthcheck:
+      test: ['CMD-SHELL', 'valkey-cli ping | grep -qx PONG']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  storage:
+    image: chrislusf/seaweedfs:4.58
+    command:
+      - mini
+      - -dir=/data
+      - -ip=127.0.0.1
+      - -ip.bind=0.0.0.0
+      - -admin.ui=false
+      - -admin.allowInsecureBind=false
+      - -webdav=false
+      - -s3.port.iceberg=0
+      - -s3.port.lance=0
+      - -master.telemetry=false
+    environment:
+      AWS_ACCESS_KEY_ID: notnote
+      AWS_SECRET_ACCESS_KEY: notnote-local-only
+      S3_BUCKET: notnote
+    ports:
+      - '127.0.0.1:${S3_PORT:-8333}:8333'
+    volumes:
+      - storage-data:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS -o /dev/null
+          --aws-sigv4 aws:amz:us-east-1:s3
+          --user "$$AWS_ACCESS_KEY_ID:$$AWS_SECRET_ACCESS_KEY"
+          "http://127.0.0.1:8333/$$S3_BUCKET"
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  postgres-data:
+  storage-data:

@@ -18,6 +18,9 @@
     "claims": "node scripts/claims.mjs",
     "dispatch": "node scripts/dispatch.mjs",
     "review": "node scripts/review.mjs",
+    "infra:up": "docker compose -f infra/docker/compose.yml up -d --wait",
+    "infra:down": "docker compose -f infra/docker/compose.yml down",
+    "infra:reset": "docker compose -f infra/docker/compose.yml down -v",
     "clean": "turbo run clean && rm -rf node_modules .turbo"
   },
   "devDependencies": {
