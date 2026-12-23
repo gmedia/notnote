@@ -1,5 +1,89 @@
-import { describe, expect, it } from 'vitest';
-import { createClient } from '../src/index';
+import { getEventListeners } from 'node:events';
+import { NotNoteError } from '@notnote/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createClient, NotNoteHttpError, type SdkOptions } from '../src/index';
+
+const BASE_URL = 'https://notnote.example';
+
+interface Outcome {
+  state: 'pending' | 'resolved' | 'rejected';
+  value?: unknown;
+}
+
+function clientWith(options: Partial<SdkOptions>) {
+  return createClient({ baseUrl: BASE_URL, ...options });
+}
+
+function clientAnswering(body: string | null, status: number) {
+  return clientWith({ fetchImpl: async () => new Response(body, { status }) });
+}
+
+function observe(promise: Promise<unknown>): Outcome {
+  const outcome: Outcome = { state: 'pending' };
+  promise.then(
+    (value) => Object.assign(outcome, { state: 'resolved', value }),
+    (error: unknown) => Object.assign(outcome, { state: 'rejected', value: error }),
+  );
+  return outcome;
+}
+
+async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
+  const outcome = observe(promise);
+  await promise.catch(() => undefined);
+  expect(outcome.state).toBe('rejected');
+  return outcome.value;
+}
+
+function errorFrom(options: Partial<SdkOptions>): NotNoteError {
+  try {
+    clientWith(options);
+  } catch (error) {
+    if (error instanceof NotNoteError) {
+      return error;
+    }
+    throw error;
+  }
+  throw new Error('createClient did not throw');
+}
+
+function onAbort(init: RequestInit | undefined, listener: (reason: unknown) => void): void {
+  const signal = init?.signal;
+  signal?.addEventListener('abort', () => listener(signal.reason));
+}
+
+const neverAnswers: typeof fetch = (_input, init) =>
+  new Promise((_resolve, reject) => onAbort(init, reject));
+
+const answersLate: typeof fetch = () =>
+  new Promise((resolve) => setTimeout(() => resolve(new Response('{}')), 3_000));
+
+function streams(status: number, finishAfterMs?: number): typeof fetch {
+  return async (_input, init) => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        let open = true;
+        controller.enqueue(encoder.encode('{"ok":'));
+        onAbort(init, (reason) => {
+          if (open) {
+            open = false;
+            controller.error(reason || new DOMException('Aborted', 'AbortError'));
+          }
+        });
+        if (finishAfterMs !== undefined) {
+          setTimeout(() => {
+            if (open) {
+              open = false;
+              controller.enqueue(encoder.encode('false}'));
+              controller.close();
+            }
+          }, finishAfterMs);
+        }
+      },
+    });
+    return new Response(body, { status });
+  };
+}
 
 describe('sdk client', () => {
   it('normalizes a trailing slash', () => {
@@ -25,5 +109,302 @@ describe('sdk client', () => {
 
     await expect(client.request('/v1/health')).resolves.toEqual({ ok: true });
     expect(authorization).toBe('Bearer test-token');
+  });
+});
+
+describe('sdk options', () => {
+  it.each([
+    ['a line break inside', 'test\ntoken'],
+    ['a control character', 'test\x01token'],
+    ['a delete character', 'test\x7ftoken'],
+    ['a character above 255', 'test…token'],
+  ])('refuses a token with %s without quoting it', (_name, token) => {
+    const error = errorFrom({ token });
+
+    expect(error.code).toBe('invalid_token');
+    expect('cause' in error).toBe(false);
+    expect(error.message).not.toContain(token);
+  });
+
+  it('keeps accepting a token with a trailing line break', async () => {
+    let authorization: string | null = null;
+    const client = clientWith({
+      token: 'test-token\n',
+      fetchImpl: async (_input, init) => {
+        authorization = new Headers(init?.headers).get('authorization');
+        return new Response('{}');
+      },
+    });
+
+    await client.request('/v1/health');
+    expect(authorization).toBe('Bearer test-token');
+  });
+
+  it.each([
+    ['a bad port', 'https://notnote.example:99999'],
+    ['a trailing space', 'https://notnote.example '],
+    ['a username', 'https://test-user@notnote.example'],
+    ['a username and password', 'https://test-user:test-password@notnote.example'],
+  ])('refuses a base url with %s without quoting it', (_name, baseUrl) => {
+    const error = errorFrom({ baseUrl });
+
+    expect(error.code).toBe('invalid_base_url');
+    expect('cause' in error).toBe(false);
+    expect(error.message).not.toMatch(/notnote\.example|test-user|test-password/);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648, null])(
+    'refuses %s as timeoutMs',
+    (timeoutMs) => {
+      const error = errorFrom({ timeoutMs: timeoutMs as number });
+
+      expect(error.code).toBe('invalid_timeout');
+      expect('cause' in error).toBe(false);
+    },
+  );
+
+  it.each([1, 2_147_483_647])('accepts %s as timeoutMs', (timeoutMs) => {
+    expect(() => clientWith({ timeoutMs })).not.toThrow();
+  });
+});
+
+describe('sdk request url', () => {
+  async function requestedUrl(path: string): Promise<string> {
+    let url = '';
+    const client = clientWith({
+      fetchImpl: async (input) => {
+        url = String(input);
+        return new Response('{}');
+      },
+    });
+    await client.request(path);
+    return url;
+  }
+
+  it('adds a missing leading slash', async () => {
+    expect(await requestedUrl('/v1/health')).toBe('https://notnote.example/v1/health');
+    expect(await requestedUrl('v1/health')).toBe('https://notnote.example/v1/health');
+  });
+
+  it('keeps a path that looks like a host on the configured host', async () => {
+    expect(new URL(await requestedUrl('@evil.example/x')).host).toBe('notnote.example');
+  });
+});
+
+describe('sdk responses', () => {
+  it.each([
+    [204, 'GET'],
+    [205, 'POST'],
+    [200, 'HEAD'],
+    [200, 'head'],
+  ])('resolves a %s to %s with undefined', async (status, method) => {
+    const client = clientAnswering(null, status);
+
+    await expect(client.request<void>('/v1/pages', { method })).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['an empty 200', 200, null],
+    ['an empty 202', 202, null],
+    ['an HTML page', 200, '<!doctype html><title>Sign in</title>'],
+  ])('rejects %s as invalid_response', async (_name, status, body) => {
+    const error = await rejectionOf(clientAnswering(body, status).request('/v1/pages'));
+
+    expect(error).toBeInstanceOf(NotNoteError);
+    expect(error).toMatchObject({ code: 'invalid_response' });
+    expect(error).toHaveProperty('cause', expect.any(SyntaxError));
+  });
+
+  it('treats a JSON null as data', async () => {
+    await expect(clientAnswering('null', 200).request('/v1/pages')).resolves.toBeNull();
+  });
+
+  it.each([404, 500])('rejects a %s with its status and response', async (status) => {
+    const response = new Response('{"reason":"test"}', { status });
+    const client = clientWith({ fetchImpl: async () => response });
+    const error = await rejectionOf(client.request('/v1/pages'));
+
+    if (!(error instanceof NotNoteHttpError)) {
+      throw error;
+    }
+    expect(error).toBeInstanceOf(NotNoteError);
+    expect(error.name).toBe('NotNoteHttpError');
+    expect(error.code).toBe('http_error');
+    expect(error.status).toBe(status);
+    expect(error.cause).toBe(response);
+    expect(error.cause.bodyUsed).toBe(false);
+  });
+});
+
+describe('sdk network errors', () => {
+  it('wraps a request that cannot be sent', async () => {
+    const failure = new TypeError('fetch failed');
+    const client = clientWith({ fetchImpl: () => Promise.reject(failure) });
+    const error = await rejectionOf(client.request('/v1/pages'));
+
+    expect(error).toBeInstanceOf(NotNoteError);
+    expect(error).toMatchObject({ code: 'network_error' });
+    expect(error).toHaveProperty('cause', failure);
+  });
+
+  it('wraps a request that cannot be built', async () => {
+    const fetchImpl = vi.fn(async () => new Response('{}'));
+    const client = clientWith({ fetchImpl });
+    const error = await rejectionOf(
+      client.request('/v1/pages', { headers: { 'x-test': 'line\nbreak' } }),
+    );
+
+    expect(error).toBeInstanceOf(NotNoteError);
+    expect(error).toMatchObject({ code: 'network_error' });
+    expect(error).toHaveProperty('cause', expect.any(TypeError));
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('wraps a connection that drops while the body is read', async () => {
+    const failure = new TypeError('terminated');
+    const body = new ReadableStream({ start: (controller) => controller.error(failure) });
+    const client = clientWith({ fetchImpl: async () => new Response(body) });
+    const error = await rejectionOf(client.request('/v1/pages'));
+
+    expect(error).toBeInstanceOf(NotNoteError);
+    expect(error).toMatchObject({ code: 'network_error' });
+    expect((error as NotNoteError).cause).toBe(failure);
+  });
+});
+
+describe('sdk time limit and cancelling', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['no response comes', neverAnswers],
+    ['the body stalls', streams(200)],
+    ['a fetchImpl that ignores the signal answers late', answersLate],
+  ])('rejects with timeout when %s', async (_name, fetchImpl) => {
+    const outcome = observe(clientWith({ fetchImpl, timeoutMs: 1_000 }).request('/v1/pages'));
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toBeInstanceOf(NotNoteError);
+    expect(outcome.value).toMatchObject({ code: 'timeout' });
+    expect(outcome.value).not.toHaveProperty('cause');
+  });
+
+  it('waits 30 seconds by default', async () => {
+    const outcome = observe(clientWith({ fetchImpl: neverAnswers }).request('/v1/pages'));
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(outcome.state).toBe('pending');
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'timeout' });
+  });
+
+  it('leaves an error body readable after the limit has passed', async () => {
+    const client = clientWith({ fetchImpl: streams(500, 5_000), timeoutMs: 1_000 });
+    const error = await rejectionOf(client.request('/v1/pages'));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    if (!(error instanceof NotNoteHttpError)) {
+      throw error;
+    }
+    expect(error.status).toBe(500);
+    await expect(error.cause.text()).resolves.toBe('{"ok":false}');
+  });
+
+  it('leaves an error body readable after a later caller abort', async () => {
+    const caller = new AbortController();
+    const client = clientWith({ fetchImpl: streams(500, 5_000) });
+    const error = await rejectionOf(client.request('/v1/pages', { signal: caller.signal }));
+    caller.abort(new Error('too late'));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    await expect(((error as NotNoteError).cause as Response).text()).resolves.toBe('{"ok":false}');
+  });
+
+  it('does not send a request that is already cancelled', async () => {
+    const reason = new Error('cancelled by the caller');
+    const fetchImpl = vi.fn(neverAnswers);
+    const signal = AbortSignal.abort(reason);
+    const outcome = observe(clientWith({ fetchImpl }).request('/v1/pages', { signal }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome).toEqual({ state: 'rejected', value: reason });
+    expect(outcome.value).toBe(reason);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['before the response', neverAnswers],
+    ['while the body is read', streams(200)],
+  ])("rejects with the caller's own reason %s", async (_name, fetchImpl) => {
+    const reason = new Error('cancelled by the caller');
+    const caller = new AbortController();
+    const outcome = observe(
+      clientWith({ fetchImpl }).request('/v1/pages', { signal: caller.signal }),
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    caller.abort(reason);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toBe(reason);
+  });
+
+  it('keeps a null reason while the body is read', async () => {
+    const caller = new AbortController();
+    const outcome = observe(
+      clientWith({ fetchImpl: streams(200) }).request('/v1/pages', { signal: caller.signal }),
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    caller.abort(null);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome).toEqual({ state: 'rejected', value: null });
+  });
+
+  it('reports the limit when the caller aborts after it', async () => {
+    const caller = new AbortController();
+    const client = clientWith({ fetchImpl: answersLate, timeoutMs: 1_000 });
+    const outcome = observe(client.request('/v1/pages', { signal: caller.signal }));
+    await vi.advanceTimersByTimeAsync(2_000);
+    caller.abort(new Error('too late'));
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'timeout' });
+  });
+
+  it("reports the caller's reason when the limit passes after it", async () => {
+    const reason = new Error('cancelled by the caller');
+    const caller = new AbortController();
+    const client = clientWith({ fetchImpl: answersLate, timeoutMs: 1_000 });
+    const outcome = observe(client.request('/v1/pages', { signal: caller.signal }));
+    await vi.advanceTimersByTimeAsync(500);
+    caller.abort(reason);
+    await vi.advanceTimersByTimeAsync(2_500);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toBe(reason);
+  });
+
+  it.each([
+    ['success', async () => new Response('{}')],
+    ['an error response', async () => new Response('{}', { status: 500 })],
+    ['a failed connection', () => Promise.reject(new TypeError('fetch failed'))],
+  ])('leaves no timer or listener behind after %s', async (_name, fetchImpl) => {
+    const { signal } = new AbortController();
+    const outcome = observe(clientWith({ fetchImpl }).request('/v1/pages', { signal }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome.state).not.toBe('pending');
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
