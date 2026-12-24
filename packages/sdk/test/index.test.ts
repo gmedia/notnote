@@ -611,3 +611,174 @@ describe('sdk requests without json', () => {
     expect(sent).not.toHaveProperty('body');
   });
 });
+
+const HEALTH_PAYLOAD = { status: 'ok', service: 'notnote-api', version: 'v1' } as const;
+
+describe('sdk health request', () => {
+  it('sends one GET to /v1/health with no auth, body, or content type', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(HEALTH_PAYLOAD)));
+    const client = clientWith({ fetchImpl });
+
+    await expect(client.health()).resolves.toEqual(HEALTH_PAYLOAD);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [input, init] = fetchImpl.mock.calls[0] ?? [];
+    if (!init) {
+      throw new Error('fetchImpl did not receive an init object');
+    }
+    expect(String(input)).toBe(`${BASE_URL}/v1/health`);
+    expect(init).not.toHaveProperty('method');
+    expect(init).not.toHaveProperty('body');
+    const request = new Request(String(input), init);
+    expect(request.method).toBe('GET');
+    expect(request.headers.get('accept')).toBe('application/json');
+    expect(request.headers.has('authorization')).toBe(false);
+    expect(request.headers.has('content-type')).toBe(false);
+    expect(request.body).toBeNull();
+  });
+
+  it('attaches the bearer token to health when configured', async () => {
+    let authorization: string | null = null;
+    let accept: string | null = null;
+    const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      authorization = headers.get('authorization');
+      accept = headers.get('accept');
+      return new Response(JSON.stringify(HEALTH_PAYLOAD));
+    });
+    const client = clientWith({ token: 'test-token', fetchImpl });
+
+    await expect(client.health()).resolves.toEqual(HEALTH_PAYLOAD);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(authorization).toBe('Bearer test-token');
+    expect(accept).toBe('application/json');
+  });
+});
+
+describe('sdk health signals and timeout', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('rejects a pre-aborted health call without calling fetchImpl', async () => {
+    const reason = new Error('cancelled by the caller');
+    const fetchImpl = vi.fn(neverAnswers);
+    const client = clientWith({ fetchImpl });
+    const error = await rejectionOf(client.health({ signal: AbortSignal.abort(reason) }));
+
+    expect(error).toBe(reason);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['before the response', neverAnswers],
+    ['while the body is read', streams(200)],
+  ])("rejects health with the caller's own reason %s", async (_name, fetchImpl) => {
+    const reason = new Error('cancelled by the caller');
+    const caller = new AbortController();
+    const outcome = observe(clientWith({ fetchImpl }).health({ signal: caller.signal }));
+    await vi.advanceTimersByTimeAsync(10);
+    caller.abort(reason);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toBe(reason);
+  });
+
+  it('rejects health with timeout when the request does not finish', async () => {
+    const outcome = observe(clientWith({ fetchImpl: neverAnswers, timeoutMs: 1_000 }).health());
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toBeInstanceOf(NotNoteError);
+    expect(outcome.value).toMatchObject({ code: 'timeout' });
+    expect(outcome.value).not.toHaveProperty('cause');
+  });
+
+  it('resolves health with a null signal', async () => {
+    const client = clientAnswering(JSON.stringify(HEALTH_PAYLOAD), 200);
+
+    await expect(client.health({ signal: null })).resolves.toEqual(HEALTH_PAYLOAD);
+  });
+});
+
+describe('sdk health errors', () => {
+  it.each([404, 500])('rejects health %s with an unread response', async (status) => {
+    const response = new Response('{"reason":"test"}', { status });
+    const client = clientWith({ fetchImpl: async () => response });
+    const error = await rejectionOf(client.health());
+
+    if (!(error instanceof NotNoteHttpError)) {
+      throw error;
+    }
+    expect(error).toBeInstanceOf(NotNoteError);
+    expect(error.name).toBe('NotNoteHttpError');
+    expect(error.code).toBe('http_error');
+    expect(error.status).toBe(status);
+    expect(error.cause).toBe(response);
+    expect(error.cause.bodyUsed).toBe(false);
+  });
+
+  it('rejects health with invalid_response for invalid JSON', async () => {
+    const error = await rejectionOf(clientAnswering('not json', 200).health());
+
+    expect(error).toBeInstanceOf(NotNoteError);
+    expect(error).toMatchObject({ code: 'invalid_response' });
+    expect(error).toHaveProperty('cause', expect.any(SyntaxError));
+  });
+
+  it('rejects health with network_error when fetch fails', async () => {
+    const failure = new TypeError('fetch failed');
+    const client = clientWith({ fetchImpl: () => Promise.reject(failure) });
+    const error = await rejectionOf(client.health());
+
+    expect(error).toBeInstanceOf(NotNoteError);
+    expect(error).toMatchObject({ code: 'network_error' });
+    expect(error).toHaveProperty('cause', failure);
+  });
+});
+
+describe('sdk health client method', () => {
+  it('works when destructured and leaves baseUrl and request unchanged', async () => {
+    const requested: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      requested.push(String(input));
+      return new Response(JSON.stringify(HEALTH_PAYLOAD), { status: 200 });
+    });
+    const client = clientWith({ fetchImpl });
+    const baseUrl = client.baseUrl;
+    const request = client.request;
+
+    const { health } = client;
+    await expect(health()).resolves.toEqual(HEALTH_PAYLOAD);
+
+    expect(client.baseUrl).toBe(baseUrl);
+    expect(client.request).toBe(request);
+    await expect(client.request('/v1/pages')).resolves.toEqual(HEALTH_PAYLOAD);
+    expect(requested).toEqual([`${BASE_URL}/v1/health`, `${BASE_URL}/v1/pages`]);
+  });
+});
+
+describe('sdk health response shape', () => {
+  it('resolves JSON with extra fields as returned', async () => {
+    const body = {
+      status: 'ok',
+      service: 'notnote-api',
+      version: 'v1',
+      extra: { nested: true },
+      count: 2,
+    };
+
+    await expect(clientAnswering(JSON.stringify(body), 200).health()).resolves.toEqual(body);
+  });
+
+  it('resolves missing or non-ok fields as returned', async () => {
+    const body = { status: 'degraded', service: 'notnote-api' };
+
+    await expect(clientAnswering(JSON.stringify(body), 200).health()).resolves.toEqual(body);
+  });
+});
