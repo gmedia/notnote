@@ -7,9 +7,10 @@ import {
   type ExportedDatabase,
 } from './databases.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
+import { listPages, type ExportedPage } from './pages.js';
 
 const VALUE_COLUMN = 14;
-const DATABASE_ADDRESS_START = 'https://app.notion.com/p/';
+const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
 
 export interface Output {
   write(text: string): unknown;
@@ -27,6 +28,8 @@ export function usage(): string {
     'Usage:',
     '  notnote-import inspect <folder>',
     '  notnote-import inspect <export.zip>',
+    '  notnote-import pages <folder>',
+    '  notnote-import pages <export.zip>',
     '  notnote-import databases <folder>',
     '  notnote-import databases <export.zip>',
     '  notnote-import properties <folder>',
@@ -35,7 +38,7 @@ export function usage(): string {
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'Only inspect, databases and properties work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases and properties work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -49,6 +52,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
 
   if (command === 'inspect') {
     return runInspect(args, output);
+  }
+  if (command === 'pages') {
+    return runPages(args, output);
   }
   if (command === 'databases') {
     return runDatabases(args, output);
@@ -70,6 +76,16 @@ function runInspect(args: readonly string[], { stdout, stderr }: CliOutput): num
   stdout.write(`${inspectionReport(inspection)}\n`);
   const { missing, expiring, outside } = inspection;
   return missing.length + expiring.length + outside.length === 0 ? 0 : 2;
+}
+
+function runPages(args: readonly string[], { stdout, stderr }: CliOutput): number {
+  const pages = readExport(args, stderr, listPages);
+  if (pages === undefined) {
+    return 1;
+  }
+
+  stdout.write(`${pagesReport(pages)}\n`);
+  return 0;
 }
 
 function runDatabases(args: readonly string[], { stdout, stderr }: CliOutput): number {
@@ -114,6 +130,24 @@ function readExport<T>(
   }
 }
 
+function pagesReport(pages: readonly ExportedPage[]): string {
+  const lines = pages.map(pageLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(pagesTotal(pages.length));
+  return lines.join('\n');
+}
+
+function pageLine({ title, id, folder }: ExportedPage): string {
+  const place = folder === '' ? '' : ` (in: ${folder})`;
+  return `Page: ${title} -> ${NOTION_ADDRESS_START}${id}${place}`;
+}
+
+function pagesTotal(pages: number): string {
+  return `${'Pages:'.padEnd(VALUE_COLUMN)}${pages} (including database rows)`;
+}
+
 function databasesReport(databases: readonly ExportedDatabase[]): string {
   const lines = databases.map(databaseLine).map(escapeControlCharacters);
   if (lines.length > 0) {
@@ -125,7 +159,7 @@ function databasesReport(databases: readonly ExportedDatabase[]): string {
 
 function databaseLine({ title, id, rows, dataSources }: ExportedDatabase): string {
   const sources = dataSources > 1 ? `, data sources: ${dataSources}` : '';
-  return `Database: ${title} -> ${DATABASE_ADDRESS_START}${id} (rows: ${rows}${sources})`;
+  return `Database: ${title} -> ${NOTION_ADDRESS_START}${id} (rows: ${rows}${sources})`;
 }
 
 function propertiesReport(databases: readonly DatabaseProperties[]): string {
@@ -163,7 +197,7 @@ function inspectionReport({
     lines.push('');
   }
   lines.push(
-    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages} (including database rows)`,
+    pagesTotal(pages),
     `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
     `${'Attachments:'.padEnd(VALUE_COLUMN)}${attachments}`,
     `${'Local links:'.padEnd(VALUE_COLUMN)}${localLinks}, ${missing.length} missing`,

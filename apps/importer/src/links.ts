@@ -59,8 +59,23 @@ interface Tag {
   readonly end: number;
 }
 
-export function findLinks(html: string): Links {
-  const links: string[] = [];
+interface StartTag extends Tag {
+  readonly textEnd: number | undefined;
+}
+
+export function findTitle(html: string): string | undefined {
+  for (const { name, end, textEnd } of startTags(html)) {
+    if (name === 'body') {
+      return undefined;
+    }
+    if (name === 'title') {
+      return textEnd === undefined ? undefined : decodeEntities(html.slice(end, textEnd));
+    }
+  }
+  return undefined;
+}
+
+function* startTags(html: string): Generator<StartTag, void, undefined> {
   let start = html.indexOf('<');
 
   while (start !== -1) {
@@ -79,11 +94,11 @@ export function findLinks(html: string): Links {
       }
       end = tag.end;
       if (tag.isStartTag) {
-        links.push(...tag.links);
         const contentEnd = TEXT_ONLY_ELEMENT_ENDS.get(tag.name);
         if (contentEnd !== undefined) {
           end = startOfMatch(contentEnd, html, tag.end);
         }
+        yield { ...tag, textEnd: end === -1 ? undefined : end };
       }
     } else if (matchAt(DECLARATION_START, html, start) !== '') {
       end = endOfMatch(DECLARATION_END, html, start + 2);
@@ -93,6 +108,13 @@ export function findLinks(html: string): Links {
       break;
     }
     start = html.indexOf('<', end);
+  }
+}
+
+export function findLinks(html: string): Links {
+  const links: string[] = [];
+  for (const tag of startTags(html)) {
+    links.push(...tag.links);
   }
 
   const local: string[] = [];

@@ -7,7 +7,7 @@ import { openZip, type ExportFile } from './zip.js';
 
 const { basename, dirname, extname, join, normalize } = posix;
 
-const PAGE_NAME = /^.+ ([\da-f]{32})\.html$/is;
+const PAGE_NAME = /^(.+) ([\da-f]{32})\.html$/is;
 const MARKDOWN_NAME = /^.+ [\da-f]{32}\.md$/is;
 const DATABASE_NAME_END = /_all$/;
 const ID_END = /[\da-f]{32}$/;
@@ -49,8 +49,13 @@ export interface HtmlExport {
   readonly counted: readonly ExportFile[];
 }
 
+export interface PageFile {
+  readonly file: ExportFile;
+  readonly name: string;
+  readonly id: string;
+}
+
 interface Classification {
-  readonly pages: number;
   readonly databases: number;
   readonly attachments: number;
   readonly linkSources: readonly string[];
@@ -89,7 +94,22 @@ export function inspectExport(path: string): ExportInspection {
     }
   }
 
-  return { ...counts, localLinks, missing, expiring, outside };
+  const pages = findPages(counted).length;
+  return { pages, ...counts, localLinks, missing, expiring, outside };
+}
+
+export function findPages(counted: readonly ExportFile[]): PageFile[] {
+  const databaseIds = new Set(
+    counted.map((file) => readDatabaseName(basename(file.name))?.databaseId),
+  );
+  return counted.flatMap((file) => {
+    const [, name, writtenId] = PAGE_NAME.exec(basename(file.name)) ?? [];
+    const id = writtenId?.toLowerCase();
+    if (name === undefined || id === undefined || databaseIds.has(id)) {
+      return [];
+    }
+    return [{ file, name, id }];
+  });
 }
 
 export function openHtmlExport(path: string): HtmlExport {
@@ -187,15 +207,12 @@ function classify(files: readonly string[]): Classification {
   }
 
   const linkSources: string[] = [];
-  let pages = 0;
   let attachments = 0;
 
   for (const file of files) {
     const name = basename(file);
-    const pageId = PAGE_NAME.exec(name)?.[1]?.toLowerCase();
-    if (pageId !== undefined) {
+    if (PAGE_NAME.test(name)) {
       linkSources.push(file);
-      pages += databaseIds.has(pageId) ? 0 : 1;
     } else if (SITEMAP_NAME.test(name) && topFolders.has(dirname(file))) {
       linkSources.push(file);
     } else if (readDatabaseName(name) === undefined) {
@@ -203,7 +220,7 @@ function classify(files: readonly string[]): Classification {
     }
   }
 
-  return { pages, databases: databaseIds.size, attachments, linkSources };
+  return { databases: databaseIds.size, attachments, linkSources };
 }
 
 function idsInNames(files: readonly string[]): Set<string> {
