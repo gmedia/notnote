@@ -714,13 +714,15 @@ describe('usage', () => {
       '\n  notnote-import compare <old> <new>\n' +
         '  notnote-import fidelity <folder>\n' +
         '  notnote-import fidelity <export.zip>\n' +
+        '  notnote-import manifest <folder>\n' +
+        '  notnote-import manifest <export.zip>\n' +
         '  notnote-import plan ',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare or fidelity to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity or manifest to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare and fidelity work so far. ',
+      '\nOnly inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity and manifest work so far. ',
     );
   });
 });

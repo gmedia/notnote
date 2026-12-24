@@ -14,6 +14,7 @@ import {
 import { listEmbeds, type ExportedEmbed } from './embeds.js';
 import { readFidelity, type ExportFidelity } from './fidelity.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
+import { readManifest, type ExportManifest } from './manifest.js';
 import { listPages, type ExportedPage } from './pages.js';
 import { listPeople, type ExportedPerson } from './people.js';
 import { listRelations, type ExportedRelation, type ExportRelations } from './relations.js';
@@ -70,15 +71,17 @@ export function usage(): string {
     '  notnote-import compare <old> <new>',
     '  notnote-import fidelity <folder>',
     '  notnote-import fidelity <export.zip>',
+    '  notnote-import manifest <folder>',
+    '  notnote-import manifest <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
     'For compare, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare or fidelity to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity or manifest to print the result as JSON.`,
     '',
-    'Only inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare and fidelity work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -125,6 +128,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'fidelity') {
     return runFidelity(args, output);
+  }
+  if (command === 'manifest') {
+    return runManifest(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -256,6 +262,15 @@ function runFidelity(args: readonly string[], output: CliOutput): number {
     }),
   });
   return fidelity === undefined ? 1 : 0;
+}
+
+function runManifest(args: readonly string[], output: CliOutput): number {
+  const manifest = printExport(args, output, {
+    read: readManifest,
+    toText: manifestReport,
+    toJson: (result) => result,
+  });
+  return manifest === undefined ? 1 : 0;
 }
 
 function printExport<T>(
@@ -502,6 +517,29 @@ function fidelityReport({
     `${'Unsupported:'.padEnd(VALUE_COLUMN)}${unsupported.length}`,
   );
   return lines.join('\n');
+}
+
+function manifestReport({ pages, databases }: ExportManifest): string {
+  const lines = [
+    ...pages.map(({ title, id, sha256 }) => manifestPageLine(title, id, sha256)),
+    ...databases.map(({ title, id, sha256 }) => manifestDatabaseLine(title, id, sha256)),
+  ].map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages.length}`,
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases.length}`,
+  );
+  return lines.join('\n');
+}
+
+function manifestPageLine(title: string, id: string, sha256: string): string {
+  return `Page: ${title} -> ${NOTION_ADDRESS_START}${id} (sha256: ${sha256})`;
+}
+
+function manifestDatabaseLine(title: string, id: string, sha256: string): string {
+  return `Database: ${title} -> ${NOTION_ADDRESS_START}${id} (sha256: ${sha256})`;
 }
 
 function comparisonReport({ pages, unchanged }: ExportComparison): string {
