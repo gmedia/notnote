@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { posix } from 'node:path';
 import { NotNoteError } from '@notnote/shared';
 import { readDatabaseName } from './database-name.js';
-import { findLinks } from './links.js';
+import { findLinks, percentDecode } from './links.js';
 import { openZip, type ExportFile } from './zip.js';
 
 const { basename, dirname, extname, join, normalize } = posix;
@@ -272,14 +272,6 @@ function resolveLink(page: string, link: string, existing: ReadonlySet<string>):
 function resolvePath(page: string, linkPath: string): string {
   const resolved = linkPath.startsWith('/') ? normalize(linkPath) : join(dirname(page), linkPath);
   return resolved.normalize('NFC');
-}
-
-function percentDecode(text: string): string {
-  try {
-    return decodeURIComponent(text);
-  } catch {
-    return text;
-  }
 }
 
 export function reading<T>(name: string, read: () => T): T {

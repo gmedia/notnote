@@ -396,6 +396,8 @@ describe('usage', () => {
         '  notnote-import databases <export.zip>',
         '  notnote-import properties <folder>',
         '  notnote-import properties <export.zip>',
+        '  notnote-import relations <folder>',
+        '  notnote-import relations <export.zip>',
         '  notnote-import attachments <folder>',
         '  notnote-import attachments <export.zip>',
         '  notnote-import embeds <folder>',
@@ -413,9 +415,9 @@ describe('usage', () => {
         '',
         'For compare, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
         '',
-        'Add --json to inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks or compare to print the result as JSON.',
+        'Add --json to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks or compare to print the result as JSON.',
         '',
-        'Only inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks and compare work so far. The other commands follow in Phase 0/1.',
+        'Only inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks and compare work so far. The other commands follow in Phase 0/1.',
       ].join('\n'),
     );
   });

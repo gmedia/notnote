@@ -300,7 +300,7 @@ describe('usage', () => {
       '\n  notnote-import properties <folder>\n  notnote-import properties <export.zip>\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks and compare work so far. ',
+      '\nOnly inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks and compare work so far. ',
     );
   });
 });
