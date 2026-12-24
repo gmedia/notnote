@@ -93,7 +93,8 @@ describe('review gate', () => {
     const { review } = openPullRequest(t, { added: LEAK });
     const result = review('--base', 'main', '--gate');
     assert.equal(result.status, 1);
-    assert.match(result.stdout, /blocker secret:github-token/);
+    assert.match(result.stdout, /blocker secret:github-token: change\.ts/);
+    assert.doesNotMatch(result.stdout + result.stderr, /ghp_a/);
   });
 
   it('scans a diff larger than the default process buffer', (t) => {
