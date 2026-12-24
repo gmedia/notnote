@@ -38,6 +38,7 @@ jobs:
 
       - name: Evaluate pull request
         env:
+          BASE_REF: ${{ github.base_ref }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           node scripts/review.mjs --pr "${{ github.event.pull_request.number }}" --base "$BASE_REF" --gate

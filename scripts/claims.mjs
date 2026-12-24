@@ -129,6 +129,15 @@ export function isExpired(claim, now = Date.now()) {
   return !Number.isFinite(until) || until <= now;
 }
 
+/**
+ * An expired lease still blocks other agents until the grace period ends, so a
+ * holder whose heartbeat came late keeps both the issue and its write_set.
+ */
+export function isReclaimable(claim, now = Date.now(), grace = DEFAULT_GRACE_MINUTES) {
+  const until = Date.parse(claim?.lease_until);
+  return !Number.isFinite(until) || until + grace * 60_000 <= now;
+}
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -159,7 +168,7 @@ export function activeConflicts(paths, { excludeIssue } = {}) {
   const conflicts = [];
   for (const { issue, claim } of listClaims()) {
     if (issue === excludeIssue) continue;
-    if (isExpired(claim)) continue;
+    if (isReclaimable(claim)) continue;
     for (const mine of paths) {
       for (const theirs of claim.write_set ?? []) {
         if (overlaps(mine, theirs)) {
@@ -209,6 +218,13 @@ export function claimIssue({ issue, agent, paths, ttl = DEFAULT_TTL_MINUTES, bra
       syncLabels(issue, ['status:claimed'], ['status:ready']);
       return { ok: true, claim: refreshed, refreshed: true };
     }
+    if (existing.agent !== agent && !isReclaimable(existing)) {
+      return {
+        ok: false,
+        error: `issue #${issue} is reserved for ${existing.agent}, whose lease expired at ${existing.lease_until}`,
+        hint: `Choose another issue. Others can claim this one ${DEFAULT_GRACE_MINUTES} minutes after the lease expired.`,
+      };
+    }
     expectSha = existingSha;
   }
 
@@ -253,6 +269,17 @@ export function renewLease({ issue, agent, ttl }) {
   if (current.agent !== agent) {
     return { ok: false, error: `issue #${issue} is held by ${current.agent}, not ${agent}` };
   }
+  if (isReclaimable(current)) {
+    // The write_set was free after the grace period, so another claim may hold it now.
+    const conflicts = activeConflicts(current.write_set ?? [], { excludeIssue: issue });
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        error: `the lease on issue #${issue} lapsed and another claim now holds its paths`,
+        conflicts,
+      };
+    }
+  }
 
   const effectiveTtl = ttl ?? current.ttl_minutes ?? DEFAULT_TTL_MINUTES;
   const next = {
@@ -296,8 +323,7 @@ export function collectGarbage({ grace = DEFAULT_GRACE_MINUTES, apply = false } 
   const now = Date.now();
 
   for (const { issue, claim } of listClaims()) {
-    const until = Date.parse(claim.lease_until);
-    if (Number.isFinite(until) && now < until + grace * 60_000) continue;
+    if (!isReclaimable(claim, now, grace)) continue;
 
     if (!apply) {
       results.push({ issue, agent: claim.agent, expired: claim.lease_until, applied: false });
@@ -369,6 +395,7 @@ function runHeartbeat(values) {
   });
   if (!result.ok) {
     process.stderr.write(`${result.error}\n`);
+    if (result.conflicts) process.stderr.write(`${describeConflicts(result.conflicts)}\n`);
     process.exit(1);
   }
   process.stdout.write(`${JSON.stringify(result.claim, null, 2)}\n`);
@@ -413,7 +440,7 @@ function runList() {
     return;
   }
   for (const { issue, claim } of claims) {
-    const state = isExpired(claim) ? 'expired' : 'active';
+    const state = !isExpired(claim) ? 'active' : isReclaimable(claim) ? 'expired' : 'grace';
     process.stdout.write(
       `#${issue} ${state} agent=${claim.agent} until=${claim.lease_until} paths=${(claim.write_set ?? []).join(',')}\n`,
     );
