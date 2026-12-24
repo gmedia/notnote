@@ -3,11 +3,13 @@ import { posix } from 'node:path';
 import { NotNoteError } from '@notnote/shared';
 import { findLinks } from './links.js';
 
-const { basename, dirname, join, normalize } = posix;
+const { basename, dirname, extname, join, normalize } = posix;
 
 const PAGE_NAME = /^.+ ([\da-f]{32})\.html$/is;
 const DATABASE_NAME = /^.+ ([\da-fA-F]{32})(?:_all)?\.[cC][sS][vV]$/s;
 const MARKDOWN_NAME = /^.+ [\da-f]{32}\.md$/is;
+const DATABASE_NAME_END = /_all$/;
+const ID_END = /[\da-f]{32}$/;
 const SITEMAP_NAME = /^index\.[hH][tT][mM][lL]$/;
 const PART_NAME = /^Export-.+-Part-\d+\.[zZ][iI][pP]$/s;
 const FIRST_PART_NAME = /^Export-.+-Part-1\.[zZ][iI][pP]$/s;
@@ -25,6 +27,11 @@ export interface ExpiringLink {
   readonly address: string;
 }
 
+export interface OutsideLink {
+  readonly page: string;
+  readonly address: string;
+}
+
 export interface ExportInspection {
   readonly pages: number;
   readonly databases: number;
@@ -32,6 +39,7 @@ export interface ExportInspection {
   readonly localLinks: number;
   readonly missing: readonly MissingFile[];
   readonly expiring: readonly ExpiringLink[];
+  readonly outside: readonly OutsideLink[];
 }
 
 interface Classification {
@@ -49,8 +57,10 @@ export function inspectExport(folder: string): ExportInspection {
 
   const { linkSources, ...counts } = classify(exported.filter(isCounted));
   const existing = new Set(files.map((file) => file.normalize('NFC')));
+  const exportedIds = idsAtNameEnds(exported);
   const missing: MissingFile[] = [];
   const expiring: ExpiringLink[] = [];
+  const outside: OutsideLink[] = [];
   let localLinks = 0;
 
   for (const page of linkSources) {
@@ -66,9 +76,17 @@ export function inspectExport(folder: string): ExportInspection {
     for (const address of [...new Set(links.expiring)].sort()) {
       expiring.push({ page, address });
     }
+    if (PAGE_NAME.test(basename(page))) {
+      const addresses = links.notionPages
+        .filter(({ id }) => !exportedIds.has(id))
+        .map(({ address }) => address);
+      for (const address of [...new Set(addresses)].sort()) {
+        outside.push({ page, address });
+      }
+    }
   }
 
-  return { ...counts, localLinks, missing, expiring };
+  return { ...counts, localLinks, missing, expiring, outside };
 }
 
 function checkFolder(folder: string): void {
@@ -172,6 +190,25 @@ function classify(files: readonly string[]): Classification {
   }
 
   return { pages, databases: databaseIds.size, attachments, linkSources };
+}
+
+function idsAtNameEnds(files: readonly string[]): Set<string> {
+  const names = new Set<string>();
+  for (const file of files) {
+    names.add(basename(file, extname(file)).replace(DATABASE_NAME_END, ''));
+    for (const folder of dirname(file).split('/')) {
+      names.add(folder);
+    }
+  }
+
+  const ids = new Set<string>();
+  for (const name of names) {
+    const id = ID_END.exec(name.replaceAll('-', '').toLowerCase())?.[0];
+    if (id !== undefined) {
+      ids.add(id);
+    }
+  }
+  return ids;
 }
 
 function idIn(name: string, pattern: RegExp): string | undefined {

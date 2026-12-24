@@ -34,10 +34,22 @@ const NOTION_FILE_HOSTS: ReadonlySet<string> = new Set(['file.notion.so', 'file.
 const NOTION_BUCKET_HOST_START = 'prod-files-secure.s3.';
 const NOTION_BUCKET_PATH_START = '/secure.notion-static.com/';
 const AMAZON_HOST_END = '.amazonaws.com';
+const NOTION_PAGE_HOSTS: ReadonlySet<string> = new Set([
+  'www.notion.so',
+  'notion.so',
+  'app.notion.com',
+]);
+const NOTION_PAGE_PATH_END = /[/-]([\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/*$/i;
+
+export interface NotionPageLink {
+  readonly id: string;
+  readonly address: string;
+}
 
 export interface Links {
   readonly local: readonly string[];
   readonly expiring: readonly string[];
+  readonly notionPages: readonly NotionPageLink[];
 }
 
 interface Tag {
@@ -85,25 +97,34 @@ export function findLinks(html: string): Links {
 
   const local: string[] = [];
   const expiring: string[] = [];
+  const notionPages: NotionPageLink[] = [];
   for (const link of links.map(decodeEntities)) {
     if (!NOT_LOCAL.test(link)) {
       local.push(link);
       continue;
     }
-    const address = expiringAddress(link);
-    if (address !== undefined) {
+    if (!HTTPS.test(link) || !URL.canParse(link)) {
+      continue;
+    }
+    const { host, pathname } = new URL(link);
+    const address = `https://${host}${pathname}`;
+    if (isNotionFile(host, pathname)) {
       expiring.push(address);
+      continue;
+    }
+    const id = notionPageId(host, pathname);
+    if (id !== undefined) {
+      notionPages.push({ id, address });
     }
   }
-  return { local, expiring };
+  return { local, expiring, notionPages };
 }
 
-function expiringAddress(link: string): string | undefined {
-  if (!HTTPS.test(link) || !URL.canParse(link)) {
+function notionPageId(host: string, pathname: string): string | undefined {
+  if (!NOTION_PAGE_HOSTS.has(host)) {
     return undefined;
   }
-  const { host, pathname } = new URL(link);
-  return isNotionFile(host, pathname) ? `https://${host}${pathname}` : undefined;
+  return NOTION_PAGE_PATH_END.exec(pathname)?.[1]?.replaceAll('-', '').toLowerCase();
 }
 
 function isNotionFile(host: string, pathname: string): boolean {

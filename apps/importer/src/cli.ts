@@ -62,7 +62,8 @@ function runInspect(args: readonly string[], { stdout, stderr }: CliOutput): num
   }
 
   stdout.write(`${report(inspection)}\n`);
-  return inspection.missing.length === 0 && inspection.expiring.length === 0 ? 0 : 2;
+  const { missing, expiring, outside } = inspection;
+  return missing.length + expiring.length + outside.length === 0 ? 0 : 2;
 }
 
 function report({
@@ -72,10 +73,12 @@ function report({
   localLinks,
   missing,
   expiring,
+  outside,
 }: ExportInspection): string {
   const lines = [
     ...missing.map(({ page, target }) => `Missing: ${page} -> ${target}`),
     ...expiring.map(({ page, address }) => `Expiring: ${page} -> ${address}`),
+    ...outside.map(({ page, address }) => `Outside: ${page} -> ${address}`),
   ].map(escapeControlCharacters);
   if (lines.length > 0) {
     lines.push('');
@@ -89,6 +92,11 @@ function report({
   if (expiring.length > 0) {
     lines.push(
       `${'Expiring:'.padEnd(VALUE_COLUMN)}${expiring.length} (links to Notion's file servers)`,
+    );
+  }
+  if (outside.length > 0) {
+    lines.push(
+      `${'Outside:'.padEnd(VALUE_COLUMN)}${outside.length} (links to Notion pages that are not in this folder)`,
     );
   }
   return lines.join('\n');
