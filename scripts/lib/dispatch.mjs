@@ -1,4 +1,4 @@
-import { overlaps } from '../claims.mjs';
+import { isReclaimable, overlaps } from '../claims.mjs';
 
 export const FALLBACK_CAPACITY = 1;
 
@@ -7,7 +7,7 @@ export const FALLBACK_CAPACITY = 1;
  * The dispatcher is the only writer, so ordering must be stable for audit.
  */
 export function planAssignments({ issues, claims, agents, doneIssues = [], now = Date.now() }) {
-  const activeClaims = claims.filter((claim) => !isExpired(claim.claim, now));
+  const activeClaims = claims.filter((claim) => !isReclaimable(claim.claim, now));
   const claimedIssues = new Set(activeClaims.map((entry) => entry.issue));
   const done = new Set(doneIssues);
 
@@ -94,9 +94,4 @@ export function planAssignments({ issues, claims, agents, doneIssues = [], now =
   }
 
   return { assignments, skipped };
-}
-
-export function isExpired(claim, now = Date.now()) {
-  const until = Date.parse(claim?.lease_until);
-  return !Number.isFinite(until) || until <= now;
 }

@@ -31,13 +31,20 @@ export function isScannablePath(path) {
   return true;
 }
 
+const HIDDEN_LINE = '(line not shown: it contains a secret)';
+
+/** Findings end up in a public CI log and in a review comment, so they must not repeat a secret. */
+function printable(line) {
+  return SECRET_PATTERNS.some(({ pattern }) => pattern.test(line)) ? HIDDEN_LINE : line.trim();
+}
+
 export function scanAdded({ path, lines }) {
   const findings = [];
 
   for (const line of lines) {
     for (const rule of SECRET_PATTERNS) {
       if (rule.pattern.test(line)) {
-        findings.push({ level: 'blocker', rule: `secret:${rule.id}`, path, line: line.trim() });
+        findings.push({ level: 'blocker', rule: `secret:${rule.id}`, path, line: printable(line) });
       }
     }
   }
@@ -48,7 +55,7 @@ export function scanAdded({ path, lines }) {
     if (line.trimStart().startsWith('//') || line.trimStart().startsWith('*')) continue;
     for (const rule of POLICY_PATTERNS) {
       if (rule.pattern.test(line)) {
-        findings.push({ level: 'blocker', rule: `policy:${rule.id}`, path, line: line.trim() });
+        findings.push({ level: 'blocker', rule: `policy:${rule.id}`, path, line: printable(line) });
       }
     }
   }

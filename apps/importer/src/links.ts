@@ -78,6 +78,151 @@ const BLOCK_CLASSES: ReadonlyMap<string, NotionBlockType> = new Map<string, Noti
   ['toggle', 'toggle'],
 ]);
 
+const FIDELITY_BLOCK_CLASSES: ReadonlyMap<string, NotionBlockType> = new Map<
+  string,
+  NotionBlockType
+>([
+  ['bookmark', 'bookmark'],
+  ['callout', 'callout'],
+  ['code', 'code'],
+  ['column-list', 'column_list'],
+  ['equation', 'equation'],
+  ['simple-table', 'table'],
+  ['table_of_contents', 'table_of_contents'],
+  ['to-do-list', 'to_do'],
+  ['toggle', 'toggle'],
+  ['link-to-page', 'link_to_page'],
+  ['image', 'image'],
+  ['video', 'video'],
+  ['audio', 'audio'],
+  ['file', 'file'],
+  ['pdf', 'pdf'],
+  ['embed', 'embed'],
+  ['bulleted-list', 'bulleted_list_item'],
+  ['numbered-list', 'numbered_list_item'],
+]);
+const FIDELITY_TAG_BLOCKS: ReadonlyMap<string, NotionBlockType> = new Map<string, NotionBlockType>([
+  ['p', 'paragraph'],
+  ['h1', 'heading_1'],
+  ['h2', 'heading_2'],
+  ['h3', 'heading_3'],
+  ['h4', 'heading_4'],
+  ['blockquote', 'quote'],
+  ['hr', 'divider'],
+  ['pre', 'code'],
+  ['ul', 'bulleted_list_item'],
+  ['ol', 'numbered_list_item'],
+  ['table', 'table'],
+  ['tr', 'table_row'],
+  ['video', 'video'],
+  ['audio', 'audio'],
+]);
+const FIDELITY_INLINE_ELEMENTS: ReadonlySet<string> = new Set([
+  'span',
+  'a',
+  'strong',
+  'em',
+  'b',
+  'i',
+  'u',
+  's',
+  'del',
+  'ins',
+  'mark',
+  'small',
+  'big',
+  'sub',
+  'sup',
+  'code',
+  'kbd',
+  'samp',
+  'var',
+  'abbr',
+  'cite',
+  'q',
+  'dfn',
+  'time',
+  'data',
+  'br',
+  'wbr',
+  'img',
+  'picture',
+  'source',
+  'input',
+  'button',
+  'select',
+  'option',
+  'optgroup',
+  'textarea',
+  'fieldset',
+  'output',
+  'progress',
+  'meter',
+  'datalist',
+  'label',
+]);
+const FIDELITY_VOID_ELEMENTS: ReadonlySet<string> = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+const FIDELITY_IGNORED_ELEMENTS: ReadonlySet<string> = new Set([
+  'script',
+  'style',
+  'title',
+  'textarea',
+  'link',
+]);
+const FIDELITY_WRAPPER_ELEMENTS: ReadonlySet<string> = new Set([
+  'summary',
+  'thead',
+  'tbody',
+  'tfoot',
+  'td',
+  'th',
+  'details',
+  'footer',
+  'figcaption',
+]);
+const FIDELITY_WRAPPER_DIV_CLASSES: ReadonlySet<string> = new Set([
+  'column',
+  'indented',
+  'source',
+  'equation-container',
+  'bookmark-info',
+  'bookmark-text',
+  'bookmark-href',
+]);
+const FIDELITY_SKIPPED_ELEMENTS: ReadonlySet<string> = new Set(['header']);
+const FIDELITY_SVG_MATH_ELEMENTS: ReadonlySet<string> = new Set(['svg', 'math']);
+const FIDELITY_UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+
+interface PendingFigure {
+  bookmark: boolean;
+  media: boolean;
+  readonly blockDepth: number;
+}
+
+interface OpenElement {
+  readonly name: string;
+  readonly pageBody: boolean;
+  readonly skip: boolean;
+  readonly inlineContainer: boolean;
+  readonly figure: PendingFigure | undefined;
+  readonly countedBlock: boolean;
+}
+
 export interface NotionPageLink {
   readonly id: string;
   readonly address: string;
@@ -341,6 +486,198 @@ function blockType(classes: readonly string[]): NotionBlockType | undefined {
     }
   }
   return undefined;
+}
+
+export function findFidelityBlockTypes(html: string): NotionBlockType[] {
+  const types: NotionBlockType[] = [];
+  const stack: OpenElement[] = [];
+  const openIndexes = new Map<string, number[]>();
+  const openFigures: PendingFigure[] = [];
+  let pageBodies = 0;
+  let skipped = 0;
+  let inlineContainers = 0;
+  let countedBlocks = 0;
+
+  const close = (name: string): void => {
+    const index = openIndexes.get(name)?.at(-1);
+    if (index === undefined) {
+      return;
+    }
+    while (stack.length > index) {
+      const entry = stack.pop();
+      if (entry === undefined) {
+        break;
+      }
+      const sameNameIndexes = openIndexes.get(entry.name);
+      sameNameIndexes?.pop();
+      if (sameNameIndexes?.length === 0) {
+        openIndexes.delete(entry.name);
+      }
+      if (entry.pageBody) {
+        pageBodies -= 1;
+      }
+      if (entry.skip) {
+        skipped -= 1;
+      }
+      if (entry.inlineContainer) {
+        inlineContainers -= 1;
+      }
+      if (entry.countedBlock) {
+        countedBlocks -= 1;
+      }
+      if (entry.figure !== undefined) {
+        openFigures.pop();
+        types.push(figureBlockType(entry.figure));
+      }
+    }
+  };
+
+  for (const { tag } of markup(html)) {
+    if (tag === undefined) {
+      continue;
+    }
+    if (!tag.isStartTag) {
+      close(tag.name);
+      continue;
+    }
+
+    const classes = tag.classNames === '' ? [] : tag.classNames.split(CLASS_SEPARATOR);
+    const isSkippedNow = skipped > 0;
+    const inPageBody = pageBodies > 0;
+    const startsSkipped =
+      FIDELITY_SKIPPED_ELEMENTS.has(tag.name) ||
+      classes.some((className) => STRUCTURE_TABLE_CLASSES.has(className));
+    const ignoredElement = FIDELITY_IGNORED_ELEMENTS.has(tag.name);
+    const isVoid = FIDELITY_VOID_ELEMENTS.has(tag.name) || html.charAt(tag.end - 2) === '/';
+
+    let pendingFigure: PendingFigure | undefined;
+    let countedBlock = false;
+    if (
+      inPageBody &&
+      !isSkippedNow &&
+      !startsSkipped &&
+      !ignoredElement &&
+      tag.name !== 'article' &&
+      FIDELITY_UUID.test(decodeEntities(tag.id))
+    ) {
+      if (isFidelityWrapper(tag.name, classes)) {
+        // wrappers do not count themselves; their nested blocks are still scanned
+      } else if (
+        inlineContainers > 0 ||
+        FIDELITY_INLINE_ELEMENTS.has(tag.name) ||
+        FIDELITY_SVG_MATH_ELEMENTS.has(tag.name)
+      ) {
+        // inline tags and svg/MathML descendants do not count themselves
+      } else {
+        countedBlock = true;
+        const type = fidelityBlockType(tag.name, classes);
+        if (type !== undefined) {
+          types.push(type);
+        } else if (tag.name === 'figure') {
+          const figure: PendingFigure = {
+            bookmark: false,
+            media: classes.includes(SOURCE_CLASS),
+            blockDepth: countedBlocks + 1,
+          };
+          if (isVoid) {
+            types.push(figureBlockType(figure));
+          } else {
+            pendingFigure = figure;
+          }
+        } else {
+          types.push('unsupported');
+        }
+      }
+    }
+
+    if (!isSkippedNow && !startsSkipped && !ignoredElement && !countedBlock) {
+      const isBookmark = classes.includes('bookmark');
+      const isMedia = classes.includes(SOURCE_CLASS) || tag.name === 'figcaption';
+      const owner = openFigures.at(-1);
+      if ((isBookmark || isMedia) && owner !== undefined && owner.blockDepth === countedBlocks) {
+        if (isBookmark) {
+          owner.bookmark = true;
+        }
+        if (isMedia) {
+          owner.media = true;
+        }
+      }
+    }
+
+    if (!isVoid && !ignoredElement) {
+      const entry: OpenElement = {
+        name: tag.name,
+        pageBody: classes.includes(PAGE_BODY_CLASS),
+        skip: startsSkipped,
+        inlineContainer: FIDELITY_SVG_MATH_ELEMENTS.has(tag.name),
+        figure: pendingFigure,
+        countedBlock,
+      };
+      stack.push(entry);
+      let indexes = openIndexes.get(entry.name);
+      if (indexes === undefined) {
+        indexes = [];
+        openIndexes.set(entry.name, indexes);
+      }
+      indexes.push(stack.length - 1);
+      if (entry.pageBody) {
+        pageBodies += 1;
+      }
+      if (entry.skip) {
+        skipped += 1;
+      }
+      if (entry.inlineContainer) {
+        inlineContainers += 1;
+      }
+      if (entry.countedBlock) {
+        countedBlocks += 1;
+      }
+      if (entry.figure !== undefined) {
+        openFigures.push(entry.figure);
+      }
+    }
+  }
+
+  for (const figure of openFigures) {
+    types.push(figureBlockType(figure));
+  }
+  return types;
+}
+
+function fidelityBlockType(name: string, classes: readonly string[]): NotionBlockType | undefined {
+  if (classes.includes('unsupported')) {
+    return 'unsupported';
+  }
+  for (const className of classes) {
+    const type = FIDELITY_BLOCK_CLASSES.get(className);
+    if (type !== undefined) {
+      return type;
+    }
+  }
+  return FIDELITY_TAG_BLOCKS.get(name);
+}
+
+function figureBlockType({ bookmark, media }: PendingFigure): NotionBlockType {
+  if (bookmark) {
+    return 'bookmark';
+  }
+  if (media) {
+    return 'file';
+  }
+  return 'unsupported';
+}
+
+function isFidelityWrapper(name: string, classes: readonly string[]): boolean {
+  if (name === 'details') {
+    return !classes.includes('toggle');
+  }
+  if (FIDELITY_WRAPPER_ELEMENTS.has(name)) {
+    return true;
+  }
+  if (name === 'div' && classes.some((className) => FIDELITY_WRAPPER_DIV_CLASSES.has(className))) {
+    return true;
+  }
+  return classes.includes(PAGE_BODY_CLASS);
 }
 
 export function findPageLinks(html: string): string[] {

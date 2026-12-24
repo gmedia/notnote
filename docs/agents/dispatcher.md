@@ -62,20 +62,20 @@ The chosen mode is echoed in the job log as `event=... mode=... live_flag=...`, 
 
 ## Inputs
 
-| Input        | Source                        | Notes                                                    |
-| ------------ | ----------------------------- | -------------------------------------------------------- |
-| Roster       | `docs/agents/agents.json`     | `id`, optional `area`, optional `capacity`, `active`     |
-| Issues       | GitHub, state open            | Must carry `status:ready` and a `write_set`              |
-| Dependencies | `Depends on` section          | Satisfied when the dependency is closed or `status:done` |
-| Claims       | `refs/claims/*`               | Expired leases are ignored, not stolen                   |
-| Done set     | Closed issues + `status:done` | Used only for dependency checks                          |
+| Input        | Source                        | Notes                                                     |
+| ------------ | ----------------------------- | --------------------------------------------------------- |
+| Roster       | `docs/agents/agents.json`     | `id`, optional `area`, optional `capacity`, `active`      |
+| Issues       | GitHub, state open            | Must carry `status:ready` and a `write_set`               |
+| Dependencies | `Depends on` section          | Satisfied when the dependency is closed or `status:done`  |
+| Claims       | `refs/claims/*`               | An expired lease still counts until its grace period ends |
+| Done set     | Closed issues + `status:done` | Used only for dependency checks                           |
 
 ## Rules enforced by the planner
 
 1. Never assign an issue that is not `status:ready` or that carries `status:blocked`.
 2. Never assign an issue with an unresolved dependency.
-3. Never assign an issue with a live claim.
-4. Never assign an issue whose `write_set` overlaps a live claim or a planned assignment.
+3. Never assign an issue with a live claim, or with an expired one still in its grace period.
+4. Never assign an issue whose `write_set` overlaps such a claim or a planned assignment.
 5. Prefer the agent that owns the issue's `area`. `area: any` accepts everything.
 6. Respect `capacity` per agent, default 1.
 7. Order by `priority:p0`, `p1`, `p2`, then issue number. Stable across runs, so logs are diffable.

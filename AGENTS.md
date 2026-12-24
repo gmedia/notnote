@@ -29,6 +29,10 @@ node scripts/claims.mjs claim --issue 42 --agent "$AGENT_ID" \
 - A failed push means the issue is already claimed. Choose another issue. Do **not** retry-steal a live claim.
 - Claims expire after 60 minutes. Send a heartbeat every 15 minutes while working.
 - Release the claim when the pull request merges, or when you abandon the issue.
+- Release with `--requeue` unless the pull request has merged. Plain `release` labels the issue `status:done`, so the dispatcher starts issues that depend on it.
+- `claim` on your own live lease only renews it; new `--paths` are ignored. To change your `write_set`, run `release --requeue`, then `claim` with the full list. Once your lease has expired, `claim` replaces the `write_set` with the new `--paths`, so pass the full list then too.
+- Heartbeat until the pull request merges. An expired lease fails the next `Verify write_set` and `Review gate` run. Once the 30-minute grace period ends, any agent can take the issue and its paths.
+- Write paths as `dir/**` or exact files. Only the text before the first `*`, `?`, or `[` is compared: `*.md` covers the whole repository, `scripts/claims*` misses `scripts/claims.mjs`, and braces are not expanded.
 
 ## Isolation
 
@@ -94,6 +98,53 @@ A `review:changes` verdict is a blocker. Fix the branch, push, and the gate re-r
 - Blocked longer than 30 minutes: comment with the exact blocker and the failing output, apply `status:blocked`, release the claim.
 - Lease under 15 minutes remaining: heartbeat or release.
 - Never leave work with no status. A silent agent is treated as a dead claim.
+
+## Project map
+
+NotNote is a workspace of collaborative pages and relational databases, built for high-fidelity migration from Notion. It is a pnpm and Turborepo monorepo in TypeScript on Node 24. The project is in Phase 0, so a framework named in `README.md` or an ADR may still be planned: check the workspace's `package.json` before you rely on it. This map describes structure, not progress. It was checked on 2026-12-24 against `efc302b` on `main`; where it disagrees with the code, the code is right.
+
+| Area                                                 | Location        | What it is                                                                                                               |
+| ---------------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Domain types, editor, views, access, import, SDK, UI | `packages/`     | Contracts, pure helpers, and the HTTP client. See [`packages/AGENTS.md`](packages/AGENTS.md)                             |
+| Claims, dispatcher, review gate, token audit         | `scripts/`      | Working tooling. See [`scripts/AGENTS.md`](scripts/AGENTS.md)                                                            |
+| API                                                  | `apps/api`      | HTTP server with a health endpoint. `src/main.ts` starts it; importing `src/index.ts` does not                           |
+| Import CLI                                           | `apps/importer` | Reads a Notion HTML export from a folder or a ZIP. `usage()` in `src/cli.ts` lists the commands and says which ones work |
+| Web, collab, worker                                  | `apps/`         | Stubs: constants and pure helpers. Nothing to start                                                                      |
+| Architecture decisions                               | `docs/adr/`     | 15 accepted; only the ones under "Seed records" in its README are written up                                             |
+| Local services                                       | `infra/docker/` | Compose file for Postgres, Valkey, and S3 storage. See its [README](infra/docker/README.md)                              |
+| e2e, load, fixtures                                  | `tests/`        | READMEs only                                                                                                             |
+
+## Code map
+
+| Symbol            | Type     | File                                | Role                                                         |
+| ----------------- | -------- | ----------------------------------- | ------------------------------------------------------------ |
+| `evaluate`        | function | `scripts/lib/review.mjs`            | Review gate verdict                                          |
+| `overlaps`        | function | `scripts/claims.mjs`                | `write_set` matching for claims, dispatcher, and review gate |
+| `planAssignments` | function | `scripts/lib/dispatch.mjs`          | Dispatcher policy                                            |
+| `BLOCK_TYPES`     | const    | `packages/shared/src/index.ts`      | Block vocabulary                                             |
+| `NotNoteError`    | class    | `packages/shared/src/index.ts`      | Error type with a stable `code`                              |
+| `effectiveLevel`  | function | `packages/permissions/src/index.ts` | Access resolution                                            |
+| `openHtmlExport`  | function | `apps/importer/src/inspect.ts`      | Opens an export folder or ZIP for the CLI commands           |
+
+## Commands
+
+```bash
+pnpm lint && pnpm typecheck && pnpm test && pnpm test:scripts && pnpm build  # everything CI runs
+pnpm turbo run test --filter=@notnote/editor                                 # one workspace
+pnpm --filter @notnote/editor exec vitest run test/index.test.ts             # one file, after pnpm build
+node --test scripts/claims.test.mjs                                          # one scripts test
+pnpm infra:up                                                                # local services in Docker; CI does not need them
+pnpm build && node apps/api/dist/main.js                                     # the API on 127.0.0.1:4000
+```
+
+`pnpm test` does not run the `scripts/` tests. `CONTRIBUTING.md` and the pull request template leave out `pnpm test:scripts`, but CI runs it. `pnpm dev` only watches TypeScript.
+
+## Conventions
+
+- Workspaces import each other through built `dist/`. `pnpm --filter <pkg> test` fails until its dependencies are built; the Turbo command above builds them.
+- `pnpm lint` is `prettier --check .`, Markdown included, and there is no ESLint. `pnpm typecheck` covers `src/` only, so test files are never type-checked.
+- `src/` follows NodeNext: relative imports end in `.js` and type-only imports use `import type`. With `exactOptionalPropertyTypes`, omit an optional key instead of setting it to `undefined`. Use named exports only, and an `as const` tuple with a derived union instead of `enum`.
+- Undecided, so open a `type:rfc` issue instead of choosing: Redis or Valkey in production (ADR-003 names Redis, `infra/docker/` runs Valkey), and whether `apps/worker` or `apps/importer` runs import jobs.
 
 ## Coordination reference
 

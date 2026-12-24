@@ -15,9 +15,20 @@ export interface SdkRequestInit extends RequestInit {
   readonly json?: unknown;
 }
 
+export interface HealthResponse {
+  readonly status: 'ok';
+  readonly service: string;
+  readonly version: string;
+}
+
+export interface HealthOptions {
+  readonly signal?: AbortSignal | null;
+}
+
 export interface NotNoteClient {
   readonly baseUrl: string;
   request<T>(path: string, init?: SdkRequestInit): Promise<T>;
+  health(options?: HealthOptions): Promise<HealthResponse>;
 }
 
 export class NotNoteHttpError extends NotNoteError {
@@ -48,7 +59,7 @@ export function createClient(options: SdkOptions): NotNoteClient {
 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
-  return {
+  const client: NotNoteClient = {
     baseUrl,
     async request<T>(path: string, init: SdkRequestInit = {}): Promise<T> {
       const callerSignal = init.signal;
@@ -126,7 +137,12 @@ export function createClient(options: SdkOptions): NotNoteClient {
         );
       }
     },
+    async health(options?: HealthOptions): Promise<HealthResponse> {
+      return client.request<HealthResponse>('/v1/health', options);
+    },
   };
+
+  return client;
 }
 
 function assertBaseUrl(baseUrl: string): void {

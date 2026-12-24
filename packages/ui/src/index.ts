@@ -25,6 +25,47 @@ export const colors = {
   danger: 'var(--nn-danger)',
 } as const;
 
+/**
+ * Values from Radix Colors (MIT): white and Slate 1 for the background, Slate 2, 6, 12 and 11
+ * for the next four tokens, Blue 11 for the accent, Red 11 for danger.
+ */
+export const themes = {
+  light: {
+    background: '#ffffff',
+    surface: '#f9f9fb',
+    border: '#d9d9e0',
+    text: '#1c2024',
+    textMuted: '#60646c',
+    accent: '#0d74ce',
+    danger: '#ce2c31',
+  },
+  dark: {
+    background: '#111113',
+    surface: '#18191b',
+    border: '#363a3f',
+    text: '#edeef0',
+    textMuted: '#b0b4ba',
+    accent: '#70b8ff',
+    danger: '#ff9592',
+  },
+} as const satisfies Record<'light' | 'dark', Record<ColorToken, string>>;
+
+function themeRule(selector: string, theme: keyof typeof themes): string {
+  const variables = (Object.keys(colors) as ColorToken[]).map(
+    (token) => `  ${colors[token].slice(4, -1)}: ${themes[theme][token]};`,
+  );
+  return [`${selector} {`, `  color-scheme: ${theme};`, ...variables, '}'].join('\n');
+}
+
+export function themeCss(): string {
+  const systemDark = themeRule(":root:not([data-theme='light'])", 'dark');
+  return [
+    themeRule(':root', 'light'),
+    `@media (prefers-color-scheme: dark) {\n${systemDark.replace(/^/gm, '  ')}\n}`,
+    `${themeRule(":root[data-theme='dark']", 'dark')}\n`,
+  ].join('\n');
+}
+
 export const fontSizes = {
   xs: '12px',
   sm: '14px',

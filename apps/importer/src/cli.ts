@@ -6,6 +6,12 @@ import { listBlocks, type ExportedBlock } from './blocks.js';
 import { listChecksums, type ExportedChecksum } from './checksums.js';
 import { compareExports, type ExportComparison, type PageChange } from './compare.js';
 import {
+  compareLayouts,
+  type DatabaseLayoutChange,
+  type LayoutComparison,
+  type PropertyChange,
+} from './compare-layout.js';
+import {
   listDatabases,
   listProperties,
   type DatabaseProperties,
@@ -13,6 +19,7 @@ import {
   type ExportedDatabase,
 } from './databases.js';
 import { listEmbeds, type ExportedEmbed } from './embeds.js';
+import { readFidelity, type ExportFidelity } from './fidelity.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
 import { listPages, type ExportedPage } from './pages.js';
 import { listPeople, type ExportedPerson } from './people.js';
@@ -70,19 +77,22 @@ export function usage(): string {
     '  notnote-import backlinks <folder>',
     '  notnote-import backlinks <export.zip>',
     '  notnote-import compare <old> <new>',
+    '  notnote-import compare-layout <old> <new>',
+    '  notnote-import fidelity <folder>',
+    '  notnote-import fidelity <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'For compare, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+    'For compare and compare-layout, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
     'To check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.',
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks or compare to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout or fidelity to print the result as JSON.`,
     '',
-    'Only inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks and compare work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout and fidelity work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -129,6 +139,12 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'compare') {
     return runCompare(args, output);
+  }
+  if (command === 'compare-layout') {
+    return runCompareLayout(args, output);
+  }
+  if (command === 'fidelity') {
+    return runFidelity(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -253,8 +269,36 @@ function runCompare(args: readonly string[], output: CliOutput): number {
   return comparison === undefined ? 1 : 0;
 }
 
+function runCompareLayout(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareLayouts(oldPath, newPath), {
+    toText: layoutComparisonReport,
+    toJson: (result) => result,
+  });
+  return comparison === undefined ? 1 : 0;
+}
+
 function isOption(arg: string): boolean {
   return arg.startsWith(OPTION_START);
+}
+
+function runFidelity(args: readonly string[], output: CliOutput): number {
+  const fidelity = printExport(args, output, {
+    read: readFidelity,
+    toText: fidelityReport,
+    toJson: (result) => ({
+      pages: result.pages,
+      blocks: result.blocks,
+      links: result.links,
+      unsupported: result.unsupported,
+    }),
+  });
+  return fidelity === undefined ? 1 : 0;
 }
 
 function printExport<T>(
@@ -487,6 +531,33 @@ function linkedPageLine({ title, id, pages }: LinkedPage): string {
   return `Linked: ${title} -> ${NOTION_ADDRESS_START}${id} (pages: ${pages})`;
 }
 
+function fidelityReport({
+  pages,
+  blocks,
+  links,
+  unsupported,
+  unsupportedBlocks,
+}: ExportFidelity): string {
+  const lines = unsupportedBlocks.map(
+    ({ type, blocks: count }) => `Unsupported: ${type} (blocks: ${count})`,
+  );
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const percent = (rate: number): string => `${(rate * 100).toFixed(1)}%`;
+  lines.push(
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages}`,
+    `${'Blocks:'.padEnd(VALUE_COLUMN)}${blocks.total}`,
+    `${'Native:'.padEnd(VALUE_COLUMN)}${blocks.native} (${percent(blocks.nativeCoverage)})`,
+    `${'Placeholders:'.padEnd(VALUE_COLUMN)}${blocks.placeholders} (${percent(blocks.placeholderRate)})`,
+    `${'Links:'.padEnd(VALUE_COLUMN)}${links.local}, ${links.resolved} resolved, ${links.missing} missing`,
+    `${'Expiring:'.padEnd(VALUE_COLUMN)}${links.expiring}`,
+    `${'Outside:'.padEnd(VALUE_COLUMN)}${links.outside}`,
+    `${'Unsupported:'.padEnd(VALUE_COLUMN)}${unsupported.length}`,
+  );
+  return lines.join('\n');
+}
+
 function comparisonReport({ pages, unchanged }: ExportComparison): string {
   const lines = pages.map(changeLine).map(escapeControlCharacters);
   if (lines.length > 0) {
@@ -506,6 +577,59 @@ function comparisonReport({ pages, unchanged }: ExportComparison): string {
 function changeLine({ change, title, previousTitle, id }: PageChange): string {
   const was = previousTitle === null ? '' : ` (was: ${previousTitle})`;
   return `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}${was}`;
+}
+
+function layoutComparisonReport({ databases, unchanged }: LayoutComparison): string {
+  const lines = databases.flatMap(layoutChangeLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: DatabaseLayoutChange['change']) =>
+    databases.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function layoutChangeLines(database: DatabaseLayoutChange): string[] {
+  const lines = [layoutChangeLine(database)];
+  if (database.change !== 'changed') {
+    return lines;
+  }
+  lines.push(...database.properties.map((property) => propertyChangeLine(database, property)));
+  if (database.reordered) {
+    lines.push(`Properties reordered: ${database.title} ${database.id}`);
+  }
+  return lines;
+}
+
+function layoutChangeLine({ change, title, previousTitle, id }: DatabaseLayoutChange): string {
+  const was = previousTitle === null ? '' : ` (was: ${previousTitle})`;
+  return `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}${was}`;
+}
+
+function propertyChangeLine(
+  { title, id }: DatabaseLayoutChange,
+  { change, name, inferredType, previousInferredType }: PropertyChange,
+): string {
+  const start = `Property ${change}: ${title} ${id} -> ${name}`;
+  if (change === 'added') {
+    return inferredType === null ? start : `${start} (inferred type: ${inferredType})`;
+  }
+  if (change === 'removed') {
+    return previousInferredType === null
+      ? start
+      : `${start} (was inferred type: ${previousInferredType})`;
+  }
+  return `${start} (was inferred type: ${inferredTypeText(previousInferredType)}, now: ${inferredTypeText(inferredType)})`;
+}
+
+function inferredTypeText(type: string | null): string {
+  return type ?? 'no type';
 }
 
 function inspectionReport({

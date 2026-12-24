@@ -40,6 +40,24 @@ describe('scanAdded', () => {
     assert.equal(findings[0].rule, 'secret:github-token');
   });
 
+  it('never repeats a secret, not even for another rule on the same line', () => {
+    const token = `ghp_${'a'.repeat(36)}`;
+    const findings = scanAdded({
+      path: 'packages/x/src/a.ts',
+      lines: [`const a = '${token}' as any;`],
+    });
+    assert.deepEqual(
+      findings.map(({ rule }) => rule),
+      ['secret:github-token', 'policy:as-any'],
+    );
+    assert.equal(JSON.stringify(findings).includes(token), false);
+  });
+
+  it('shows the line of a finding without a secret', () => {
+    const findings = scanAdded({ path: 'packages/x/src/a.ts', lines: ['  const a = b as any;'] });
+    assert.equal(findings[0].line, 'const a = b as any;');
+  });
+
   it('ignores documentation for code policy rules', () => {
     const findings = scanAdded({ path: 'docs/adr/0001-x.md', lines: ['Never use @ts-ignore.'] });
     assert.equal(findings.length, 0);
