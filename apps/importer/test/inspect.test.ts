@@ -913,11 +913,11 @@ describe('errors', () => {
     expect(run('inspect', file)).toEqual(failure(`Cannot inspect ${file}: it is not a folder`));
   });
 
-  it.each(['export.zip', 'export.ZIP'])('says to unzip %s', (name) => {
+  it.each(['export.zip', 'export.ZIP'])('says that an empty %s is damaged', (name) => {
     const file = join(writeExport({ [name]: '' }), name);
 
     expect(run('inspect', file)).toEqual(
-      failure(`Cannot inspect ${file}: it is a .zip file, unzip it first`),
+      failure(`Cannot inspect ${file}: the file is incomplete or damaged, download it again`),
     );
   });
 

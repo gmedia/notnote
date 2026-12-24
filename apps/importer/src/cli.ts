@@ -19,6 +19,7 @@ export function usage(): string {
     '',
     'Usage:',
     '  notnote-import inspect <folder>',
+    '  notnote-import inspect <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
@@ -44,15 +45,15 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
 }
 
 function runInspect(args: readonly string[], { stdout, stderr }: CliOutput): number {
-  const [folder, ...rest] = args;
-  if (!folder || rest.length > 0) {
+  const [path, ...rest] = args;
+  if (!path || rest.length > 0) {
     stderr.write(`${usage()}\n`);
     return 1;
   }
 
   let inspection: ExportInspection;
   try {
-    inspection = inspectExport(folder);
+    inspection = inspectExport(path);
   } catch (error) {
     if (!(error instanceof NotNoteError)) {
       throw error;

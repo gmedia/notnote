@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { posix } from 'node:path';
 import { NotNoteError } from '@notnote/shared';
 import { findLinks } from './links.js';
+import { openZip, type ExportFile } from './zip.js';
 
 const { basename, dirname, extname, join, normalize } = posix;
 
@@ -49,13 +50,14 @@ interface Classification {
   readonly linkSources: readonly string[];
 }
 
-export function inspectExport(folder: string): ExportInspection {
-  checkFolder(folder);
-  const files = listFiles(folder);
+export function inspectExport(path: string): ExportInspection {
+  const exportFiles = openExport(path);
+  const files = exportFiles.map(({ name }) => name);
   const exported = files.filter((file) => !dirname(file).split('/').includes(SYSTEM_FOLDER));
-  checkHtmlExport(folder, exported);
+  checkHtmlExport(path, exported);
 
   const { linkSources, ...counts } = classify(exported.filter(isCounted));
+  const sources = new Set(linkSources);
   const existing = new Set(files.map((file) => file.normalize('NFC')));
   const exportedIds = idsAtNameEnds(exported);
   const missing: MissingFile[] = [];
@@ -63,9 +65,8 @@ export function inspectExport(folder: string): ExportInspection {
   const outside: OutsideLink[] = [];
   let localLinks = 0;
 
-  for (const page of linkSources) {
-    const html = reading(page, () => readFileSync(`${folder}/${page}`, 'utf8'));
-    const links = findLinks(html);
+  for (const { name: page, readText } of exportFiles.filter(({ name }) => sources.has(name))) {
+    const links = findLinks(reading(page, readText));
     const targets = new Set(links.local.map((link) => resolveLink(page, link, existing)));
     localLinks += targets.size;
     for (const target of [...targets].sort()) {
@@ -89,24 +90,24 @@ export function inspectExport(folder: string): ExportInspection {
   return { ...counts, localLinks, missing, expiring, outside };
 }
 
-function checkFolder(folder: string): void {
-  const stats = reading(folder, () => statSync(folder, { throwIfNoEntry: false }));
+function openExport(path: string): ExportFile[] {
+  const stats = reading(path, () => statSync(path, { throwIfNoEntry: false }));
   if (stats === undefined) {
-    throw new NotNoteError('export_not_found', `Cannot inspect ${folder}: it does not exist`);
+    throw new NotNoteError('export_not_found', `Cannot inspect ${path}: it does not exist`);
   }
   if (stats.isDirectory()) {
-    return;
+    return listFiles(path).map((name) => ({
+      name,
+      readText: () => readFileSync(`${path}/${name}`, 'utf8'),
+    }));
   }
-  if (ZIP_NAME.test(folder)) {
-    throw new NotNoteError(
-      'export_is_zipped',
-      `Cannot inspect ${folder}: it is a .zip file, unzip it first`,
-    );
+  if (stats.isFile() && ZIP_NAME.test(path)) {
+    return reading(path, () => openZip(path, stats.size));
   }
-  throw new NotNoteError('export_not_a_folder', `Cannot inspect ${folder}: it is not a folder`);
+  throw new NotNoteError('export_not_a_folder', `Cannot inspect ${path}: it is not a folder`);
 }
 
-function checkHtmlExport(folder: string, files: readonly string[]): void {
+function checkHtmlExport(path: string, files: readonly string[]): void {
   const hasFile = (pattern: RegExp) => files.some((file) => pattern.test(basename(file)));
   if (hasFile(PAGE_NAME)) {
     return;
@@ -118,7 +119,7 @@ function checkHtmlExport(folder: string, files: readonly string[]): void {
   } else if (hasFile(FIRST_PART_NAME)) {
     reason = 'unzip the Export-...-Part-....zip files first';
   }
-  throw new NotNoteError('no_html_page', `No Notion page found in ${folder}: ${reason}`);
+  throw new NotNoteError('no_html_page', `No Notion page found in ${path}: ${reason}`);
 }
 
 function listFiles(root: string): string[] {
@@ -243,7 +244,7 @@ function reading<T>(name: string, read: () => T): T {
   try {
     return read();
   } catch (error) {
-    if (!hasErrorCode(error)) {
+    if (error instanceof NotNoteError || !hasErrorCode(error)) {
       throw error;
     }
     throw new NotNoteError('unreadable', `Cannot read ${name}: ${error.code}`, { cause: error });
