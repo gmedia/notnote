@@ -429,6 +429,8 @@ describe('usage', () => {
         '',
         'Add --json to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.',
         '',
+        'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
+        '',
         'Only inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
       ].join('\n'),
     );

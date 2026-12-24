@@ -24,7 +24,12 @@ import {
   type ExportedDatabase,
 } from './databases.js';
 import { listEmbeds, type ExportedEmbed } from './embeds.js';
-import { readFidelity, type ExportFidelity } from './fidelity.js';
+import {
+  checkFidelity,
+  readFidelity,
+  type ExportFidelity,
+  type FidelityCheck,
+} from './fidelity.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
 import { listPages, type ExportedPage } from './pages.js';
 import { listPeople, type ExportedPerson } from './people.js';
@@ -34,6 +39,7 @@ import { listRowPages, type ExportRowPages, type ExportedRowPage } from './row-p
 const VALUE_COLUMN = 14;
 const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
 const JSON_FLAG = '--json';
+const CHECK_FLAG = '--check';
 const OPTION_START = '--';
 const CHANGE_LABELS = { added: 'Added', removed: 'Removed', changed: 'Changed' } as const;
 
@@ -100,6 +106,8 @@ export function usage(): string {
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
     `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.`,
+    '',
+    'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
     'Only inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
@@ -326,17 +334,51 @@ function isOption(arg: string): boolean {
 }
 
 function runFidelity(args: readonly string[], output: CliOutput): number {
-  const fidelity = printExport(args, output, {
-    read: readFidelity,
-    toText: fidelityReport,
-    toJson: (result) => ({
-      pages: result.pages,
-      blocks: result.blocks,
-      links: result.links,
-      unsupported: result.unsupported,
-    }),
-  });
-  return fidelity === undefined ? 1 : 0;
+  if (!args.includes(CHECK_FLAG)) {
+    const fidelity = printExport(args, output, {
+      read: readFidelity,
+      toText: fidelityReport,
+      toJson: fidelityJson,
+    });
+    return fidelity === undefined ? 1 : 0;
+  }
+
+  const [path, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
+  if (!path || rest.length > 0 || isOption(path)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const checked = printResult(
+    args,
+    output,
+    () => {
+      const fidelity = readFidelity(path);
+      return { fidelity, check: checkFidelity(fidelity) };
+    },
+    {
+      toText: ({ fidelity, check }) => fidelityCheckReport(fidelity, check),
+      toJson: ({ fidelity, check }) => ({
+        ...fidelityJson(fidelity),
+        targets: check,
+      }),
+    },
+  );
+  if (checked === undefined) {
+    return 1;
+  }
+
+  const { nativeBlockCoverage, placeholderRate: placeholder, linkResolution } = checked.check;
+  return nativeBlockCoverage.passed && placeholder.passed && linkResolution.passed ? 0 : 2;
+}
+
+function fidelityJson(result: ExportFidelity): object {
+  return {
+    pages: result.pages,
+    blocks: result.blocks,
+    links: result.links,
+    unsupported: result.unsupported,
+  };
 }
 
 function printExport<T>(
@@ -601,7 +643,6 @@ function fidelityReport({
   if (lines.length > 0) {
     lines.push('');
   }
-  const percent = (rate: number): string => `${(rate * 100).toFixed(1)}%`;
   lines.push(
     `${'Pages:'.padEnd(VALUE_COLUMN)}${pages}`,
     `${'Blocks:'.padEnd(VALUE_COLUMN)}${blocks.total}`,
@@ -613,6 +654,37 @@ function fidelityReport({
     `${'Unsupported:'.padEnd(VALUE_COLUMN)}${unsupported.length}`,
   );
   return lines.join('\n');
+}
+
+function fidelityCheckReport(fidelity: ExportFidelity, check: FidelityCheck): string {
+  const report = fidelityReport(fidelity);
+  const missed = missedLines(check);
+  return missed.length === 0 ? report : [report, ...missed].join('\n');
+}
+
+function missedLines(check: FidelityCheck): string[] {
+  const lines: string[] = [];
+  const { nativeBlockCoverage, placeholderRate: placeholder, linkResolution } = check;
+  if (!nativeBlockCoverage.passed) {
+    lines.push(
+      `Missed: nativeBlockCoverage ${percent(nativeBlockCoverage.actual)} < ${percent(nativeBlockCoverage.target)}`,
+    );
+  }
+  if (!placeholder.passed) {
+    lines.push(
+      `Missed: placeholderRate ${percent(placeholder.actual)} > ${percent(placeholder.target)}`,
+    );
+  }
+  if (!linkResolution.passed) {
+    lines.push(
+      `Missed: linkResolution ${percent(linkResolution.actual)} < ${percent(linkResolution.target)}`,
+    );
+  }
+  return lines;
+}
+
+function percent(rate: number): string {
+  return `${(rate * 100).toFixed(1)}%`;
 }
 
 function comparisonReport({ pages, unchanged }: ExportComparison): string {
