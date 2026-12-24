@@ -29,6 +29,7 @@ import { inspectExport, type ExportInspection } from './inspect.js';
 import { listPages, type ExportedPage } from './pages.js';
 import { listPeople, type ExportedPerson } from './people.js';
 import { listRelations, type ExportedRelation, type ExportRelations } from './relations.js';
+import { listRowPages, type ExportRowPages, type ExportedRowPage } from './row-page-list.js';
 
 const VALUE_COLUMN = 14;
 const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
@@ -81,6 +82,8 @@ export function usage(): string {
     '  notnote-import blocks <export.zip>',
     '  notnote-import backlinks <folder>',
     '  notnote-import backlinks <export.zip>',
+    '  notnote-import row-pages <folder>',
+    '  notnote-import row-pages <export.zip>',
     '  notnote-import compare <old> <new>',
     '  notnote-import compare-layout <old> <new>',
     '  notnote-import compare-checksums <old> <new>',
@@ -96,9 +99,9 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.`,
     '',
-    'Only inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -142,6 +145,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'backlinks') {
     return runBacklinks(args, output);
+  }
+  if (command === 'row-pages') {
+    return runRowPages(args, output);
   }
   if (command === 'compare') {
     return runCompare(args, output);
@@ -262,6 +268,15 @@ function runBacklinks(args: readonly string[], output: CliOutput): number {
     toJson: (result) => result,
   });
   return backlinks === undefined ? 1 : 0;
+}
+
+function runRowPages(args: readonly string[], output: CliOutput): number {
+  const rowPages = printExport(args, output, {
+    read: listRowPages,
+    toText: rowPagesReport,
+    toJson: (result) => ({ rowPages: result.rowPages }),
+  });
+  return rowPages === undefined ? 1 : 0;
 }
 
 function runCompare(args: readonly string[], output: CliOutput): number {
@@ -552,6 +567,25 @@ function backlinksReport({ backlinks, notLinked }: ExportBacklinks): string {
 
 function linkedPageLine({ title, id, pages }: LinkedPage): string {
   return `Linked: ${title} -> ${NOTION_ADDRESS_START}${id} (pages: ${pages})`;
+}
+
+function rowPagesReport({ databases, rowPages }: ExportRowPages): string {
+  const lines = rowPages.flatMap(rowPageLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
+    `${'Row pages:'.padEnd(VALUE_COLUMN)}${rowPages.length}`,
+  );
+  return lines.join('\n');
+}
+
+function rowPageLines({ title, id, databases }: ExportedRowPage): string[] {
+  return databases.map(
+    ({ title: databaseTitle, id: databaseId }) =>
+      `Row: ${title} -> ${NOTION_ADDRESS_START}${id} (database: ${databaseTitle} ${databaseId})`,
+  );
 }
 
 function fidelityReport({
