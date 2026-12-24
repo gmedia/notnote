@@ -13,6 +13,7 @@ import { listPages, type ExportedPage } from './pages.js';
 
 const VALUE_COLUMN = 14;
 const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
+const JSON_FLAG = '--json';
 
 export interface Output {
   write(text: string): unknown;
@@ -21,6 +22,12 @@ export interface Output {
 export interface CliOutput {
   readonly stdout: Output;
   readonly stderr: Output;
+}
+
+interface ExportCommand<T> {
+  readonly read: (path: string) => T;
+  readonly toText: (result: T) => string;
+  readonly toJson: (result: T) => object;
 }
 
 export function usage(): string {
@@ -41,6 +48,8 @@ export function usage(): string {
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
+    '',
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties or attachments to print the result as JSON.`,
     '',
     'Only inspect, pages, databases, properties and attachments work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
@@ -74,70 +83,70 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   return 1;
 }
 
-function runInspect(args: readonly string[], { stdout, stderr }: CliOutput): number {
-  const inspection = readExport(args, stderr, inspectExport);
+function runInspect(args: readonly string[], output: CliOutput): number {
+  const inspection = printExport(args, output, {
+    read: inspectExport,
+    toText: inspectionReport,
+    toJson: (result) => result,
+  });
   if (inspection === undefined) {
     return 1;
   }
 
-  stdout.write(`${inspectionReport(inspection)}\n`);
   const { missing, expiring, outside } = inspection;
   return missing.length + expiring.length + outside.length === 0 ? 0 : 2;
 }
 
-function runPages(args: readonly string[], { stdout, stderr }: CliOutput): number {
-  const pages = readExport(args, stderr, listPages);
-  if (pages === undefined) {
-    return 1;
-  }
-
-  stdout.write(`${pagesReport(pages)}\n`);
-  return 0;
+function runPages(args: readonly string[], output: CliOutput): number {
+  const pages = printExport(args, output, {
+    read: listPages,
+    toText: pagesReport,
+    toJson: (result) => ({ pages: result }),
+  });
+  return pages === undefined ? 1 : 0;
 }
 
-function runDatabases(args: readonly string[], { stdout, stderr }: CliOutput): number {
-  const databases = readExport(args, stderr, listDatabases);
-  if (databases === undefined) {
-    return 1;
-  }
-
-  stdout.write(`${databasesReport(databases)}\n`);
-  return 0;
+function runDatabases(args: readonly string[], output: CliOutput): number {
+  const databases = printExport(args, output, {
+    read: listDatabases,
+    toText: databasesReport,
+    toJson: (result) => ({ databases: result }),
+  });
+  return databases === undefined ? 1 : 0;
 }
 
-function runProperties(args: readonly string[], { stdout, stderr }: CliOutput): number {
-  const databases = readExport(args, stderr, listProperties);
-  if (databases === undefined) {
-    return 1;
-  }
-
-  stdout.write(`${propertiesReport(databases)}\n`);
-  return 0;
+function runProperties(args: readonly string[], output: CliOutput): number {
+  const databases = printExport(args, output, {
+    read: listProperties,
+    toText: propertiesReport,
+    toJson: (result) => ({ databases: result.map(withNullForNoType) }),
+  });
+  return databases === undefined ? 1 : 0;
 }
 
-function runAttachments(args: readonly string[], { stdout, stderr }: CliOutput): number {
-  const attachments = readExport(args, stderr, listAttachments);
-  if (attachments === undefined) {
-    return 1;
-  }
-
-  stdout.write(`${attachmentsReport(attachments)}\n`);
-  return 0;
+function runAttachments(args: readonly string[], output: CliOutput): number {
+  const attachments = printExport(args, output, {
+    read: listAttachments,
+    toText: attachmentsReport,
+    toJson: (result) => ({ attachments: result }),
+  });
+  return attachments === undefined ? 1 : 0;
 }
 
-function readExport<T>(
+function printExport<T>(
   args: readonly string[],
-  stderr: Output,
-  read: (path: string) => T,
+  { stdout, stderr }: CliOutput,
+  { read, toText, toJson }: ExportCommand<T>,
 ): T | undefined {
-  const [path, ...rest] = args;
+  const [path, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
   if (!path || rest.length > 0) {
     stderr.write(`${usage()}\n`);
     return undefined;
   }
 
+  let result: T;
   try {
-    return read(path);
+    result = read(path);
   } catch (error) {
     if (!(error instanceof NotNoteError)) {
       throw error;
@@ -145,6 +154,22 @@ function readExport<T>(
     stderr.write(`${escapeControlCharacters(error.message)}\n`);
     return undefined;
   }
+
+  const report = args.includes(JSON_FLAG) ? jsonReport(toJson(result)) : toText(result);
+  stdout.write(`${report}\n`);
+  return result;
+}
+
+function jsonReport(value: object): string {
+  return JSON.stringify(value, null, 2).replace(/[\u007f-\u009f]/g, escapeCharacter);
+}
+
+function withNullForNoType({ title, id, properties }: DatabaseProperties) {
+  return {
+    title,
+    id,
+    properties: properties.map(({ name, type }) => ({ name, type: type ?? null })),
+  };
 }
 
 function pagesReport(pages: readonly ExportedPage[]): string {
@@ -259,10 +284,11 @@ function inspectionReport({
 }
 
 function escapeControlCharacters(text: string): string {
-  return text.replace(
-    /\p{Cc}/gu,
-    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
-  );
+  return text.replace(/\p{Cc}/gu, escapeCharacter);
+}
+
+function escapeCharacter(character: string): string {
+  return `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`;
 }
 
 const isEntrypoint = process.argv[1]?.endsWith('cli.js') ?? false;
