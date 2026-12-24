@@ -5,6 +5,7 @@ import {
   listDatabases,
   listProperties,
   type DatabaseProperties,
+  type DatabaseProperty,
   type ExportedDatabase,
 } from './databases.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
@@ -181,18 +182,26 @@ function databaseLine({ title, id, rows, dataSources }: ExportedDatabase): strin
 function propertiesReport(databases: readonly DatabaseProperties[]): string {
   const lines = databases.flatMap(propertyLines).map(escapeControlCharacters);
   const total = lines.length;
+  const withType = databases
+    .flatMap(({ properties }) => properties)
+    .filter(({ type }) => type !== undefined).length;
   if (total > 0) {
     lines.push('');
   }
   lines.push(
     `${'Databases:'.padEnd(VALUE_COLUMN)}${databases.length}`,
     `${'Properties:'.padEnd(VALUE_COLUMN)}${total}`,
+    `${'With type:'.padEnd(VALUE_COLUMN)}${withType}`,
   );
   return lines.join('\n');
 }
 
 function propertyLines({ title, id, properties }: DatabaseProperties): string[] {
-  return properties.map((name) => `Property: ${title} ${id} -> ${name}`);
+  return properties.map((property) => `Property: ${title} ${id} -> ${propertyText(property)}`);
+}
+
+function propertyText({ name, type }: DatabaseProperty): string {
+  return type === undefined ? name : `${name} (type: ${type})`;
 }
 
 function attachmentsReport(attachments: readonly ExportedAttachment[]): string {

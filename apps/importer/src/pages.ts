@@ -23,8 +23,8 @@ function readTitle({ name, readText }: ExportFile): string | undefined {
   return title === undefined || title.trim() === '' ? undefined : copyWithoutPage(title);
 }
 
-function copyWithoutPage(title: string): string {
-  return Buffer.from(title).toString();
+export function copyWithoutPage(text: string): string {
+  return Buffer.from(text).toString();
 }
 
 function folderOf({ name }: ExportFile): string {
