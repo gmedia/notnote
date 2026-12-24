@@ -1,14 +1,22 @@
 import { posix } from 'node:path';
-import { countRows } from './csv.js';
+import { NotNoteError } from '@notnote/shared';
+import { countRows, readHeader } from './csv.js';
 import { readDatabaseName, type DatabaseName } from './database-name.js';
 import { openHtmlExport, reading } from './inspect.js';
 import type { ExportFile } from './zip.js';
 
-export interface ExportedDatabase {
+interface DatabaseIdentity {
   readonly title: string;
   readonly id: string;
+}
+
+export interface ExportedDatabase extends DatabaseIdentity {
   readonly rows: number;
   readonly dataSources: number;
+}
+
+export interface DatabaseProperties extends DatabaseIdentity {
+  readonly properties: readonly string[];
 }
 
 interface DatabaseFile extends DatabaseName {
@@ -16,6 +24,16 @@ interface DatabaseFile extends DatabaseName {
 }
 
 export function listDatabases(path: string): ExportedDatabase[] {
+  return [...databaseFiles(path)].map(([id, files]) => readDatabase(id, files)).sort(byTitleThenId);
+}
+
+export function listProperties(path: string): DatabaseProperties[] {
+  return [...databaseFiles(path)]
+    .map(([id, files]) => readProperties(id, files))
+    .sort(byTitleThenId);
+}
+
+function databaseFiles(path: string): Map<string, DatabaseFile[]> {
   const filesById = new Map<string, DatabaseFile[]>();
   for (const file of openHtmlExport(path).counted) {
     const name = readDatabaseName(posix.basename(file.name));
@@ -25,8 +43,7 @@ export function listDatabases(path: string): ExportedDatabase[] {
       filesById.set(name.databaseId, files);
     }
   }
-
-  return [...filesById].map(([id, files]) => readDatabase(id, files)).sort(byTitleThenId);
+  return filesById;
 }
 
 function readDatabase(id: string, files: readonly DatabaseFile[]): ExportedDatabase {
@@ -40,6 +57,26 @@ function readDatabase(id: string, files: readonly DatabaseFile[]): ExportedDatab
     ),
     dataSources: counted.filter(({ dataSourceId }) => dataSourceId !== undefined).length,
   };
+}
+
+function readProperties(id: string, files: readonly DatabaseFile[]): DatabaseProperties {
+  const counted = filesToCount(files);
+  return {
+    title: counted[0]?.title ?? '',
+    id,
+    properties: [...new Set(counted.flatMap(({ file }) => readPropertyNames(file)))],
+  };
+}
+
+function readPropertyNames({ name, readText }: ExportFile): string[] {
+  const names = readHeader(reading(name, readText));
+  if (names === undefined) {
+    throw new NotNoteError(
+      'unreadable',
+      `Cannot read ${name}: a quote in its header is not closed`,
+    );
+  }
+  return names;
 }
 
 function filesToCount(files: readonly DatabaseFile[]): DatabaseFile[] {
@@ -60,7 +97,7 @@ function filesToCount(files: readonly DatabaseFile[]): DatabaseFile[] {
   return files.filter((file) => counted.has(file));
 }
 
-function byTitleThenId(a: ExportedDatabase, b: ExportedDatabase): number {
+function byTitleThenId(a: DatabaseIdentity, b: DatabaseIdentity): number {
   if (a.title !== b.title) {
     return a.title < b.title ? -1 : 1;
   }
