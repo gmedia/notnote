@@ -30,6 +30,7 @@ const MAX_CODE_POINT = 0x10ffff;
 
 const NOT_LOCAL = /^(?:$|#|\/\/|[a-z][a-z\d+.-]*:)/i;
 const HTTPS = /^https:/i;
+const WEBSITE_START = /^https?:\/\//i;
 const NOTION_FILE_HOSTS: ReadonlySet<string> = new Set(['file.notion.so', 'file.notion.com']);
 const NOTION_BUCKET_HOST_START = 'prod-files-secure.s3.';
 const NOTION_BUCKET_PATH_START = '/secure.notion-static.com/';
@@ -45,6 +46,7 @@ const CLASS_SEPARATOR = /[\t\n\f\r ]+/;
 const PAGE_BODY_CLASS = 'page-body';
 const PROPERTIES_CLASS = 'properties';
 const PROPERTY_ROW_CLASS = /^property-row-(.+)$/s;
+const SOURCE_CLASS = 'source';
 
 export interface NotionPageLink {
   readonly id: string;
@@ -66,6 +68,7 @@ interface Tag {
   readonly name: string;
   readonly isStartTag: boolean;
   readonly links: readonly string[];
+  readonly href: string | undefined;
   readonly classNames: string;
   readonly end: number;
 }
@@ -141,6 +144,31 @@ function propertyType(classes: readonly string[]): string | undefined {
     }
   }
   return undefined;
+}
+
+export function findEmbedHosts(html: string): string[] {
+  const hosts: string[] = [];
+  let isInSource = false;
+
+  for (const { tag } of markup(html)) {
+    if (tag?.name === 'div') {
+      isInSource = tag.isStartTag && tag.classNames.split(CLASS_SEPARATOR).includes(SOURCE_CLASS);
+    } else if (isInSource && tag?.name === 'a' && tag.isStartTag && tag.href !== undefined) {
+      const host = embedHost(decodeEntities(tag.href));
+      if (host !== undefined) {
+        hosts.push(host);
+      }
+    }
+  }
+  return hosts;
+}
+
+function embedHost(address: string): string | undefined {
+  if (!WEBSITE_START.test(address) || !URL.canParse(address)) {
+    return undefined;
+  }
+  const { host, pathname } = new URL(address);
+  return HTTPS.test(address) && isNotionFile(host, pathname) ? undefined : host;
 }
 
 function* startTags(html: string): Generator<StartTag, void, undefined> {
@@ -252,6 +280,7 @@ function readTag(html: string, start: number): Tag | undefined {
         name: name.toLowerCase(),
         isStartTag,
         links: [...values.values()],
+        href: values.get('href'),
         classNames: classNames ?? '',
         end: position + 1,
       };

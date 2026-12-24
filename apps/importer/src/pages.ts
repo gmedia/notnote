@@ -12,15 +12,15 @@ export interface ExportedPage {
 
 export function listPages(path: string): ExportedPage[] {
   return findPages(openHtmlExport(path).counted).map(({ file, name, id }) => ({
-    title: readTitle(file) ?? name,
+    title: pageTitle(reading(file.name, file.readText), name),
     id,
     folder: folderOf(file),
   }));
 }
 
-function readTitle({ name, readText }: ExportFile): string | undefined {
-  const title = findTitle(reading(name, readText));
-  return title === undefined || title.trim() === '' ? undefined : copyWithoutPage(title);
+export function pageTitle(html: string, nameInFile: string): string {
+  const title = findTitle(html);
+  return title === undefined || title.trim() === '' ? nameInFile : copyWithoutPage(title);
 }
 
 export function copyWithoutPage(text: string): string {
