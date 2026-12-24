@@ -304,6 +304,7 @@ const FILE_SERVERS = [
   'https://file.notion.so/f/f/1/2/plan.pdf',
   'https://prod-files-secure.s3.us-west-2.amazonaws.com/1/2/plan.pdf',
   'https://s3.us-west-2.amazonaws.com/secure.notion-static.com/2/plan.pdf',
+  'http://file.notion.so/f/f/1/2/plan.pdf',
 ];
 
 describe('a page is changed', () => {
@@ -324,6 +325,11 @@ describe('a page is changed', () => {
       'another query on a website',
       '<a href="https://example.com/?signature=1">Link</a>',
       '<a href="https://example.com/?signature=2">Link</a>',
+    ],
+    [
+      'another scheme on a website',
+      '<a href="http://example.com/a">Link</a>',
+      '<a href="https://example.com/a">Link</a>',
     ],
     ['another image', '<img src="Home/a.png"/>', '<img src="Home/b.png"/>'],
     ['another property value', property('Open'), property('Closed')],
@@ -426,6 +432,14 @@ describe('a page is unchanged', () => {
 
     expectUnchanged(signed('one'), signed('two'));
     expectUnchanged(signed('one'), `<a href="${address}">File</a><img src="${address}"/>`);
+  });
+
+  it.each(['http:', 'HTTP:', 'HTTPS:'])('with %s in the address of a Notion file', (scheme) => {
+    const file = (start: string) =>
+      `<a href="${start}//file.notion.so/a?signature=${start}">File</a>` +
+      `<img src="${start}//file.notion.so/a.png?signature=${start}"/>`;
+
+    expectUnchanged(file(scheme), file('https:'));
   });
 
   it.each([

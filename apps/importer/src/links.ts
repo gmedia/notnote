@@ -32,6 +32,7 @@ const MAX_CODE_POINT = 0x10ffff;
 
 const NOT_LOCAL = /^(?:$|#|\/\/|[a-z][a-z\d+.-]*:)/i;
 const HTTPS = /^https:/i;
+const HTTP_OR_HTTPS = /^https?:/i;
 const WEBSITE_START = /^https?:\/\//i;
 const NOTION_FILE_HOSTS: ReadonlySet<string> = new Set(['file.notion.so', 'file.notion.com']);
 const NOTION_BUCKET_HOST_START = 'prod-files-secure.s3.';
@@ -287,7 +288,7 @@ export function findContent(html: string): ContentPiece[] {
 }
 
 function withoutSignature(address: string): string {
-  if (!HTTPS.test(address) || !URL.canParse(address)) {
+  if (!HTTP_OR_HTTPS.test(address) || !URL.canParse(address)) {
     return address;
   }
   const { host, pathname } = new URL(address);
