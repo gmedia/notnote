@@ -488,36 +488,40 @@ function blockType(classes: readonly string[]): NotionBlockType | undefined {
 export function findFidelityBlockTypes(html: string): NotionBlockType[] {
   const types: NotionBlockType[] = [];
   const stack: OpenElement[] = [];
+  const openIndexes = new Map<string, number[]>();
   const openFigures: PendingFigure[] = [];
   let pageBodies = 0;
   let skipped = 0;
   let inlineContainers = 0;
 
   const close = (name: string): void => {
-    for (let index = stack.length - 1; index >= 0; index -= 1) {
-      if (stack[index]?.name !== name) {
-        continue;
-      }
-      while (stack.length > index) {
-        const entry = stack.pop();
-        if (entry === undefined) {
-          break;
-        }
-        if (entry.pageBody) {
-          pageBodies -= 1;
-        }
-        if (entry.skip) {
-          skipped -= 1;
-        }
-        if (entry.inlineContainer) {
-          inlineContainers -= 1;
-        }
-        if (entry.figure !== undefined) {
-          openFigures.pop();
-          types.push(figureBlockType(entry.figure));
-        }
-      }
+    const index = openIndexes.get(name)?.at(-1);
+    if (index === undefined) {
       return;
+    }
+    while (stack.length > index) {
+      const entry = stack.pop();
+      if (entry === undefined) {
+        break;
+      }
+      const sameNameIndexes = openIndexes.get(entry.name);
+      sameNameIndexes?.pop();
+      if (sameNameIndexes?.length === 0) {
+        openIndexes.delete(entry.name);
+      }
+      if (entry.pageBody) {
+        pageBodies -= 1;
+      }
+      if (entry.skip) {
+        skipped -= 1;
+      }
+      if (entry.inlineContainer) {
+        inlineContainers -= 1;
+      }
+      if (entry.figure !== undefined) {
+        openFigures.pop();
+        types.push(figureBlockType(entry.figure));
+      }
     }
   };
 
@@ -563,10 +567,7 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
       tag.name !== 'article' &&
       FIDELITY_UUID.test(decodeEntities(tag.id))
     ) {
-      const type = fidelityBlockType(tag.name, classes);
-      if (type !== undefined) {
-        types.push(type);
-      } else if (isFidelityWrapper(tag.name, classes)) {
+      if (isFidelityWrapper(tag.name, classes)) {
         // wrappers do not count themselves; their nested blocks are still scanned
       } else if (
         inlineContainers > 0 ||
@@ -574,18 +575,23 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
         FIDELITY_SVG_MATH_ELEMENTS.has(tag.name)
       ) {
         // inline tags and svg/MathML descendants do not count themselves
-      } else if (tag.name === 'figure') {
-        const figure: PendingFigure = {
-          bookmark: false,
-          media: classes.includes(SOURCE_CLASS),
-        };
-        if (isVoid) {
-          types.push(figureBlockType(figure));
-        } else {
-          pendingFigure = figure;
-        }
       } else {
-        types.push('unsupported');
+        const type = fidelityBlockType(tag.name, classes);
+        if (type !== undefined) {
+          types.push(type);
+        } else if (tag.name === 'figure') {
+          const figure: PendingFigure = {
+            bookmark: false,
+            media: classes.includes(SOURCE_CLASS),
+          };
+          if (isVoid) {
+            types.push(figureBlockType(figure));
+          } else {
+            pendingFigure = figure;
+          }
+        } else {
+          types.push('unsupported');
+        }
       }
     }
 
@@ -598,6 +604,12 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
         figure: pendingFigure,
       };
       stack.push(entry);
+      let indexes = openIndexes.get(entry.name);
+      if (indexes === undefined) {
+        indexes = [];
+        openIndexes.set(entry.name, indexes);
+      }
+      indexes.push(stack.length - 1);
       if (entry.pageBody) {
         pageBodies += 1;
       }
@@ -643,6 +655,9 @@ function figureBlockType({ bookmark, media }: PendingFigure): NotionBlockType {
 }
 
 function isFidelityWrapper(name: string, classes: readonly string[]): boolean {
+  if (name === 'details') {
+    return !classes.includes('toggle');
+  }
   if (FIDELITY_WRAPPER_ELEMENTS.has(name)) {
     return true;
   }

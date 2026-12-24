@@ -19,6 +19,7 @@ const U5 = '55555555-5555-5555-5555-555555555555';
 const U6 = '66666666-6666-6666-6666-666666666666';
 const U7 = '77777777-7777-7777-7777-777777777777';
 const U8 = '88888888-8888-8888-8888-888888888888';
+const TIME_LIMIT_MS = 2000;
 
 const EXAMPLE: Files = {
   [HOME]:
@@ -208,7 +209,7 @@ describe('the report', () => {
   });
 
   it('counts placeholder blocks per type and lists the distinct type once', () => {
-    const files = page(`<div id="${U1}"></div><span id="${U2}" class="unsupported"></span>`);
+    const files = page(`<div id="${U1}"></div><div id="${U2}" class="unsupported"></div>`);
 
     expect(run('fidelity', writeFolder(files))).toEqual({
       exitCode: 0,
@@ -360,9 +361,21 @@ describe('blocks', () => {
     expect(counts(files)).toEqual({ total: 1, native: 1, placeholders: 0, unsupported: [] });
   });
 
-  it('lets a recognised block class win over an inline tag', () => {
+  it('ignores inline tags with a recognised block class', () => {
     const files = page(
-      `<span id="${U1}" class="callout"></span><a id="${U2}" class="bookmark"></a>`,
+      `<span id="${U1}" class="callout"></span><a id="${U2}" class="bookmark"></a>` +
+        `<code id="${U3}" class="code"></code><span id="${U4}" class="unsupported"></span>`,
+    );
+
+    expect(counts(files)).toEqual({ total: 0, native: 0, placeholders: 0, unsupported: [] });
+  });
+
+  it('ignores wrappers with a recognised block class but counts their nested blocks', () => {
+    const files = page(
+      `<div id="${U1}" class="column callout"><p id="${U2}">Text</p></div>` +
+        `<td id="${U3}" class="bookmark"></td>` +
+        `<details id="${U4}" class="callout"><p id="${U5}">Text</p></details>` +
+        `<div id="${U6}" class="column unsupported"></div>`,
     );
 
     expect(counts(files)).toEqual({ total: 2, native: 2, placeholders: 0, unsupported: [] });
@@ -508,7 +521,6 @@ describe('blocks', () => {
   it.each<[string, string]>([
     ['a generic div', `<div id="${U1}"></div>`],
     ['class unsupported', `<div id="${U1}" class="unsupported"></div>`],
-    ['unsupported class on an inline tag', `<span id="${U1}" class="unsupported"></span>`],
     ['a bare figure', `<figure id="${U1}"></figure>`],
     ['a figure with an unknown class', `<figure id="${U1}" class="other"></figure>`],
     ['an h5', `<h5 id="${U1}">Text</h5>`],
@@ -626,6 +638,24 @@ describe('errors', () => {
       { name: 'plan.pdf', content: 'plan', checksum: 1 },
     ]);
     expect(run('fidelity', zip).exitCode).toBe(0);
+  });
+});
+
+describe('a large malformed page', () => {
+  it('ignores mismatched end tags in under two seconds', () => {
+    const files = page(`${'<div>'.repeat(100_000)}${'</span>'.repeat(100_000)}`);
+    const folder = writeFolder(files);
+    const startedAt = performance.now();
+    const result = run('fidelity', folder, '--json');
+
+    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      pages: 1,
+      blocks: { total: 0, native: 0, placeholders: 0 },
+      unsupported: [],
+    });
   });
 });
 
