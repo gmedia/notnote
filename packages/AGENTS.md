@@ -4,15 +4,15 @@ Domain libraries. Each one is a single `src/index.ts` of types, constants, and p
 
 ## Packages
 
-| Package         | Owns                                                                        | State                                                                                        |
-| --------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `shared`        | Branded IDs, `BLOCK_TYPES`, `NotNoteError`, `Result`, fidelity report shape | Frozen contract: a change needs a `type:rfc` issue and architect review                      |
-| `editor`        | Block capabilities, later the TipTap schema                                 | Capability table only                                                                        |
-| `db-engine`     | Property types, filter operators, view compiler                             | `compileView` always throws until Phase 2                                                    |
-| `permissions`   | Access levels and inheritance                                               | Working evaluator that nothing calls yet                                                     |
-| `notion-import` | Notion block map, fidelity targets                                          | No extractor, loader, or verifier yet                                                        |
-| `ui`            | Design tokens                                                               | Colors point to `--nn-*` CSS variables that nothing defines                                  |
-| `sdk`           | HTTP client                                                                 | One `request` method with a JSON body, a timeout, and stable error codes; no typed endpoints |
+| Package         | Owns                                                                        | State                                                                                         |
+| --------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `shared`        | Branded IDs, `BLOCK_TYPES`, `NotNoteError`, `Result`, fidelity report shape | Frozen contract: a change needs a `type:rfc` issue and architect review                       |
+| `editor`        | Block capabilities, later the TipTap schema                                 | Capability table only                                                                         |
+| `db-engine`     | Property types, filter operators, view compiler                             | `compileView` always throws until Phase 2                                                     |
+| `permissions`   | Access levels and inheritance                                               | Working evaluator that nothing calls yet                                                      |
+| `notion-import` | Notion block map, fidelity targets                                          | No extractor, loader, or verifier yet                                                         |
+| `ui`            | Design tokens                                                               | Colors are `--nn-*` variables; `themes` and `themeCss()` give their light and dark values     |
+| `sdk`           | HTTP client                                                                 | `request` with a JSON body, a timeout, and stable error codes, plus the typed `health` method |
 
 ## Dependencies
 
