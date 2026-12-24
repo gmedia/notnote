@@ -6,6 +6,7 @@ const FOLDER_ID_END = / (?:[\da-f]{32}|[\da-f]{4}-[\da-f]{4})\/$/i;
 
 export interface RowPage {
   readonly file: ExportFile;
+  readonly id: string;
   readonly databaseIds: ReadonlySet<string>;
 }
 
@@ -13,9 +14,9 @@ type FilesById = ReadonlyMap<string, readonly DatabaseFile[]>;
 
 export function findRowPages(counted: readonly ExportFile[], filesById: FilesById): RowPage[] {
   const idsByFolder = findRowFolders(counted, filesById);
-  return findPages(counted).flatMap(({ file }) => {
+  return findPages(counted).flatMap(({ file, id }) => {
     const databaseIds = idsByFolder.get(folderOf(file));
-    return databaseIds === undefined ? [] : [{ file, databaseIds }];
+    return databaseIds === undefined ? [] : [{ file, id, databaseIds }];
   });
 }
 

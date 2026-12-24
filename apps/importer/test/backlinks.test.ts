@@ -719,10 +719,10 @@ describe('usage', () => {
       '\n  notnote-import blocks <export.zip>\n  notnote-import backlinks <folder>\n  notnote-import backlinks <export.zip>\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks or compare to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks or compare to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks and compare work so far. ',
+      '\nOnly inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks and compare work so far. ',
     );
   });
 });

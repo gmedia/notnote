@@ -1,5 +1,7 @@
 import type { NotionBlockType } from '@notnote/notion-import';
 
+export const RELATION_TYPE = 'relation';
+
 const TAG_START = /<\/?[a-z]/iy;
 const TAG_NAME = /[^\t\n\f\r />]*/y;
 const SPACES = /[\t\n\f\r ]*/y;
@@ -87,9 +89,10 @@ export interface Links {
   readonly notionPages: readonly NotionPageLink[];
 }
 
-export interface PropertyType {
+export interface PropertyRow {
   readonly name: string;
   readonly type: string;
+  readonly linkedIds: readonly string[];
 }
 
 export type ContentPiece = readonly [kind: 'text' | 'address' | 'tick', value: string];
@@ -126,11 +129,14 @@ export function findTitle(html: string): string | undefined {
   return undefined;
 }
 
-export function findPropertyTypes(html: string): PropertyType[] {
-  const types: PropertyType[] = [];
+export function findPropertyRows(html: string): PropertyRow[] {
+  const rows: PropertyRow[] = [];
   let isInTable = false;
+  let isInRelation = false;
+  let isInCell = false;
   let type: string | undefined;
   let name: string | undefined;
+  let linkedIds: string[] = [];
   let textStart = 0;
 
   for (const { tag, start, end } of markup(html)) {
@@ -153,18 +159,29 @@ export function findPropertyTypes(html: string): PropertyType[] {
     } else if (tag.name === 'tr') {
       type = tag.isStartTag ? propertyType(classes) : undefined;
       name = undefined;
-    } else if (tag.name === 'th' && type !== undefined) {
-      if (tag.isStartTag && name === undefined) {
+      linkedIds = [];
+      isInRelation = type === RELATION_TYPE;
+      isInCell = false;
+    } else if (tag.name === 'td') {
+      isInCell = tag.isStartTag;
+    } else if (tag.name === 'th') {
+      isInCell &&= !tag.isStartTag;
+      if (tag.isStartTag && type !== undefined && name === undefined) {
         name = '';
         textStart = end;
-      } else if (!tag.isStartTag && name !== undefined) {
-        types.push({ name: name.trim(), type });
+      } else if (!tag.isStartTag && type !== undefined && name !== undefined) {
+        rows.push({ name: name.trim(), type, linkedIds });
         type = undefined;
         name = undefined;
       }
+    } else if (isInRelation && isInCell && tag.name === 'a' && tag.isStartTag) {
+      const id = tag.href === undefined ? undefined : relatedPageId(decodeEntities(tag.href));
+      if (id !== undefined) {
+        linkedIds.push(id);
+      }
     }
   }
-  return types;
+  return rows;
 }
 
 function propertyType(classes: readonly string[]): string | undefined {
@@ -370,15 +387,39 @@ function figureId({ id }: Tag): string {
 }
 
 function linkedPageId(link: string): string | undefined {
-  if (!NOT_LOCAL.test(link)) {
-    const [path = ''] = link.split(QUERY_OR_FRAGMENT, 1);
-    return PAGE_FILE_END.exec(path.slice(-PAGE_FILE_END_LENGTH))?.[1]?.toLowerCase();
+  return NOT_LOCAL.test(link) ? idInAddress(link) : idInPath(withoutQuery(link));
+}
+
+function relatedPageId(link: string): string | undefined {
+  if (NOT_LOCAL.test(link)) {
+    return idInAddress(link);
   }
-  if (!HTTPS.test(link) || !URL.canParse(link)) {
+  const path = percentDecode(withoutQuery(link));
+  return path.startsWith('/') ? undefined : idInPath(path);
+}
+
+function withoutQuery(link: string): string {
+  return link.split(QUERY_OR_FRAGMENT, 1)[0] ?? '';
+}
+
+function idInPath(path: string): string | undefined {
+  return PAGE_FILE_END.exec(path.slice(-PAGE_FILE_END_LENGTH))?.[1]?.toLowerCase();
+}
+
+function idInAddress(address: string): string | undefined {
+  if (!HTTPS.test(address) || !URL.canParse(address)) {
     return undefined;
   }
-  const { host, pathname } = new URL(link);
+  const { host, pathname } = new URL(address);
   return notionPageId(host, pathname);
+}
+
+export function percentDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
 }
 
 function* startTags(html: string): Generator<StartTag, void, undefined> {

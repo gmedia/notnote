@@ -2,13 +2,13 @@ import { posix } from 'node:path';
 import { NotNoteError } from '@notnote/shared';
 import { countRows, readHeader } from './csv.js';
 import { readDatabaseName, type DatabaseFile } from './database-name.js';
-import { openHtmlExport, reading } from './inspect.js';
-import { findPropertyTypes } from './links.js';
+import { findPages, openHtmlExport, reading, type PageFile } from './inspect.js';
+import { findPropertyRows, type PropertyRow } from './links.js';
 import { copyWithoutPage } from './pages.js';
 import { findRowPages, type RowPage } from './row-pages.js';
 import type { ExportFile } from './zip.js';
 
-interface DatabaseIdentity {
+export interface DatabaseIdentity {
   readonly title: string;
   readonly id: string;
 }
@@ -27,11 +27,18 @@ export interface DatabaseProperties extends DatabaseIdentity {
   readonly properties: readonly DatabaseProperty[];
 }
 
+export interface ExportedProperties {
+  readonly databases: readonly DatabaseProperties[];
+  readonly pages: readonly PageFile[];
+  readonly rowPages: readonly RowPage[];
+}
+
 interface DatabaseHeader extends DatabaseIdentity {
   readonly names: readonly string[];
 }
 
 type TypesByName = ReadonlyMap<string, Set<string>>;
+type UseRows = (databaseId: string, rows: readonly PropertyRow[]) => void;
 
 export function listDatabases(path: string): ExportedDatabase[] {
   return [...databaseFiles(openHtmlExport(path).counted)]
@@ -39,19 +46,25 @@ export function listDatabases(path: string): ExportedDatabase[] {
     .sort(byTitleThenId);
 }
 
-export function listProperties(path: string): DatabaseProperties[] {
+export function listProperties(path: string): readonly DatabaseProperties[] {
+  return readProperties(path, () => undefined).databases;
+}
+
+export function readProperties(path: string, useRows: UseRows): ExportedProperties {
   const { counted } = openHtmlExport(path);
   const filesById = databaseFiles(counted);
   const headers = [...filesById].map(([id, files]) => readDatabaseHeader(id, files));
-  const typesById = readTypes(headers, findRowPages(counted, filesById));
+  const rowPages = findRowPages(counted, filesById);
+  const typesById = readTypes(headers, rowPages, useRows);
 
-  return headers
+  const databases = headers
     .map(({ title, id, names }) => ({
       title,
       id,
       properties: names.map((name) => ({ name, type: typeOf(name, typesById.get(id)) })),
     }))
     .sort(byTitleThenId);
+  return { databases, pages: findPages(counted), rowPages };
 }
 
 function databaseFiles(counted: readonly ExportFile[]): Map<string, DatabaseFile[]> {
@@ -92,6 +105,7 @@ function readDatabaseHeader(id: string, files: readonly DatabaseFile[]): Databas
 function readTypes(
   headers: readonly DatabaseHeader[],
   rowPages: readonly RowPage[],
+  useRows: UseRows,
 ): ReadonlyMap<string, TypesByName> {
   const typesById = new Map(
     headers.map(({ id, names }) => [
@@ -101,13 +115,17 @@ function readTypes(
   );
 
   for (const { file, databaseIds } of rowPages) {
-    for (const { name, type } of findPropertyTypes(reading(file.name, file.readText))) {
-      for (const id of databaseIds) {
-        const types = typesById.get(id)?.get(name);
+    const rows = findPropertyRows(reading(file.name, file.readText));
+    for (const id of databaseIds) {
+      const typesByName = typesById.get(id);
+      const knownRows = rows.filter(({ name }) => typesByName?.has(name));
+      for (const { name, type } of knownRows) {
+        const types = typesByName?.get(name);
         if (types !== undefined && !types.has(type)) {
           types.add(copyWithoutPage(type));
         }
       }
+      useRows(id, knownRows);
     }
   }
   return typesById;
@@ -147,7 +165,7 @@ function filesToCount(files: readonly DatabaseFile[]): DatabaseFile[] {
   return files.filter((file) => counted.has(file));
 }
 
-function byTitleThenId(a: DatabaseIdentity, b: DatabaseIdentity): number {
+export function byTitleThenId(a: DatabaseIdentity, b: DatabaseIdentity): number {
   if (a.title !== b.title) {
     return a.title < b.title ? -1 : 1;
   }

@@ -15,6 +15,7 @@ import { listEmbeds, type ExportedEmbed } from './embeds.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
 import { listPages, type ExportedPage } from './pages.js';
 import { listPeople, type ExportedPerson } from './people.js';
+import { listRelations, type ExportedRelation, type ExportRelations } from './relations.js';
 
 const VALUE_COLUMN = 14;
 const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
@@ -53,6 +54,8 @@ export function usage(): string {
     '  notnote-import databases <export.zip>',
     '  notnote-import properties <folder>',
     '  notnote-import properties <export.zip>',
+    '  notnote-import relations <folder>',
+    '  notnote-import relations <export.zip>',
     '  notnote-import attachments <folder>',
     '  notnote-import attachments <export.zip>',
     '  notnote-import embeds <folder>',
@@ -70,9 +73,9 @@ export function usage(): string {
     '',
     'For compare, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks or compare to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks or compare to print the result as JSON.`,
     '',
-    'Only inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks and compare work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks and compare work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -95,6 +98,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'properties') {
     return runProperties(args, output);
+  }
+  if (command === 'relations') {
+    return runRelations(args, output);
   }
   if (command === 'attachments') {
     return runAttachments(args, output);
@@ -158,6 +164,15 @@ function runProperties(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ databases: result.map(withNullForNoType) }),
   });
   return databases === undefined ? 1 : 0;
+}
+
+function runRelations(args: readonly string[], output: CliOutput): number {
+  const relations = printExport(args, output, {
+    read: listRelations,
+    toText: relationsReport,
+    toJson: (result) => ({ rowPages: result.rowPages, relations: result.relations }),
+  });
+  return relations === undefined ? 1 : 0;
 }
 
 function runAttachments(args: readonly string[], output: CliOutput): number {
@@ -325,6 +340,38 @@ function propertyLines({ title, id, properties }: DatabaseProperties): string[] 
 
 function propertyText({ name, type }: DatabaseProperty): string {
   return type === undefined ? name : `${name} (type: ${type})`;
+}
+
+function relationsReport({ databases, rowPages, relations }: ExportRelations): string {
+  const lines = relations.flatMap(relationLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const notInExport = relations.reduce((total, relation) => total + relation.notInExport, 0);
+  const inExport = relations
+    .flatMap(({ targets, unknownDatabase }) => [...targets, { links: unknownDatabase }])
+    .reduce((total, { links }) => total + links, 0);
+  lines.push(
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
+    `${'Row pages:'.padEnd(VALUE_COLUMN)}${rowPages}`,
+    `${'Relations:'.padEnd(VALUE_COLUMN)}${relations.length}`,
+    `${'Links:'.padEnd(VALUE_COLUMN)}${inExport + notInExport}, ${notInExport} not in this export`,
+  );
+  return lines.join('\n');
+}
+
+function relationLines(relation: ExportedRelation): string[] {
+  const { title, id, property, targets, unknownDatabase, notInExport } = relation;
+  const start = `Relation: ${title} ${id} -> ${property} -> `;
+  const results: [string, number][] = [
+    ...targets.map((target): [string, number] => [`${target.title} ${target.id}`, target.links]),
+    ['unknown database', unknownDatabase],
+    ['not in this export', notInExport],
+  ];
+  const lines = results
+    .filter(([, links]) => links > 0)
+    .map(([target, links]) => `${start}${target} (links: ${links})`);
+  return lines.length > 0 ? lines : [`${start}no links`];
 }
 
 function attachmentsReport(attachments: readonly ExportedAttachment[]): string {
