@@ -11,7 +11,7 @@ Domain libraries. Each one is a single `src/index.ts` of types, constants, and p
 | `db-engine`     | Property types, filter operators, view compiler                             | `compileView` always throws until Phase 2                                                    |
 | `permissions`   | Access levels and inheritance                                               | Working evaluator that nothing calls yet                                                     |
 | `notion-import` | Notion block map, fidelity targets                                          | No extractor, loader, or verifier yet                                                        |
-| `ui`            | Design tokens                                                               | Colors are `--nn-*` variables; `themes` and `themeCss()` set both themes                     |
+| `ui`            | Design tokens                                                               | Colors are `--nn-*` variables; `themes` and `themeCss()` provide light and dark values       |
 | `sdk`           | HTTP client                                                                 | `request` with a JSON body, a timeout, and stable error codes, and the typed `health` method |
 
 ## Dependencies
