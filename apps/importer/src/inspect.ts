@@ -1,9 +1,17 @@
-import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from 'node:fs';
 import { posix } from 'node:path';
 import { NotNoteError } from '@notnote/shared';
 import { readDatabaseName } from './database-name.js';
 import { findLinks, percentDecode } from './links.js';
-import { openZip, type ExportFile } from './zip.js';
+import { openZip, PIECE_SIZE, type ExportFile } from './zip.js';
 
 const { basename, dirname, extname, join, normalize } = posix;
 
@@ -149,6 +157,7 @@ function openExport(path: string): OpenedExport {
       name,
       readText: () => readFileSync(`${path}/${name}`, 'utf8'),
       readSize: () => lstatSync(`${path}/${name}`).size,
+      readPieces: () => readFilePieces(`${path}/${name}`),
     }));
     return { files, isFolder: true };
   }
@@ -156,6 +165,18 @@ function openExport(path: string): OpenedExport {
     return { files: reading(path, () => openZip(path, stats.size)), isFolder: false };
   }
   throw new NotNoteError('export_not_a_folder', `Cannot inspect ${path}: it is not a folder`);
+}
+
+function* readFilePieces(path: string): Generator<Buffer> {
+  const file = openSync(path, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(PIECE_SIZE);
+    for (let size = readSync(file, buffer); size > 0; size = readSync(file, buffer)) {
+      yield buffer.subarray(0, size);
+    }
+  } finally {
+    closeSync(file);
+  }
 }
 
 function checkHtmlExport(path: string, files: readonly string[]): void {
