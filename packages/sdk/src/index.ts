@@ -11,9 +11,13 @@ export interface SdkOptions {
   readonly fetchImpl?: typeof fetch;
 }
 
+export interface SdkRequestInit extends RequestInit {
+  readonly json?: unknown;
+}
+
 export interface NotNoteClient {
   readonly baseUrl: string;
-  request<T>(path: string, init?: RequestInit): Promise<T>;
+  request<T>(path: string, init?: SdkRequestInit): Promise<T>;
 }
 
 export class NotNoteHttpError extends NotNoteError {
@@ -46,10 +50,18 @@ export function createClient(options: SdkOptions): NotNoteClient {
 
   return {
     baseUrl,
-    async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    async request<T>(path: string, init: SdkRequestInit = {}): Promise<T> {
       const callerSignal = init.signal;
       if (callerSignal?.aborted) {
         throw callerSignal.reason;
+      }
+
+      const { json, ...fetchInit } = { ...init };
+      if (json !== undefined) {
+        if (fetchInit.body !== undefined && fetchInit.body !== null) {
+          throw new NotNoteError('invalid_body', 'json and body cannot be used together');
+        }
+        fetchInit.body = encodeJson(json);
       }
 
       const controller = new AbortController();
@@ -71,9 +83,12 @@ export function createClient(options: SdkOptions): NotNoteClient {
         if (token) {
           headers.set('authorization', `Bearer ${token}`);
         }
+        if (json !== undefined && !headers.has('content-type')) {
+          headers.set('content-type', 'application/json');
+        }
 
         const url = `${baseUrl}${path.startsWith('/') ? '' : '/'}${path}`;
-        response = await fetchImpl(url, { ...init, headers, signal });
+        response = await fetchImpl(url, { ...fetchInit, headers, signal });
         signal.throwIfAborted();
 
         if (response.ok && !isBodyless(response, init.method)) {
@@ -141,6 +156,22 @@ function isSendableToken(token: string): boolean {
   } catch {
     return false;
   }
+}
+
+function encodeJson(value: unknown): string {
+  const message = 'json cannot be encoded as JSON';
+
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch (error) {
+    throw new NotNoteError('invalid_body', message, { cause: error });
+  }
+
+  if (text === undefined) {
+    throw new NotNoteError('invalid_body', message);
+  }
+  return text;
 }
 
 function isBodyless(response: Response, method = 'GET'): boolean {
