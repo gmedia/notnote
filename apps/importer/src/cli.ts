@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 import { APP_NAME, NotNoteError } from '@notnote/shared';
-import { listDatabases, type ExportedDatabase } from './databases.js';
+import {
+  listDatabases,
+  listProperties,
+  type DatabaseProperties,
+  type ExportedDatabase,
+} from './databases.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
 
 const VALUE_COLUMN = 14;
@@ -24,11 +29,13 @@ export function usage(): string {
     '  notnote-import inspect <export.zip>',
     '  notnote-import databases <folder>',
     '  notnote-import databases <export.zip>',
+    '  notnote-import properties <folder>',
+    '  notnote-import properties <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'Only inspect and databases work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, databases and properties work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -45,6 +52,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'databases') {
     return runDatabases(args, output);
+  }
+  if (command === 'properties') {
+    return runProperties(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -69,6 +79,16 @@ function runDatabases(args: readonly string[], { stdout, stderr }: CliOutput): n
   }
 
   stdout.write(`${databasesReport(databases)}\n`);
+  return 0;
+}
+
+function runProperties(args: readonly string[], { stdout, stderr }: CliOutput): number {
+  const databases = readExport(args, stderr, listProperties);
+  if (databases === undefined) {
+    return 1;
+  }
+
+  stdout.write(`${propertiesReport(databases)}\n`);
   return 0;
 }
 
@@ -106,6 +126,23 @@ function databasesReport(databases: readonly ExportedDatabase[]): string {
 function databaseLine({ title, id, rows, dataSources }: ExportedDatabase): string {
   const sources = dataSources > 1 ? `, data sources: ${dataSources}` : '';
   return `Database: ${title} -> ${DATABASE_ADDRESS_START}${id} (rows: ${rows}${sources})`;
+}
+
+function propertiesReport(databases: readonly DatabaseProperties[]): string {
+  const lines = databases.flatMap(propertyLines).map(escapeControlCharacters);
+  const total = lines.length;
+  if (total > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases.length}`,
+    `${'Properties:'.padEnd(VALUE_COLUMN)}${total}`,
+  );
+  return lines.join('\n');
+}
+
+function propertyLines({ title, id, properties }: DatabaseProperties): string[] {
+  return properties.map((name) => `Property: ${title} ${id} -> ${name}`);
 }
 
 function inspectionReport({

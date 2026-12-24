@@ -56,16 +56,19 @@ function filesReadBy(command: string): string[] {
     .sort();
 }
 
-it('databases reads each counted CSV once and nothing else', () => {
-  expect(filesReadBy('databases')).toEqual(
-    [
-      `${TASKS}_all.csv`,
-      `${PROJECTS}_Work ${WORK_ID}_all.csv`,
-      `${PROJECTS}_Private ${PRIVATE_ID}.csv`,
-      `${NOTES}.csv`,
-    ].sort(),
-  );
-});
+it.each(['databases', 'properties'])(
+  '%s reads each counted CSV once and nothing else',
+  (command) => {
+    expect(filesReadBy(command)).toEqual(
+      [
+        `${TASKS}_all.csv`,
+        `${PROJECTS}_Work ${WORK_ID}_all.csv`,
+        `${PROJECTS}_Private ${PRIVATE_ID}.csv`,
+        `${NOTES}.csv`,
+      ].sort(),
+    );
+  },
+);
 
 it('guard: inspect reads the page and no CSV', () => {
   expect(filesReadBy('inspect')).toEqual([HOME]);

@@ -416,7 +416,7 @@ describe('errors', () => {
 });
 
 describe('usage', () => {
-  it('lists both forms and says that inspect and databases work', () => {
+  it('lists both forms and says that inspect, databases and properties work', () => {
     const { exitCode, stdout } = run('--help');
 
     expect(exitCode).toBe(0);
@@ -424,6 +424,6 @@ describe('usage', () => {
     expect(stdout).toContain(
       '\n  notnote-import databases <folder>\n  notnote-import databases <export.zip>\n',
     );
-    expect(stdout).toContain('\nOnly inspect and databases work so far. ');
+    expect(stdout).toContain('\nOnly inspect, databases and properties work so far. ');
   });
 });
