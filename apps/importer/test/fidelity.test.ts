@@ -712,15 +712,16 @@ describe('usage', () => {
     expect(stdout).toBe(`${usage()}\n`);
     expect(stdout).toContain(
       '\n  notnote-import compare <old> <new>\n' +
+        '  notnote-import compare-layout <old> <new>\n' +
         '  notnote-import fidelity <folder>\n' +
         '  notnote-import fidelity <export.zip>\n' +
         '  notnote-import plan ',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare or fidelity to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, compare-layout or fidelity to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare and fidelity work so far. ',
+      '\nOnly inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, compare-layout and fidelity work so far. ',
     );
   });
 });
