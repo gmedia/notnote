@@ -4,7 +4,8 @@ const SPACES = /[\t\n\f\r ]*/y;
 const ATTRIBUTE_GAP = /[\t\n\f\r /]*/y;
 const ATTRIBUTE_NAME = /[^\t\n\f\r />][^\t\n\f\r />=]*/y;
 const UNQUOTED_VALUE = /[^\t\n\f\r >]*/y;
-const COMMENT_END = /-->|(?<!<!)--!>/g;
+const EMPTY_COMMENT = /<!---?>/y;
+const COMMENT_END = /--!?>/g;
 const DECLARATION_START = /<[!?/]/y;
 const DECLARATION_END = />/g;
 
@@ -44,7 +45,11 @@ export function findLocalLinks(html: string): string[] {
     let end = start + 1;
 
     if (html.startsWith('<!--', start)) {
-      end = endOfMatch(COMMENT_END, html, start + 2);
+      const emptyComment = matchAt(EMPTY_COMMENT, html, start);
+      end =
+        emptyComment === ''
+          ? endOfMatch(COMMENT_END, html, start + 4)
+          : start + emptyComment.length;
     } else if (matchAt(TAG_START, html, start) !== '') {
       const tag = readTag(html, start);
       if (tag === undefined) {

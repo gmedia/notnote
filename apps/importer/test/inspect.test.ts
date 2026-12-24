@@ -245,7 +245,8 @@ describe('local links', () => {
     ['a self-closing tag', '<img src="gone.png"/>'],
     ['a second href, which is ignored', '<a href="gone.png" href="other.png">'],
     ['a comment before it', '<!-- <a href="other.png"> --><a href="gone.png">'],
-    ['short comments before it', '<!--><!---><a href="gone.png">'],
+    ['a comment that ends with --!> before it', '<!-- <a href="b.png"> --!><a href="gone.png">'],
+    ['short comments before it', '<!--><!---><!----><!----!><a href="gone.png">'],
     ['a doctype before it', '<!DOCTYPE html><a href="gone.png">'],
     ['a script before it', '<script>"<a href=other.png>"</SCRIPT ><a href="gone.png">'],
     ['a lone < before it', '1 < 2 <3 <a href="gone.png">'],
@@ -275,6 +276,8 @@ describe('local links', () => {
     ['an end tag', '</a href="a.png">'],
     ['a value that looks like a tag', '<a title="<a href=\'a.png\'>">'],
     ['a comment', '<!-- > <a href="a.png"> -->'],
+    ['a comment that starts with !>', '<!--!><a href="a.png"> -->'],
+    ['a comment that starts with -!>', '<!---!><a href="a.png"> -->'],
     ['a script', '<script>const a = \'<a href="a.png">\';</script>'],
     ['a style', '<style>/* <a href="a.png"> */</style>'],
     ['a title', '<title><a href="a.png"></title>'],
@@ -383,13 +386,13 @@ describe('missing files', () => {
 
 describe('staying inside the folder', () => {
   function snapshot(folder: string) {
-    return readdirSync(folder, { recursive: true, encoding: 'utf8' })
-      .sort()
-      .map((name) => {
-        const file = join(folder, name);
-        const stats = lstatSync(file);
-        return [name, stats.mtimeMs, stats.isFile() ? readFileSync(file, 'utf8') : ''];
-      });
+    return readdirSync(folder, { recursive: true, withFileTypes: true })
+      .map((entry) => {
+        const file = join(entry.parentPath, entry.name);
+        const content = entry.isFile() ? readFileSync(file, 'utf8') : '';
+        return { file, content, mtimeMs: lstatSync(file).mtimeMs };
+      })
+      .sort((a, b) => (a.file < b.file ? -1 : 1));
   }
 
   it('changes nothing in the folder or next to it', () => {
@@ -452,7 +455,7 @@ describe('errors', () => {
 
     for (const path of [join(folder, 'nope'), join(folder, 'no\npe'), join(folder, 'file.txt/x')]) {
       expect(run('inspect', path)).toEqual(
-        failure(`Cannot inspect ${path.replace('\n', '\\u000a')}: it does not exist`),
+        failure(`Cannot inspect ${path.replaceAll('\n', '\\u000a')}: it does not exist`),
       );
     }
   });
