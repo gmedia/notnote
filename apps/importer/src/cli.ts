@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { APP_NAME, NotNoteError } from '@notnote/shared';
+import { listDatabases, type ExportedDatabase } from './databases.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
 
 const VALUE_COLUMN = 14;
+const DATABASE_ADDRESS_START = 'https://app.notion.com/p/';
 
 export interface Output {
   write(text: string): unknown;
@@ -20,11 +22,13 @@ export function usage(): string {
     'Usage:',
     '  notnote-import inspect <folder>',
     '  notnote-import inspect <export.zip>',
+    '  notnote-import databases <folder>',
+    '  notnote-import databases <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'Only inspect works so far. The other commands follow in Phase 0/1.',
+    'Only inspect and databases work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -39,35 +43,72 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   if (command === 'inspect') {
     return runInspect(args, output);
   }
+  if (command === 'databases') {
+    return runDatabases(args, output);
+  }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
   return 1;
 }
 
 function runInspect(args: readonly string[], { stdout, stderr }: CliOutput): number {
-  const [path, ...rest] = args;
-  if (!path || rest.length > 0) {
-    stderr.write(`${usage()}\n`);
+  const inspection = readExport(args, stderr, inspectExport);
+  if (inspection === undefined) {
     return 1;
   }
 
-  let inspection: ExportInspection;
+  stdout.write(`${inspectionReport(inspection)}\n`);
+  const { missing, expiring, outside } = inspection;
+  return missing.length + expiring.length + outside.length === 0 ? 0 : 2;
+}
+
+function runDatabases(args: readonly string[], { stdout, stderr }: CliOutput): number {
+  const databases = readExport(args, stderr, listDatabases);
+  if (databases === undefined) {
+    return 1;
+  }
+
+  stdout.write(`${databasesReport(databases)}\n`);
+  return 0;
+}
+
+function readExport<T>(
+  args: readonly string[],
+  stderr: Output,
+  read: (path: string) => T,
+): T | undefined {
+  const [path, ...rest] = args;
+  if (!path || rest.length > 0) {
+    stderr.write(`${usage()}\n`);
+    return undefined;
+  }
+
   try {
-    inspection = inspectExport(path);
+    return read(path);
   } catch (error) {
     if (!(error instanceof NotNoteError)) {
       throw error;
     }
     stderr.write(`${escapeControlCharacters(error.message)}\n`);
-    return 1;
+    return undefined;
   }
-
-  stdout.write(`${report(inspection)}\n`);
-  const { missing, expiring, outside } = inspection;
-  return missing.length + expiring.length + outside.length === 0 ? 0 : 2;
 }
 
-function report({
+function databasesReport(databases: readonly ExportedDatabase[]): string {
+  const lines = databases.map(databaseLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(`${'Databases:'.padEnd(VALUE_COLUMN)}${databases.length}`);
+  return lines.join('\n');
+}
+
+function databaseLine({ title, id, rows, dataSources }: ExportedDatabase): string {
+  const sources = dataSources > 1 ? `, data sources: ${dataSources}` : '';
+  return `Database: ${title} -> ${DATABASE_ADDRESS_START}${id} (rows: ${rows}${sources})`;
+}
+
+function inspectionReport({
   pages,
   databases,
   attachments,

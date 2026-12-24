@@ -1,13 +1,13 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { posix } from 'node:path';
 import { NotNoteError } from '@notnote/shared';
+import { readDatabaseName } from './database-name.js';
 import { findLinks } from './links.js';
 import { openZip, type ExportFile } from './zip.js';
 
 const { basename, dirname, extname, join, normalize } = posix;
 
 const PAGE_NAME = /^.+ ([\da-f]{32})\.html$/is;
-const DATABASE_NAME = /^.+ ([\da-fA-F]{32})(?:_all)?\.[cC][sS][vV]$/s;
 const MARKDOWN_NAME = /^.+ [\da-f]{32}\.md$/is;
 const DATABASE_NAME_END = /_all$/;
 const ID_END = /[\da-f]{32}$/;
@@ -43,6 +43,12 @@ export interface ExportInspection {
   readonly outside: readonly OutsideLink[];
 }
 
+export interface HtmlExport {
+  readonly files: readonly ExportFile[];
+  readonly exported: readonly ExportFile[];
+  readonly counted: readonly ExportFile[];
+}
+
 interface Classification {
   readonly pages: number;
   readonly databases: number;
@@ -51,21 +57,17 @@ interface Classification {
 }
 
 export function inspectExport(path: string): ExportInspection {
-  const exportFiles = openExport(path);
-  const files = exportFiles.map(({ name }) => name);
-  const exported = files.filter((file) => !dirname(file).split('/').includes(SYSTEM_FOLDER));
-  checkHtmlExport(path, exported);
-
-  const { linkSources, ...counts } = classify(exported.filter(isCounted));
+  const { files, exported, counted } = openHtmlExport(path);
+  const { linkSources, ...counts } = classify(namesOf(counted));
   const sources = new Set(linkSources);
-  const existing = new Set(files.map((file) => file.normalize('NFC')));
-  const exportedIds = idsAtNameEnds(exported);
+  const existing = new Set(files.map(({ name }) => name.normalize('NFC')));
+  const exportedIds = idsInNames(namesOf(exported));
   const missing: MissingFile[] = [];
   const expiring: ExpiringLink[] = [];
   const outside: OutsideLink[] = [];
   let localLinks = 0;
 
-  for (const { name: page, readText } of exportFiles.filter(({ name }) => sources.has(name))) {
+  for (const { name: page, readText } of files.filter(({ name }) => sources.has(name))) {
     const links = findLinks(reading(page, readText));
     const targets = new Set(links.local.map((link) => resolveLink(page, link, existing)));
     localLinks += targets.size;
@@ -88,6 +90,17 @@ export function inspectExport(path: string): ExportInspection {
   }
 
   return { ...counts, localLinks, missing, expiring, outside };
+}
+
+export function openHtmlExport(path: string): HtmlExport {
+  const files = openExport(path);
+  const exported = files.filter(({ name }) => !dirname(name).split('/').includes(SYSTEM_FOLDER));
+  checkHtmlExport(path, namesOf(exported));
+  return { files, exported, counted: exported.filter(({ name }) => isCounted(name)) };
+}
+
+function namesOf(files: readonly ExportFile[]): string[] {
+  return files.map(({ name }) => name);
 }
 
 function openExport(path: string): ExportFile[] {
@@ -156,7 +169,7 @@ function classify(files: readonly string[]): Classification {
 
   for (const file of files) {
     const name = basename(file);
-    const databaseId = idIn(name, DATABASE_NAME);
+    const databaseId = readDatabaseName(name)?.databaseId;
     if (databaseId !== undefined) {
       databaseIds.add(databaseId);
     } else if (!PAGE_NAME.test(name)) {
@@ -179,13 +192,13 @@ function classify(files: readonly string[]): Classification {
 
   for (const file of files) {
     const name = basename(file);
-    const pageId = idIn(name, PAGE_NAME);
+    const pageId = PAGE_NAME.exec(name)?.[1]?.toLowerCase();
     if (pageId !== undefined) {
       linkSources.push(file);
       pages += databaseIds.has(pageId) ? 0 : 1;
     } else if (SITEMAP_NAME.test(name) && topFolders.has(dirname(file))) {
       linkSources.push(file);
-    } else if (!DATABASE_NAME.test(name)) {
+    } else if (readDatabaseName(name) === undefined) {
       attachments += 1;
     }
   }
@@ -193,16 +206,20 @@ function classify(files: readonly string[]): Classification {
   return { pages, databases: databaseIds.size, attachments, linkSources };
 }
 
-function idsAtNameEnds(files: readonly string[]): Set<string> {
+function idsInNames(files: readonly string[]): Set<string> {
+  const ids = new Set<string>();
   const names = new Set<string>();
   for (const file of files) {
+    const databaseId = readDatabaseName(basename(file))?.databaseId;
+    if (databaseId !== undefined) {
+      ids.add(databaseId);
+    }
     names.add(basename(file, extname(file)).replace(DATABASE_NAME_END, ''));
     for (const folder of dirname(file).split('/')) {
       names.add(folder);
     }
   }
 
-  const ids = new Set<string>();
   for (const name of names) {
     const id = ID_END.exec(name.replaceAll('-', '').toLowerCase())?.[0];
     if (id !== undefined) {
@@ -210,10 +227,6 @@ function idsAtNameEnds(files: readonly string[]): Set<string> {
     }
   }
   return ids;
-}
-
-function idIn(name: string, pattern: RegExp): string | undefined {
-  return pattern.exec(name)?.[1]?.toLowerCase();
 }
 
 function resolveLink(page: string, link: string, existing: ReadonlySet<string>): string {
@@ -240,7 +253,7 @@ function percentDecode(text: string): string {
   }
 }
 
-function reading<T>(name: string, read: () => T): T {
+export function reading<T>(name: string, read: () => T): T {
   try {
     return read();
   } catch (error) {
