@@ -193,6 +193,7 @@ const FIDELITY_WRAPPER_ELEMENTS: ReadonlySet<string> = new Set([
   'th',
   'details',
   'footer',
+  'figcaption',
 ]);
 const FIDELITY_WRAPPER_DIV_CLASSES: ReadonlySet<string> = new Set([
   'column',
@@ -210,6 +211,7 @@ const FIDELITY_UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$
 interface PendingFigure {
   bookmark: boolean;
   media: boolean;
+  readonly blockDepth: number;
 }
 
 interface OpenElement {
@@ -218,6 +220,7 @@ interface OpenElement {
   readonly skip: boolean;
   readonly inlineContainer: boolean;
   readonly figure: PendingFigure | undefined;
+  readonly countedBlock: boolean;
 }
 
 export interface NotionPageLink {
@@ -493,6 +496,7 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
   let pageBodies = 0;
   let skipped = 0;
   let inlineContainers = 0;
+  let countedBlocks = 0;
 
   const close = (name: string): void => {
     const index = openIndexes.get(name)?.at(-1);
@@ -517,6 +521,9 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
       }
       if (entry.inlineContainer) {
         inlineContainers -= 1;
+      }
+      if (entry.countedBlock) {
+        countedBlocks -= 1;
       }
       if (entry.figure !== undefined) {
         openFigures.pop();
@@ -543,22 +550,8 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
     const ignoredElement = FIDELITY_IGNORED_ELEMENTS.has(tag.name);
     const isVoid = FIDELITY_VOID_ELEMENTS.has(tag.name) || html.charAt(tag.end - 2) === '/';
 
-    if (!isSkippedNow && !startsSkipped) {
-      const isBookmark = classes.includes('bookmark');
-      const isMedia = classes.includes(SOURCE_CLASS) || tag.name === 'figcaption';
-      if (isBookmark || isMedia) {
-        for (const figure of openFigures) {
-          if (isBookmark) {
-            figure.bookmark = true;
-          }
-          if (isMedia) {
-            figure.media = true;
-          }
-        }
-      }
-    }
-
     let pendingFigure: PendingFigure | undefined;
+    let countedBlock = false;
     if (
       inPageBody &&
       !isSkippedNow &&
@@ -576,6 +569,7 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
       ) {
         // inline tags and svg/MathML descendants do not count themselves
       } else {
+        countedBlock = true;
         const type = fidelityBlockType(tag.name, classes);
         if (type !== undefined) {
           types.push(type);
@@ -583,6 +577,7 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
           const figure: PendingFigure = {
             bookmark: false,
             media: classes.includes(SOURCE_CLASS),
+            blockDepth: countedBlocks + 1,
           };
           if (isVoid) {
             types.push(figureBlockType(figure));
@@ -595,6 +590,20 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
       }
     }
 
+    if (!isSkippedNow && !startsSkipped && !ignoredElement && !countedBlock) {
+      const isBookmark = classes.includes('bookmark');
+      const isMedia = classes.includes(SOURCE_CLASS) || tag.name === 'figcaption';
+      const owner = openFigures.at(-1);
+      if ((isBookmark || isMedia) && owner !== undefined && owner.blockDepth === countedBlocks) {
+        if (isBookmark) {
+          owner.bookmark = true;
+        }
+        if (isMedia) {
+          owner.media = true;
+        }
+      }
+    }
+
     if (!isVoid && !ignoredElement) {
       const entry: OpenElement = {
         name: tag.name,
@@ -602,6 +611,7 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
         skip: startsSkipped,
         inlineContainer: FIDELITY_SVG_MATH_ELEMENTS.has(tag.name),
         figure: pendingFigure,
+        countedBlock,
       };
       stack.push(entry);
       let indexes = openIndexes.get(entry.name);
@@ -618,6 +628,9 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
       }
       if (entry.inlineContainer) {
         inlineContainers += 1;
+      }
+      if (entry.countedBlock) {
+        countedBlocks += 1;
       }
       if (entry.figure !== undefined) {
         openFigures.push(entry.figure);

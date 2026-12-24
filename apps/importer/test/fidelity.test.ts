@@ -399,6 +399,51 @@ describe('blocks', () => {
     expect(counts(page(html))).toEqual({ total: 1, native: 1, placeholders: 0, unsupported: [] });
   });
 
+  it('does not classify an outer figure from a nested bookmark block or nested figure', () => {
+    const files = page(
+      `<figure id="${U1}" class="other"><div id="${U2}" class="bookmark">nested</div></figure>` +
+        `<figure id="${U3}" class="other"><figure id="${U4}">` +
+        `<a class="bookmark" href="#"></a></figure></figure>`,
+    );
+
+    expect(counts(files)).toEqual({
+      total: 4,
+      native: 2,
+      placeholders: 2,
+      unsupported: ['unsupported'],
+    });
+  });
+
+  it('ignores figure markers inside ignored elements or counted descendants', () => {
+    const files = page(
+      `<figure id="${U1}" class="other"><script class="source"></script></figure>` +
+        `<figure id="${U2}" class="other"><p id="${U3}">` +
+        `<span class="source">x</span></p></figure>`,
+    );
+
+    expect(counts(files)).toEqual({
+      total: 3,
+      native: 1,
+      placeholders: 2,
+      unsupported: ['unsupported'],
+    });
+  });
+
+  it('does not count a UUID-bearing figcaption as a block', () => {
+    const files = page(
+      `<figure id="${U1}" class="image"><figcaption id="${U2}">caption</figcaption></figure>` +
+        `<figure id="${U3}"><figcaption id="${U4}">caption</figcaption></figure>`,
+    );
+
+    expect(counts(files)).toEqual({ total: 2, native: 2, placeholders: 0, unsupported: [] });
+  });
+
+  it('still classifies a figure from a wrapper marker with a UUID', () => {
+    const files = page(`<figure id="${U1}"><div id="${U2}" class="source"></div></figure>`);
+
+    expect(counts(files)).toEqual({ total: 1, native: 1, placeholders: 0, unsupported: [] });
+  });
+
   it('counts a table and its rows but not table section or cell wrappers', () => {
     const files = page(
       `<table id="${U1}"><thead id="${U2}"><tr id="${U3}"><th id="${U4}">h</th></tr></thead>` +
