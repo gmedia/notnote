@@ -97,6 +97,13 @@ describe('review gate', () => {
     assert.doesNotMatch(result.stdout + result.stderr, /ghp_a/);
   });
 
+  it('compares with the base of the pull request when --base is left out', (t) => {
+    const { review } = openPullRequest(t, { added: LEAK });
+    const result = review('--gate');
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /blocker secret:github-token/);
+  });
+
   it('scans a diff larger than the default process buffer', (t) => {
     const padding = `// ${'x'.repeat(1000)}\n`.repeat(2000);
     const { review } = openPullRequest(t, { added: `${padding}${LEAK}` });
