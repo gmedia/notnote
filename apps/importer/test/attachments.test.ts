@@ -189,6 +189,38 @@ describe('inspect counts the same attachments', () => {
   });
 });
 
+describe('an uploaded ZIP that is named like an export part', () => {
+  function expectOneAttachment(path: string, attachment: string) {
+    expect(run('attachments', path)).toEqual(listed([attachment, 7]));
+    expect(run('inspect', path)).toEqual({
+      exitCode: 0,
+      stdout:
+        'Pages:        1 (including database rows)\n' +
+        'Databases:    0\n' +
+        'Attachments:  1\n' +
+        'Local links:  1, 0 missing\n',
+      stderr: '',
+    });
+  }
+
+  const html = '<a href="Home/Export-2-Part-1.zip">Archive</a>';
+
+  it.each(SHAPES)('is listed in the folder of a page, for %s', (_case, write) => {
+    const path = write({ [HOME]: html, 'Home/Export-2-Part-1.zip': 'archive' });
+
+    expectOneAttachment(path, 'Home/Export-2-Part-1.zip');
+  });
+
+  it.each(SHAPES)('is listed below the folder of the export, for %s', (_case, write) => {
+    const path = write({
+      [`${EXPORT_FOLDER}/${HOME}`]: html,
+      [`${EXPORT_FOLDER}/Home/Export-2-Part-1.zip`]: 'archive',
+    });
+
+    expectOneAttachment(path, `${EXPORT_FOLDER}/Home/Export-2-Part-1.zip`);
+  });
+});
+
 describe('the order', () => {
   it.each(SHAPES)('is by size, largest first, and then by path, for %s', (_case, write) => {
     const path = write({

@@ -212,6 +212,16 @@ describe('parts', () => {
     expect(inspectZip(zip)).toEqual(found(1, 2, '1, 0 missing'));
   });
 
+  it.each(['Export-2-Part-1.zip', PART])(
+    'counts an uploaded %s inside a part as an attachment and does not open it',
+    (name) => {
+      const upload = { name, content: buildZip([{ name: CHILD }]) };
+      const zip = buildZip([{ name: PART, content: buildZip([PAGE, IMAGE, upload]) }]);
+
+      expect(inspectZip(zip)).toEqual(found(1, 2, '1, 0 missing'));
+    },
+  );
+
   const old = { name: HOME, content: '<img src="old.png">' };
   const part2 = { name: 'Export-1-Part-2.zip', content: buildZip([old, IMAGE]) };
   const part10 = { name: 'Export-1-Part-10.zip', content: buildZip([PAGE, IMAGE]) };
