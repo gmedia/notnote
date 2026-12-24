@@ -62,13 +62,21 @@ function runInspect(args: readonly string[], { stdout, stderr }: CliOutput): num
   }
 
   stdout.write(`${report(inspection)}\n`);
-  return inspection.missing.length === 0 ? 0 : 2;
+  return inspection.missing.length === 0 && inspection.expiring.length === 0 ? 0 : 2;
 }
 
-function report({ pages, databases, attachments, localLinks, missing }: ExportInspection): string {
-  const lines = missing.map(({ page, target }) =>
-    escapeControlCharacters(`Missing: ${page} -> ${target}`),
-  );
+function report({
+  pages,
+  databases,
+  attachments,
+  localLinks,
+  missing,
+  expiring,
+}: ExportInspection): string {
+  const lines = [
+    ...missing.map(({ page, target }) => `Missing: ${page} -> ${target}`),
+    ...expiring.map(({ page, address }) => `Expiring: ${page} -> ${address}`),
+  ].map(escapeControlCharacters);
   if (lines.length > 0) {
     lines.push('');
   }
@@ -78,6 +86,11 @@ function report({ pages, databases, attachments, localLinks, missing }: ExportIn
     `${'Attachments:'.padEnd(VALUE_COLUMN)}${attachments}`,
     `${'Local links:'.padEnd(VALUE_COLUMN)}${localLinks}, ${missing.length} missing`,
   );
+  if (expiring.length > 0) {
+    lines.push(
+      `${'Expiring:'.padEnd(VALUE_COLUMN)}${expiring.length} (links to Notion's file servers)`,
+    );
+  }
   return lines.join('\n');
 }
 

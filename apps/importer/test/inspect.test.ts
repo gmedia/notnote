@@ -79,6 +79,19 @@ function missing(lines: readonly string[], stdout: string) {
   };
 }
 
+function expiring(lines: readonly string[], stdout: string) {
+  return {
+    exitCode: 2,
+    stdout: [
+      ...lines.map((line) => `Expiring: ${line}`),
+      '',
+      `${stdout}Expiring:     ${lines.length} (links to Notion's file servers)`,
+      '',
+    ].join('\n'),
+    stderr: '',
+  };
+}
+
 function failure(message: string) {
   return { exitCode: 1, stdout: '', stderr: `${message}\n` };
 }
@@ -381,6 +394,198 @@ describe('missing files', () => {
     expect(inspect({ [HOME]: `<img src="${link}">` })).toEqual(
       missing([`${HOME} -> ${target}`], totals(1, 0, 0, '1, 1 missing')),
     );
+  });
+});
+
+describe('expiring links', () => {
+  it('prints them after the missing files, and a fifth total', () => {
+    const result = inspect({
+      [HOME]: `<a href="https://file.notion.so/f/f/a/b/report.pdf?signature=made-up">Report</a>
+        <a href="Home/Tasks%20${TASKS_ID}.csv">Tasks</a>
+        <a href="Home/Child%20${CHILD_ID}.html">Child</a>
+        <img src="Home/1.png"><img src="Home/scan.png">`,
+      [`Home/Tasks ${TASKS_ID}.csv`]: 'Name\n',
+      [`Home/Child ${CHILD_ID}.html`]: '<img src="3.png">',
+      'Home/1.png': '',
+      'Home/2.png': '',
+      'Home/3.png': '',
+      'Home/4.pdf': '',
+      'Home/5.pdf': '',
+    });
+
+    expect(result).toEqual({
+      exitCode: 2,
+      stdout:
+        `Missing: ${HOME} -> Home/scan.png\n` +
+        `Expiring: ${HOME} -> https://file.notion.so/f/f/a/b/report.pdf\n` +
+        '\n' +
+        'Pages:        2 (including database rows)\n' +
+        'Databases:    1\n' +
+        'Attachments:  5\n' +
+        'Local links:  5, 1 missing\n' +
+        "Expiring:     1 (links to Notion's file servers)\n",
+      stderr: '',
+    });
+  });
+
+  it.each([
+    ['https://file.notion.so/f/f/a/b/report.pdf'],
+    ['https://file.notion.com/f/f/a/b/report.pdf'],
+    ['https://prod-files-secure.s3.us-west-2.amazonaws.com/a/b/image.png'],
+    ['https://prod-files-secure.s3.amazonaws.com/a/b/image.png'],
+    ['https://s3.us-west-2.amazonaws.com/secure.notion-static.com/a/image.png'],
+    ['https://s3-us-west-2.amazonaws.com/secure.notion-static.com/a/image.png'],
+  ])('names %s with and without a query', (address) => {
+    const expected = expiring([`${HOME} -> ${address}`], totals(1, 0, 0, '0, 0 missing'));
+
+    expect(inspect({ [HOME]: `<img src="${address}">` })).toEqual(expected);
+    expect(inspect({ [HOME]: `<img src="${address}?signature=made-up&amp;x=1">` })).toEqual(
+      expected,
+    );
+  });
+
+  it('accepts the scheme and the host in any letter case', () => {
+    expect(inspect({ [HOME]: '<img src="HTTPS://File.Notion.SO/A.png">' })).toEqual(
+      expiring([`${HOME} -> https://file.notion.so/A.png`], totals(1, 0, 0, '0, 0 missing')),
+    );
+  });
+
+  it('reads pages, database pages and the sitemap, but no comments, scripts or attachments', () => {
+    const link = (name: string) => `<a href="https://file.notion.so/${name}">x</a>`;
+    const result = inspect({
+      'index.html': link('sitemap.pdf'),
+      [HOME]: `<!-- ${link('comment.pdf')} --><script>'${link('script.pdf')}'</script>
+        <x href="https://file.notion.so/href.pdf" src="https://file.notion.so/src.png">`,
+      [`Tasks ${TASKS_ID}.csv`]: link('csv.pdf'),
+      [`Tasks ${TASKS_ID}.html`]: link('database.pdf'),
+      'upload.html': link('upload.pdf'),
+    });
+
+    expect(result).toEqual(
+      expiring(
+        [
+          `${HOME} -> https://file.notion.so/href.pdf`,
+          `${HOME} -> https://file.notion.so/src.png`,
+          `Tasks ${TASKS_ID}.html -> https://file.notion.so/database.pdf`,
+          'index.html -> https://file.notion.so/sitemap.pdf',
+        ],
+        totals(1, 1, 1, '0, 0 missing'),
+      ),
+    );
+  });
+
+  it('decodes entities before it looks at the address', () => {
+    expect(inspect({ [HOME]: '<img src="https&#58;//file.notion.so/a&amp;b.png">' })).toEqual(
+      expiring([`${HOME} -> https://file.notion.so/a&b.png`], totals(1, 0, 0, '0, 0 missing')),
+    );
+  });
+
+  it('prints no user name, password, query or fragment, and each address once per page', () => {
+    const html = `<img src="https://me:made-up@file.notion.so/a.png?signature=made-up#x">
+      <img src="https://file.notion.so/a.png?signature=made-up-2">
+      <a href="https://file.notion.so/a.png#y">1</a><a href="https://file.notion.so/a.png">2</a>`;
+
+    expect(inspect({ [HOME]: html })).toEqual(
+      expiring([`${HOME} -> https://file.notion.so/a.png`], totals(1, 0, 0, '0, 0 missing')),
+    );
+  });
+
+  it('sorts by page, then address, in code unit order, after all missing files', () => {
+    const page = (title: string) => `${title} ${CHILD_ID}.html`;
+    const html = `<img src="https://file.notion.so/b.png"><img src="https://file.notion.so/a.png">
+      <img src="gone.png"><img src="https://file.notion.so/Z.png">
+      <img src="https://file.notion.com/c.png">`;
+    const result = inspect({ [page('b')]: html, [page('B')]: html });
+    const addresses = [
+      'https://file.notion.com/c.png',
+      'https://file.notion.so/Z.png',
+      'https://file.notion.so/a.png',
+      'https://file.notion.so/b.png',
+    ];
+
+    expect(result).toEqual({
+      exitCode: 2,
+      stdout: [
+        `Missing: ${page('B')} -> gone.png`,
+        `Missing: ${page('b')} -> gone.png`,
+        ...addresses.map((address) => `Expiring: ${page('B')} -> ${address}`),
+        ...addresses.map((address) => `Expiring: ${page('b')} -> ${address}`),
+        '',
+        `${totals(2, 0, 0, '2, 2 missing')}Expiring:     8 (links to Notion's file servers)`,
+        '',
+      ].join('\n'),
+      stderr: '',
+    });
+  });
+
+  it('names a link although the folder holds a file with the same name', () => {
+    const result = inspect({
+      [HOME]: '<img src="https://file.notion.so/a.png">',
+      'a.png': '',
+      'Home/a.png': '',
+    });
+
+    expect(result).toEqual(
+      expiring([`${HOME} -> https://file.notion.so/a.png`], totals(1, 0, 2, '0, 0 missing')),
+    );
+  });
+
+  it('escapes control characters in the name of the page', () => {
+    const page = `a\u001b[31m\nb ${CHILD_ID}.html`;
+
+    expect(inspect({ [page]: '<img src="https://file.notion.so/a.png">' })).toEqual(
+      expiring(
+        [`a\\u001b[31m\\u000ab ${CHILD_ID}.html -> https://file.notion.so/a.png`],
+        totals(1, 0, 0, '0, 0 missing'),
+      ),
+    );
+  });
+});
+
+describe('guard: links that are not expiring', () => {
+  it.each([
+    ['https://www.notion.so/icons/info-alternate_green.svg'],
+    [`https://www.notion.so/Home-${HOME_ID}`],
+    ['https://file.notion.so.example.com/a.png'],
+    ['https://my-file.notion.so/a.png'],
+    ['https://example.com/?u=https://file.notion.so/a.png'],
+    ['//file.notion.so/a.png'],
+    ['https://[file.notion.so/a.png'],
+    ['http://file.notion.so/a.png'],
+    ['https://file.notion.so:8443/a.png'],
+    ['https://file.notion.so@example.com/a.png'],
+    ['https://prod-files-secure.s3.us-west-2.amazonaws.com.example.com/a.png'],
+    ['https://s3.us-west-2.amazonaws.com/other/secure.notion-static.com/a.png'],
+  ])('does not name %s', (address) => {
+    const result = inspect({
+      [HOME]: `<img src="${address}"><img src="here.png">`,
+      'here.png': '',
+    });
+
+    expect(result).toEqual(found(totals(1, 0, 1, '1, 0 missing')));
+  });
+
+  it('counts a link that starts with a space as missing only', () => {
+    expect(inspect({ [HOME]: '<img src=" https://file.notion.so/a.png">' })).toEqual(
+      missing([`${HOME} ->  https:/file.notion.so/a.png`], totals(1, 0, 0, '1, 1 missing')),
+    );
+  });
+
+  it('prints exactly four totals for a page with ordinary web links', () => {
+    const result = inspect({
+      [HOME]: `<a href="https://example.com/">1</a><img src="https://example.com/a.png?x=1">
+        <a href="mailto:a@example.com">2</a>`,
+    });
+
+    expect(result).toEqual({
+      exitCode: 0,
+      stdout:
+        'Pages:        1 (including database rows)\n' +
+        'Databases:    0\n' +
+        'Attachments:  0\n' +
+        'Local links:  0, 0 missing\n',
+      stderr: '',
+    });
   });
 });
 
