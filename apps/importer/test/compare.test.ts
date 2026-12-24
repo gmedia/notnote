@@ -622,16 +622,16 @@ describe('usage', () => {
     expect(exitCode).toBe(0);
     expect(stdout).toBe(`${usage()}\n`);
     expect(stdout).toContain(
-      '\n  notnote-import backlinks <export.zip>\n  notnote-import compare <old> <new>\n  notnote-import compare-layout <old> <new>\n  notnote-import fidelity <folder>\n  notnote-import fidelity <export.zip>\n  notnote-import plan ',
+      '\n  notnote-import backlinks <export.zip>\n  notnote-import compare <old> <new>\n  notnote-import compare-layout <old> <new>\n  notnote-import compare-checksums <old> <new>\n  notnote-import fidelity <folder>\n  notnote-import fidelity <export.zip>\n  notnote-import plan ',
     );
     expect(stdout).toContain(
-      '\nFor compare and compare-layout, <old> and <new> are each a folder or a ZIP file, and the older export comes first.\n',
+      '\nFor compare, compare-layout and compare-checksums, <old> and <new> are each a folder or a ZIP file, and the older export comes first.\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout or fidelity to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout and fidelity work so far. ',
+      '\nOnly inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout, compare-checksums and fidelity work so far. ',
     );
   });
 });
