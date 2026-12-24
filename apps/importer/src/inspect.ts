@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { posix } from 'node:path';
 import { NotNoteError } from '@notnote/shared';
-import { findLocalLinks } from './links.js';
+import { findLinks } from './links.js';
 
 const { basename, dirname, join, normalize } = posix;
 
@@ -20,12 +20,18 @@ export interface MissingFile {
   readonly target: string;
 }
 
+export interface ExpiringLink {
+  readonly page: string;
+  readonly address: string;
+}
+
 export interface ExportInspection {
   readonly pages: number;
   readonly databases: number;
   readonly attachments: number;
   readonly localLinks: number;
   readonly missing: readonly MissingFile[];
+  readonly expiring: readonly ExpiringLink[];
 }
 
 interface Classification {
@@ -44,20 +50,25 @@ export function inspectExport(folder: string): ExportInspection {
   const { linkSources, ...counts } = classify(exported.filter(isCounted));
   const existing = new Set(files.map((file) => file.normalize('NFC')));
   const missing: MissingFile[] = [];
+  const expiring: ExpiringLink[] = [];
   let localLinks = 0;
 
   for (const page of linkSources) {
     const html = reading(page, () => readFileSync(`${folder}/${page}`, 'utf8'));
-    const targets = new Set(findLocalLinks(html).map((link) => resolveLink(page, link, existing)));
+    const links = findLinks(html);
+    const targets = new Set(links.local.map((link) => resolveLink(page, link, existing)));
     localLinks += targets.size;
     for (const target of [...targets].sort()) {
       if (!existing.has(target)) {
         missing.push({ page, target });
       }
     }
+    for (const address of [...new Set(links.expiring)].sort()) {
+      expiring.push({ page, address });
+    }
   }
 
-  return { ...counts, localLinks, missing };
+  return { ...counts, localLinks, missing, expiring };
 }
 
 function checkFolder(folder: string): void {

@@ -29,6 +29,16 @@ const REPLACEMENT_CHARACTER = '\ufffd';
 const MAX_CODE_POINT = 0x10ffff;
 
 const NOT_LOCAL = /^(?:$|#|\/\/|[a-z][a-z\d+.-]*:)/i;
+const HTTPS = /^https:/i;
+const NOTION_FILE_HOSTS: ReadonlySet<string> = new Set(['file.notion.so', 'file.notion.com']);
+const NOTION_BUCKET_HOST_START = 'prod-files-secure.s3.';
+const NOTION_BUCKET_PATH_START = '/secure.notion-static.com/';
+const AMAZON_HOST_END = '.amazonaws.com';
+
+export interface Links {
+  readonly local: readonly string[];
+  readonly expiring: readonly string[];
+}
 
 interface Tag {
   readonly name: string;
@@ -37,7 +47,7 @@ interface Tag {
   readonly end: number;
 }
 
-export function findLocalLinks(html: string): string[] {
+export function findLinks(html: string): Links {
   const links: string[] = [];
   let start = html.indexOf('<');
 
@@ -73,7 +83,37 @@ export function findLocalLinks(html: string): string[] {
     start = html.indexOf('<', end);
   }
 
-  return links.map(decodeEntities).filter((link) => !NOT_LOCAL.test(link));
+  const local: string[] = [];
+  const expiring: string[] = [];
+  for (const link of links.map(decodeEntities)) {
+    if (!NOT_LOCAL.test(link)) {
+      local.push(link);
+      continue;
+    }
+    const address = expiringAddress(link);
+    if (address !== undefined) {
+      expiring.push(address);
+    }
+  }
+  return { local, expiring };
+}
+
+function expiringAddress(link: string): string | undefined {
+  if (!HTTPS.test(link) || !URL.canParse(link)) {
+    return undefined;
+  }
+  const { host, pathname } = new URL(link);
+  return isNotionFile(host, pathname) ? `https://${host}${pathname}` : undefined;
+}
+
+function isNotionFile(host: string, pathname: string): boolean {
+  if (NOTION_FILE_HOSTS.has(host)) {
+    return true;
+  }
+  return (
+    host.endsWith(AMAZON_HOST_END) &&
+    (host.startsWith(NOTION_BUCKET_HOST_START) || pathname.startsWith(NOTION_BUCKET_PATH_START))
+  );
 }
 
 function readTag(html: string, start: number): Tag | undefined {
