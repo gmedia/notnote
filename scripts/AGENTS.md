@@ -40,6 +40,7 @@ Keep `GITHUB_REPOSITORY` unset there, or label sync edits the real issues.
 - `releaseIssue` deletes the ref without a lease check. Do not copy that pattern.
 - `claims.mjs` has two lease checks. `isExpired` fails the holder's pull request; `isReclaimable` adds the grace period and decides when other agents may take over. `evaluate` in `lib/review.mjs` has its own copy of the expiry check, so change it together with `isExpired`.
 - Keep the `invokedDirectly` guard. Four modules import `claims.mjs`, and an unguarded CLI would run on import.
+- A finding never repeats a line that contains a secret, because the CI log and the review comment are public. `printable` in `lib/review.mjs` hides it for every rule.
 - Never print raw probe output. `lib/probe.sh` emits the first 16 characters of the token.
 
 ## Silent failures

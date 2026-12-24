@@ -101,27 +101,30 @@ A `review:changes` verdict is a blocker. Fix the branch, push, and the gate re-r
 
 ## Project map
 
-NotNote is a workspace of collaborative pages and relational databases, built for high-fidelity migration from Notion. It is a pnpm and Turborepo monorepo in TypeScript on Node 24. The project is in Phase 0: no external runtime dependency is installed, so a framework named in `README.md` or an ADR is planned, not present. This map was generated on 2026-12-22 from `11f20ca` on `main`.
+NotNote is a workspace of collaborative pages and relational databases, built for high-fidelity migration from Notion. It is a pnpm and Turborepo monorepo in TypeScript on Node 24. The project is in Phase 0, so a framework named in `README.md` or an ADR may still be planned: check the workspace's `package.json` before you rely on it. This map describes structure, not progress. It was checked on 2026-12-24 against `efc302b` on `main`; where it disagrees with the code, the code is right.
 
-| Area                                                 | Location           | State                                                                      |
-| ---------------------------------------------------- | ------------------ | -------------------------------------------------------------------------- |
-| Domain types, editor, views, access, import, SDK, UI | `packages/`        | Contracts and pure helpers. See [`packages/AGENTS.md`](packages/AGENTS.md) |
-| Claims, dispatcher, review gate, token audit         | `scripts/`         | Working tooling. See [`scripts/AGENTS.md`](scripts/AGENTS.md)              |
-| Web, API, collab, worker                             | `apps/`            | Stubs. Nothing starts a server                                             |
-| Import CLI                                           | `apps/importer`    | Prints usage; `plan`, `extract`, and `verify` exit 1                       |
-| Architecture decisions                               | `docs/adr/`        | 15 accepted; only 001, 003, 007, and 008 are written up                    |
-| Compose, Helm, e2e, load, fixtures                   | `infra/`, `tests/` | READMEs only                                                               |
+| Area                                                 | Location        | What it is                                                                                                               |
+| ---------------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Domain types, editor, views, access, import, SDK, UI | `packages/`     | Contracts, pure helpers, and the HTTP client. See [`packages/AGENTS.md`](packages/AGENTS.md)                             |
+| Claims, dispatcher, review gate, token audit         | `scripts/`      | Working tooling. See [`scripts/AGENTS.md`](scripts/AGENTS.md)                                                            |
+| API                                                  | `apps/api`      | HTTP server with a health endpoint. `src/main.ts` starts it; importing `src/index.ts` does not                           |
+| Import CLI                                           | `apps/importer` | Reads a Notion HTML export from a folder or a ZIP. `usage()` in `src/cli.ts` lists the commands and says which ones work |
+| Web, collab, worker                                  | `apps/`         | Stubs: constants and pure helpers. Nothing to start                                                                      |
+| Architecture decisions                               | `docs/adr/`     | 15 accepted; only the ones under "Seed records" in its README are written up                                             |
+| Local services                                       | `infra/docker/` | Compose file for Postgres, Valkey, and S3 storage. See its [README](infra/docker/README.md)                              |
+| e2e, load, fixtures                                  | `tests/`        | READMEs only                                                                                                             |
 
 ## Code map
 
-| Symbol            | Type     | Location                               | Refs (with tests) | Role                                                         |
-| ----------------- | -------- | -------------------------------------- | ----------------- | ------------------------------------------------------------ |
-| `evaluate`        | function | `scripts/lib/review.mjs:80`            | 16                | Review gate verdict                                          |
-| `overlaps`        | function | `scripts/claims.mjs:75`                | 15                | `write_set` matching for claims, dispatcher, and review gate |
-| `planAssignments` | function | `scripts/lib/dispatch.mjs:9`           | 16                | Dispatcher policy                                            |
-| `BLOCK_TYPES`     | const    | `packages/shared/src/index.ts:13`      | 8                 | Block vocabulary                                             |
-| `NotNoteError`    | class    | `packages/shared/src/index.ts:104`     | 7                 | Error type with a stable `code`                              |
-| `effectiveLevel`  | function | `packages/permissions/src/index.ts:36` | 6                 | Access resolution                                            |
+| Symbol            | Type     | File                                | Role                                                         |
+| ----------------- | -------- | ----------------------------------- | ------------------------------------------------------------ |
+| `evaluate`        | function | `scripts/lib/review.mjs`            | Review gate verdict                                          |
+| `overlaps`        | function | `scripts/claims.mjs`                | `write_set` matching for claims, dispatcher, and review gate |
+| `planAssignments` | function | `scripts/lib/dispatch.mjs`          | Dispatcher policy                                            |
+| `BLOCK_TYPES`     | const    | `packages/shared/src/index.ts`      | Block vocabulary                                             |
+| `NotNoteError`    | class    | `packages/shared/src/index.ts`      | Error type with a stable `code`                              |
+| `effectiveLevel`  | function | `packages/permissions/src/index.ts` | Access resolution                                            |
+| `openHtmlExport`  | function | `apps/importer/src/inspect.ts`      | Opens an export folder or ZIP for the CLI commands           |
 
 ## Commands
 
@@ -130,6 +133,8 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm test:scripts && pnpm build  # e
 pnpm turbo run test --filter=@notnote/editor                                 # one workspace
 pnpm --filter @notnote/editor exec vitest run test/index.test.ts             # one file, after pnpm build
 node --test scripts/claims.test.mjs                                          # one scripts test
+pnpm infra:up                                                                # local services in Docker; CI does not need them
+pnpm build && node apps/api/dist/main.js                                     # the API on 127.0.0.1:4000
 ```
 
 `pnpm test` does not run the `scripts/` tests. `CONTRIBUTING.md` and the pull request template leave out `pnpm test:scripts`, but CI runs it. `pnpm dev` only watches TypeScript.
@@ -139,7 +144,7 @@ node --test scripts/claims.test.mjs                                          # o
 - Workspaces import each other through built `dist/`. `pnpm --filter <pkg> test` fails until its dependencies are built; the Turbo command above builds them.
 - `pnpm lint` is `prettier --check .`, Markdown included, and there is no ESLint. `pnpm typecheck` covers `src/` only, so test files are never type-checked.
 - `src/` follows NodeNext: relative imports end in `.js` and type-only imports use `import type`. With `exactOptionalPropertyTypes`, omit an optional key instead of setting it to `undefined`. Use named exports only, and an `as const` tuple with a derived union instead of `enum`.
-- Undecided, so open a `type:rfc` issue instead of choosing: Redis or Valkey (ADR-003 and `infra/README.md` disagree), and whether `apps/worker` or `apps/importer` runs import jobs.
+- Undecided, so open a `type:rfc` issue instead of choosing: Redis or Valkey in production (ADR-003 names Redis, `infra/docker/` runs Valkey), and whether `apps/worker` or `apps/importer` runs import jobs.
 
 ## Coordination reference
 

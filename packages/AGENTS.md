@@ -4,19 +4,19 @@ Domain libraries. Each one is a single `src/index.ts` of types, constants, and p
 
 ## Packages
 
-| Package         | Owns                                                                        | State                                                                   |
-| --------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `shared`        | Branded IDs, `BLOCK_TYPES`, `NotNoteError`, `Result`, fidelity report shape | Frozen contract: a change needs a `type:rfc` issue and architect review |
-| `editor`        | Block capabilities, later the TipTap schema                                 | Capability table only                                                   |
-| `db-engine`     | Property types, filter operators, view compiler                             | `compileView` always throws until Phase 2                               |
-| `permissions`   | Access levels and inheritance                                               | Working evaluator that nothing calls yet                                |
-| `notion-import` | Notion block map, fidelity targets                                          | No extractor, loader, or verifier yet                                   |
-| `ui`            | Design tokens                                                               | Colors point to `--nn-*` CSS variables that nothing defines             |
-| `sdk`           | HTTP client                                                                 | Generic `request` only, no typed endpoints                              |
+| Package         | Owns                                                                        | State                                                                                        |
+| --------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `shared`        | Branded IDs, `BLOCK_TYPES`, `NotNoteError`, `Result`, fidelity report shape | Frozen contract: a change needs a `type:rfc` issue and architect review                      |
+| `editor`        | Block capabilities, later the TipTap schema                                 | Capability table only                                                                        |
+| `db-engine`     | Property types, filter operators, view compiler                             | `compileView` always throws until Phase 2                                                    |
+| `permissions`   | Access levels and inheritance                                               | Working evaluator that nothing calls yet                                                     |
+| `notion-import` | Notion block map, fidelity targets                                          | No extractor, loader, or verifier yet                                                        |
+| `ui`            | Design tokens                                                               | Colors point to `--nn-*` CSS variables that nothing defines                                  |
+| `sdk`           | HTTP client                                                                 | One `request` method with a JSON body, a timeout, and stable error codes; no typed endpoints |
 
 ## Dependencies
 
-- Every import between workspaces goes to `shared`. Manifests also declare links that no code uses, such as `notion-import` on `editor`, so trust the imports over `package.json`.
+- A package imports only `shared`. Among the apps, `importer` also imports `notion-import`. Manifests also declare links that no code uses, such as `notion-import` on `editor`, so trust the imports over `package.json`.
 - No package imports an app, and `shared` and `ui` import no workspace. No document states this as a rule, but every manifest follows it.
 - Each package exports only `.`, so a deep import such as `@notnote/shared/src/index` fails.
 - Any new dependency, even `workspace:*`, changes `pnpm-lock.yaml`. The review gate blocks that on `agent/` branches unless the issue is labelled `dependencies` or `area:platform`.
@@ -40,12 +40,13 @@ Domain libraries. Each one is a single `src/index.ts` of types, constants, and p
 - `notion-import`: schemas, rows, and relations come from the Notion API. CSV is a fallback only (ADR-007).
 - `notion-import`: loading takes three passes and must be idempotent and resumable (ADR-007).
 - `notion-import`: `last_edited_time` alone misses deletions and reordering. Report placeholders separately, never as native coverage (ADR-007).
-- `sdk`: `request` always parses JSON, so an empty response such as a 204 rejects with a `SyntaxError`.
+- `sdk`: `request` resolves to `undefined` for a 204, a 205, and a `HEAD` request. Any other successful response must be JSON, or it rejects with `invalid_response`.
+- `sdk`: a failed request rejects with a `NotNoteError`. The one exception is a caller that aborts, who gets back the reason of its own signal.
 
 ## Conventions
 
 - Throw `NotNoteError` with a snake_case code such as `invalid_base_url`, not a plain `Error`.
 - Interface fields are `readonly`. Timestamps are ISO strings, not `Date`.
 - Before you add a `.tsx` file or DOM code, extend that package's `tsconfig.json`. `include` matches only `.ts`, `jsx` is unset, and `lib` has no `DOM`, so the build silently skips a `.tsx` file that nothing imports.
-- Tests live in `test/index.test.ts` and import `../src/index` without an extension. Inject fakes, like the `fetchImpl` option in `sdk`; no test uses `vi.mock`.
+- Tests live in `test/index.test.ts` and import `../src/index` without an extension. Inject fakes, like the `fetchImpl` option in `sdk`; no test in `packages/` uses `vi.mock`.
 - `--passWithNoTests` is set, so a package with no test files still passes.
