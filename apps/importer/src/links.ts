@@ -1,0 +1,164 @@
+const TAG_START = /<\/?[a-z]/iy;
+const TAG_NAME = /[^\t\n\f\r />]*/y;
+const SPACES = /[\t\n\f\r ]*/y;
+const ATTRIBUTE_GAP = /[\t\n\f\r /]*/y;
+const ATTRIBUTE_NAME = /[^\t\n\f\r />][^\t\n\f\r />=]*/y;
+const UNQUOTED_VALUE = /[^\t\n\f\r >]*/y;
+const EMPTY_COMMENT = /<!---?>/y;
+const COMMENT_END = /--!?>/g;
+const DECLARATION_START = /<[!?/]/y;
+const DECLARATION_END = />/g;
+
+const TEXT_ONLY_ELEMENT_ENDS: ReadonlyMap<string, RegExp> = new Map(
+  ['script', 'style', 'title', 'textarea'].map((name) => [
+    name,
+    new RegExp(`</${name}[\\t\\n\\f\\r />]`, 'gi'),
+  ]),
+);
+
+const ENTITY = /&(?:#(\d+)|#x([\da-f]+)|(amp|lt|gt|quot|apos|nbsp));/gi;
+const NAMED_ENTITIES: ReadonlyMap<string, string> = new Map([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+  ['nbsp', '\u00a0'],
+]);
+const REPLACEMENT_CHARACTER = '\ufffd';
+const MAX_CODE_POINT = 0x10ffff;
+
+const NOT_LOCAL = /^(?:$|#|\/\/|[a-z][a-z\d+.-]*:)/i;
+
+interface Tag {
+  readonly name: string;
+  readonly isStartTag: boolean;
+  readonly links: readonly string[];
+  readonly end: number;
+}
+
+export function findLocalLinks(html: string): string[] {
+  const links: string[] = [];
+  let start = html.indexOf('<');
+
+  while (start !== -1) {
+    let end = start + 1;
+
+    if (html.startsWith('<!--', start)) {
+      const emptyComment = matchAt(EMPTY_COMMENT, html, start);
+      end =
+        emptyComment === ''
+          ? endOfMatch(COMMENT_END, html, start + 4)
+          : start + emptyComment.length;
+    } else if (matchAt(TAG_START, html, start) !== '') {
+      const tag = readTag(html, start);
+      if (tag === undefined) {
+        break;
+      }
+      end = tag.end;
+      if (tag.isStartTag) {
+        links.push(...tag.links);
+        const contentEnd = TEXT_ONLY_ELEMENT_ENDS.get(tag.name);
+        if (contentEnd !== undefined) {
+          end = startOfMatch(contentEnd, html, tag.end);
+        }
+      }
+    } else if (matchAt(DECLARATION_START, html, start) !== '') {
+      end = endOfMatch(DECLARATION_END, html, start + 2);
+    }
+
+    if (end === -1) {
+      break;
+    }
+    start = html.indexOf('<', end);
+  }
+
+  return links.map(decodeEntities).filter((link) => !NOT_LOCAL.test(link));
+}
+
+function readTag(html: string, start: number): Tag | undefined {
+  const isStartTag = html.charAt(start + 1) !== '/';
+  const nameStart = start + (isStartTag ? 1 : 2);
+  const name = matchAt(TAG_NAME, html, nameStart);
+  const values = new Map<string, string>();
+  let position = nameStart + name.length;
+
+  for (;;) {
+    position += matchAt(ATTRIBUTE_GAP, html, position).length;
+    if (position >= html.length) {
+      return undefined;
+    }
+    if (html.charAt(position) === '>') {
+      return {
+        name: name.toLowerCase(),
+        isStartTag,
+        links: [...values.values()],
+        end: position + 1,
+      };
+    }
+
+    const attribute = matchAt(ATTRIBUTE_NAME, html, position);
+    position += attribute.length;
+    position += matchAt(SPACES, html, position).length;
+
+    let value = '';
+    if (html.charAt(position) === '=') {
+      position += 1;
+      position += matchAt(SPACES, html, position).length;
+      const quote = html.charAt(position);
+      if (quote === '"' || quote === "'") {
+        const valueEnd = html.indexOf(quote, position + 1);
+        if (valueEnd === -1) {
+          return undefined;
+        }
+        value = html.slice(position + 1, valueEnd);
+        position = valueEnd + 1;
+      } else {
+        value = matchAt(UNQUOTED_VALUE, html, position);
+        position += value.length;
+      }
+    }
+
+    const key = attribute.toLowerCase();
+    if ((key === 'href' || key === 'src') && !values.has(key)) {
+      values.set(key, value);
+    }
+  }
+}
+
+function decodeEntities(text: string): string {
+  return text.replace(
+    ENTITY,
+    (entity: string, decimal?: string, hexadecimal?: string, name?: string) => {
+      if (name !== undefined) {
+        return NAMED_ENTITIES.get(name) ?? entity;
+      }
+      return decimal === undefined
+        ? fromCodePoint(Number.parseInt(hexadecimal ?? '', 16))
+        : fromCodePoint(Number.parseInt(decimal, 10));
+    },
+  );
+}
+
+function fromCodePoint(codePoint: number): string {
+  const isSurrogate = codePoint >= 0xd800 && codePoint <= 0xdfff;
+  if (codePoint === 0 || isSurrogate || codePoint > MAX_CODE_POINT) {
+    return REPLACEMENT_CHARACTER;
+  }
+  return String.fromCodePoint(codePoint);
+}
+
+function matchAt(stickyPattern: RegExp, text: string, index: number): string {
+  stickyPattern.lastIndex = index;
+  return stickyPattern.exec(text)?.[0] ?? '';
+}
+
+function startOfMatch(globalPattern: RegExp, text: string, from: number): number {
+  globalPattern.lastIndex = from;
+  return globalPattern.exec(text)?.index ?? -1;
+}
+
+function endOfMatch(globalPattern: RegExp, text: string, from: number): number {
+  globalPattern.lastIndex = from;
+  return globalPattern.test(text) ? globalPattern.lastIndex : -1;
+}
