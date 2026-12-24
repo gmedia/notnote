@@ -1,32 +1,533 @@
 #!/usr/bin/env node
-import { APP_NAME } from '@notnote/shared';
+import { APP_NAME, NotNoteError } from '@notnote/shared';
+import { listAttachments, type ExportedAttachment } from './attachments.js';
+import { listBacklinks, type ExportBacklinks, type LinkedPage } from './backlinks.js';
+import { listBlocks, type ExportedBlock } from './blocks.js';
+import { compareExports, type ExportComparison, type PageChange } from './compare.js';
+import {
+  listDatabases,
+  listProperties,
+  type DatabaseProperties,
+  type DatabaseProperty,
+  type ExportedDatabase,
+} from './databases.js';
+import { listEmbeds, type ExportedEmbed } from './embeds.js';
+import { inspectExport, type ExportInspection } from './inspect.js';
+import { listPages, type ExportedPage } from './pages.js';
+import { listPeople, type ExportedPerson } from './people.js';
+import { listRelations, type ExportedRelation, type ExportRelations } from './relations.js';
+
+const VALUE_COLUMN = 14;
+const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
+const JSON_FLAG = '--json';
+const OPTION_START = '--';
+const CHANGE_LABELS = { added: 'Added', removed: 'Removed', changed: 'Changed' } as const;
+
+export interface Output {
+  write(text: string): unknown;
+}
+
+export interface CliOutput {
+  readonly stdout: Output;
+  readonly stderr: Output;
+}
+
+interface ResultFormat<T> {
+  readonly toText: (result: T) => string;
+  readonly toJson: (result: T) => object;
+}
+
+interface ExportCommand<T> extends ResultFormat<T> {
+  readonly read: (path: string) => T;
+}
 
 export function usage(): string {
   return [
     `${APP_NAME} importer`,
     '',
     'Usage:',
+    '  notnote-import inspect <folder>',
+    '  notnote-import inspect <export.zip>',
+    '  notnote-import pages <folder>',
+    '  notnote-import pages <export.zip>',
+    '  notnote-import databases <folder>',
+    '  notnote-import databases <export.zip>',
+    '  notnote-import properties <folder>',
+    '  notnote-import properties <export.zip>',
+    '  notnote-import relations <folder>',
+    '  notnote-import relations <export.zip>',
+    '  notnote-import attachments <folder>',
+    '  notnote-import attachments <export.zip>',
+    '  notnote-import embeds <folder>',
+    '  notnote-import embeds <export.zip>',
+    '  notnote-import people <folder>',
+    '  notnote-import people <export.zip>',
+    '  notnote-import blocks <folder>',
+    '  notnote-import blocks <export.zip>',
+    '  notnote-import backlinks <folder>',
+    '  notnote-import backlinks <export.zip>',
+    '  notnote-import compare <old> <new>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'The importer is implemented in Phase 0/1. This CLI currently prints usage only.',
+    'For compare, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+    '',
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks or compare to print the result as JSON.`,
+    '',
+    'Only inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks and compare work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
-export function runCli(argv: readonly string[]): number {
-  const command = argv[0];
+export function runCli(argv: readonly string[], output: CliOutput = process): number {
+  const [command, ...args] = argv;
 
   if (command === '--help' || command === '-h' || command === undefined) {
-    process.stdout.write(`${usage()}\n`);
+    output.stdout.write(`${usage()}\n`);
     return 0;
   }
 
-  process.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
+  if (command === 'inspect') {
+    return runInspect(args, output);
+  }
+  if (command === 'pages') {
+    return runPages(args, output);
+  }
+  if (command === 'databases') {
+    return runDatabases(args, output);
+  }
+  if (command === 'properties') {
+    return runProperties(args, output);
+  }
+  if (command === 'relations') {
+    return runRelations(args, output);
+  }
+  if (command === 'attachments') {
+    return runAttachments(args, output);
+  }
+  if (command === 'embeds') {
+    return runEmbeds(args, output);
+  }
+  if (command === 'people') {
+    return runPeople(args, output);
+  }
+  if (command === 'blocks') {
+    return runBlocks(args, output);
+  }
+  if (command === 'backlinks') {
+    return runBacklinks(args, output);
+  }
+  if (command === 'compare') {
+    return runCompare(args, output);
+  }
+
+  output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
   return 1;
+}
+
+function runInspect(args: readonly string[], output: CliOutput): number {
+  const inspection = printExport(args, output, {
+    read: inspectExport,
+    toText: inspectionReport,
+    toJson: (result) => result,
+  });
+  if (inspection === undefined) {
+    return 1;
+  }
+
+  const { missing, expiring, outside } = inspection;
+  return missing.length + expiring.length + outside.length === 0 ? 0 : 2;
+}
+
+function runPages(args: readonly string[], output: CliOutput): number {
+  const pages = printExport(args, output, {
+    read: listPages,
+    toText: pagesReport,
+    toJson: (result) => ({ pages: result }),
+  });
+  return pages === undefined ? 1 : 0;
+}
+
+function runDatabases(args: readonly string[], output: CliOutput): number {
+  const databases = printExport(args, output, {
+    read: listDatabases,
+    toText: databasesReport,
+    toJson: (result) => ({ databases: result }),
+  });
+  return databases === undefined ? 1 : 0;
+}
+
+function runProperties(args: readonly string[], output: CliOutput): number {
+  const databases = printExport(args, output, {
+    read: listProperties,
+    toText: propertiesReport,
+    toJson: (result) => ({ databases: result.map(withNullForNoType) }),
+  });
+  return databases === undefined ? 1 : 0;
+}
+
+function runRelations(args: readonly string[], output: CliOutput): number {
+  const relations = printExport(args, output, {
+    read: listRelations,
+    toText: relationsReport,
+    toJson: (result) => ({ rowPages: result.rowPages, relations: result.relations }),
+  });
+  return relations === undefined ? 1 : 0;
+}
+
+function runAttachments(args: readonly string[], output: CliOutput): number {
+  const attachments = printExport(args, output, {
+    read: listAttachments,
+    toText: attachmentsReport,
+    toJson: (result) => ({ attachments: result }),
+  });
+  return attachments === undefined ? 1 : 0;
+}
+
+function runEmbeds(args: readonly string[], output: CliOutput): number {
+  const embeds = printExport(args, output, {
+    read: listEmbeds,
+    toText: embedsReport,
+    toJson: (result) => ({ embeds: result }),
+  });
+  return embeds === undefined ? 1 : 0;
+}
+
+function runPeople(args: readonly string[], output: CliOutput): number {
+  const people = printExport(args, output, {
+    read: listPeople,
+    toText: peopleReport,
+    toJson: (result) => ({ people: result }),
+  });
+  return people === undefined ? 1 : 0;
+}
+
+function runBlocks(args: readonly string[], output: CliOutput): number {
+  const blocks = printExport(args, output, {
+    read: listBlocks,
+    toText: blocksReport,
+    toJson: (result) => ({ blocks: result }),
+  });
+  return blocks === undefined ? 1 : 0;
+}
+
+function runBacklinks(args: readonly string[], output: CliOutput): number {
+  const backlinks = printExport(args, output, {
+    read: listBacklinks,
+    toText: backlinksReport,
+    toJson: (result) => result,
+  });
+  return backlinks === undefined ? 1 : 0;
+}
+
+function runCompare(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareExports(oldPath, newPath), {
+    toText: comparisonReport,
+    toJson: (result) => result,
+  });
+  return comparison === undefined ? 1 : 0;
+}
+
+function isOption(arg: string): boolean {
+  return arg.startsWith(OPTION_START);
+}
+
+function printExport<T>(
+  args: readonly string[],
+  output: CliOutput,
+  { read, ...format }: ExportCommand<T>,
+): T | undefined {
+  const [path, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!path || rest.length > 0) {
+    output.stderr.write(`${usage()}\n`);
+    return undefined;
+  }
+  return printResult(args, output, () => read(path), format);
+}
+
+function printResult<T>(
+  args: readonly string[],
+  { stdout, stderr }: CliOutput,
+  read: () => T,
+  { toText, toJson }: ResultFormat<T>,
+): T | undefined {
+  let result: T;
+  try {
+    result = read();
+  } catch (error) {
+    if (!(error instanceof NotNoteError)) {
+      throw error;
+    }
+    stderr.write(`${escapeControlCharacters(error.message)}\n`);
+    return undefined;
+  }
+
+  const report = args.includes(JSON_FLAG) ? jsonReport(toJson(result)) : toText(result);
+  stdout.write(`${report}\n`);
+  return result;
+}
+
+function jsonReport(value: object): string {
+  return JSON.stringify(value, null, 2).replace(/[\u007f-\u009f]/g, escapeCharacter);
+}
+
+function withNullForNoType({ title, id, properties }: DatabaseProperties) {
+  return {
+    title,
+    id,
+    properties: properties.map(({ name, type }) => ({ name, type: type ?? null })),
+  };
+}
+
+function pagesReport(pages: readonly ExportedPage[]): string {
+  const lines = pages.map(pageLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(pagesTotal(pages.length));
+  return lines.join('\n');
+}
+
+function pageLine({ title, id, folder }: ExportedPage): string {
+  const place = folder === '' ? '' : ` (in: ${folder})`;
+  return `Page: ${title} -> ${NOTION_ADDRESS_START}${id}${place}`;
+}
+
+function pagesTotal(pages: number): string {
+  return `${'Pages:'.padEnd(VALUE_COLUMN)}${pages} (including database rows)`;
+}
+
+function databasesReport(databases: readonly ExportedDatabase[]): string {
+  const lines = databases.map(databaseLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(`${'Databases:'.padEnd(VALUE_COLUMN)}${databases.length}`);
+  return lines.join('\n');
+}
+
+function databaseLine({ title, id, rows, dataSources }: ExportedDatabase): string {
+  const sources = dataSources > 1 ? `, data sources: ${dataSources}` : '';
+  return `Database: ${title} -> ${NOTION_ADDRESS_START}${id} (rows: ${rows}${sources})`;
+}
+
+function propertiesReport(databases: readonly DatabaseProperties[]): string {
+  const lines = databases.flatMap(propertyLines).map(escapeControlCharacters);
+  const total = lines.length;
+  const withType = databases
+    .flatMap(({ properties }) => properties)
+    .filter(({ type }) => type !== undefined).length;
+  if (total > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases.length}`,
+    `${'Properties:'.padEnd(VALUE_COLUMN)}${total}`,
+    `${'With type:'.padEnd(VALUE_COLUMN)}${withType}`,
+  );
+  return lines.join('\n');
+}
+
+function propertyLines({ title, id, properties }: DatabaseProperties): string[] {
+  return properties.map((property) => `Property: ${title} ${id} -> ${propertyText(property)}`);
+}
+
+function propertyText({ name, type }: DatabaseProperty): string {
+  return type === undefined ? name : `${name} (type: ${type})`;
+}
+
+function relationsReport({ databases, rowPages, relations }: ExportRelations): string {
+  const lines = relations.flatMap(relationLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const notInExport = relations.reduce((total, relation) => total + relation.notInExport, 0);
+  const inExport = relations
+    .flatMap(({ targets, unknownDatabase }) => [...targets, { links: unknownDatabase }])
+    .reduce((total, { links }) => total + links, 0);
+  lines.push(
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
+    `${'Row pages:'.padEnd(VALUE_COLUMN)}${rowPages}`,
+    `${'Relations:'.padEnd(VALUE_COLUMN)}${relations.length}`,
+    `${'Links:'.padEnd(VALUE_COLUMN)}${inExport + notInExport}, ${notInExport} not in this export`,
+  );
+  return lines.join('\n');
+}
+
+function relationLines(relation: ExportedRelation): string[] {
+  const { title, id, property, targets, unknownDatabase, notInExport } = relation;
+  const start = `Relation: ${title} ${id} -> ${property} -> `;
+  const results: [string, number][] = [
+    ...targets.map((target): [string, number] => [`${target.title} ${target.id}`, target.links]),
+    ['unknown database', unknownDatabase],
+    ['not in this export', notInExport],
+  ];
+  const lines = results
+    .filter(([, links]) => links > 0)
+    .map(([target, links]) => `${start}${target} (links: ${links})`);
+  return lines.length > 0 ? lines : [`${start}no links`];
+}
+
+function attachmentsReport(attachments: readonly ExportedAttachment[]): string {
+  const lines = attachments.map(attachmentLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const bytes = attachments.reduce((total, { size }) => total + size, 0);
+  lines.push(attachmentsTotal(attachments.length), `${'Bytes:'.padEnd(VALUE_COLUMN)}${bytes}`);
+  return lines.join('\n');
+}
+
+function attachmentLine({ path, size }: ExportedAttachment): string {
+  return `Attachment: ${path} (bytes: ${size})`;
+}
+
+function attachmentsTotal(attachments: number): string {
+  return `${'Attachments:'.padEnd(VALUE_COLUMN)}${attachments}`;
+}
+
+function embedsReport(embeds: readonly ExportedEmbed[]): string {
+  const lines = embeds.map(embedLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = embeds.reduce((sum, { count }) => sum + count, 0);
+  const websites = new Set(embeds.map(({ host }) => host)).size;
+  lines.push(
+    `${'Embeds:'.padEnd(VALUE_COLUMN)}${total}`,
+    `${'Websites:'.padEnd(VALUE_COLUMN)}${websites}`,
+  );
+  return lines.join('\n');
+}
+
+function embedLine({ host, title, id, count }: ExportedEmbed): string {
+  return `Embed: ${host} -> ${title} -> ${NOTION_ADDRESS_START}${id} (embeds: ${count})`;
+}
+
+function peopleReport(people: readonly ExportedPerson[]): string {
+  const lines = people.map(personLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(`${'People:'.padEnd(VALUE_COLUMN)}${people.length}`);
+  return lines.join('\n');
+}
+
+function personLine({ name, pages }: ExportedPerson): string {
+  return `Person: ${name} (pages: ${pages})`;
+}
+
+function blocksReport(blocks: readonly ExportedBlock[]): string {
+  const lines = blocks.map(blockLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = blocks.reduce((sum, { count }) => sum + count, 0);
+  const kinds = new Set(blocks.map(({ type }) => type)).size;
+  lines.push(
+    `${'Blocks:'.padEnd(VALUE_COLUMN)}${total} (text, lists and media not counted)`,
+    `${'Kinds:'.padEnd(VALUE_COLUMN)}${kinds}`,
+  );
+  return lines.join('\n');
+}
+
+function blockLine({ type, title, id, count }: ExportedBlock): string {
+  return `Block: ${type} -> ${title} -> ${NOTION_ADDRESS_START}${id} (blocks: ${count})`;
+}
+
+function backlinksReport({ backlinks, notLinked }: ExportBacklinks): string {
+  const lines = backlinks.map(linkedPageLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Linked:'.padEnd(VALUE_COLUMN)}${backlinks.length}`,
+    `${'Not linked:'.padEnd(VALUE_COLUMN)}${notLinked}`,
+  );
+  return lines.join('\n');
+}
+
+function linkedPageLine({ title, id, pages }: LinkedPage): string {
+  return `Linked: ${title} -> ${NOTION_ADDRESS_START}${id} (pages: ${pages})`;
+}
+
+function comparisonReport({ pages, unchanged }: ExportComparison): string {
+  const lines = pages.map(changeLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: PageChange['change']) =>
+    pages.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function changeLine({ change, title, previousTitle, id }: PageChange): string {
+  const was = previousTitle === null ? '' : ` (was: ${previousTitle})`;
+  return `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}${was}`;
+}
+
+function inspectionReport({
+  pages,
+  databases,
+  attachments,
+  localLinks,
+  missing,
+  expiring,
+  outside,
+}: ExportInspection): string {
+  const lines = [
+    ...missing.map(({ page, target }) => `Missing: ${page} -> ${target}`),
+    ...expiring.map(({ page, address }) => `Expiring: ${page} -> ${address}`),
+    ...outside.map(({ page, address }) => `Outside: ${page} -> ${address}`),
+  ].map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    pagesTotal(pages),
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
+    attachmentsTotal(attachments),
+    `${'Local links:'.padEnd(VALUE_COLUMN)}${localLinks}, ${missing.length} missing`,
+  );
+  if (expiring.length > 0) {
+    lines.push(
+      `${'Expiring:'.padEnd(VALUE_COLUMN)}${expiring.length} (links to Notion's file servers)`,
+    );
+  }
+  if (outside.length > 0) {
+    lines.push(
+      `${'Outside:'.padEnd(VALUE_COLUMN)}${outside.length} (links to Notion pages that are not in this folder)`,
+    );
+  }
+  return lines.join('\n');
+}
+
+function escapeControlCharacters(text: string): string {
+  return text.replace(/\p{Cc}/gu, escapeCharacter);
+}
+
+function escapeCharacter(character: string): string {
+  return `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`;
 }
 
 const isEntrypoint = process.argv[1]?.endsWith('cli.js') ?? false;
 if (isEntrypoint) {
+  process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE') {
+      throw error;
+    }
+  });
   process.exitCode = runCli(process.argv.slice(2));
 }

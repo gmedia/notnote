@@ -1,0 +1,610 @@
+import type { NotionBlockType } from '@notnote/notion-import';
+
+export const RELATION_TYPE = 'relation';
+
+const TAG_START = /<\/?[a-z]/iy;
+const TAG_NAME = /[^\t\n\f\r />]*/y;
+const SPACES = /[\t\n\f\r ]*/y;
+const ATTRIBUTE_GAP = /[\t\n\f\r /]*/y;
+const ATTRIBUTE_NAME = /[^\t\n\f\r />][^\t\n\f\r />=]*/y;
+const UNQUOTED_VALUE = /[^\t\n\f\r >]*/y;
+const EMPTY_COMMENT = /<!---?>/y;
+const COMMENT_END = /--!?>/g;
+const DECLARATION_START = /<[!?/]/y;
+const DECLARATION_END = />/g;
+
+const TEXT_ONLY_ELEMENT_ENDS: ReadonlyMap<string, RegExp> = new Map(
+  ['script', 'style', 'title', 'textarea'].map((name) => [
+    name,
+    new RegExp(`</${name}[\\t\\n\\f\\r />]`, 'gi'),
+  ]),
+);
+
+const ENTITY = /&(?:#(\d+)|#x([\da-f]+)|(amp|lt|gt|quot|apos|nbsp));/gi;
+const NAMED_ENTITIES: ReadonlyMap<string, string> = new Map([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+  ['nbsp', '\u00a0'],
+]);
+const REPLACEMENT_CHARACTER = '\ufffd';
+const MAX_CODE_POINT = 0x10ffff;
+
+const NOT_LOCAL = /^(?:$|#|\/\/|[a-z][a-z\d+.-]*:)/i;
+const HTTPS = /^https:/i;
+const HTTP_OR_HTTPS = /^https?:/i;
+const WEBSITE_START = /^https?:\/\//i;
+const NOTION_FILE_HOSTS: ReadonlySet<string> = new Set(['file.notion.so', 'file.notion.com']);
+const NOTION_BUCKET_HOST_START = 'prod-files-secure.s3.';
+const NOTION_BUCKET_PATH_START = '/secure.notion-static.com/';
+const AMAZON_HOST_END = '.amazonaws.com';
+const NOTION_PAGE_HOSTS: ReadonlySet<string> = new Set([
+  'www.notion.so',
+  'notion.so',
+  'app.notion.com',
+]);
+const NOTION_PAGE_PATH_END = /[/-]([\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/*$/i;
+
+const QUERY_OR_FRAGMENT = /[?#]/;
+const PAGE_FILE_END = /^([\da-f]{32})\.html$/i;
+const PAGE_FILE_END_LENGTH = 37;
+
+const CLASS_SEPARATOR = /[\t\n\f\r ]+/;
+const PAGE_BODY_CLASS = 'page-body';
+const PROPERTIES_CLASS = 'properties';
+const PROPERTY_ROW_CLASS = /^property-row-(.+)$/s;
+const SOURCE_CLASS = 'source';
+const PERSON_CLASS = 'user';
+const AVATAR_CLASS = 'user-icon';
+const LINK_TO_PAGE_CLASS = 'link-to-page';
+const STRUCTURE_TABLE_CLASSES: ReadonlySet<string> = new Set([
+  'collection-content',
+  PROPERTIES_CLASS,
+]);
+const LEFT_OUT_ELEMENTS: ReadonlySet<string> = new Set(['style', 'script', 'link']);
+const LEFT_OUT_SPAN_CLASSES: ReadonlySet<string> = new Set(['katex-html', AVATAR_CLASS]);
+const TICK_CLASSES: ReadonlySet<string> = new Set(['checkbox-on', 'checkbox-off']);
+const BLOCK_CLASSES: ReadonlyMap<string, NotionBlockType> = new Map<string, NotionBlockType>([
+  ['bookmark', 'bookmark'],
+  ['callout', 'callout'],
+  ['code', 'code'],
+  ['column-list', 'column_list'],
+  ['equation', 'equation'],
+  ['simple-table', 'table'],
+  ['table_of_contents', 'table_of_contents'],
+  ['to-do-list', 'to_do'],
+  ['toggle', 'toggle'],
+]);
+
+export interface NotionPageLink {
+  readonly id: string;
+  readonly address: string;
+}
+
+export interface Links {
+  readonly local: readonly string[];
+  readonly expiring: readonly string[];
+  readonly notionPages: readonly NotionPageLink[];
+}
+
+export interface PropertyRow {
+  readonly name: string;
+  readonly type: string;
+  readonly linkedIds: readonly string[];
+}
+
+export type ContentPiece = readonly [kind: 'text' | 'address' | 'tick', value: string];
+
+interface Tag {
+  readonly name: string;
+  readonly isStartTag: boolean;
+  readonly links: readonly string[];
+  readonly href: string | undefined;
+  readonly classNames: string;
+  readonly id: string;
+  readonly end: number;
+}
+
+interface Markup {
+  readonly tag: Tag | undefined;
+  readonly start: number;
+  readonly end: number;
+}
+
+interface StartTag extends Tag {
+  readonly textEnd: number | undefined;
+}
+
+export function findTitle(html: string): string | undefined {
+  for (const { name, end, textEnd } of startTags(html)) {
+    if (name === 'body') {
+      return undefined;
+    }
+    if (name === 'title') {
+      return textEnd === undefined ? undefined : decodeEntities(html.slice(end, textEnd));
+    }
+  }
+  return undefined;
+}
+
+export function findPropertyRows(html: string): PropertyRow[] {
+  const rows: PropertyRow[] = [];
+  let isInTable = false;
+  let isInRelation = false;
+  let isInCell = false;
+  let type: string | undefined;
+  let name: string | undefined;
+  let linkedIds: string[] = [];
+  let textStart = 0;
+
+  for (const { tag, start, end } of markup(html)) {
+    if (name !== undefined) {
+      name += decodeEntities(html.slice(textStart, start));
+      textStart = end;
+    }
+    if (tag === undefined) {
+      continue;
+    }
+
+    const classes = tag.classNames === '' ? [] : tag.classNames.split(CLASS_SEPARATOR);
+    if (tag.isStartTag && classes.includes(PAGE_BODY_CLASS)) {
+      break;
+    }
+    if (!isInTable) {
+      isInTable = tag.isStartTag && tag.name === 'table' && classes.includes(PROPERTIES_CLASS);
+    } else if (tag.name === 'table' && !tag.isStartTag) {
+      break;
+    } else if (tag.name === 'tr') {
+      type = tag.isStartTag ? propertyType(classes) : undefined;
+      name = undefined;
+      linkedIds = [];
+      isInRelation = type === RELATION_TYPE;
+      isInCell = false;
+    } else if (tag.name === 'td') {
+      isInCell = tag.isStartTag;
+    } else if (tag.name === 'th') {
+      isInCell &&= !tag.isStartTag;
+      if (tag.isStartTag && type !== undefined && name === undefined) {
+        name = '';
+        textStart = end;
+      } else if (!tag.isStartTag && type !== undefined && name !== undefined) {
+        rows.push({ name: name.trim(), type, linkedIds });
+        type = undefined;
+        name = undefined;
+      }
+    } else if (isInRelation && isInCell && tag.name === 'a' && tag.isStartTag) {
+      const id = tag.href === undefined ? undefined : relatedPageId(decodeEntities(tag.href));
+      if (id !== undefined) {
+        linkedIds.push(id);
+      }
+    }
+  }
+  return rows;
+}
+
+function propertyType(classes: readonly string[]): string | undefined {
+  for (const className of classes) {
+    const type = PROPERTY_ROW_CLASS.exec(className)?.[1];
+    if (type !== undefined) {
+      return type;
+    }
+  }
+  return undefined;
+}
+
+export function findEmbedHosts(html: string): string[] {
+  const hosts: string[] = [];
+  let isInSource = false;
+
+  for (const { tag } of markup(html)) {
+    if (tag?.name === 'div') {
+      isInSource = tag.isStartTag && tag.classNames.split(CLASS_SEPARATOR).includes(SOURCE_CLASS);
+    } else if (isInSource && tag?.name === 'a' && tag.isStartTag && tag.href !== undefined) {
+      const host = embedHost(decodeEntities(tag.href));
+      if (host !== undefined) {
+        hosts.push(host);
+      }
+    }
+  }
+  return hosts;
+}
+
+function embedHost(address: string): string | undefined {
+  if (!WEBSITE_START.test(address) || !URL.canParse(address)) {
+    return undefined;
+  }
+  const { host, pathname } = new URL(address);
+  return HTTPS.test(address) && isNotionFile(host, pathname) ? undefined : host;
+}
+
+export function findPeople(html: string): string[] {
+  const people: string[] = [];
+  let openSpans = 0;
+  let avatarSpan: number | undefined;
+  let text = '';
+  let textStart = 0;
+
+  for (const { tag, start, end } of markup(html)) {
+    if (openSpans > 0) {
+      if (avatarSpan === undefined) {
+        text += decodeEntities(html.slice(textStart, start));
+      }
+      textStart = end;
+    }
+    if (tag?.name !== 'span') {
+      continue;
+    }
+
+    if (tag.isStartTag) {
+      const classes = tag.classNames.split(CLASS_SEPARATOR);
+      if (openSpans > 0) {
+        openSpans += 1;
+        if (avatarSpan === undefined && classes.includes(AVATAR_CLASS)) {
+          avatarSpan = openSpans;
+        }
+      } else if (classes.includes(PERSON_CLASS)) {
+        openSpans = 1;
+        text = '';
+        textStart = end;
+      }
+    } else if (openSpans > 0) {
+      if (avatarSpan === openSpans) {
+        avatarSpan = undefined;
+      }
+      openSpans -= 1;
+      const name = openSpans === 0 ? text.trim().replace(/^@/, '') : '';
+      if (name !== '') {
+        people.push(name);
+      }
+    }
+  }
+  return people;
+}
+
+export function findContent(html: string): ContentPiece[] {
+  const pieces: ContentPiece[] = [];
+  const openSpans: (number | undefined)[] = [];
+  let text = '';
+  let textStart = 0;
+
+  const endText = (): void => {
+    if (text !== '') {
+      pieces.push(['text', text]);
+      text = '';
+    }
+  };
+
+  for (const { tag, start, end } of markup(html)) {
+    text += decodeEntities(html.slice(textStart, start));
+    if (tag === undefined || LEFT_OUT_ELEMENTS.has(tag.name)) {
+      textStart = end === -1 ? html.length : end;
+      continue;
+    }
+    endText();
+    textStart = tag.end;
+
+    if (!tag.isStartTag) {
+      const keptPieces = tag.name === 'span' ? openSpans.pop() : undefined;
+      if (keptPieces !== undefined) {
+        pieces.length = keptPieces;
+      }
+      continue;
+    }
+
+    const classes = tag.classNames.split(CLASS_SEPARATOR);
+    if (tag.name === 'span') {
+      const isLeftOut = classes.some((className) => LEFT_OUT_SPAN_CLASSES.has(className));
+      openSpans.push(isLeftOut ? pieces.length : undefined);
+    }
+    for (const className of classes) {
+      if (TICK_CLASSES.has(className)) {
+        pieces.push(['tick', className]);
+      }
+    }
+    if (tag.name !== 'img' || !classes.includes(AVATAR_CLASS)) {
+      for (const link of tag.links) {
+        pieces.push(['address', withoutSignature(decodeEntities(link))]);
+      }
+    }
+  }
+  text += decodeEntities(html.slice(textStart));
+  endText();
+  return pieces;
+}
+
+function withoutSignature(address: string): string {
+  if (!HTTP_OR_HTTPS.test(address) || !URL.canParse(address)) {
+    return address;
+  }
+  const { host, pathname } = new URL(address);
+  return isNotionFile(host, pathname) ? `https://${host}${pathname}` : address;
+}
+
+export function findBlockTypes(html: string): NotionBlockType[] {
+  const types: NotionBlockType[] = [];
+  for (const { classNames } of startTags(html)) {
+    const type = blockType(classNames.split(CLASS_SEPARATOR));
+    if (type !== undefined) {
+      types.push(type);
+    }
+  }
+  return types;
+}
+
+function blockType(classes: readonly string[]): NotionBlockType | undefined {
+  for (const className of classes) {
+    const type = BLOCK_CLASSES.get(className);
+    if (type !== undefined) {
+      return type;
+    }
+  }
+  return undefined;
+}
+
+export function findPageLinks(html: string): string[] {
+  const ids: string[] = [];
+  const figureIds: (string | undefined)[] = [];
+  let openTables = 0;
+
+  for (const { tag } of markup(html)) {
+    if (tag?.name === 'table') {
+      if (!tag.isStartTag) {
+        openTables = Math.max(openTables - 1, 0);
+      } else if (openTables > 0 || isStructureTable(tag)) {
+        openTables += 1;
+      }
+    } else if (tag?.name === 'figure') {
+      if (tag.isStartTag) {
+        figureIds.push(isLinkToPage(tag) ? figureId(tag) : figureIds.at(-1));
+      } else {
+        figureIds.pop();
+      }
+    } else if (tag?.name === 'a' && tag.isStartTag && tag.href !== undefined && openTables === 0) {
+      const id = linkedPageId(decodeEntities(tag.href));
+      const idAround = figureIds.at(-1);
+      if (id !== undefined && idAround !== '' && idAround !== id) {
+        ids.push(id);
+      }
+    }
+  }
+  return ids;
+}
+
+function isStructureTable({ classNames }: Tag): boolean {
+  return classNames
+    .split(CLASS_SEPARATOR)
+    .some((className) => STRUCTURE_TABLE_CLASSES.has(className));
+}
+
+function isLinkToPage({ classNames }: Tag): boolean {
+  return classNames.split(CLASS_SEPARATOR).includes(LINK_TO_PAGE_CLASS);
+}
+
+function figureId({ id }: Tag): string {
+  return decodeEntities(id).replaceAll('-', '').toLowerCase();
+}
+
+function linkedPageId(link: string): string | undefined {
+  return NOT_LOCAL.test(link) ? idInAddress(link) : idInPath(withoutQuery(link));
+}
+
+function relatedPageId(link: string): string | undefined {
+  if (NOT_LOCAL.test(link)) {
+    return idInAddress(link);
+  }
+  const path = percentDecode(withoutQuery(link));
+  return path.startsWith('/') ? undefined : idInPath(path);
+}
+
+function withoutQuery(link: string): string {
+  return link.split(QUERY_OR_FRAGMENT, 1)[0] ?? '';
+}
+
+function idInPath(path: string): string | undefined {
+  return PAGE_FILE_END.exec(path.slice(-PAGE_FILE_END_LENGTH))?.[1]?.toLowerCase();
+}
+
+function idInAddress(address: string): string | undefined {
+  if (!HTTPS.test(address) || !URL.canParse(address)) {
+    return undefined;
+  }
+  const { host, pathname } = new URL(address);
+  return notionPageId(host, pathname);
+}
+
+export function percentDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+function* startTags(html: string): Generator<StartTag, void, undefined> {
+  for (const { tag, end } of markup(html)) {
+    if (tag?.isStartTag) {
+      yield { ...tag, textEnd: end === -1 ? undefined : end };
+    }
+  }
+}
+
+function* markup(html: string): Generator<Markup, void, undefined> {
+  let start = html.indexOf('<');
+
+  while (start !== -1) {
+    let tag: Tag | undefined;
+    let end: number;
+
+    if (html.startsWith('<!--', start)) {
+      const emptyComment = matchAt(EMPTY_COMMENT, html, start);
+      end =
+        emptyComment === ''
+          ? endOfMatch(COMMENT_END, html, start + 4)
+          : start + emptyComment.length;
+    } else if (matchAt(TAG_START, html, start) !== '') {
+      tag = readTag(html, start);
+      if (tag === undefined) {
+        break;
+      }
+      const contentEnd = tag.isStartTag ? TEXT_ONLY_ELEMENT_ENDS.get(tag.name) : undefined;
+      end = contentEnd === undefined ? tag.end : startOfMatch(contentEnd, html, tag.end);
+    } else if (matchAt(DECLARATION_START, html, start) !== '') {
+      end = endOfMatch(DECLARATION_END, html, start + 2);
+    } else {
+      start = html.indexOf('<', start + 1);
+      continue;
+    }
+
+    yield { tag, start, end };
+    if (end === -1) {
+      break;
+    }
+    start = html.indexOf('<', end);
+  }
+}
+
+export function findLinks(html: string): Links {
+  const links: string[] = [];
+  for (const tag of startTags(html)) {
+    links.push(...tag.links);
+  }
+
+  const local: string[] = [];
+  const expiring: string[] = [];
+  const notionPages: NotionPageLink[] = [];
+  for (const link of links.map(decodeEntities)) {
+    if (!NOT_LOCAL.test(link)) {
+      local.push(link);
+      continue;
+    }
+    if (!HTTPS.test(link) || !URL.canParse(link)) {
+      continue;
+    }
+    const { host, pathname } = new URL(link);
+    const address = `https://${host}${pathname}`;
+    if (isNotionFile(host, pathname)) {
+      expiring.push(address);
+      continue;
+    }
+    const id = notionPageId(host, pathname);
+    if (id !== undefined) {
+      notionPages.push({ id, address });
+    }
+  }
+  return { local, expiring, notionPages };
+}
+
+function notionPageId(host: string, pathname: string): string | undefined {
+  if (!NOTION_PAGE_HOSTS.has(host)) {
+    return undefined;
+  }
+  return NOTION_PAGE_PATH_END.exec(pathname)?.[1]?.replaceAll('-', '').toLowerCase();
+}
+
+function isNotionFile(host: string, pathname: string): boolean {
+  if (NOTION_FILE_HOSTS.has(host)) {
+    return true;
+  }
+  return (
+    host.endsWith(AMAZON_HOST_END) &&
+    (host.startsWith(NOTION_BUCKET_HOST_START) || pathname.startsWith(NOTION_BUCKET_PATH_START))
+  );
+}
+
+function readTag(html: string, start: number): Tag | undefined {
+  const isStartTag = html.charAt(start + 1) !== '/';
+  const nameStart = start + (isStartTag ? 1 : 2);
+  const name = matchAt(TAG_NAME, html, nameStart);
+  const values = new Map<string, string>();
+  let classNames: string | undefined;
+  let id: string | undefined;
+  let position = nameStart + name.length;
+
+  for (;;) {
+    position += matchAt(ATTRIBUTE_GAP, html, position).length;
+    if (position >= html.length) {
+      return undefined;
+    }
+    if (html.charAt(position) === '>') {
+      return {
+        name: name.toLowerCase(),
+        isStartTag,
+        links: [...values.values()],
+        href: values.get('href'),
+        classNames: classNames ?? '',
+        id: id ?? '',
+        end: position + 1,
+      };
+    }
+
+    const attribute = matchAt(ATTRIBUTE_NAME, html, position);
+    position += attribute.length;
+    position += matchAt(SPACES, html, position).length;
+
+    let value = '';
+    if (html.charAt(position) === '=') {
+      position += 1;
+      position += matchAt(SPACES, html, position).length;
+      const quote = html.charAt(position);
+      if (quote === '"' || quote === "'") {
+        const valueEnd = html.indexOf(quote, position + 1);
+        if (valueEnd === -1) {
+          return undefined;
+        }
+        value = html.slice(position + 1, valueEnd);
+        position = valueEnd + 1;
+      } else {
+        value = matchAt(UNQUOTED_VALUE, html, position);
+        position += value.length;
+      }
+    }
+
+    const key = attribute.toLowerCase();
+    if ((key === 'href' || key === 'src') && !values.has(key)) {
+      values.set(key, value);
+    } else if (key === 'class') {
+      classNames ??= value;
+    } else if (key === 'id') {
+      id ??= value;
+    }
+  }
+}
+
+function decodeEntities(text: string): string {
+  return text.replace(
+    ENTITY,
+    (entity: string, decimal?: string, hexadecimal?: string, name?: string) => {
+      if (name !== undefined) {
+        return NAMED_ENTITIES.get(name) ?? entity;
+      }
+      return decimal === undefined
+        ? fromCodePoint(Number.parseInt(hexadecimal ?? '', 16))
+        : fromCodePoint(Number.parseInt(decimal, 10));
+    },
+  );
+}
+
+function fromCodePoint(codePoint: number): string {
+  const isSurrogate = codePoint >= 0xd800 && codePoint <= 0xdfff;
+  if (codePoint === 0 || isSurrogate || codePoint > MAX_CODE_POINT) {
+    return REPLACEMENT_CHARACTER;
+  }
+  return String.fromCodePoint(codePoint);
+}
+
+function matchAt(stickyPattern: RegExp, text: string, index: number): string {
+  stickyPattern.lastIndex = index;
+  return stickyPattern.exec(text)?.[0] ?? '';
+}
+
+function startOfMatch(globalPattern: RegExp, text: string, from: number): number {
+  globalPattern.lastIndex = from;
+  return globalPattern.exec(text)?.index ?? -1;
+}
+
+function endOfMatch(globalPattern: RegExp, text: string, from: number): number {
+  globalPattern.lastIndex = from;
+  return globalPattern.test(text) ? globalPattern.lastIndex : -1;
+}
