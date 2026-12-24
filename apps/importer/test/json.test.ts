@@ -404,13 +404,16 @@ describe('usage', () => {
         '  notnote-import people <export.zip>',
         '  notnote-import blocks <folder>',
         '  notnote-import blocks <export.zip>',
+        '  notnote-import compare <old> <new>',
         '  notnote-import plan   --source notion --workspace <id>',
         '  notnote-import extract --job <id>',
         '  notnote-import verify  --job <id>',
         '',
-        'Add --json to inspect, pages, databases, properties, attachments, embeds, people or blocks to print the result as JSON.',
+        'For compare, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
         '',
-        'Only inspect, pages, databases, properties, attachments, embeds, people and blocks work so far. The other commands follow in Phase 0/1.',
+        'Add --json to inspect, pages, databases, properties, attachments, embeds, people, blocks or compare to print the result as JSON.',
+        '',
+        'Only inspect, pages, databases, properties, attachments, embeds, people, blocks and compare work so far. The other commands follow in Phase 0/1.',
       ].join('\n'),
     );
   });

@@ -2,6 +2,7 @@
 import { APP_NAME, NotNoteError } from '@notnote/shared';
 import { listAttachments, type ExportedAttachment } from './attachments.js';
 import { listBlocks, type ExportedBlock } from './blocks.js';
+import { compareExports, type ExportComparison, type PageChange } from './compare.js';
 import {
   listDatabases,
   listProperties,
@@ -17,6 +18,8 @@ import { listPeople, type ExportedPerson } from './people.js';
 const VALUE_COLUMN = 14;
 const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
 const JSON_FLAG = '--json';
+const OPTION_START = '--';
+const CHANGE_LABELS = { added: 'Added', removed: 'Removed', changed: 'Changed' } as const;
 
 export interface Output {
   write(text: string): unknown;
@@ -27,10 +30,13 @@ export interface CliOutput {
   readonly stderr: Output;
 }
 
-interface ExportCommand<T> {
-  readonly read: (path: string) => T;
+interface ResultFormat<T> {
   readonly toText: (result: T) => string;
   readonly toJson: (result: T) => object;
+}
+
+interface ExportCommand<T> extends ResultFormat<T> {
+  readonly read: (path: string) => T;
 }
 
 export function usage(): string {
@@ -54,13 +60,16 @@ export function usage(): string {
     '  notnote-import people <export.zip>',
     '  notnote-import blocks <folder>',
     '  notnote-import blocks <export.zip>',
+    '  notnote-import compare <old> <new>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties, attachments, embeds, people or blocks to print the result as JSON.`,
+    'For compare, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
-    'Only inspect, pages, databases, properties, attachments, embeds, people and blocks work so far. The other commands follow in Phase 0/1.',
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties, attachments, embeds, people, blocks or compare to print the result as JSON.`,
+    '',
+    'Only inspect, pages, databases, properties, attachments, embeds, people, blocks and compare work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -95,6 +104,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'blocks') {
     return runBlocks(args, output);
+  }
+  if (command === 'compare') {
+    return runCompare(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -178,20 +190,46 @@ function runBlocks(args: readonly string[], output: CliOutput): number {
   return blocks === undefined ? 1 : 0;
 }
 
+function runCompare(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareExports(oldPath, newPath), {
+    toText: comparisonReport,
+    toJson: (result) => result,
+  });
+  return comparison === undefined ? 1 : 0;
+}
+
+function isOption(arg: string): boolean {
+  return arg.startsWith(OPTION_START);
+}
+
 function printExport<T>(
   args: readonly string[],
-  { stdout, stderr }: CliOutput,
-  { read, toText, toJson }: ExportCommand<T>,
+  output: CliOutput,
+  { read, ...format }: ExportCommand<T>,
 ): T | undefined {
   const [path, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
   if (!path || rest.length > 0) {
-    stderr.write(`${usage()}\n`);
+    output.stderr.write(`${usage()}\n`);
     return undefined;
   }
+  return printResult(args, output, () => read(path), format);
+}
 
+function printResult<T>(
+  args: readonly string[],
+  { stdout, stderr }: CliOutput,
+  read: () => T,
+  { toText, toJson }: ResultFormat<T>,
+): T | undefined {
   let result: T;
   try {
-    result = read(path);
+    result = read();
   } catch (error) {
     if (!(error instanceof NotNoteError)) {
       throw error;
@@ -339,6 +377,27 @@ function blocksReport(blocks: readonly ExportedBlock[]): string {
 
 function blockLine({ type, title, id, count }: ExportedBlock): string {
   return `Block: ${type} -> ${title} -> ${NOTION_ADDRESS_START}${id} (blocks: ${count})`;
+}
+
+function comparisonReport({ pages, unchanged }: ExportComparison): string {
+  const lines = pages.map(changeLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: PageChange['change']) =>
+    pages.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function changeLine({ change, title, previousTitle, id }: PageChange): string {
+  const was = previousTitle === null ? '' : ` (was: ${previousTitle})`;
+  return `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}${was}`;
 }
 
 function inspectionReport({

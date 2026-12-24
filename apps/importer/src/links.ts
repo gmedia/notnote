@@ -32,6 +32,7 @@ const MAX_CODE_POINT = 0x10ffff;
 
 const NOT_LOCAL = /^(?:$|#|\/\/|[a-z][a-z\d+.-]*:)/i;
 const HTTPS = /^https:/i;
+const HTTP_OR_HTTPS = /^https?:/i;
 const WEBSITE_START = /^https?:\/\//i;
 const NOTION_FILE_HOSTS: ReadonlySet<string> = new Set(['file.notion.so', 'file.notion.com']);
 const NOTION_BUCKET_HOST_START = 'prod-files-secure.s3.';
@@ -51,6 +52,9 @@ const PROPERTY_ROW_CLASS = /^property-row-(.+)$/s;
 const SOURCE_CLASS = 'source';
 const PERSON_CLASS = 'user';
 const AVATAR_CLASS = 'user-icon';
+const LEFT_OUT_ELEMENTS: ReadonlySet<string> = new Set(['style', 'script', 'link']);
+const LEFT_OUT_SPAN_CLASSES: ReadonlySet<string> = new Set(['katex-html', AVATAR_CLASS]);
+const TICK_CLASSES: ReadonlySet<string> = new Set(['checkbox-on', 'checkbox-off']);
 const BLOCK_CLASSES: ReadonlyMap<string, NotionBlockType> = new Map<string, NotionBlockType>([
   ['bookmark', 'bookmark'],
   ['callout', 'callout'],
@@ -78,6 +82,8 @@ export interface PropertyType {
   readonly name: string;
   readonly type: string;
 }
+
+export type ContentPiece = readonly [kind: 'text' | 'address' | 'tick', value: string];
 
 interface Tag {
   readonly name: string;
@@ -228,6 +234,65 @@ export function findPeople(html: string): string[] {
     }
   }
   return people;
+}
+
+export function findContent(html: string): ContentPiece[] {
+  const pieces: ContentPiece[] = [];
+  const openSpans: (number | undefined)[] = [];
+  let text = '';
+  let textStart = 0;
+
+  const endText = (): void => {
+    if (text !== '') {
+      pieces.push(['text', text]);
+      text = '';
+    }
+  };
+
+  for (const { tag, start, end } of markup(html)) {
+    text += decodeEntities(html.slice(textStart, start));
+    if (tag === undefined || LEFT_OUT_ELEMENTS.has(tag.name)) {
+      textStart = end === -1 ? html.length : end;
+      continue;
+    }
+    endText();
+    textStart = tag.end;
+
+    if (!tag.isStartTag) {
+      const keptPieces = tag.name === 'span' ? openSpans.pop() : undefined;
+      if (keptPieces !== undefined) {
+        pieces.length = keptPieces;
+      }
+      continue;
+    }
+
+    const classes = tag.classNames.split(CLASS_SEPARATOR);
+    if (tag.name === 'span') {
+      const isLeftOut = classes.some((className) => LEFT_OUT_SPAN_CLASSES.has(className));
+      openSpans.push(isLeftOut ? pieces.length : undefined);
+    }
+    for (const className of classes) {
+      if (TICK_CLASSES.has(className)) {
+        pieces.push(['tick', className]);
+      }
+    }
+    if (tag.name !== 'img' || !classes.includes(AVATAR_CLASS)) {
+      for (const link of tag.links) {
+        pieces.push(['address', withoutSignature(decodeEntities(link))]);
+      }
+    }
+  }
+  text += decodeEntities(html.slice(textStart));
+  endText();
+  return pieces;
+}
+
+function withoutSignature(address: string): string {
+  if (!HTTP_OR_HTTPS.test(address) || !URL.canParse(address)) {
+    return address;
+  }
+  const { host, pathname } = new URL(address);
+  return isNotionFile(host, pathname) ? `https://${host}${pathname}` : address;
 }
 
 export function findBlockTypes(html: string): NotionBlockType[] {
