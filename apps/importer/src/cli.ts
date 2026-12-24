@@ -11,6 +11,7 @@ import {
 import { listEmbeds, type ExportedEmbed } from './embeds.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
 import { listPages, type ExportedPage } from './pages.js';
+import { listPeople, type ExportedPerson } from './people.js';
 
 const VALUE_COLUMN = 14;
 const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
@@ -48,13 +49,15 @@ export function usage(): string {
     '  notnote-import attachments <export.zip>',
     '  notnote-import embeds <folder>',
     '  notnote-import embeds <export.zip>',
+    '  notnote-import people <folder>',
+    '  notnote-import people <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties, attachments or embeds to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties, attachments, embeds or people to print the result as JSON.`,
     '',
-    'Only inspect, pages, databases, properties, attachments and embeds work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, properties, attachments, embeds and people work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -83,6 +86,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'embeds') {
     return runEmbeds(args, output);
+  }
+  if (command === 'people') {
+    return runPeople(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -146,6 +152,15 @@ function runEmbeds(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ embeds: result }),
   });
   return embeds === undefined ? 1 : 0;
+}
+
+function runPeople(args: readonly string[], output: CliOutput): number {
+  const people = printExport(args, output, {
+    read: listPeople,
+    toText: peopleReport,
+    toJson: (result) => ({ people: result }),
+  });
+  return people === undefined ? 1 : 0;
 }
 
 function printExport<T>(
@@ -278,6 +293,19 @@ function embedsReport(embeds: readonly ExportedEmbed[]): string {
 
 function embedLine({ host, title, id, count }: ExportedEmbed): string {
   return `Embed: ${host} -> ${title} -> ${NOTION_ADDRESS_START}${id} (embeds: ${count})`;
+}
+
+function peopleReport(people: readonly ExportedPerson[]): string {
+  const lines = people.map(personLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(`${'People:'.padEnd(VALUE_COLUMN)}${people.length}`);
+  return lines.join('\n');
+}
+
+function personLine({ name, pages }: ExportedPerson): string {
+  return `Person: ${name} (pages: ${pages})`;
 }
 
 function inspectionReport({

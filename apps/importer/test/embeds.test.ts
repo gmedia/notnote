@@ -480,10 +480,10 @@ describe('usage', () => {
       '\n  notnote-import attachments <export.zip>\n  notnote-import embeds <folder>\n  notnote-import embeds <export.zip>\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, attachments or embeds to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, properties, attachments, embeds or people to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, attachments and embeds work so far. ',
+      '\nOnly inspect, pages, databases, properties, attachments, embeds and people work so far. ',
     );
   });
 });
