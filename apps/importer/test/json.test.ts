@@ -400,13 +400,15 @@ describe('usage', () => {
         '  notnote-import attachments <export.zip>',
         '  notnote-import embeds <folder>',
         '  notnote-import embeds <export.zip>',
+        '  notnote-import people <folder>',
+        '  notnote-import people <export.zip>',
         '  notnote-import plan   --source notion --workspace <id>',
         '  notnote-import extract --job <id>',
         '  notnote-import verify  --job <id>',
         '',
-        'Add --json to inspect, pages, databases, properties, attachments or embeds to print the result as JSON.',
+        'Add --json to inspect, pages, databases, properties, attachments, embeds or people to print the result as JSON.',
         '',
-        'Only inspect, pages, databases, properties, attachments and embeds work so far. The other commands follow in Phase 0/1.',
+        'Only inspect, pages, databases, properties, attachments, embeds and people work so far. The other commands follow in Phase 0/1.',
       ].join('\n'),
     );
   });

@@ -47,6 +47,8 @@ const PAGE_BODY_CLASS = 'page-body';
 const PROPERTIES_CLASS = 'properties';
 const PROPERTY_ROW_CLASS = /^property-row-(.+)$/s;
 const SOURCE_CLASS = 'source';
+const PERSON_CLASS = 'user';
+const AVATAR_CLASS = 'user-icon';
 
 export interface NotionPageLink {
   readonly id: string;
@@ -169,6 +171,50 @@ function embedHost(address: string): string | undefined {
   }
   const { host, pathname } = new URL(address);
   return HTTPS.test(address) && isNotionFile(host, pathname) ? undefined : host;
+}
+
+export function findPeople(html: string): string[] {
+  const people: string[] = [];
+  let openSpans = 0;
+  let avatarSpan: number | undefined;
+  let text = '';
+  let textStart = 0;
+
+  for (const { tag, start, end } of markup(html)) {
+    if (openSpans > 0) {
+      if (avatarSpan === undefined) {
+        text += decodeEntities(html.slice(textStart, start));
+      }
+      textStart = end;
+    }
+    if (tag?.name !== 'span') {
+      continue;
+    }
+
+    if (tag.isStartTag) {
+      const classes = tag.classNames.split(CLASS_SEPARATOR);
+      if (openSpans > 0) {
+        openSpans += 1;
+        if (avatarSpan === undefined && classes.includes(AVATAR_CLASS)) {
+          avatarSpan = openSpans;
+        }
+      } else if (classes.includes(PERSON_CLASS)) {
+        openSpans = 1;
+        text = '';
+        textStart = end;
+      }
+    } else if (openSpans > 0) {
+      if (avatarSpan === openSpans) {
+        avatarSpan = undefined;
+      }
+      openSpans -= 1;
+      const name = openSpans === 0 ? text.trim().replace(/^@/, '') : '';
+      if (name !== '') {
+        people.push(name);
+      }
+    }
+  }
+  return people;
 }
 
 function* startTags(html: string): Generator<StartTag, void, undefined> {
