@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { APP_NAME, NotNoteError } from '@notnote/shared';
 import { listAttachments, type ExportedAttachment } from './attachments.js';
+import { listBlocks, type ExportedBlock } from './blocks.js';
 import {
   listDatabases,
   listProperties,
@@ -51,13 +52,15 @@ export function usage(): string {
     '  notnote-import embeds <export.zip>',
     '  notnote-import people <folder>',
     '  notnote-import people <export.zip>',
+    '  notnote-import blocks <folder>',
+    '  notnote-import blocks <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties, attachments, embeds or people to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties, attachments, embeds, people or blocks to print the result as JSON.`,
     '',
-    'Only inspect, pages, databases, properties, attachments, embeds and people work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, properties, attachments, embeds, people and blocks work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -89,6 +92,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'people') {
     return runPeople(args, output);
+  }
+  if (command === 'blocks') {
+    return runBlocks(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -161,6 +167,15 @@ function runPeople(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ people: result }),
   });
   return people === undefined ? 1 : 0;
+}
+
+function runBlocks(args: readonly string[], output: CliOutput): number {
+  const blocks = printExport(args, output, {
+    read: listBlocks,
+    toText: blocksReport,
+    toJson: (result) => ({ blocks: result }),
+  });
+  return blocks === undefined ? 1 : 0;
 }
 
 function printExport<T>(
@@ -306,6 +321,24 @@ function peopleReport(people: readonly ExportedPerson[]): string {
 
 function personLine({ name, pages }: ExportedPerson): string {
   return `Person: ${name} (pages: ${pages})`;
+}
+
+function blocksReport(blocks: readonly ExportedBlock[]): string {
+  const lines = blocks.map(blockLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = blocks.reduce((sum, { count }) => sum + count, 0);
+  const kinds = new Set(blocks.map(({ type }) => type)).size;
+  lines.push(
+    `${'Blocks:'.padEnd(VALUE_COLUMN)}${total} (text, lists and media not counted)`,
+    `${'Kinds:'.padEnd(VALUE_COLUMN)}${kinds}`,
+  );
+  return lines.join('\n');
+}
+
+function blockLine({ type, title, id, count }: ExportedBlock): string {
+  return `Block: ${type} -> ${title} -> ${NOTION_ADDRESS_START}${id} (blocks: ${count})`;
 }
 
 function inspectionReport({

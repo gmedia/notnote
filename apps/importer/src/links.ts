@@ -1,3 +1,5 @@
+import type { NotionBlockType } from '@notnote/notion-import';
+
 const TAG_START = /<\/?[a-z]/iy;
 const TAG_NAME = /[^\t\n\f\r />]*/y;
 const SPACES = /[\t\n\f\r ]*/y;
@@ -49,6 +51,17 @@ const PROPERTY_ROW_CLASS = /^property-row-(.+)$/s;
 const SOURCE_CLASS = 'source';
 const PERSON_CLASS = 'user';
 const AVATAR_CLASS = 'user-icon';
+const BLOCK_CLASSES: ReadonlyMap<string, NotionBlockType> = new Map<string, NotionBlockType>([
+  ['bookmark', 'bookmark'],
+  ['callout', 'callout'],
+  ['code', 'code'],
+  ['column-list', 'column_list'],
+  ['equation', 'equation'],
+  ['simple-table', 'table'],
+  ['table_of_contents', 'table_of_contents'],
+  ['to-do-list', 'to_do'],
+  ['toggle', 'toggle'],
+]);
 
 export interface NotionPageLink {
   readonly id: string;
@@ -215,6 +228,27 @@ export function findPeople(html: string): string[] {
     }
   }
   return people;
+}
+
+export function findBlockTypes(html: string): NotionBlockType[] {
+  const types: NotionBlockType[] = [];
+  for (const { classNames } of startTags(html)) {
+    const type = blockType(classNames.split(CLASS_SEPARATOR));
+    if (type !== undefined) {
+      types.push(type);
+    }
+  }
+  return types;
+}
+
+function blockType(classes: readonly string[]): NotionBlockType | undefined {
+  for (const className of classes) {
+    const type = BLOCK_CLASSES.get(className);
+    if (type !== undefined) {
+      return type;
+    }
+  }
+  return undefined;
 }
 
 function* startTags(html: string): Generator<StartTag, void, undefined> {
