@@ -12,7 +12,7 @@ const MARKDOWN_NAME = /^.+ [\da-f]{32}\.md$/is;
 const DATABASE_NAME_END = /_all$/;
 const ID_END = /[\da-f]{32}$/;
 const SITEMAP_NAME = /^index\.[hH][tT][mM][lL]$/;
-const PART_NAME = /^Export-.+-Part-\d+\.[zZ][iI][pP]$/s;
+const PART_NAME = /^Export-[^/]+-Part-\d+\.[zZ][iI][pP]$/;
 const FIRST_PART_NAME = /^Export-.+-Part-1\.[zZ][iI][pP]$/s;
 const ZIP_NAME = /\.zip$/i;
 const SYSTEM_NAMES: ReadonlySet<string> = new Set(['.DS_Store', 'Thumbs.db']);
@@ -53,6 +53,11 @@ export interface PageFile {
   readonly file: ExportFile;
   readonly name: string;
   readonly id: string;
+}
+
+interface OpenedExport {
+  readonly files: readonly ExportFile[];
+  readonly isFolder: boolean;
 }
 
 interface Classification {
@@ -124,30 +129,31 @@ export function findAttachments(counted: readonly ExportFile[]): readonly Export
 }
 
 export function openHtmlExport(path: string): HtmlExport {
-  const files = openExport(path);
+  const { files, isFolder } = openExport(path);
   const exported = files.filter(({ name }) => !dirname(name).split('/').includes(SYSTEM_FOLDER));
   checkHtmlExport(path, namesOf(exported));
-  return { files, exported, counted: exported.filter(({ name }) => isCounted(name)) };
+  return { files, exported, counted: exported.filter(({ name }) => isCounted(name, isFolder)) };
 }
 
 function namesOf(files: readonly ExportFile[]): string[] {
   return files.map(({ name }) => name);
 }
 
-function openExport(path: string): ExportFile[] {
+function openExport(path: string): OpenedExport {
   const stats = reading(path, () => statSync(path, { throwIfNoEntry: false }));
   if (stats === undefined) {
     throw new NotNoteError('export_not_found', `Cannot inspect ${path}: it does not exist`);
   }
   if (stats.isDirectory()) {
-    return listFiles(path).map((name) => ({
+    const files = listFiles(path).map((name) => ({
       name,
       readText: () => readFileSync(`${path}/${name}`, 'utf8'),
       readSize: () => lstatSync(`${path}/${name}`).size,
     }));
+    return { files, isFolder: true };
   }
   if (stats.isFile() && ZIP_NAME.test(path)) {
-    return reading(path, () => openZip(path, stats.size));
+    return { files: reading(path, () => openZip(path, stats.size)), isFolder: false };
   }
   throw new NotNoteError('export_not_a_folder', `Cannot inspect ${path}: it is not a folder`);
 }
@@ -189,9 +195,9 @@ function listFiles(root: string): string[] {
   return files.sort();
 }
 
-function isCounted(file: string): boolean {
-  const name = basename(file);
-  return !SYSTEM_NAMES.has(name) && !PART_NAME.test(name);
+function isCounted(file: string, isInFolder: boolean): boolean {
+  const isLeftoverPart = isInFolder && PART_NAME.test(file);
+  return !SYSTEM_NAMES.has(basename(file)) && !isLeftoverPart;
 }
 
 function classify(files: readonly ExportFile[]): Classification {

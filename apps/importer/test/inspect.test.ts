@@ -210,6 +210,17 @@ describe('pages, databases and attachments', () => {
 
     expect(result).toEqual(found(totals(1, 0, 0, '1, 0 missing')));
   });
+
+  it('counts an upload that is named like a part, but not the parts at the top level', () => {
+    const result = inspect({
+      [HOME]: '<a href="Export-1-Part-1.zip">part</a>',
+      'Export-1-Part-1.zip': '',
+      'Export-1-Part-2.ZIP': '',
+      'Home/Export-2-Part-1.zip': '',
+    });
+
+    expect(result).toEqual(found(totals(1, 0, 1, '1, 0 missing')));
+  });
 });
 
 describe('sitemap', () => {
