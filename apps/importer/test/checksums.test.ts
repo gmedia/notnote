@@ -393,10 +393,10 @@ describe('usage', () => {
       ' and the older export comes first.\n\nTo check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.\n\nchecksums needs --json if the path of a file is - or holds a control character.\n\nAdd --json to ',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout, compare-checksums and fidelity work so far. ',
+      '\nOnly inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums and fidelity work so far. ',
     );
   });
 });
