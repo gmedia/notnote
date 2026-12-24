@@ -616,22 +616,22 @@ describe('a large page', () => {
 });
 
 describe('usage', () => {
-  it('lists compare after blocks, explains the paths and says that compare works', () => {
+  it('lists compare after backlinks, explains the paths and says that compare works', () => {
     const { exitCode, stdout } = run('--help');
 
     expect(exitCode).toBe(0);
     expect(stdout).toBe(`${usage()}\n`);
     expect(stdout).toContain(
-      '\n  notnote-import blocks <export.zip>\n  notnote-import compare <old> <new>\n  notnote-import plan ',
+      '\n  notnote-import backlinks <export.zip>\n  notnote-import compare <old> <new>\n  notnote-import plan ',
     );
     expect(stdout).toContain(
       '\nFor compare, <old> and <new> are each a folder or a ZIP file, and the older export comes first.\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, attachments, embeds, people, blocks or compare to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks or compare to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, attachments, embeds, people, blocks and compare work so far. ',
+      '\nOnly inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks and compare work so far. ',
     );
   });
 });

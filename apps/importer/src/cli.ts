@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { APP_NAME, NotNoteError } from '@notnote/shared';
 import { listAttachments, type ExportedAttachment } from './attachments.js';
+import { listBacklinks, type ExportBacklinks, type LinkedPage } from './backlinks.js';
 import { listBlocks, type ExportedBlock } from './blocks.js';
 import { compareExports, type ExportComparison, type PageChange } from './compare.js';
 import {
@@ -60,6 +61,8 @@ export function usage(): string {
     '  notnote-import people <export.zip>',
     '  notnote-import blocks <folder>',
     '  notnote-import blocks <export.zip>',
+    '  notnote-import backlinks <folder>',
+    '  notnote-import backlinks <export.zip>',
     '  notnote-import compare <old> <new>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
@@ -67,9 +70,9 @@ export function usage(): string {
     '',
     'For compare, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties, attachments, embeds, people, blocks or compare to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks or compare to print the result as JSON.`,
     '',
-    'Only inspect, pages, databases, properties, attachments, embeds, people, blocks and compare work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks and compare work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -104,6 +107,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'blocks') {
     return runBlocks(args, output);
+  }
+  if (command === 'backlinks') {
+    return runBacklinks(args, output);
   }
   if (command === 'compare') {
     return runCompare(args, output);
@@ -188,6 +194,15 @@ function runBlocks(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ blocks: result }),
   });
   return blocks === undefined ? 1 : 0;
+}
+
+function runBacklinks(args: readonly string[], output: CliOutput): number {
+  const backlinks = printExport(args, output, {
+    read: listBacklinks,
+    toText: backlinksReport,
+    toJson: (result) => result,
+  });
+  return backlinks === undefined ? 1 : 0;
 }
 
 function runCompare(args: readonly string[], output: CliOutput): number {
@@ -377,6 +392,22 @@ function blocksReport(blocks: readonly ExportedBlock[]): string {
 
 function blockLine({ type, title, id, count }: ExportedBlock): string {
   return `Block: ${type} -> ${title} -> ${NOTION_ADDRESS_START}${id} (blocks: ${count})`;
+}
+
+function backlinksReport({ backlinks, notLinked }: ExportBacklinks): string {
+  const lines = backlinks.map(linkedPageLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Linked:'.padEnd(VALUE_COLUMN)}${backlinks.length}`,
+    `${'Not linked:'.padEnd(VALUE_COLUMN)}${notLinked}`,
+  );
+  return lines.join('\n');
+}
+
+function linkedPageLine({ title, id, pages }: LinkedPage): string {
+  return `Linked: ${title} -> ${NOTION_ADDRESS_START}${id} (pages: ${pages})`;
 }
 
 function comparisonReport({ pages, unchanged }: ExportComparison): string {

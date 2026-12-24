@@ -45,6 +45,10 @@ const NOTION_PAGE_HOSTS: ReadonlySet<string> = new Set([
 ]);
 const NOTION_PAGE_PATH_END = /[/-]([\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/*$/i;
 
+const QUERY_OR_FRAGMENT = /[?#]/;
+const PAGE_FILE_END = /^([\da-f]{32})\.html$/i;
+const PAGE_FILE_END_LENGTH = 37;
+
 const CLASS_SEPARATOR = /[\t\n\f\r ]+/;
 const PAGE_BODY_CLASS = 'page-body';
 const PROPERTIES_CLASS = 'properties';
@@ -52,6 +56,11 @@ const PROPERTY_ROW_CLASS = /^property-row-(.+)$/s;
 const SOURCE_CLASS = 'source';
 const PERSON_CLASS = 'user';
 const AVATAR_CLASS = 'user-icon';
+const LINK_TO_PAGE_CLASS = 'link-to-page';
+const STRUCTURE_TABLE_CLASSES: ReadonlySet<string> = new Set([
+  'collection-content',
+  PROPERTIES_CLASS,
+]);
 const LEFT_OUT_ELEMENTS: ReadonlySet<string> = new Set(['style', 'script', 'link']);
 const LEFT_OUT_SPAN_CLASSES: ReadonlySet<string> = new Set(['katex-html', AVATAR_CLASS]);
 const TICK_CLASSES: ReadonlySet<string> = new Set(['checkbox-on', 'checkbox-off']);
@@ -91,6 +100,7 @@ interface Tag {
   readonly links: readonly string[];
   readonly href: string | undefined;
   readonly classNames: string;
+  readonly id: string;
   readonly end: number;
 }
 
@@ -316,6 +326,61 @@ function blockType(classes: readonly string[]): NotionBlockType | undefined {
   return undefined;
 }
 
+export function findPageLinks(html: string): string[] {
+  const ids: string[] = [];
+  const figureIds: (string | undefined)[] = [];
+  let openTables = 0;
+
+  for (const { tag } of markup(html)) {
+    if (tag?.name === 'table') {
+      if (!tag.isStartTag) {
+        openTables = Math.max(openTables - 1, 0);
+      } else if (openTables > 0 || isStructureTable(tag)) {
+        openTables += 1;
+      }
+    } else if (tag?.name === 'figure') {
+      if (tag.isStartTag) {
+        figureIds.push(isLinkToPage(tag) ? figureId(tag) : figureIds.at(-1));
+      } else {
+        figureIds.pop();
+      }
+    } else if (tag?.name === 'a' && tag.isStartTag && tag.href !== undefined && openTables === 0) {
+      const id = linkedPageId(decodeEntities(tag.href));
+      const idAround = figureIds.at(-1);
+      if (id !== undefined && idAround !== '' && idAround !== id) {
+        ids.push(id);
+      }
+    }
+  }
+  return ids;
+}
+
+function isStructureTable({ classNames }: Tag): boolean {
+  return classNames
+    .split(CLASS_SEPARATOR)
+    .some((className) => STRUCTURE_TABLE_CLASSES.has(className));
+}
+
+function isLinkToPage({ classNames }: Tag): boolean {
+  return classNames.split(CLASS_SEPARATOR).includes(LINK_TO_PAGE_CLASS);
+}
+
+function figureId({ id }: Tag): string {
+  return decodeEntities(id).replaceAll('-', '').toLowerCase();
+}
+
+function linkedPageId(link: string): string | undefined {
+  if (!NOT_LOCAL.test(link)) {
+    const [path = ''] = link.split(QUERY_OR_FRAGMENT, 1);
+    return PAGE_FILE_END.exec(path.slice(-PAGE_FILE_END_LENGTH))?.[1]?.toLowerCase();
+  }
+  if (!HTTPS.test(link) || !URL.canParse(link)) {
+    return undefined;
+  }
+  const { host, pathname } = new URL(link);
+  return notionPageId(host, pathname);
+}
+
 function* startTags(html: string): Generator<StartTag, void, undefined> {
   for (const { tag, end } of markup(html)) {
     if (tag?.isStartTag) {
@@ -413,6 +478,7 @@ function readTag(html: string, start: number): Tag | undefined {
   const name = matchAt(TAG_NAME, html, nameStart);
   const values = new Map<string, string>();
   let classNames: string | undefined;
+  let id: string | undefined;
   let position = nameStart + name.length;
 
   for (;;) {
@@ -427,6 +493,7 @@ function readTag(html: string, start: number): Tag | undefined {
         links: [...values.values()],
         href: values.get('href'),
         classNames: classNames ?? '',
+        id: id ?? '',
         end: position + 1,
       };
     }
@@ -458,6 +525,8 @@ function readTag(html: string, start: number): Tag | undefined {
       values.set(key, value);
     } else if (key === 'class') {
       classNames ??= value;
+    } else if (key === 'id') {
+      id ??= value;
     }
   }
 }

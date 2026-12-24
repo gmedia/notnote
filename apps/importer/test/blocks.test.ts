@@ -465,10 +465,10 @@ describe('usage', () => {
       '\n  notnote-import people <export.zip>\n  notnote-import blocks <folder>\n  notnote-import blocks <export.zip>\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, attachments, embeds, people, blocks or compare to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks or compare to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, attachments, embeds, people, blocks and compare work so far. ',
+      '\nOnly inspect, pages, databases, properties, attachments, embeds, people, blocks, backlinks and compare work so far. ',
     );
   });
 });
