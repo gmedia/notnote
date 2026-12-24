@@ -29,10 +29,13 @@ const PART_NAME = /^[^/]*-Part-(\d+)\.zip$/i;
 const ABSOLUTE_NAME = /^(?:[a-z]:)?\//i;
 const FOLDER_NAME_END = /\/$/;
 
+export const PIECE_SIZE = 64 * 1024;
+
 export interface ExportFile {
   readonly name: string;
   readonly readText: () => string;
   readonly readSize: () => number;
+  readonly readPieces: () => Iterable<Buffer>;
 }
 
 interface Archive {
@@ -83,7 +86,14 @@ export function openZip(path: string, size: number): ExportFile[] {
       name: entry.name,
       readText: () => readContent(entry).toString('utf8'),
       readSize: () => entry.size,
+      readPieces: () => slices(readContent(entry)),
     }));
+}
+
+function* slices(content: Buffer): Generator<Buffer> {
+  for (let start = 0; start < content.length; start += PIECE_SIZE) {
+    yield content.subarray(start, start + PIECE_SIZE);
+  }
 }
 
 function partNumber({ name }: Entry): number {

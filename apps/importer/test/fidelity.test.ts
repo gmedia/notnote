@@ -718,10 +718,10 @@ describe('usage', () => {
         '  notnote-import plan ',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, compare-layout or fidelity to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout or fidelity to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, compare-layout and fidelity work so far. ',
+      '\nOnly inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout and fidelity work so far. ',
     );
   });
 });

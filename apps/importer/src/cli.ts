@@ -3,6 +3,7 @@ import { APP_NAME, NotNoteError } from '@notnote/shared';
 import { listAttachments, type ExportedAttachment } from './attachments.js';
 import { listBacklinks, type ExportBacklinks, type LinkedPage } from './backlinks.js';
 import { listBlocks, type ExportedBlock } from './blocks.js';
+import { listChecksums, type ExportedChecksum } from './checksums.js';
 import { compareExports, type ExportComparison, type PageChange } from './compare.js';
 import {
   compareLayouts,
@@ -65,6 +66,8 @@ export function usage(): string {
     '  notnote-import relations <export.zip>',
     '  notnote-import attachments <folder>',
     '  notnote-import attachments <export.zip>',
+    '  notnote-import checksums <folder>',
+    '  notnote-import checksums <export.zip>',
     '  notnote-import embeds <folder>',
     '  notnote-import embeds <export.zip>',
     '  notnote-import people <folder>',
@@ -83,9 +86,13 @@ export function usage(): string {
     '',
     'For compare and compare-layout, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, compare-layout or fidelity to print the result as JSON.`,
+    'To check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.',
     '',
-    'Only inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, compare-layout and fidelity work so far. The other commands follow in Phase 0/1.',
+    `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
+    '',
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout or fidelity to print the result as JSON.`,
+    '',
+    'Only inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, compare, compare-layout and fidelity work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -114,6 +121,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'attachments') {
     return runAttachments(args, output);
+  }
+  if (command === 'checksums') {
+    return runChecksums(args, output);
   }
   if (command === 'embeds') {
     return runEmbeds(args, output);
@@ -198,6 +208,15 @@ function runAttachments(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ attachments: result }),
   });
   return attachments === undefined ? 1 : 0;
+}
+
+function runChecksums(args: readonly string[], output: CliOutput): number {
+  const checksums = printExport(args, output, {
+    read: (path) => listChecksums(path, { asTextList: !args.includes(JSON_FLAG) }),
+    toText: checksumsReport,
+    toJson: (result) => ({ checksums: result }),
+  });
+  return checksums === undefined ? 1 : 0;
 }
 
 function runEmbeds(args: readonly string[], output: CliOutput): number {
@@ -313,7 +332,9 @@ function printResult<T>(
   }
 
   const report = args.includes(JSON_FLAG) ? jsonReport(toJson(result)) : toText(result);
-  stdout.write(`${report}\n`);
+  if (report !== '') {
+    stdout.write(`${report}\n`);
+  }
   return result;
 }
 
@@ -434,6 +455,15 @@ function attachmentLine({ path, size }: ExportedAttachment): string {
 
 function attachmentsTotal(attachments: number): string {
   return `${'Attachments:'.padEnd(VALUE_COLUMN)}${attachments}`;
+}
+
+function checksumsReport(checksums: readonly ExportedChecksum[]): string {
+  return checksums.map(checksumLine).join('\n');
+}
+
+function checksumLine({ path, sha256 }: ExportedChecksum): string {
+  const start = path.includes('\\') ? '\\' : '';
+  return `${start}${sha256}  ${path.replaceAll('\\', '\\\\')}`;
 }
 
 function embedsReport(embeds: readonly ExportedEmbed[]): string {
