@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { APP_NAME, NotNoteError } from '@notnote/shared';
+import { listAttachments, type ExportedAttachment } from './attachments.js';
 import {
   listDatabases,
   listProperties,
@@ -34,11 +35,13 @@ export function usage(): string {
     '  notnote-import databases <export.zip>',
     '  notnote-import properties <folder>',
     '  notnote-import properties <export.zip>',
+    '  notnote-import attachments <folder>',
+    '  notnote-import attachments <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'Only inspect, pages, databases and properties work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, properties and attachments work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -61,6 +64,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'properties') {
     return runProperties(args, output);
+  }
+  if (command === 'attachments') {
+    return runAttachments(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -105,6 +111,16 @@ function runProperties(args: readonly string[], { stdout, stderr }: CliOutput): 
   }
 
   stdout.write(`${propertiesReport(databases)}\n`);
+  return 0;
+}
+
+function runAttachments(args: readonly string[], { stdout, stderr }: CliOutput): number {
+  const attachments = readExport(args, stderr, listAttachments);
+  if (attachments === undefined) {
+    return 1;
+  }
+
+  stdout.write(`${attachmentsReport(attachments)}\n`);
   return 0;
 }
 
@@ -179,6 +195,24 @@ function propertyLines({ title, id, properties }: DatabaseProperties): string[] 
   return properties.map((name) => `Property: ${title} ${id} -> ${name}`);
 }
 
+function attachmentsReport(attachments: readonly ExportedAttachment[]): string {
+  const lines = attachments.map(attachmentLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const bytes = attachments.reduce((total, { size }) => total + size, 0);
+  lines.push(attachmentsTotal(attachments.length), `${'Bytes:'.padEnd(VALUE_COLUMN)}${bytes}`);
+  return lines.join('\n');
+}
+
+function attachmentLine({ path, size }: ExportedAttachment): string {
+  return `Attachment: ${path} (bytes: ${size})`;
+}
+
+function attachmentsTotal(attachments: number): string {
+  return `${'Attachments:'.padEnd(VALUE_COLUMN)}${attachments}`;
+}
+
 function inspectionReport({
   pages,
   databases,
@@ -199,7 +233,7 @@ function inspectionReport({
   lines.push(
     pagesTotal(pages),
     `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
-    `${'Attachments:'.padEnd(VALUE_COLUMN)}${attachments}`,
+    attachmentsTotal(attachments),
     `${'Local links:'.padEnd(VALUE_COLUMN)}${localLinks}, ${missing.length} missing`,
   );
   if (expiring.length > 0) {

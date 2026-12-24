@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { posix } from 'node:path';
 import { NotNoteError } from '@notnote/shared';
 import { readDatabaseName } from './database-name.js';
@@ -57,13 +57,13 @@ export interface PageFile {
 
 interface Classification {
   readonly databases: number;
-  readonly attachments: number;
+  readonly attachments: readonly ExportFile[];
   readonly linkSources: readonly string[];
 }
 
 export function inspectExport(path: string): ExportInspection {
   const { files, exported, counted } = openHtmlExport(path);
-  const { linkSources, ...counts } = classify(namesOf(counted));
+  const { databases, attachments, linkSources } = classify(counted);
   const sources = new Set(linkSources);
   const existing = new Set(files.map(({ name }) => name.normalize('NFC')));
   const exportedIds = idsInNames(namesOf(exported));
@@ -94,8 +94,15 @@ export function inspectExport(path: string): ExportInspection {
     }
   }
 
-  const pages = findPages(counted).length;
-  return { pages, ...counts, localLinks, missing, expiring, outside };
+  return {
+    pages: findPages(counted).length,
+    databases,
+    attachments: attachments.length,
+    localLinks,
+    missing,
+    expiring,
+    outside,
+  };
 }
 
 export function findPages(counted: readonly ExportFile[]): PageFile[] {
@@ -110,6 +117,10 @@ export function findPages(counted: readonly ExportFile[]): PageFile[] {
     }
     return [{ file, name, id }];
   });
+}
+
+export function findAttachments(counted: readonly ExportFile[]): readonly ExportFile[] {
+  return classify(counted).attachments;
 }
 
 export function openHtmlExport(path: string): HtmlExport {
@@ -132,6 +143,7 @@ function openExport(path: string): ExportFile[] {
     return listFiles(path).map((name) => ({
       name,
       readText: () => readFileSync(`${path}/${name}`, 'utf8'),
+      readSize: () => lstatSync(`${path}/${name}`).size,
     }));
   }
   if (stats.isFile() && ZIP_NAME.test(path)) {
@@ -182,12 +194,12 @@ function isCounted(file: string): boolean {
   return !SYSTEM_NAMES.has(name) && !PART_NAME.test(name);
 }
 
-function classify(files: readonly string[]): Classification {
+function classify(files: readonly ExportFile[]): Classification {
   const databaseIds = new Set<string>();
   const topFolders = new Set<string>();
   let topDepth = Infinity;
 
-  for (const file of files) {
+  for (const file of namesOf(files)) {
     const name = basename(file);
     const databaseId = readDatabaseName(name)?.databaseId;
     if (databaseId !== undefined) {
@@ -207,16 +219,16 @@ function classify(files: readonly string[]): Classification {
   }
 
   const linkSources: string[] = [];
-  let attachments = 0;
+  const attachments: ExportFile[] = [];
 
   for (const file of files) {
-    const name = basename(file);
+    const name = basename(file.name);
     if (PAGE_NAME.test(name)) {
-      linkSources.push(file);
-    } else if (SITEMAP_NAME.test(name) && topFolders.has(dirname(file))) {
-      linkSources.push(file);
+      linkSources.push(file.name);
+    } else if (SITEMAP_NAME.test(name) && topFolders.has(dirname(file.name))) {
+      linkSources.push(file.name);
     } else if (readDatabaseName(name) === undefined) {
-      attachments += 1;
+      attachments.push(file);
     }
   }
 

@@ -32,6 +32,7 @@ const FOLDER_NAME_END = /\/$/;
 export interface ExportFile {
   readonly name: string;
   readonly readText: () => string;
+  readonly readSize: () => number;
 }
 
 interface Archive {
@@ -81,6 +82,7 @@ export function openZip(path: string, size: number): ExportFile[] {
     .map((entry) => ({
       name: entry.name,
       readText: () => readContent(entry).toString('utf8'),
+      readSize: () => entry.size,
     }));
 }
 
