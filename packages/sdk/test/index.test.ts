@@ -1,7 +1,7 @@
 import { getEventListeners } from 'node:events';
 import { NotNoteError } from '@notnote/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createClient, NotNoteHttpError, type SdkOptions } from '../src/index';
+import { createClient, NotNoteHttpError, type SdkOptions, type SdkRequestInit } from '../src/index';
 
 const BASE_URL = 'https://notnote.example';
 
@@ -406,5 +406,208 @@ describe('sdk time limit and cancelling', () => {
     expect(outcome.state).not.toBe('pending');
     expect(getEventListeners(signal, 'abort')).toHaveLength(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+async function sentInit(init: SdkRequestInit): Promise<RequestInit> {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response('{}'));
+  await clientWith({ fetchImpl }).request('/v1/pages', init);
+  const sent = fetchImpl.mock.calls[0]?.[1];
+  if (!sent) {
+    throw new Error('fetchImpl did not receive an init object');
+  }
+  return sent;
+}
+
+async function sentRequest(init: SdkRequestInit): Promise<Request> {
+  return new Request(`${BASE_URL}/v1/pages`, await sentInit(init));
+}
+
+async function refusalOf(init: SdkRequestInit): Promise<NotNoteError> {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response('{}'));
+  const error = await rejectionOf(clientWith({ fetchImpl }).request('/v1/pages', init));
+
+  expect(fetchImpl).not.toHaveBeenCalled();
+  if (!(error instanceof NotNoteError)) {
+    throw error;
+  }
+  return error;
+}
+
+function circularValue(): object {
+  const value: Record<string, unknown> = {};
+  value['privateLoop'] = value;
+  return value;
+}
+
+describe('sdk json bodies', () => {
+  it('sends a value as JSON', async () => {
+    const json = { title: 'Test', parentId: null, tags: ['a', 'b'], skipped: undefined };
+    const request = await sentRequest({ method: 'POST', json });
+
+    expect(request.method).toBe('POST');
+    expect(request.headers.get('content-type')).toBe('application/json');
+    await expect(request.text()).resolves.toBe('{"title":"Test","parentId":null,"tags":["a","b"]}');
+  });
+
+  it.each(['content-type', 'Content-Type', 'CONTENT-TYPE'])(
+    "keeps the caller's own type set as %s",
+    async (name) => {
+      const request = await sentRequest({
+        method: 'PATCH',
+        headers: { [name]: 'application/merge-patch+json' },
+        json: { title: null },
+      });
+
+      expect(request.headers.get('content-type')).toBe('application/merge-patch+json');
+      await expect(request.text()).resolves.toBe('{"title":null}');
+    },
+  );
+
+  it.each([
+    [null, 'null'],
+    [false, 'false'],
+    [0, '0'],
+    ['', '""'],
+    [{}, '{}'],
+  ])('sends %j as JSON', async (json, text) => {
+    const sent = await sentInit({ method: 'POST', json });
+
+    expect(sent.body).toBe(text);
+    expect(new Headers(sent.headers).get('content-type')).toBe('application/json');
+  });
+
+  it('treats undefined as no json', async () => {
+    const sent = await sentInit({ method: 'POST', json: undefined });
+
+    expect(sent).not.toHaveProperty('body');
+    expect(new Headers(sent.headers).has('content-type')).toBe(false);
+  });
+
+  it.each([null, undefined])('accepts json next to a body that is %s', async (body) => {
+    const sent = await sentInit({ method: 'POST', body, json: { ok: true } } as SdkRequestInit);
+
+    expect(sent.body).toBe('{"ok":true}');
+  });
+
+  it.each([
+    ['a string', 'text'],
+    ['an empty string', ''],
+    ['a form', new URLSearchParams({ a: '1' })],
+  ])('refuses json together with %s as body', async (_name, body) => {
+    const error = await refusalOf({ method: 'POST', body, json: { ok: true } });
+
+    expect(error.code).toBe('invalid_body');
+    expect(error).not.toHaveProperty('cause');
+  });
+
+  it.each([
+    ['a BigInt', { count: 987654321n }],
+    ['a circular object', circularValue()],
+  ])('refuses %s and keeps the original error as the cause', async (_name, json) => {
+    const error = await refusalOf({ method: 'POST', json });
+
+    expect(error.code).toBe('invalid_body');
+    expect(error.cause).toBeInstanceOf(TypeError);
+    expect(error.message).not.toContain((error.cause as TypeError).message);
+    expect(error.message).not.toMatch(/987654321|privateLoop/);
+  });
+
+  it('refuses a value whose toJSON throws without quoting the error', async () => {
+    const failure = new Error('private text');
+    const json = {
+      toJSON() {
+        throw failure;
+      },
+    };
+    const error = await refusalOf({ method: 'POST', json });
+
+    expect(error.code).toBe('invalid_body');
+    expect(error.cause).toBe(failure);
+    expect(error.message).not.toContain('private text');
+  });
+
+  it.each([
+    ['a function', function privateFunction() {}],
+    ['a symbol', Symbol('privateSymbol')],
+    ['a value whose toJSON returns undefined', { toJSON: () => undefined }],
+  ])('refuses %s without a cause', async (_name, json) => {
+    const error = await refusalOf({ method: 'POST', json });
+
+    expect(error.code).toBe('invalid_body');
+    expect(error).not.toHaveProperty('cause');
+    expect(error.message).not.toMatch(/private/);
+  });
+
+  it("rejects with the caller's own reason when a cancelled request cannot be encoded", async () => {
+    const reason = new Error('cancelled by the caller');
+    const fetchImpl = vi.fn(neverAnswers);
+    const error = await rejectionOf(
+      clientWith({ fetchImpl }).request('/v1/pages', {
+        method: 'POST',
+        json: 1n,
+        signal: AbortSignal.abort(reason),
+      }),
+    );
+
+    expect(error).toBe(reason);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a value that cannot be encoded', { json: 1n }],
+    ['json together with a body', { json: {}, body: 'text' }],
+  ])('leaves no timer or listener behind after refusing %s', async (_name, init) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { signal } = new AbortController();
+      const error = await refusalOf({ method: 'POST', signal, ...init });
+
+      expect(error.code).toBe('invalid_body');
+      expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([{ ok: true }, undefined])('keeps the json key %j away from fetchImpl', async (json) => {
+    expect(await sentInit({ method: 'POST', json })).not.toHaveProperty('json');
+  });
+
+  it.each([
+    ['a plain object', { 'x-test': 'kept' }],
+    ['a Headers object', new Headers({ 'x-test': 'kept' })],
+  ])("does not change the caller's init with headers in %s", async (_name, headers) => {
+    const json = { ok: true };
+    const init = { method: 'POST', headers, json };
+    const sent = await sentInit(init);
+
+    expect(sent.body).toBe('{"ok":true}');
+    expect(new Headers(sent.headers).get('x-test')).toBe('kept');
+    expect(Object.keys(init)).toEqual(['method', 'headers', 'json']);
+    expect(init.headers).toBe(headers);
+    expect(init.json).toBe(json);
+    expect([...new Headers(headers)]).toEqual([['x-test', 'kept']]);
+  });
+});
+
+describe('sdk requests without json', () => {
+  it.each([
+    ['a string', 'text', 'text/plain;charset=UTF-8'],
+    ['a form', new URLSearchParams({ a: '1' }), 'application/x-www-form-urlencoded;charset=UTF-8'],
+  ])('leaves the type of %s body to the platform', async (_name, body, type) => {
+    const request = await sentRequest({ method: 'POST', body });
+
+    expect(request.headers.get('content-type')).toBe(type);
+    await expect(request.text()).resolves.toBe(String(body));
+  });
+
+  it('accepts a Request as init', async () => {
+    const init = new Request(BASE_URL, { method: 'POST', headers: { 'x-test': 'kept' } });
+    const sent = await sentInit(init);
+
+    expect(new Headers(sent.headers).get('x-test')).toBe('kept');
+    expect(sent).not.toHaveProperty('body');
   });
 });
