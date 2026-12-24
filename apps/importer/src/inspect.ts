@@ -67,8 +67,17 @@ interface Classification {
 }
 
 export function inspectExport(path: string): ExportInspection {
+  return scanExport(path);
+}
+
+export function scanExport(
+  path: string,
+  visit?: (page: PageFile, html: string) => void,
+): ExportInspection {
   const { files, exported, counted } = openHtmlExport(path);
   const { databases, attachments, linkSources } = classify(counted);
+  const pages = findPages(counted);
+  const listed = new Map(pages.map((page) => [page.file.name, page]));
   const sources = new Set(linkSources);
   const existing = new Set(files.map(({ name }) => name.normalize('NFC')));
   const exportedIds = idsInNames(namesOf(exported));
@@ -78,7 +87,12 @@ export function inspectExport(path: string): ExportInspection {
   let localLinks = 0;
 
   for (const { name: page, readText } of files.filter(({ name }) => sources.has(name))) {
-    const links = findLinks(reading(page, readText));
+    const html = reading(page, readText);
+    const listedPage = listed.get(page);
+    if (listedPage !== undefined) {
+      visit?.(listedPage, html);
+    }
+    const links = findLinks(html);
     const targets = new Set(links.local.map((link) => resolveLink(page, link, existing)));
     localLinks += targets.size;
     for (const target of [...targets].sort()) {
@@ -100,7 +114,7 @@ export function inspectExport(path: string): ExportInspection {
   }
 
   return {
-    pages: findPages(counted).length,
+    pages: pages.length,
     databases,
     attachments: attachments.length,
     localLinks,

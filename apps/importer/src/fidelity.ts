@@ -1,0 +1,75 @@
+import { isNativeMapping, placeholderRate, type NotionBlockType } from '@notnote/notion-import';
+import { scanExport } from './inspect.js';
+import { findFidelityBlockTypes } from './links.js';
+
+export interface FidelityBlocks {
+  readonly total: number;
+  readonly native: number;
+  readonly placeholders: number;
+  readonly nativeCoverage: number;
+  readonly placeholderRate: number;
+}
+
+export interface FidelityLinks {
+  readonly local: number;
+  readonly resolved: number;
+  readonly missing: number;
+  readonly expiring: number;
+  readonly outside: number;
+}
+
+export interface UnsupportedBlocks {
+  readonly type: NotionBlockType;
+  readonly blocks: number;
+}
+
+export interface ExportFidelity {
+  readonly pages: number;
+  readonly blocks: FidelityBlocks;
+  readonly links: FidelityLinks;
+  readonly unsupported: readonly string[];
+  readonly unsupportedBlocks: readonly UnsupportedBlocks[];
+}
+
+export function readFidelity(path: string): ExportFidelity {
+  let native = 0;
+  let placeholders = 0;
+  const placeholderCounts = new Map<NotionBlockType, number>();
+
+  const inspection = scanExport(path, (_page, html) => {
+    for (const type of findFidelityBlockTypes(html)) {
+      if (isNativeMapping(type)) {
+        native += 1;
+      } else {
+        placeholders += 1;
+        placeholderCounts.set(type, (placeholderCounts.get(type) ?? 0) + 1);
+      }
+    }
+  });
+
+  const total = native + placeholders;
+  const { localLinks, missing, expiring, outside } = inspection;
+  const unsupported = [...placeholderCounts.keys()].sort();
+  return {
+    pages: inspection.pages,
+    blocks: {
+      total,
+      native,
+      placeholders,
+      nativeCoverage: total === 0 ? 0 : native / total,
+      placeholderRate: placeholderRate(total, placeholders),
+    },
+    links: {
+      local: localLinks,
+      resolved: localLinks - missing.length,
+      missing: missing.length,
+      expiring: expiring.length,
+      outside: outside.length,
+    },
+    unsupported,
+    unsupportedBlocks: unsupported.map((type) => ({
+      type,
+      blocks: placeholderCounts.get(type) ?? 0,
+    })),
+  };
+}
