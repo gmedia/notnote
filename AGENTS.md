@@ -30,7 +30,7 @@ node scripts/claims.mjs claim --issue 42 --agent "$AGENT_ID" \
 - Claims expire after 60 minutes. Send a heartbeat every 15 minutes while working.
 - Release the claim when the pull request merges, or when you abandon the issue.
 - Release with `--requeue` unless the pull request has merged. Plain `release` labels the issue `status:done`, so the dispatcher starts issues that depend on it.
-- `claim` on a lease you already hold only renews it; new `--paths` are ignored. To change your `write_set`, run `release --requeue`, then `claim` with the full list.
+- `claim` on your own live lease only renews it; new `--paths` are ignored. To change your `write_set`, run `release --requeue`, then `claim` with the full list. Once your lease has expired, `claim` replaces the `write_set` with the new `--paths`, so pass the full list then too.
 - Heartbeat until the pull request merges. An expired lease fails the next `Verify write_set` and `Review gate` run. Once the 30-minute grace period ends, any agent can take the issue and its paths.
 - Write paths as `dir/**` or exact files. Only the text before the first `*`, `?`, or `[` is compared: `*.md` covers the whole repository, `scripts/claims*` misses `scripts/claims.mjs`, and braces are not expanded.
 

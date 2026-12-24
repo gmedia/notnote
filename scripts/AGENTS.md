@@ -48,6 +48,7 @@ Keep `GITHUB_REPOSITORY` unset there, or label sync edits the real issues.
 Each of these looks like success.
 
 - `review.mjs` scans the local `HEAD`, not the pull request, so a run from `main` scans nothing and passes. Check out the pull request branch first.
+- A claim checks for overlapping paths and then pushes, in two steps. Two claims on different issues that are pushed at the same moment can overlap. `claims.mjs check --issue <n> --paths <list>` shows it afterwards.
 - `fetchClaims` ignores fetch errors. Offline, `list` and `check` use cached refs, or find no claims at all and still exit 0.
 - Started through a symlinked path, `claims.mjs` does nothing and exits 0, because its guard compares that path with the real one.
 - Label sync ignores `gh` errors, so a claim can succeed while the issue keeps `status:ready`. No script ever sets `status:in-review`.
