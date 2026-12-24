@@ -13,7 +13,9 @@ vi.mock('node:fs', async (importOriginal) => {
 const HOME = 'Home 0123456789abcdef0123456789abcdef.html';
 const CALL = 'Call 11112222333344445555666677778888.html';
 const TASKS = 'Tasks aaaabbbbccccddddeeeeffff00001111';
-const CONTENT = '<title>Name</title><div class="page-body"><p>Note</p></div>';
+const CONTENT =
+  '<title>Name</title><div class="page-body">' +
+  '<p id="11111111-1111-1111-1111-111111111111">Note</p></div>';
 
 const FILES = [
   HOME,
@@ -65,7 +67,7 @@ function filesReadFor(...args: string[]): string[] {
     .sort();
 }
 
-it.each([[[]], [['--json']]])(
+it.each([[[]], [['--json']], [['--check']], [['--json', '--check']]])(
   'fidelity reads each page and sitemap once and nothing else %j',
   (flags) => {
     expect(filesReadFor(folder, ...flags)).toEqual(
@@ -76,6 +78,9 @@ it.each([[[]], [['--json']]])(
   },
 );
 
-it.each([[[]], [['--json']]])('fidelity reads a ZIP once and nothing else %j', (flags) => {
-  expect(filesReadFor(zip, ...flags)).toEqual(['export.zip']);
-});
+it.each([[[]], [['--json']], [['--check']], [['--json', '--check']]])(
+  'fidelity reads a ZIP once and nothing else %j',
+  (flags) => {
+    expect(filesReadFor(zip, ...flags)).toEqual(['export.zip']);
+  },
+);

@@ -1,4 +1,9 @@
-import { isNativeMapping, placeholderRate, type NotionBlockType } from '@notnote/notion-import';
+import {
+  DEFAULT_FIDELITY_TARGETS,
+  isNativeMapping,
+  placeholderRate,
+  type NotionBlockType,
+} from '@notnote/notion-import';
 import { scanExport } from './inspect.js';
 import { findFidelityBlockTypes } from './links.js';
 
@@ -29,6 +34,18 @@ export interface ExportFidelity {
   readonly links: FidelityLinks;
   readonly unsupported: readonly string[];
   readonly unsupportedBlocks: readonly UnsupportedBlocks[];
+}
+
+export interface FidelityTargetCheck {
+  readonly actual: number;
+  readonly target: number;
+  readonly passed: boolean;
+}
+
+export interface FidelityCheck {
+  readonly nativeBlockCoverage: FidelityTargetCheck;
+  readonly placeholderRate: FidelityTargetCheck;
+  readonly linkResolution: FidelityTargetCheck;
 }
 
 export function readFidelity(path: string): ExportFidelity {
@@ -71,5 +88,28 @@ export function readFidelity(path: string): ExportFidelity {
       type,
       blocks: placeholderCounts.get(type) ?? 0,
     })),
+  };
+}
+
+export function checkFidelity(fidelity: ExportFidelity): FidelityCheck {
+  const { local, resolved } = fidelity.links;
+  const linkResolution = local === 0 ? 1 : resolved / local;
+  const targets = DEFAULT_FIDELITY_TARGETS;
+  return {
+    nativeBlockCoverage: {
+      actual: fidelity.blocks.nativeCoverage,
+      target: targets.nativeBlockCoverage,
+      passed: fidelity.blocks.nativeCoverage >= targets.nativeBlockCoverage,
+    },
+    placeholderRate: {
+      actual: fidelity.blocks.placeholderRate,
+      target: targets.placeholderRate,
+      passed: fidelity.blocks.placeholderRate <= targets.placeholderRate,
+    },
+    linkResolution: {
+      actual: linkResolution,
+      target: targets.linkResolution,
+      passed: linkResolution >= targets.linkResolution,
+    },
   };
 }
