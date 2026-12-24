@@ -394,6 +394,8 @@ describe('usage', () => {
         '  notnote-import pages <export.zip>',
         '  notnote-import databases <folder>',
         '  notnote-import databases <export.zip>',
+        '  notnote-import data-sources <folder>',
+        '  notnote-import data-sources <export.zip>',
         '  notnote-import properties <folder>',
         '  notnote-import properties <export.zip>',
         '  notnote-import relations <folder>',
@@ -427,11 +429,11 @@ describe('usage', () => {
         '',
         'checksums needs --json if the path of a file is - or holds a control character.',
         '',
-        'Add --json to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.',
+        'Add --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.',
         '',
         'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
         '',
-        'Only inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
+        'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
       ].join('\n'),
     );
   });

@@ -18,10 +18,13 @@ import {
 } from './compare-layout.js';
 import {
   listDatabases,
+  listDataSources,
   listProperties,
   type DatabaseProperties,
   type DatabaseProperty,
   type ExportedDatabase,
+  type ExportedDataSource,
+  type ExportDataSources,
 } from './databases.js';
 import { listEmbeds, type ExportedEmbed } from './embeds.js';
 import {
@@ -72,6 +75,8 @@ export function usage(): string {
     '  notnote-import pages <export.zip>',
     '  notnote-import databases <folder>',
     '  notnote-import databases <export.zip>',
+    '  notnote-import data-sources <folder>',
+    '  notnote-import data-sources <export.zip>',
     '  notnote-import properties <folder>',
     '  notnote-import properties <export.zip>',
     '  notnote-import relations <folder>',
@@ -105,11 +110,11 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
-    'Only inspect, pages, databases, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -129,6 +134,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'databases') {
     return runDatabases(args, output);
+  }
+  if (command === 'data-sources') {
+    return runDataSources(args, output);
   }
   if (command === 'properties') {
     return runProperties(args, output);
@@ -204,6 +212,15 @@ function runDatabases(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ databases: result }),
   });
   return databases === undefined ? 1 : 0;
+}
+
+function runDataSources(args: readonly string[], output: CliOutput): number {
+  const dataSources = printExport(args, output, {
+    read: listDataSources,
+    toText: dataSourcesReport,
+    toJson: (result) => ({ dataSources: result.dataSources }),
+  });
+  return dataSources === undefined ? 1 : 0;
 }
 
 function runProperties(args: readonly string[], output: CliOutput): number {
@@ -460,6 +477,23 @@ function databasesReport(databases: readonly ExportedDatabase[]): string {
 function databaseLine({ title, id, rows, dataSources }: ExportedDatabase): string {
   const sources = dataSources > 1 ? `, data sources: ${dataSources}` : '';
   return `Database: ${title} -> ${NOTION_ADDRESS_START}${id} (rows: ${rows}${sources})`;
+}
+
+function dataSourcesReport({ databases, dataSources }: ExportDataSources): string {
+  const lines = dataSources.map(dataSourceLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
+    `${'Data sources:'.padEnd(VALUE_COLUMN)}${dataSources.length}`,
+  );
+  return lines.join('\n');
+}
+
+function dataSourceLine({ database, title, id, rows }: ExportedDataSource): string {
+  const name = title === '' ? '' : `${title} `;
+  return `Data source: ${database.title} ${database.id} -> ${name}${id} (rows: ${rows})`;
 }
 
 function propertiesReport(databases: readonly DatabaseProperties[]): string {
