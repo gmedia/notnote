@@ -217,6 +217,7 @@ describe('a path that the text list cannot hold', () => {
     ['Home/a\nb.png', 'Home/a\\u000ab.png'],
     ['Home/a\rb.png', 'Home/a\\u000db.png'],
     ['Home/a\tb.png', 'Home/a\\u0009b.png'],
+    ['Home/a\u0005b.png', 'Home/a\\u0005b.png'],
     ['Home/a\u001b[31mb.png', 'Home/a\\u001b[31mb.png'],
     ['Home/a\u007fb.png', 'Home/a\\u007fb.png'],
     ['Home/a\u0085b.png', 'Home/a\\u0085b.png'],
