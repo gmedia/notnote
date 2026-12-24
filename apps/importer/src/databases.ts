@@ -1,8 +1,11 @@
 import { posix } from 'node:path';
 import { NotNoteError } from '@notnote/shared';
 import { countRows, readHeader } from './csv.js';
-import { readDatabaseName, type DatabaseName } from './database-name.js';
+import { readDatabaseName, type DatabaseFile } from './database-name.js';
 import { openHtmlExport, reading } from './inspect.js';
+import { findPropertyTypes } from './links.js';
+import { copyWithoutPage } from './pages.js';
+import { findRowPages, type RowPage } from './row-pages.js';
 import type { ExportFile } from './zip.js';
 
 interface DatabaseIdentity {
@@ -15,27 +18,45 @@ export interface ExportedDatabase extends DatabaseIdentity {
   readonly dataSources: number;
 }
 
-export interface DatabaseProperties extends DatabaseIdentity {
-  readonly properties: readonly string[];
+export interface DatabaseProperty {
+  readonly name: string;
+  readonly type: string | undefined;
 }
 
-interface DatabaseFile extends DatabaseName {
-  readonly file: ExportFile;
+export interface DatabaseProperties extends DatabaseIdentity {
+  readonly properties: readonly DatabaseProperty[];
 }
+
+interface DatabaseHeader extends DatabaseIdentity {
+  readonly names: readonly string[];
+}
+
+type TypesByName = ReadonlyMap<string, Set<string>>;
 
 export function listDatabases(path: string): ExportedDatabase[] {
-  return [...databaseFiles(path)].map(([id, files]) => readDatabase(id, files)).sort(byTitleThenId);
-}
-
-export function listProperties(path: string): DatabaseProperties[] {
-  return [...databaseFiles(path)]
-    .map(([id, files]) => readProperties(id, files))
+  return [...databaseFiles(openHtmlExport(path).counted)]
+    .map(([id, files]) => readDatabase(id, files))
     .sort(byTitleThenId);
 }
 
-function databaseFiles(path: string): Map<string, DatabaseFile[]> {
+export function listProperties(path: string): DatabaseProperties[] {
+  const { counted } = openHtmlExport(path);
+  const filesById = databaseFiles(counted);
+  const headers = [...filesById].map(([id, files]) => readDatabaseHeader(id, files));
+  const typesById = readTypes(headers, findRowPages(counted, filesById));
+
+  return headers
+    .map(({ title, id, names }) => ({
+      title,
+      id,
+      properties: names.map((name) => ({ name, type: typeOf(name, typesById.get(id)) })),
+    }))
+    .sort(byTitleThenId);
+}
+
+function databaseFiles(counted: readonly ExportFile[]): Map<string, DatabaseFile[]> {
   const filesById = new Map<string, DatabaseFile[]>();
-  for (const file of openHtmlExport(path).counted) {
+  for (const file of counted) {
     const name = readDatabaseName(posix.basename(file.name));
     if (name !== undefined) {
       const files = filesById.get(name.databaseId) ?? [];
@@ -59,13 +80,42 @@ function readDatabase(id: string, files: readonly DatabaseFile[]): ExportedDatab
   };
 }
 
-function readProperties(id: string, files: readonly DatabaseFile[]): DatabaseProperties {
+function readDatabaseHeader(id: string, files: readonly DatabaseFile[]): DatabaseHeader {
   const counted = filesToCount(files);
   return {
     title: counted[0]?.title ?? '',
     id,
-    properties: [...new Set(counted.flatMap(({ file }) => readPropertyNames(file)))],
+    names: [...new Set(counted.flatMap(({ file }) => readPropertyNames(file)))],
   };
+}
+
+function readTypes(
+  headers: readonly DatabaseHeader[],
+  rowPages: readonly RowPage[],
+): ReadonlyMap<string, TypesByName> {
+  const typesById = new Map(
+    headers.map(({ id, names }) => [
+      id,
+      new Map(names.map((name) => [name.trim(), new Set<string>()])),
+    ]),
+  );
+
+  for (const { file, databaseIds } of rowPages) {
+    for (const { name, type } of findPropertyTypes(reading(file.name, file.readText))) {
+      for (const id of databaseIds) {
+        const types = typesById.get(id)?.get(name);
+        if (types !== undefined && !types.has(type)) {
+          types.add(copyWithoutPage(type));
+        }
+      }
+    }
+  }
+  return typesById;
+}
+
+function typeOf(name: string, typesByName: TypesByName | undefined): string | undefined {
+  const types = [...(typesByName?.get(name.trim()) ?? [])];
+  return types.length === 1 ? types[0] : undefined;
 }
 
 function readPropertyNames({ name, readText }: ExportFile): string[] {

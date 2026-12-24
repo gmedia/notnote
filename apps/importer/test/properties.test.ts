@@ -64,7 +64,7 @@ function properties(files: Files) {
 }
 
 function listed(databases: number, ...lines: string[]) {
-  const totals = `Databases:    ${databases}\nProperties:   ${lines.length}\n`;
+  const totals = `Databases:    ${databases}\nProperties:   ${lines.length}\nWith type:    0\n`;
   return {
     exitCode: 0,
     stdout: lines.length === 0 ? totals : `${lines.join('\n')}\n\n${totals}`,
@@ -108,7 +108,8 @@ describe('the list', () => {
         'Property: Tasks aaaabbbbccccddddeeeeffff00001111 -> Weight, kg\n' +
         '\n' +
         'Databases:    2\n' +
-        'Properties:   5\n',
+        'Properties:   5\n' +
+        'With type:    0\n',
       stderr: '',
     });
   });
@@ -116,7 +117,7 @@ describe('the list', () => {
   it.each(SHAPES)('is only the totals without a database, for %s', (_case, write) => {
     expect(run('properties', write({ [HOME]: '', 'data.csv': 'Name\nA\n' }))).toEqual({
       exitCode: 0,
-      stdout: 'Databases:    0\nProperties:   0\n',
+      stdout: 'Databases:    0\nProperties:   0\nWith type:    0\n',
       stderr: '',
     });
   });

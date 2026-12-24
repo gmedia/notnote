@@ -41,6 +41,11 @@ const NOTION_PAGE_HOSTS: ReadonlySet<string> = new Set([
 ]);
 const NOTION_PAGE_PATH_END = /[/-]([\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/*$/i;
 
+const CLASS_SEPARATOR = /[\t\n\f\r ]+/;
+const PAGE_BODY_CLASS = 'page-body';
+const PROPERTIES_CLASS = 'properties';
+const PROPERTY_ROW_CLASS = /^property-row-(.+)$/s;
+
 export interface NotionPageLink {
   readonly id: string;
   readonly address: string;
@@ -52,10 +57,22 @@ export interface Links {
   readonly notionPages: readonly NotionPageLink[];
 }
 
+export interface PropertyType {
+  readonly name: string;
+  readonly type: string;
+}
+
 interface Tag {
   readonly name: string;
   readonly isStartTag: boolean;
   readonly links: readonly string[];
+  readonly classNames: string;
+  readonly end: number;
+}
+
+interface Markup {
+  readonly tag: Tag | undefined;
+  readonly start: number;
   readonly end: number;
 }
 
@@ -75,11 +92,71 @@ export function findTitle(html: string): string | undefined {
   return undefined;
 }
 
+export function findPropertyTypes(html: string): PropertyType[] {
+  const types: PropertyType[] = [];
+  let isInTable = false;
+  let type: string | undefined;
+  let name: string | undefined;
+  let textStart = 0;
+
+  for (const { tag, start, end } of markup(html)) {
+    if (name !== undefined) {
+      name += decodeEntities(html.slice(textStart, start));
+      textStart = end;
+    }
+    if (tag === undefined) {
+      continue;
+    }
+
+    const classes = tag.classNames === '' ? [] : tag.classNames.split(CLASS_SEPARATOR);
+    if (tag.isStartTag && classes.includes(PAGE_BODY_CLASS)) {
+      break;
+    }
+    if (!isInTable) {
+      isInTable = tag.isStartTag && tag.name === 'table' && classes.includes(PROPERTIES_CLASS);
+    } else if (tag.name === 'table' && !tag.isStartTag) {
+      break;
+    } else if (tag.name === 'tr') {
+      type = tag.isStartTag ? propertyType(classes) : undefined;
+      name = undefined;
+    } else if (tag.name === 'th' && type !== undefined) {
+      if (tag.isStartTag && name === undefined) {
+        name = '';
+        textStart = end;
+      } else if (!tag.isStartTag && name !== undefined) {
+        types.push({ name: name.trim(), type });
+        type = undefined;
+        name = undefined;
+      }
+    }
+  }
+  return types;
+}
+
+function propertyType(classes: readonly string[]): string | undefined {
+  for (const className of classes) {
+    const type = PROPERTY_ROW_CLASS.exec(className)?.[1];
+    if (type !== undefined) {
+      return type;
+    }
+  }
+  return undefined;
+}
+
 function* startTags(html: string): Generator<StartTag, void, undefined> {
+  for (const { tag, end } of markup(html)) {
+    if (tag?.isStartTag) {
+      yield { ...tag, textEnd: end === -1 ? undefined : end };
+    }
+  }
+}
+
+function* markup(html: string): Generator<Markup, void, undefined> {
   let start = html.indexOf('<');
 
   while (start !== -1) {
-    let end = start + 1;
+    let tag: Tag | undefined;
+    let end: number;
 
     if (html.startsWith('<!--', start)) {
       const emptyComment = matchAt(EMPTY_COMMENT, html, start);
@@ -88,22 +165,20 @@ function* startTags(html: string): Generator<StartTag, void, undefined> {
           ? endOfMatch(COMMENT_END, html, start + 4)
           : start + emptyComment.length;
     } else if (matchAt(TAG_START, html, start) !== '') {
-      const tag = readTag(html, start);
+      tag = readTag(html, start);
       if (tag === undefined) {
         break;
       }
-      end = tag.end;
-      if (tag.isStartTag) {
-        const contentEnd = TEXT_ONLY_ELEMENT_ENDS.get(tag.name);
-        if (contentEnd !== undefined) {
-          end = startOfMatch(contentEnd, html, tag.end);
-        }
-        yield { ...tag, textEnd: end === -1 ? undefined : end };
-      }
+      const contentEnd = tag.isStartTag ? TEXT_ONLY_ELEMENT_ENDS.get(tag.name) : undefined;
+      end = contentEnd === undefined ? tag.end : startOfMatch(contentEnd, html, tag.end);
     } else if (matchAt(DECLARATION_START, html, start) !== '') {
       end = endOfMatch(DECLARATION_END, html, start + 2);
+    } else {
+      start = html.indexOf('<', start + 1);
+      continue;
     }
 
+    yield { tag, start, end };
     if (end === -1) {
       break;
     }
@@ -164,6 +239,7 @@ function readTag(html: string, start: number): Tag | undefined {
   const nameStart = start + (isStartTag ? 1 : 2);
   const name = matchAt(TAG_NAME, html, nameStart);
   const values = new Map<string, string>();
+  let classNames: string | undefined;
   let position = nameStart + name.length;
 
   for (;;) {
@@ -176,6 +252,7 @@ function readTag(html: string, start: number): Tag | undefined {
         name: name.toLowerCase(),
         isStartTag,
         links: [...values.values()],
+        classNames: classNames ?? '',
         end: position + 1,
       };
     }
@@ -205,6 +282,8 @@ function readTag(html: string, start: number): Tag | undefined {
     const key = attribute.toLowerCase();
     if ((key === 'href' || key === 'src') && !values.has(key)) {
       values.set(key, value);
+    } else if (key === 'class') {
+      classNames ??= value;
     }
   }
 }
