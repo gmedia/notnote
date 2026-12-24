@@ -8,6 +8,7 @@ import {
   type DatabaseProperty,
   type ExportedDatabase,
 } from './databases.js';
+import { listEmbeds, type ExportedEmbed } from './embeds.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
 import { listPages, type ExportedPage } from './pages.js';
 
@@ -45,13 +46,15 @@ export function usage(): string {
     '  notnote-import properties <export.zip>',
     '  notnote-import attachments <folder>',
     '  notnote-import attachments <export.zip>',
+    '  notnote-import embeds <folder>',
+    '  notnote-import embeds <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties or attachments to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, properties, attachments or embeds to print the result as JSON.`,
     '',
-    'Only inspect, pages, databases, properties and attachments work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, properties, attachments and embeds work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -77,6 +80,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'attachments') {
     return runAttachments(args, output);
+  }
+  if (command === 'embeds') {
+    return runEmbeds(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -131,6 +137,15 @@ function runAttachments(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ attachments: result }),
   });
   return attachments === undefined ? 1 : 0;
+}
+
+function runEmbeds(args: readonly string[], output: CliOutput): number {
+  const embeds = printExport(args, output, {
+    read: listEmbeds,
+    toText: embedsReport,
+    toJson: (result) => ({ embeds: result }),
+  });
+  return embeds === undefined ? 1 : 0;
 }
 
 function printExport<T>(
@@ -245,6 +260,24 @@ function attachmentLine({ path, size }: ExportedAttachment): string {
 
 function attachmentsTotal(attachments: number): string {
   return `${'Attachments:'.padEnd(VALUE_COLUMN)}${attachments}`;
+}
+
+function embedsReport(embeds: readonly ExportedEmbed[]): string {
+  const lines = embeds.map(embedLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = embeds.reduce((sum, { count }) => sum + count, 0);
+  const websites = new Set(embeds.map(({ host }) => host)).size;
+  lines.push(
+    `${'Embeds:'.padEnd(VALUE_COLUMN)}${total}`,
+    `${'Websites:'.padEnd(VALUE_COLUMN)}${websites}`,
+  );
+  return lines.join('\n');
+}
+
+function embedLine({ host, title, id, count }: ExportedEmbed): string {
+  return `Embed: ${host} -> ${title} -> ${NOTION_ADDRESS_START}${id} (embeds: ${count})`;
 }
 
 function inspectionReport({

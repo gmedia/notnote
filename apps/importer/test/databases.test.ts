@@ -425,7 +425,7 @@ describe('usage', () => {
       '\n  notnote-import databases <folder>\n  notnote-import databases <export.zip>\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties and attachments work so far. ',
+      '\nOnly inspect, pages, databases, properties, attachments and embeds work so far. ',
     );
   });
 });
