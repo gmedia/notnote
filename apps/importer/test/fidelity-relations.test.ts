@@ -37,6 +37,7 @@ const EXAMPLE: Files = {
 
 const EXAMPLE_TEXT =
   'Pages:        2\n' +
+  'Sitemap:      0, 0 exported, 0 missing\n' +
   'Blocks:       2\n' +
   'Native:       2 (100.0%)\n' +
   'Placeholders: 0 (0.0%)\n' +
@@ -49,6 +50,7 @@ const EXAMPLE_TEXT =
 
 const EXAMPLE_JSON = {
   pages: 2,
+  sitemap: { total: 0, exported: 0, missing: 0 },
   blocks: { total: 2, native: 2, placeholders: 0, nativeCoverage: 1, placeholderRate: 0 },
   links: { local: 0, resolved: 0, missing: 0, expiring: 0, outside: 1 },
   relations: { total: 1, resolved: 0, missing: 1 },
@@ -57,6 +59,7 @@ const EXAMPLE_JSON = {
 };
 
 const EXAMPLE_TARGETS = {
+  pageCoverage: { actual: 1, target: 1, passed: true },
   nativeBlockCoverage: { actual: 1, target: 0.95, passed: true },
   placeholderRate: { actual: 0, target: 0.05, passed: true },
   linkResolution: { actual: 1, target: 0.98, passed: true },
@@ -329,6 +332,7 @@ describe('the target', () => {
       '',
     ]);
     expect(Object.keys(checked(path).targets)).toEqual([
+      'pageCoverage',
       'nativeBlockCoverage',
       'placeholderRate',
       'linkResolution',

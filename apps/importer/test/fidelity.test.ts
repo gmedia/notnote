@@ -34,6 +34,11 @@ const EXAMPLE: Files = {
 
 interface Report {
   readonly pages: number;
+  readonly sitemap: {
+    readonly total: number;
+    readonly exported: number;
+    readonly missing: number;
+  };
   readonly blocks: {
     readonly total: number;
     readonly native: number;
@@ -137,6 +142,7 @@ const EXAMPLE_TEXT =
   'Unsupported: unsupported (blocks: 1)\n' +
   '\n' +
   'Pages:        1\n' +
+  'Sitemap:      0, 0 exported, 0 missing\n' +
   'Blocks:       3\n' +
   'Native:       2 (66.7%)\n' +
   'Placeholders: 1 (33.3%)\n' +
@@ -149,6 +155,7 @@ const EXAMPLE_TEXT =
 
 const EXAMPLE_JSON = {
   pages: 1,
+  sitemap: { total: 0, exported: 0, missing: 0 },
   blocks: {
     total: 3,
     native: 2,
@@ -181,6 +188,7 @@ describe('the report', () => {
       exitCode: 0,
       stdout:
         'Pages:        1\n' +
+        'Sitemap:      0, 0 exported, 0 missing\n' +
         'Blocks:       0\n' +
         'Native:       0 (0.0%)\n' +
         'Placeholders: 0 (0.0%)\n' +
@@ -194,6 +202,7 @@ describe('the report', () => {
     });
     expect(jsonReport(files)).toEqual({
       pages: 1,
+      sitemap: { total: 0, exported: 0, missing: 0 },
       blocks: {
         total: 0,
         native: 0,
@@ -215,6 +224,7 @@ describe('the report', () => {
       exitCode: 0,
       stdout:
         'Pages:        1\n' +
+        'Sitemap:      0, 0 exported, 0 missing\n' +
         'Blocks:       1\n' +
         'Native:       1 (100.0%)\n' +
         'Placeholders: 0 (0.0%)\n' +
@@ -238,6 +248,7 @@ describe('the report', () => {
         'Unsupported: unsupported (blocks: 2)\n' +
         '\n' +
         'Pages:        1\n' +
+        'Sitemap:      0, 0 exported, 0 missing\n' +
         'Blocks:       2\n' +
         'Native:       0 (0.0%)\n' +
         'Placeholders: 2 (100.0%)\n' +
