@@ -409,7 +409,7 @@ function linkedPageId(link: string): string | undefined {
   return id?.toLowerCase();
 }
 
-function resolveLink(page: string, link: string, existing: ReadonlySet<string>): string {
+export function resolveLink(page: string, link: string, existing: ReadonlySet<string>): string {
   const asWritten = resolvePath(page, link);
   if (existing.has(asWritten)) {
     return asWritten;
