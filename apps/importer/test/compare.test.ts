@@ -622,16 +622,16 @@ describe('usage', () => {
     expect(exitCode).toBe(0);
     expect(stdout).toBe(`${usage()}\n`);
     expect(stdout).toContain(
-      '\n  notnote-import backlinks <export.zip>\n  notnote-import compare <old> <new>\n  notnote-import fidelity <folder>\n  notnote-import fidelity <export.zip>\n  notnote-import manifest <folder>\n  notnote-import manifest <export.zip>\n  notnote-import plan ',
+      '\n  notnote-import backlinks <export.zip>\n  notnote-import row-pages <folder>\n  notnote-import row-pages <export.zip>\n  notnote-import page-parents <folder>\n  notnote-import page-parents <export.zip>\n  notnote-import page-tree <folder>\n  notnote-import page-tree <export.zip>\n  notnote-import compare <old> <new>\n  notnote-import compare-layout <old> <new>\n  notnote-import compare-checksums <old> <new>\n  notnote-import fidelity <folder>\n  notnote-import fidelity <export.zip>\n  notnote-import manifest <folder>\n  notnote-import manifest <export.zip>\n  notnote-import plan ',
     );
     expect(stdout).toContain(
-      '\nFor compare, <old> and <new> are each a folder or a ZIP file, and the older export comes first.\n',
+      '\nFor compare, compare-layout and compare-checksums, <old> and <new> are each a folder or a ZIP file, and the older export comes first.\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity or manifest to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity or manifest to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity and manifest work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity and manifest work so far. ',
     );
   });
 });

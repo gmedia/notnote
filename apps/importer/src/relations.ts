@@ -1,7 +1,9 @@
-import { byTitleThenId, readProperties, type DatabaseIdentity } from './databases.js';
+import { byTitleThenId, findProperties, type DatabaseIdentity } from './databases.js';
+import { openHtmlExport } from './inspect.js';
 import { RELATION_TYPE, type PropertyRow } from './links.js';
 import { copyWithoutPage } from './pages.js';
 import type { RowPage } from './row-pages.js';
+import type { ExportFile } from './zip.js';
 
 export interface RelationTarget extends DatabaseIdentity {
   readonly links: number;
@@ -20,12 +22,22 @@ export interface ExportRelations {
   readonly relations: readonly ExportedRelation[];
 }
 
+export interface RelationTotals {
+  readonly total: number;
+  readonly resolved: number;
+  readonly missing: number;
+}
+
 type LinksByPage = Map<string, number>;
 type RelationLinks = Pick<ExportedRelation, 'targets' | 'unknownDatabase' | 'notInExport'>;
 
 export function listRelations(path: string): ExportRelations {
+  return findRelations(openHtmlExport(path).counted);
+}
+
+export function findRelations(counted: readonly ExportFile[]): ExportRelations {
   const linksByProperty = new Map<string, LinksByPage>();
-  const { databases, pages, rowPages } = readProperties(path, (databaseId, rows) => {
+  const { databases, pages, rowPages } = findProperties(counted, (databaseId, rows) => {
     for (const [name, linkedIds] of linkedIdsByName(rows)) {
       const key = propertyKey(databaseId, name);
       const links = linksByProperty.get(key) ?? new Map<string, number>();
@@ -69,6 +81,14 @@ export function listRelations(path: string): ExportRelations {
       })),
   );
   return { databases: databases.length, rowPages: rowPages.length, relations };
+}
+
+export function countRelationLinks(relations: readonly ExportedRelation[]): RelationTotals {
+  const missing = relations.reduce((total, { notInExport }) => total + notInExport, 0);
+  const resolved = relations
+    .flatMap(({ targets, unknownDatabase }) => [...targets, { links: unknownDatabase }])
+    .reduce((total, { links }) => total + links, 0);
+  return { total: resolved + missing, resolved, missing };
 }
 
 function linkedIdsByName(rows: readonly PropertyRow[]): ReadonlyMap<string, ReadonlySet<string>> {

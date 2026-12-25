@@ -18,6 +18,18 @@ export interface ExportedDatabase extends DatabaseIdentity {
   readonly dataSources: number;
 }
 
+export interface ExportedDataSource {
+  readonly database: DatabaseIdentity;
+  readonly title: string;
+  readonly id: string;
+  readonly rows: number;
+}
+
+export interface ExportDataSources {
+  readonly databases: number;
+  readonly dataSources: readonly ExportedDataSource[];
+}
+
 export interface DatabaseProperty {
   readonly name: string;
   readonly type: string | undefined;
@@ -46,12 +58,39 @@ export function listDatabases(path: string): ExportedDatabase[] {
     .sort(byTitleThenId);
 }
 
+export function listDataSources(path: string): ExportDataSources {
+  const filesById = databaseFiles(openHtmlExport(path).counted);
+  const dataSources = [...filesById].flatMap(([id, files]) => {
+    const counted = filesToCount(files);
+    const database: DatabaseIdentity = { title: counted[0]?.title ?? '', id };
+    return counted.flatMap(({ dataSourceId, dataSourceTitle, file }) =>
+      dataSourceId === undefined
+        ? []
+        : [
+            {
+              database,
+              title: dataSourceTitle ?? '',
+              id: dataSourceId,
+              rows: countRows(reading(file.name, file.readText)),
+            },
+          ],
+    );
+  });
+  return { databases: filesById.size, dataSources: dataSources.sort(byDataSource) };
+}
+
 export function listProperties(path: string): readonly DatabaseProperties[] {
   return readProperties(path, () => undefined).databases;
 }
 
 export function readProperties(path: string, useRows: UseRows): ExportedProperties {
-  const { counted } = openHtmlExport(path);
+  return findProperties(openHtmlExport(path).counted, useRows);
+}
+
+export function findProperties(
+  counted: readonly ExportFile[],
+  useRows: UseRows,
+): ExportedProperties {
   const filesById = databaseFiles(counted);
   const headers = [...filesById].map(([id, files]) => readDatabaseHeader(id, files));
   const rowPages = findRowPages(counted, filesById);
@@ -170,4 +209,14 @@ export function byTitleThenId(a: DatabaseIdentity, b: DatabaseIdentity): number 
     return a.title < b.title ? -1 : 1;
   }
   return a.id < b.id ? -1 : 1;
+}
+
+function byDataSource(a: ExportedDataSource, b: ExportedDataSource): number {
+  if (a.database.title === b.database.title && a.database.id === b.database.id) {
+    if (a.title === b.title && a.id === b.id) {
+      return 0;
+    }
+    return byTitleThenId(a, b);
+  }
+  return byTitleThenId(a.database, b.database);
 }

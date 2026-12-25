@@ -34,6 +34,7 @@ const KINDS: [className: string, type: string][] = [
   ['column-list', 'column_list'],
   ['equation', 'equation'],
   ['simple-table', 'table'],
+  ['tab', 'tab'],
   ['table_of_contents', 'table_of_contents'],
   ['to-do-list', 'to_do'],
   ['toggle', 'toggle'],
@@ -292,6 +293,87 @@ describe('content', () => {
   });
 });
 
+describe('a tab block', () => {
+  const TAB = '<div class="tab"><details class="tab-page"><summary>a</summary></details></div>';
+  const TAB_EXAMPLE: Files = {
+    [HOME]:
+      '<title>Home</title><div class="page-body">' +
+      '<p id="11111111-1111-1111-1111-111111111111">Intro</p>' +
+      '<div id="22222222-2222-2222-2222-222222222222" class="tab" data-notion-tab-container="">' +
+      '<details id="33333333-3333-3333-3333-333333333333" open="" class="tab-page">' +
+      '<summary>Overview</summary><div class="indented">' +
+      '<p id="44444444-4444-4444-4444-444444444444">Scope</p></div></details>' +
+      '<details id="55555555-5555-5555-5555-555555555555" open="" class="tab-page">' +
+      '<summary>Risks</summary><div class="indented">' +
+      '<p id="66666666-6666-6666-6666-666666666666">Delay</p></div></details>' +
+      '</div></div>',
+  };
+
+  it.each(SHAPES)('is listed once, whatever its number of tabs, for %s', (_case, write) => {
+    const path = write(TAB_EXAMPLE);
+    const value = { blocks: [{ type: 'tab', title: 'Home', id: HOME_ID, count: 1 }] };
+
+    expect(run('blocks', path)).toEqual({
+      exitCode: 0,
+      stdout:
+        'Block: tab -> Home -> https://app.notion.com/p/0123456789abcdef0123456789abcdef (blocks: 1)\n' +
+        '\n' +
+        'Blocks:       1 (text, lists and media not counted)\n' +
+        'Kinds:        1\n',
+      stderr: '',
+    });
+    expect(run('blocks', path, '--json')).toEqual({
+      exitCode: 0,
+      stdout: `${JSON.stringify(value, null, 2)}\n`,
+      stderr: '',
+    });
+  });
+
+  it('can hold a toggle and another tab block, which are listed too', () => {
+    const folder = writeFolder({
+      [HOME]:
+        '<title>Home</title><div class="tab"><details class="tab-page"><summary>a</summary>' +
+        '<details class="toggle"><summary>b</summary><p>c</p></details></details>' +
+        `<details class="tab-page"><summary>d</summary>${TAB}</details></div>`,
+    });
+
+    expect(run('blocks', folder)).toEqual(
+      listed(['tab', 'Home', HOME_ID, 2], ['toggle', 'Home', HOME_ID, 1]),
+    );
+  });
+
+  it.each([
+    ['the class tabs', '<div class="tabs">a</div>'],
+    ['the class Tab', '<div class="Tab">a</div>'],
+    ['the class tab-page', '<div class="tab-page">a</div>'],
+    ['a single tab', '<details class="tab-page"><summary>a</summary>b</details>'],
+    ['a tab block in a comment', `<!-- ${TAB} -->`],
+    ['a tab block in a script', `<script>'${TAB}'</script>`],
+  ])('is not %s', (_case, html) => {
+    const folder = writeFolder({ [HOME]: `<title>Home</title>${html}${TAB}${html}` });
+
+    expect(run('blocks', folder)).toEqual(listed(['tab', 'Home', HOME_ID, 1]));
+    expect(run('blocks', folder, '--json')).toEqual(printed(['tab', 'Home', HOME_ID, 1]));
+  });
+
+  it.each(SHAPES)(
+    'does not print the name, icon or attributes of a tab, for %s',
+    (_case, write) => {
+      const secrets = 'id="SECRET" title="SECRET" style="SECRET" data-id="SECRET"';
+      const path = write({
+        [HOME]:
+          `<title>Home</title><div class="tab SECRET" data-notion-tab-container="SECRET" ${secrets}>` +
+          `<details class="tab-page SECRET" data-notion-tab-page="SECRET" ${secrets}>` +
+          '<summary><span class="icon" data-emoji="SECRET">SECRET</span>SECRET</summary>' +
+          '<div class="indented"><p>SECRET</p></div></details></div>',
+      });
+
+      expect(run('blocks', path)).toEqual(listed(['tab', 'Home', HOME_ID, 1]));
+      expect(run('blocks', path, '--json')).toEqual(printed(['tab', 'Home', HOME_ID, 1]));
+    },
+  );
+});
+
 describe('the pages', () => {
   it.each(SHAPES)('have the order, titles and ids that pages prints, for %s', (_case, write) => {
     const path = write({
@@ -351,6 +433,7 @@ describe('the order', () => {
       'code',
       'column_list',
       'equation',
+      'tab',
       'table',
       'table_of_contents',
       'to_do',
@@ -465,10 +548,10 @@ describe('usage', () => {
       '\n  notnote-import people <export.zip>\n  notnote-import blocks <folder>\n  notnote-import blocks <export.zip>\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity or manifest to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity or manifest to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity and manifest work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity and manifest work so far. ',
     );
   });
 });

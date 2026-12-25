@@ -3,25 +3,54 @@ import { APP_NAME, NotNoteError } from '@notnote/shared';
 import { listAttachments, type ExportedAttachment } from './attachments.js';
 import { listBacklinks, type ExportBacklinks, type LinkedPage } from './backlinks.js';
 import { listBlocks, type ExportedBlock } from './blocks.js';
+import { listChecksums, type ExportedChecksum } from './checksums.js';
 import { compareExports, type ExportComparison, type PageChange } from './compare.js';
 import {
+  compareChecksums,
+  type AttachmentChange,
+  type ChecksumComparison,
+} from './compare-checksums.js';
+import {
+  compareLayouts,
+  type DatabaseLayoutChange,
+  type LayoutComparison,
+  type PropertyChange,
+} from './compare-layout.js';
+import {
   listDatabases,
+  listDataSources,
   listProperties,
   type DatabaseProperties,
   type DatabaseProperty,
   type ExportedDatabase,
+  type ExportedDataSource,
+  type ExportDataSources,
 } from './databases.js';
 import { listEmbeds, type ExportedEmbed } from './embeds.js';
-import { readFidelity, type ExportFidelity } from './fidelity.js';
+import {
+  checkFidelity,
+  readFidelity,
+  type ExportFidelity,
+  type FidelityCheck,
+} from './fidelity.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
 import { readManifest, type ExportManifest } from './manifest.js';
+import { listPageParents, type PageParent, type PageWithParents } from './page-parents.js';
+import { listPageTree, type ExportPageTree, type PageTreeNode } from './page-tree.js';
 import { listPages, type ExportedPage } from './pages.js';
 import { listPeople, type ExportedPerson } from './people.js';
-import { listRelations, type ExportedRelation, type ExportRelations } from './relations.js';
+import {
+  countRelationLinks,
+  listRelations,
+  type ExportedRelation,
+  type ExportRelations,
+} from './relations.js';
+import { listRowPages, type ExportRowPages, type ExportedRowPage } from './row-page-list.js';
 
 const VALUE_COLUMN = 14;
 const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
 const JSON_FLAG = '--json';
+const CHECK_FLAG = '--check';
 const OPTION_START = '--';
 const CHANGE_LABELS = { added: 'Added', removed: 'Removed', changed: 'Changed' } as const;
 
@@ -54,12 +83,16 @@ export function usage(): string {
     '  notnote-import pages <export.zip>',
     '  notnote-import databases <folder>',
     '  notnote-import databases <export.zip>',
+    '  notnote-import data-sources <folder>',
+    '  notnote-import data-sources <export.zip>',
     '  notnote-import properties <folder>',
     '  notnote-import properties <export.zip>',
     '  notnote-import relations <folder>',
     '  notnote-import relations <export.zip>',
     '  notnote-import attachments <folder>',
     '  notnote-import attachments <export.zip>',
+    '  notnote-import checksums <folder>',
+    '  notnote-import checksums <export.zip>',
     '  notnote-import embeds <folder>',
     '  notnote-import embeds <export.zip>',
     '  notnote-import people <folder>',
@@ -68,7 +101,15 @@ export function usage(): string {
     '  notnote-import blocks <export.zip>',
     '  notnote-import backlinks <folder>',
     '  notnote-import backlinks <export.zip>',
+    '  notnote-import row-pages <folder>',
+    '  notnote-import row-pages <export.zip>',
+    '  notnote-import page-parents <folder>',
+    '  notnote-import page-parents <export.zip>',
+    '  notnote-import page-tree <folder>',
+    '  notnote-import page-tree <export.zip>',
     '  notnote-import compare <old> <new>',
+    '  notnote-import compare-layout <old> <new>',
+    '  notnote-import compare-checksums <old> <new>',
     '  notnote-import fidelity <folder>',
     '  notnote-import fidelity <export.zip>',
     '  notnote-import manifest <folder>',
@@ -77,11 +118,17 @@ export function usage(): string {
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'For compare, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+    'For compare, compare-layout and compare-checksums, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity or manifest to print the result as JSON.`,
+    'To check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.',
     '',
-    'Only inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
+    `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
+    '',
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity or manifest to print the result as JSON.`,
+    '',
+    'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
+    '',
+    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -102,6 +149,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   if (command === 'databases') {
     return runDatabases(args, output);
   }
+  if (command === 'data-sources') {
+    return runDataSources(args, output);
+  }
   if (command === 'properties') {
     return runProperties(args, output);
   }
@@ -110,6 +160,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'attachments') {
     return runAttachments(args, output);
+  }
+  if (command === 'checksums') {
+    return runChecksums(args, output);
   }
   if (command === 'embeds') {
     return runEmbeds(args, output);
@@ -123,8 +176,23 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   if (command === 'backlinks') {
     return runBacklinks(args, output);
   }
+  if (command === 'row-pages') {
+    return runRowPages(args, output);
+  }
+  if (command === 'page-parents') {
+    return runPageParents(args, output);
+  }
+  if (command === 'page-tree') {
+    return runPageTree(args, output);
+  }
   if (command === 'compare') {
     return runCompare(args, output);
+  }
+  if (command === 'compare-layout') {
+    return runCompareLayout(args, output);
+  }
+  if (command === 'compare-checksums') {
+    return runCompareChecksums(args, output);
   }
   if (command === 'fidelity') {
     return runFidelity(args, output);
@@ -169,6 +237,15 @@ function runDatabases(args: readonly string[], output: CliOutput): number {
   return databases === undefined ? 1 : 0;
 }
 
+function runDataSources(args: readonly string[], output: CliOutput): number {
+  const dataSources = printExport(args, output, {
+    read: listDataSources,
+    toText: dataSourcesReport,
+    toJson: (result) => ({ dataSources: result.dataSources }),
+  });
+  return dataSources === undefined ? 1 : 0;
+}
+
 function runProperties(args: readonly string[], output: CliOutput): number {
   const databases = printExport(args, output, {
     read: listProperties,
@@ -194,6 +271,15 @@ function runAttachments(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ attachments: result }),
   });
   return attachments === undefined ? 1 : 0;
+}
+
+function runChecksums(args: readonly string[], output: CliOutput): number {
+  const checksums = printExport(args, output, {
+    read: (path) => listChecksums(path, { asTextList: !args.includes(JSON_FLAG) }),
+    toText: checksumsReport,
+    toJson: (result) => ({ checksums: result }),
+  });
+  return checksums === undefined ? 1 : 0;
 }
 
 function runEmbeds(args: readonly string[], output: CliOutput): number {
@@ -232,6 +318,33 @@ function runBacklinks(args: readonly string[], output: CliOutput): number {
   return backlinks === undefined ? 1 : 0;
 }
 
+function runRowPages(args: readonly string[], output: CliOutput): number {
+  const rowPages = printExport(args, output, {
+    read: listRowPages,
+    toText: rowPagesReport,
+    toJson: (result) => ({ rowPages: result.rowPages }),
+  });
+  return rowPages === undefined ? 1 : 0;
+}
+
+function runPageParents(args: readonly string[], output: CliOutput): number {
+  const pages = printExport(args, output, {
+    read: listPageParents,
+    toText: pageParentsReport,
+    toJson: (result) => ({ pages: result }),
+  });
+  return pages === undefined ? 1 : 0;
+}
+
+function runPageTree(args: readonly string[], output: CliOutput): number {
+  const tree = printExport(args, output, {
+    read: listPageTree,
+    toText: pageTreeReport,
+    toJson: (result) => ({ tree: result.tree }),
+  });
+  return tree === undefined ? 1 : 0;
+}
+
 function runCompare(args: readonly string[], output: CliOutput): number {
   const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
@@ -246,22 +359,86 @@ function runCompare(args: readonly string[], output: CliOutput): number {
   return comparison === undefined ? 1 : 0;
 }
 
+function runCompareLayout(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareLayouts(oldPath, newPath), {
+    toText: layoutComparisonReport,
+    toJson: (result) => result,
+  });
+  return comparison === undefined ? 1 : 0;
+}
+
+function runCompareChecksums(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareChecksums(oldPath, newPath), {
+    toText: checksumComparisonReport,
+    toJson: (result) => result,
+  });
+  return comparison === undefined ? 1 : 0;
+}
+
 function isOption(arg: string): boolean {
   return arg.startsWith(OPTION_START);
 }
 
 function runFidelity(args: readonly string[], output: CliOutput): number {
-  const fidelity = printExport(args, output, {
-    read: readFidelity,
-    toText: fidelityReport,
-    toJson: (result) => ({
-      pages: result.pages,
-      blocks: result.blocks,
-      links: result.links,
-      unsupported: result.unsupported,
-    }),
-  });
-  return fidelity === undefined ? 1 : 0;
+  if (!args.includes(CHECK_FLAG)) {
+    const fidelity = printExport(args, output, {
+      read: readFidelity,
+      toText: fidelityReport,
+      toJson: fidelityJson,
+    });
+    return fidelity === undefined ? 1 : 0;
+  }
+
+  const [path, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
+  if (!path || rest.length > 0 || isOption(path)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const checked = printResult(
+    args,
+    output,
+    () => {
+      const fidelity = readFidelity(path);
+      return { fidelity, check: checkFidelity(fidelity) };
+    },
+    {
+      toText: ({ fidelity, check }) => fidelityCheckReport(fidelity, check),
+      toJson: ({ fidelity, check }) => ({
+        ...fidelityJson(fidelity),
+        targets: check,
+      }),
+    },
+  );
+  if (checked === undefined) {
+    return 1;
+  }
+
+  return Object.values(checked.check).every(({ passed }) => passed) ? 0 : 2;
+}
+
+function fidelityJson(result: ExportFidelity): object {
+  return {
+    pages: result.pages,
+    sitemap: result.sitemap,
+    blocks: result.blocks,
+    links: result.links,
+    relations: result.relations,
+    files: result.files,
+    unsupported: result.unsupported,
+  };
 }
 
 function runManifest(args: readonly string[], output: CliOutput): number {
@@ -304,7 +481,9 @@ function printResult<T>(
   }
 
   const report = args.includes(JSON_FLAG) ? jsonReport(toJson(result)) : toText(result);
-  stdout.write(`${report}\n`);
+  if (report !== '') {
+    stdout.write(`${report}\n`);
+  }
   return result;
 }
 
@@ -352,6 +531,23 @@ function databaseLine({ title, id, rows, dataSources }: ExportedDatabase): strin
   return `Database: ${title} -> ${NOTION_ADDRESS_START}${id} (rows: ${rows}${sources})`;
 }
 
+function dataSourcesReport({ databases, dataSources }: ExportDataSources): string {
+  const lines = dataSources.map(dataSourceLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
+    `${'Data sources:'.padEnd(VALUE_COLUMN)}${dataSources.length}`,
+  );
+  return lines.join('\n');
+}
+
+function dataSourceLine({ database, title, id, rows }: ExportedDataSource): string {
+  const name = title === '' ? '' : `${title} `;
+  return `Data source: ${database.title} ${database.id} -> ${name}${id} (rows: ${rows})`;
+}
+
 function propertiesReport(databases: readonly DatabaseProperties[]): string {
   const lines = databases.flatMap(propertyLines).map(escapeControlCharacters);
   const total = lines.length;
@@ -382,15 +578,12 @@ function relationsReport({ databases, rowPages, relations }: ExportRelations): s
   if (lines.length > 0) {
     lines.push('');
   }
-  const notInExport = relations.reduce((total, relation) => total + relation.notInExport, 0);
-  const inExport = relations
-    .flatMap(({ targets, unknownDatabase }) => [...targets, { links: unknownDatabase }])
-    .reduce((total, { links }) => total + links, 0);
+  const { total, missing } = countRelationLinks(relations);
   lines.push(
     `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
     `${'Row pages:'.padEnd(VALUE_COLUMN)}${rowPages}`,
     `${'Relations:'.padEnd(VALUE_COLUMN)}${relations.length}`,
-    `${'Links:'.padEnd(VALUE_COLUMN)}${inExport + notInExport}, ${notInExport} not in this export`,
+    `${'Links:'.padEnd(VALUE_COLUMN)}${total}, ${missing} not in this export`,
   );
   return lines.join('\n');
 }
@@ -425,6 +618,15 @@ function attachmentLine({ path, size }: ExportedAttachment): string {
 
 function attachmentsTotal(attachments: number): string {
   return `${'Attachments:'.padEnd(VALUE_COLUMN)}${attachments}`;
+}
+
+function checksumsReport(checksums: readonly ExportedChecksum[]): string {
+  return checksums.map(checksumLine).join('\n');
+}
+
+function checksumLine({ path, sha256 }: ExportedChecksum): string {
+  const start = path.includes('\\') ? '\\' : '';
+  return `${start}${sha256}  ${path.replaceAll('\\', '\\\\')}`;
 }
 
 function embedsReport(embeds: readonly ExportedEmbed[]): string {
@@ -492,10 +694,82 @@ function linkedPageLine({ title, id, pages }: LinkedPage): string {
   return `Linked: ${title} -> ${NOTION_ADDRESS_START}${id} (pages: ${pages})`;
 }
 
+function rowPagesReport({ databases, rowPages }: ExportRowPages): string {
+  const lines = rowPages.flatMap(rowPageLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
+    `${'Row pages:'.padEnd(VALUE_COLUMN)}${rowPages.length}`,
+  );
+  return lines.join('\n');
+}
+
+function rowPageLines({ title, id, databases }: ExportedRowPage): string[] {
+  return databases.map(
+    ({ title: databaseTitle, id: databaseId }) =>
+      `Row: ${title} -> ${NOTION_ADDRESS_START}${id} (database: ${databaseTitle} ${databaseId})`,
+  );
+}
+
+function pageParentsReport(pages: readonly PageWithParents[]): string {
+  const lines = pages.flatMap(pageParentLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(pagesTotal(pages.length));
+  return lines.join('\n');
+}
+
+function pageParentLines({ title, id, parents }: PageWithParents): string[] {
+  return parents.map(
+    (parent) => `Page: ${title} -> ${NOTION_ADDRESS_START}${id} (parent: ${parentText(parent)})`,
+  );
+}
+
+function parentText(parent: PageParent): string {
+  if (parent.kind === 'workspace') {
+    return 'workspace';
+  }
+  if (parent.kind === 'unknown') {
+    return `unknown ${parent.folder}`;
+  }
+  return `${parent.kind} ${parent.title} ${parent.id}`;
+}
+
+function pageTreeReport({ tree, pages }: ExportPageTree): string {
+  const lines = tree.flatMap((node) => pageTreeLines(node)).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(pagesTotal(pages));
+  return lines.join('\n');
+}
+
+function pageTreeLines(node: PageTreeNode, depth = 0): string[] {
+  const indent = '  '.repeat(depth);
+  return [
+    `${indent}${pageTreeNodeLine(node)}`,
+    ...node.children.flatMap((child) => pageTreeLines(child, depth + 1)),
+  ];
+}
+
+function pageTreeNodeLine(node: PageTreeNode): string {
+  if (node.kind === 'unknown') {
+    return `Unknown: ${node.folder}`;
+  }
+  const label = node.kind === 'page' ? 'Page' : 'Database';
+  return `${label}: ${node.title} -> ${NOTION_ADDRESS_START}${node.id}`;
+}
+
 function fidelityReport({
   pages,
+  sitemap,
   blocks,
   links,
+  relations,
+  files,
   unsupported,
   unsupportedBlocks,
 }: ExportFidelity): string {
@@ -505,18 +779,73 @@ function fidelityReport({
   if (lines.length > 0) {
     lines.push('');
   }
-  const percent = (rate: number): string => `${(rate * 100).toFixed(1)}%`;
   lines.push(
     `${'Pages:'.padEnd(VALUE_COLUMN)}${pages}`,
+    `${'Sitemap:'.padEnd(VALUE_COLUMN)}${sitemap.total}, ${sitemap.exported} exported, ${sitemap.missing} missing`,
     `${'Blocks:'.padEnd(VALUE_COLUMN)}${blocks.total}`,
     `${'Native:'.padEnd(VALUE_COLUMN)}${blocks.native} (${percent(blocks.nativeCoverage)})`,
     `${'Placeholders:'.padEnd(VALUE_COLUMN)}${blocks.placeholders} (${percent(blocks.placeholderRate)})`,
     `${'Links:'.padEnd(VALUE_COLUMN)}${links.local}, ${links.resolved} resolved, ${links.missing} missing`,
     `${'Expiring:'.padEnd(VALUE_COLUMN)}${links.expiring}`,
     `${'Outside:'.padEnd(VALUE_COLUMN)}${links.outside}`,
+    `${'Relations:'.padEnd(VALUE_COLUMN)}${relations.total}, ${relations.resolved} resolved, ${relations.missing} missing`,
+    `${'Files:'.padEnd(VALUE_COLUMN)}${files.total}, ${files.retrieved} retrieved, ${files.missing} missing, ${files.expiring} expiring`,
     `${'Unsupported:'.padEnd(VALUE_COLUMN)}${unsupported.length}`,
   );
   return lines.join('\n');
+}
+
+function fidelityCheckReport(fidelity: ExportFidelity, check: FidelityCheck): string {
+  const report = fidelityReport(fidelity);
+  const missed = missedLines(check);
+  return missed.length === 0 ? report : [report, ...missed].join('\n');
+}
+
+function missedLines(check: FidelityCheck): string[] {
+  const lines: string[] = [];
+  const {
+    pageCoverage,
+    nativeBlockCoverage,
+    placeholderRate: placeholder,
+    linkResolution,
+    relationIntegrity,
+    fileRetrieval,
+  } = check;
+  if (!pageCoverage.passed) {
+    lines.push(
+      `Missed: pageCoverage ${percent(pageCoverage.actual)} < ${percent(pageCoverage.target)}`,
+    );
+  }
+  if (!nativeBlockCoverage.passed) {
+    lines.push(
+      `Missed: nativeBlockCoverage ${percent(nativeBlockCoverage.actual)} < ${percent(nativeBlockCoverage.target)}`,
+    );
+  }
+  if (!placeholder.passed) {
+    lines.push(
+      `Missed: placeholderRate ${percent(placeholder.actual)} > ${percent(placeholder.target)}`,
+    );
+  }
+  if (!linkResolution.passed) {
+    lines.push(
+      `Missed: linkResolution ${percent(linkResolution.actual)} < ${percent(linkResolution.target)}`,
+    );
+  }
+  if (!relationIntegrity.passed) {
+    lines.push(
+      `Missed: relationIntegrity ${percent(relationIntegrity.actual)} < ${percent(relationIntegrity.target)}`,
+    );
+  }
+  if (!fileRetrieval.passed) {
+    lines.push(
+      `Missed: fileRetrieval ${percent(fileRetrieval.actual)} < ${percent(fileRetrieval.target)}`,
+    );
+  }
+  return lines;
+}
+
+function percent(rate: number): string {
+  return `${(rate * 100).toFixed(1)}%`;
 }
 
 function manifestReport({ pages, databases }: ExportManifest): string {
@@ -561,6 +890,85 @@ function comparisonReport({ pages, unchanged }: ExportComparison): string {
 function changeLine({ change, title, previousTitle, id }: PageChange): string {
   const was = previousTitle === null ? '' : ` (was: ${previousTitle})`;
   return `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}${was}`;
+}
+
+function layoutComparisonReport({ databases, unchanged }: LayoutComparison): string {
+  const lines = databases.flatMap(layoutChangeLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: DatabaseLayoutChange['change']) =>
+    databases.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function layoutChangeLines(database: DatabaseLayoutChange): string[] {
+  const lines = [layoutChangeLine(database)];
+  if (database.change !== 'changed') {
+    return lines;
+  }
+  lines.push(...database.properties.map((property) => propertyChangeLine(database, property)));
+  if (database.reordered) {
+    lines.push(`Properties reordered: ${database.title} ${database.id}`);
+  }
+  return lines;
+}
+
+function layoutChangeLine({ change, title, previousTitle, id }: DatabaseLayoutChange): string {
+  const was = previousTitle === null ? '' : ` (was: ${previousTitle})`;
+  return `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}${was}`;
+}
+
+function propertyChangeLine(
+  { title, id }: DatabaseLayoutChange,
+  { change, name, inferredType, previousInferredType }: PropertyChange,
+): string {
+  const start = `Property ${change}: ${title} ${id} -> ${name}`;
+  if (change === 'added') {
+    return inferredType === null ? start : `${start} (inferred type: ${inferredType})`;
+  }
+  if (change === 'removed') {
+    return previousInferredType === null
+      ? start
+      : `${start} (was inferred type: ${previousInferredType})`;
+  }
+  return `${start} (was inferred type: ${inferredTypeText(previousInferredType)}, now: ${inferredTypeText(inferredType)})`;
+}
+
+function inferredTypeText(type: string | null): string {
+  return type ?? 'no type';
+}
+
+function checksumComparisonReport({ attachments, unchanged }: ChecksumComparison): string {
+  const lines = attachments.map(checksumChangeLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: AttachmentChange['change']) =>
+    attachments.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function checksumChangeLine({ change, path, previousSha256, sha256 }: AttachmentChange): string {
+  if (change === 'added') {
+    return `Added: ${path} (sha256: ${sha256})`;
+  }
+  if (change === 'removed') {
+    return `Removed: ${path} (was: ${previousSha256})`;
+  }
+  return `Changed: ${path} (was: ${previousSha256}, now: ${sha256})`;
 }
 
 function inspectionReport({

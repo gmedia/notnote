@@ -477,13 +477,13 @@ describe('usage', () => {
     expect(exitCode).toBe(0);
     expect(stdout).toBe(`${usage()}\n`);
     expect(stdout).toContain(
-      '\n  notnote-import attachments <export.zip>\n  notnote-import embeds <folder>\n  notnote-import embeds <export.zip>\n',
+      '\n  notnote-import checksums <export.zip>\n  notnote-import embeds <folder>\n  notnote-import embeds <export.zip>\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity or manifest to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity or manifest to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, properties, relations, attachments, embeds, people, blocks, backlinks, compare, fidelity and manifest work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity and manifest work so far. ',
     );
   });
 });
