@@ -32,5 +32,5 @@ export function listMissingPages(path: string): ExportMissingPages {
 }
 
 function linkedFolder({ sitemap, path }: ListedPage): string {
-  return folderOf({ name: resolveAsWritten(sitemap, path).replace(/\/$/, '') });
+  return folderOf({ name: resolveAsWritten(sitemap, path).replace(/^\/|\/$/g, '') });
 }

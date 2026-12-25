@@ -259,7 +259,15 @@ describe('a folder', () => {
     ['leaves out the folder of the export', `${EXPORT_FOLDER}/index.html`, PLAN, ''],
     ['has no ./', 'index.html', `./a/./${PLAN}`, 'a'],
     ['has no ../', 'One/index.html', `../Two/a/../${PLAN}`, 'Two'],
-    ['keeps a / at its start', 'index.html', `/General/${PLAN}`, '/General'],
+    ['has no / at its start', 'index.html', `/General/${PLAN}`, 'General'],
+    ['is empty for a page at the top after a /', 'index.html', `/${PLAN}`, ''],
+    ['starts at the export after a /', 'Part 1/index.html', `/General/${PLAN}`, 'General'],
+    [
+      'leaves out the folder of the export after a /',
+      `${EXPORT_FOLDER}/index.html`,
+      `/${EXPORT_FOLDER}/General/${PLAN}`,
+      'General',
+    ],
     ['is that of the page for a link that ends with /', 'index.html', `a/${PLAN}/`, 'a'],
   ])('%s', (_case, sitemap, link, folder) => {
     const path = writeFolder({ [`Home/${HOME}`]: '', [sitemap]: links(link) });
@@ -277,16 +285,20 @@ describe('a folder', () => {
     (start) => {
       const path = writeFolder({
         [`${start}${SPACE}/${HOME}`]: '',
-        [`${start}index.html`]: links(`${SPACE}/${HOME}`, `${SPACE}/${PLAN}`),
+        [`${start}index.html`]: links(
+          ...[`${SPACE}/${HOME}`, `${SPACE}/${PLAN}`, `/${start}${SPACE}/${NOTES}`],
+        ),
       });
       const { pages } = JSON.parse(run('pages', path, '--json').stdout) as {
         readonly pages: readonly MissingPage[];
       };
+      const folder = pages[0]?.folder;
 
       expect(pages).toHaveLength(1);
-      expect(report(path).missingPages.map(({ folder }) => folder)).toEqual(
-        pages.map(({ folder }) => folder),
-      );
+      expect(report(path).missingPages).toEqual([
+        { title: 'Plan', id: PLAN_ID, folder },
+        { title: 'Notes', id: NOTES_ID, folder },
+      ]);
     },
   );
 });
