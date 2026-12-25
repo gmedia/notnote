@@ -54,9 +54,12 @@ import { listPages, type ExportedPage } from './pages.js';
 import { listPeople, type ExportedPerson } from './people.js';
 import {
   countRelationLinks,
+  listMissingRelations,
   listRelations,
   type ExportedRelation,
+  type ExportMissingRelations,
   type ExportRelations,
+  type MissingRelation,
 } from './relations.js';
 import { listRowPages, type ExportRowPages, type ExportedRowPage } from './row-page-list.js';
 
@@ -103,6 +106,8 @@ export function usage(): string {
     '  notnote-import properties <export.zip>',
     '  notnote-import relations <folder>',
     '  notnote-import relations <export.zip>',
+    '  notnote-import missing-relations <folder>',
+    '  notnote-import missing-relations <export.zip>',
     '  notnote-import attachments <folder>',
     '  notnote-import attachments <export.zip>',
     '  notnote-import checksums <folder>',
@@ -147,7 +152,7 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest or content to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest or content to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
@@ -155,7 +160,7 @@ export function usage(): string {
     '',
     'content is experimental: its name and output may change.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest and content work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest and content work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -184,6 +189,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'relations') {
     return runRelations(args, output);
+  }
+  if (command === 'missing-relations') {
+    return runMissingRelations(args, output);
   }
   if (command === 'attachments') {
     return runAttachments(args, output);
@@ -304,6 +312,15 @@ function runRelations(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ rowPages: result.rowPages, relations: result.relations }),
   });
   return relations === undefined ? 1 : 0;
+}
+
+function runMissingRelations(args: readonly string[], output: CliOutput): number {
+  const missing = printExport(args, output, {
+    read: listMissingRelations,
+    toText: missingRelationsReport,
+    toJson: (result) => ({ missingRelations: result.missingRelations }),
+  });
+  return missing === undefined ? 1 : 0;
 }
 
 function runAttachments(args: readonly string[], output: CliOutput): number {
@@ -697,14 +714,34 @@ function relationsReport({ databases, rowPages, relations }: ExportRelations): s
   if (lines.length > 0) {
     lines.push('');
   }
+  lines.push(...relationsTotalsLines({ databases, rowPages, relations }));
+  return lines.join('\n');
+}
+
+function relationsTotalsLines({ databases, rowPages, relations }: ExportRelations): string[] {
   const { total, missing } = countRelationLinks(relations);
-  lines.push(
+  return [
     `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
     `${'Row pages:'.padEnd(VALUE_COLUMN)}${rowPages}`,
     `${'Relations:'.padEnd(VALUE_COLUMN)}${relations.length}`,
     `${'Links:'.padEnd(VALUE_COLUMN)}${total}, ${missing} not in this export`,
-  );
+  ];
+}
+
+function missingRelationsReport(result: ExportMissingRelations): string {
+  const lines = result.missingRelations.flatMap(missingRelationLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(...relationsTotalsLines(result));
   return lines.join('\n');
+}
+
+function missingRelationLines({ title, id, property, targets }: MissingRelation): string[] {
+  const start = `Missing relation: ${title} ${id} -> ${property} -> `;
+  return targets.map(
+    ({ id: targetId, links }) => `${start}${NOTION_ADDRESS_START}${targetId} (links: ${links})`,
+  );
 }
 
 function relationLines(relation: ExportedRelation): string[] {
