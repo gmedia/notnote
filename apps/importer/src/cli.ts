@@ -22,6 +22,7 @@ import {
   type ManifestComparison,
 } from './compare-manifest.js';
 import { compareParents, type ParentChange, type ParentsComparison } from './compare-parents.js';
+import { listContent, type ExportedContentPage } from './content.js';
 import {
   listDatabases,
   listDataSources,
@@ -60,6 +61,7 @@ const JSON_FLAG = '--json';
 const CHECK_FLAG = '--check';
 const OPTION_START = '--';
 const CHANGE_LABELS = { added: 'Added', removed: 'Removed', changed: 'Changed' } as const;
+const CONTENT_LABELS = { text: 'Text', address: 'Address', tick: 'Tick' } as const;
 
 export interface Output {
   write(text: string): unknown;
@@ -125,6 +127,8 @@ export function usage(): string {
     '  notnote-import fidelity <export.zip>',
     '  notnote-import manifest <folder>',
     '  notnote-import manifest <export.zip>',
+    '  notnote-import content <folder>',
+    '  notnote-import content <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
@@ -137,11 +141,13 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, fidelity, manifest or content to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
+    'content is experimental: its name and output may change.',
+    '',
+    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, fidelity, manifest and content work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -221,6 +227,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'manifest') {
     return runManifest(args, output);
+  }
+  if (command === 'content') {
+    return runContent(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -509,6 +518,15 @@ function runManifest(args: readonly string[], output: CliOutput): number {
   return manifest === undefined ? 1 : 0;
 }
 
+function runContent(args: readonly string[], output: CliOutput): number {
+  const pages = printExport(args, output, {
+    read: listContent,
+    toText: contentReport,
+    toJson: (result) => ({ pages: result }),
+  });
+  return pages === undefined ? 1 : 0;
+}
+
 function printExport<T>(
   args: readonly string[],
   output: CliOutput,
@@ -574,6 +592,23 @@ function pageLine({ title, id, folder }: ExportedPage): string {
 
 function pagesTotal(pages: number): string {
   return `${'Pages:'.padEnd(VALUE_COLUMN)}${pages} (including database rows)`;
+}
+
+function contentReport(pages: readonly ExportedContentPage[]): string {
+  const lines = pages.flatMap(contentPageLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const pieces = pages.reduce((total, { content }) => total + content.length, 0);
+  lines.push(`${'Pieces:'.padEnd(VALUE_COLUMN)}${pieces}`, pagesTotal(pages.length));
+  return lines.join('\n');
+}
+
+function contentPageLines(page: ExportedContentPage): string[] {
+  return [
+    pageLine(page),
+    ...page.content.map(([kind, value]) => `  ${CONTENT_LABELS[kind]}: ${value}`),
+  ];
 }
 
 function databasesReport(databases: readonly ExportedDatabase[]): string {
