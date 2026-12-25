@@ -697,10 +697,10 @@ describe('usage', () => {
       ' and the older export comes first.\n\nFor compare-manifest, <old> and <new> are each a folder, a ZIP file or a .json file saved with manifest --json, and the older one comes first.\n\n',
     );
     expect(stdout).toMatch(
-      /\nAdd --json to .*, compare-checksums, compare-manifest, fidelity or manifest to print /,
+      /\nAdd --json to .*, compare-checksums, compare-manifest, fidelity, manifest or content to print /,
     );
     expect(stdout).toMatch(
-      /\nOnly .*, compare-checksums, compare-manifest, fidelity and manifest work so far\. /,
+      /\nOnly .*, compare-checksums, compare-manifest, fidelity, manifest and content work so far\. /,
     );
   });
 });
