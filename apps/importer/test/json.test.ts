@@ -423,6 +423,8 @@ describe('usage', () => {
         '  notnote-import compare-checksums <old> <new>',
         '  notnote-import fidelity <folder>',
         '  notnote-import fidelity <export.zip>',
+        '  notnote-import manifest <folder>',
+        '  notnote-import manifest <export.zip>',
         '  notnote-import plan   --source notion --workspace <id>',
         '  notnote-import extract --job <id>',
         '  notnote-import verify  --job <id>',
@@ -433,11 +435,11 @@ describe('usage', () => {
         '',
         'checksums needs --json if the path of a file is - or holds a control character.',
         '',
-        'Add --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.',
+        'Add --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity or manifest to print the result as JSON.',
         '',
         'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
         '',
-        'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
+        'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
       ].join('\n'),
     );
   });

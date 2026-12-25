@@ -34,6 +34,7 @@ import {
   type FidelityCheck,
 } from './fidelity.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
+import { readManifest, type ExportManifest } from './manifest.js';
 import { listPageParents, type PageParent, type PageWithParents } from './page-parents.js';
 import { listPageTree, type ExportPageTree, type PageTreeNode } from './page-tree.js';
 import { listPages, type ExportedPage } from './pages.js';
@@ -111,6 +112,8 @@ export function usage(): string {
     '  notnote-import compare-checksums <old> <new>',
     '  notnote-import fidelity <folder>',
     '  notnote-import fidelity <export.zip>',
+    '  notnote-import manifest <folder>',
+    '  notnote-import manifest <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
@@ -121,11 +124,11 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity or manifest to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -193,6 +196,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'fidelity') {
     return runFidelity(args, output);
+  }
+  if (command === 'manifest') {
+    return runManifest(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -433,6 +439,15 @@ function fidelityJson(result: ExportFidelity): object {
     files: result.files,
     unsupported: result.unsupported,
   };
+}
+
+function runManifest(args: readonly string[], output: CliOutput): number {
+  const manifest = printExport(args, output, {
+    read: readManifest,
+    toText: manifestReport,
+    toJson: (result) => result,
+  });
+  return manifest === undefined ? 1 : 0;
 }
 
 function printExport<T>(
@@ -831,6 +846,29 @@ function missedLines(check: FidelityCheck): string[] {
 
 function percent(rate: number): string {
   return `${(rate * 100).toFixed(1)}%`;
+}
+
+function manifestReport({ pages, databases }: ExportManifest): string {
+  const lines = [
+    ...pages.map(({ title, id, sha256 }) => manifestPageLine(title, id, sha256)),
+    ...databases.map(({ title, id, sha256 }) => manifestDatabaseLine(title, id, sha256)),
+  ].map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages.length}`,
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases.length}`,
+  );
+  return lines.join('\n');
+}
+
+function manifestPageLine(title: string, id: string, sha256: string): string {
+  return `Page: ${title} -> ${NOTION_ADDRESS_START}${id} (sha256: ${sha256})`;
+}
+
+function manifestDatabaseLine(title: string, id: string, sha256: string): string {
+  return `Database: ${title} -> ${NOTION_ADDRESS_START}${id} (sha256: ${sha256})`;
 }
 
 function comparisonReport({ pages, unchanged }: ExportComparison): string {
