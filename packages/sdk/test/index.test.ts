@@ -782,3 +782,524 @@ describe('sdk health response shape', () => {
     await expect(clientAnswering(JSON.stringify(body), 200).health()).resolves.toEqual(body);
   });
 });
+
+const RETRY_START = Date.UTC(2026, 11, 25, 8, 0, 0);
+
+function replies(status: number, headers: Record<string, string> = {}): typeof fetch {
+  return async () => new Response('{"reason":"test"}', { status, headers });
+}
+
+const succeeds: typeof fetch = async () => new Response('{"ok":true}');
+
+const refusesConnection: typeof fetch = () => Promise.reject(new TypeError('fetch failed'));
+
+const breaksOff: typeof fetch = async () =>
+  new Response(
+    new ReadableStream({ start: (controller) => controller.error(new TypeError('terminated')) }),
+  );
+
+const hangsUntilAborted: typeof fetch = (_input, init) =>
+  new Promise((_resolve, reject) => {
+    const signal = init?.signal;
+    signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+
+function inTurn(first: typeof fetch, ...others: (typeof fetch)[]) {
+  const all = [first, ...others];
+  const times: number[] = [];
+  const fetchImpl = vi.fn<typeof fetch>((input, init) => {
+    const answer = all[Math.min(times.length, all.length - 1)] ?? first;
+    times.push(Date.now() - RETRY_START);
+    return answer(input, init);
+  });
+  return { fetchImpl, times };
+}
+
+function useRetryClock(): void {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      now: RETRY_START,
+      toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'],
+    });
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  });
+}
+
+describe('sdk maxRetries option', () => {
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, null, '3'])(
+    'refuses %j as maxRetries',
+    (maxRetries) => {
+      const error = errorFrom({ maxRetries: maxRetries as number });
+
+      expect(error.code).toBe('invalid_max_retries');
+      expect('cause' in error).toBe(false);
+    },
+  );
+
+  it.each([0, 3, 1_000_000])('guard: accepts %s as maxRetries', (maxRetries) => {
+    expect(() => clientWith({ maxRetries })).not.toThrow();
+  });
+});
+
+describe('sdk retried failures', () => {
+  useRetryClock();
+
+  it.each([
+    ['a 503 without the option', replies(503), {}, 'http_error'],
+    ['a network error without the option', refusesConnection, {}, 'network_error'],
+    ['a 503 with maxRetries 0', replies(503), { maxRetries: 0 }, 'http_error'],
+  ])('guard: sends one request after %s', async (_name, reply, options, code) => {
+    const { fetchImpl } = inTurn(reply);
+    const outcome = observe(clientWith({ fetchImpl, ...options }).request('/v1/pages'));
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(outcome.value).toMatchObject({ code });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a 429', replies(429)],
+    ['a 500', replies(500)],
+    ['a 502', replies(502)],
+    ['a 503', replies(503)],
+    ['a 504', replies(504)],
+    ['a refused connection', refusesConnection],
+    ['a body that breaks off', breaksOff],
+  ])('repeats a read after %s', async (_name, reply) => {
+    const { fetchImpl, times } = inTurn(reply, succeeds);
+    const outcome = observe(clientWith({ fetchImpl, maxRetries: 1 }).request('/v1/pages'));
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(outcome).toEqual({ state: 'resolved', value: { ok: true } });
+    expect(times).toEqual([0, 500]);
+  });
+
+  it.each([
+    ['a 400', replies(400), 'http_error'],
+    ['a 404', replies(404), 'http_error'],
+    ['a 408', replies(408), 'http_error'],
+    ['a 501', replies(501), 'http_error'],
+    ['a timeout', hangsUntilAborted, 'timeout'],
+    ['invalid JSON', async () => new Response('not json'), 'invalid_response'],
+  ])('guard: does not repeat a read after %s', async (_name, reply, code) => {
+    const { fetchImpl } = inTurn(reply);
+    const outcome = observe(clientWith({ fetchImpl, maxRetries: 3 }).request('/v1/pages'));
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(outcome.value).toMatchObject({ code });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('sdk retried requests', () => {
+  useRetryClock();
+
+  it.each([
+    [{}, { ok: true }],
+    [{ method: 'GET' }, { ok: true }],
+    [{ method: 'get' }, { ok: true }],
+    [{ method: 'GET', body: null, json: undefined }, { ok: true }],
+    [{ method: 'HEAD' }, undefined],
+    [{ method: 'head' }, undefined],
+  ])('repeats %j', async (init, value) => {
+    const { fetchImpl } = inTurn(replies(503), succeeds);
+    const outcome = observe(clientWith({ fetchImpl, maxRetries: 3 }).request('/v1/pages', init));
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(outcome).toEqual({ state: 'resolved', value });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('repeats health', async () => {
+    const { fetchImpl } = inTurn(refusesConnection, async () => Response.json(HEALTH_PAYLOAD));
+    const outcome = observe(clientWith({ fetchImpl, maxRetries: 3 }).health());
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(outcome).toEqual({ state: 'resolved', value: HEALTH_PAYLOAD });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['POST', { method: 'POST' }],
+    ['post', { method: 'post' }],
+    ['PUT', { method: 'PUT' }],
+    ['PATCH', { method: 'PATCH' }],
+    ['DELETE', { method: 'DELETE' }],
+    ['a GET with a body', { method: 'GET', body: 'text' }],
+    ['a GET with an empty body', { body: '' }],
+    ['a GET with json', { json: { ok: true } }],
+    ['a GET with a json null', { json: null }],
+    ['a POST Request as init', new Request(BASE_URL, { method: 'POST' })],
+  ])('guard: sends %s once', async (_name, init) => {
+    const { fetchImpl } = inTurn(replies(503));
+    const outcome = observe(clientWith({ fetchImpl, maxRetries: 3 }).request('/v1/pages', init));
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(outcome.value).toMatchObject({ code: 'http_error' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('guard: rejects a null method with network_error after one request', async () => {
+    const { fetchImpl } = inTurn(succeeds);
+    const init = { method: null } as unknown as SdkRequestInit;
+    const outcome = observe(clientWith({ fetchImpl, maxRetries: 3 }).request('/v1/pages', init));
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(outcome.value).toMatchObject({ code: 'network_error' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the same url, method, and headers every time', async () => {
+    const sent: unknown[] = [];
+    const callerHeaders: Record<string, string> = { 'x-test': 'kept' };
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const headers = init?.headers as Headers;
+      sent.push([String(input), init?.method, Object.fromEntries(headers)]);
+      headers.set('x-trace', String(sent.length));
+      headers.delete('authorization');
+      callerHeaders['x-test'] = 'changed';
+      return new Response(null, { status: 503 });
+    };
+    const client = clientWith({ fetchImpl, token: 'test-token', maxRetries: 2 });
+    const outcome = observe(client.request('v1/pages', { method: 'get', headers: callerHeaders }));
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    const headers = {
+      accept: 'application/json',
+      authorization: 'Bearer test-token',
+      'x-test': 'kept',
+    };
+    const expected = [`${BASE_URL}/v1/pages`, 'get', headers];
+    expect(outcome.state).toBe('rejected');
+    expect(sent).toEqual([expected, expected, expected]);
+  });
+
+  it('guard: rejects headers that cannot be built at once', async () => {
+    const { fetchImpl } = inTurn(succeeds);
+    const outcome = observe(
+      clientWith({ fetchImpl, maxRetries: 3 }).request('/v1/pages', {
+        headers: { 'x-test': 'line\nbreak' },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome.value).toMatchObject({ code: 'network_error' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('sdk retry waits', () => {
+  useRetryClock();
+
+  async function attemptTimes(reply: typeof fetch, options: Partial<SdkOptions>) {
+    const { fetchImpl, times } = inTurn(reply);
+    const outcome = observe(clientWith({ fetchImpl, ...options }).request('/v1/pages'));
+    await vi.advanceTimersByTimeAsync(options.timeoutMs ?? 30_000);
+    expect(outcome.state).toBe('rejected');
+    return times;
+  }
+
+  it('doubles the wait before every retry', async () => {
+    expect(await attemptTimes(replies(503), { maxRetries: 3 })).toEqual([0, 500, 1_500, 3_500]);
+  });
+
+  it('shortens every wait by its own random part', async () => {
+    vi.mocked(Math.random).mockReturnValueOnce(0.4).mockReturnValueOnce(0.8);
+
+    expect(await attemptTimes(refusesConnection, { maxRetries: 3 })).toEqual([
+      0, 450, 1_250, 3_250,
+    ]);
+  });
+
+  it('never waits longer than 8 seconds by itself', async () => {
+    const times = await attemptTimes(replies(503), { maxRetries: 7, timeoutMs: 60_000 });
+
+    expect(times).toEqual([0, 500, 1_500, 3_500, 7_500, 15_500, 23_500, 31_500]);
+  });
+
+  it.each([429, 500, 502, 503, 504])(
+    'waits as long as Retry-After asks on a %s',
+    async (status) => {
+      vi.mocked(Math.random).mockReturnValue(0.4);
+
+      expect(
+        await attemptTimes(replies(status, { 'retry-after': '2' }), { maxRetries: 2 }),
+      ).toEqual([0, 2_000, 4_000]);
+    },
+  );
+
+  it.each([
+    ['UTC', 'Fri, 25 Dec 2026 08:00:03 GMT'],
+    ['UTC', 'Friday, 25-Dec-26 08:00:03 GMT'],
+    ['UTC', 'Fri Dec 25 08:00:03 2026'],
+    ['Asia/Jakarta', 'Fri Dec 25 08:00:03 2026'],
+    ['America/New_York', 'Fri Dec 25 08:00:03 2026'],
+  ])('in %s waits until the Retry-After date %s', async (zone, date) => {
+    vi.stubEnv('TZ', zone);
+    expect(new Date().getTimezoneOffset() === 0).toBe(zone === 'UTC');
+
+    expect(await attemptTimes(replies(503, { 'retry-after': date }), { maxRetries: 1 })).toEqual([
+      0, 3_000,
+    ]);
+  });
+
+  it.each([
+    '0',
+    '-1',
+    '1.5',
+    '3000.5',
+    'soon',
+    'soon 2099',
+    '5, 10',
+    'Mon nonsense',
+    'Fri, 25 Dec 2026 07:59:00 GMT',
+  ])('keeps the backoff for Retry-After: %s', async (value) => {
+    expect(await attemptTimes(replies(503, { 'retry-after': value }), { maxRetries: 1 })).toEqual([
+      0, 500,
+    ]);
+  });
+
+  it('keeps the backoff when Retry-After is shorter', async () => {
+    const reply = replies(503, { 'retry-after': '1' });
+
+    expect(await attemptTimes(reply, { maxRetries: 3 })).toEqual([0, 1_000, 2_000, 4_000]);
+  });
+});
+
+describe('sdk retries and the time limit', () => {
+  useRetryClock();
+
+  it.each(['120', '9'.repeat(400), 'Fri, 25 Dec 2026 08:02:00 GMT'])(
+    'rejects at once when Retry-After: %s does not fit',
+    async (value) => {
+      const last = new Response('{"reason":"last"}', {
+        status: 429,
+        headers: { 'retry-after': value },
+      });
+      const { fetchImpl, times } = inTurn(replies(503), async () => last);
+      const outcome = observe(clientWith({ fetchImpl, maxRetries: 3 }).request('/v1/pages'));
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(outcome.state).toBe('rejected');
+      expect(outcome.value).toMatchObject({ code: 'http_error', status: 429 });
+      expect((outcome.value as NotNoteHttpError).cause).toBe(last);
+      await expect(last.text()).resolves.toBe('{"reason":"last"}');
+      expect(times).toEqual([0, 500]);
+    },
+  );
+
+  it('sends one request for a long Retry-After, and two when the limit allows it', async () => {
+    const reply = replies(429, { 'retry-after': '120' });
+    const short = inTurn(reply);
+    const long = inTurn(reply, succeeds);
+    const shortOutcome = observe(
+      clientWith({ fetchImpl: short.fetchImpl, maxRetries: 3 }).request('/v1/pages'),
+    );
+    const longOutcome = observe(
+      clientWith({ fetchImpl: long.fetchImpl, maxRetries: 3, timeoutMs: 120_001 }).request(
+        '/v1/pages',
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shortOutcome.value).toMatchObject({ code: 'http_error', status: 429 });
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(short.times).toEqual([0]);
+    expect(longOutcome).toEqual({ state: 'resolved', value: { ok: true } });
+    expect(long.times).toEqual([0, 120_000]);
+  });
+
+  it.each([
+    [1_500, [0, 500]],
+    [1_501, [0, 500, 1_500]],
+  ])('with a limit of %s ms sends requests at %j', async (timeoutMs, expected) => {
+    const { fetchImpl, times } = inTurn(replies(503));
+    const outcome = observe(
+      clientWith({ fetchImpl, maxRetries: 3, timeoutMs }).request('/v1/pages'),
+    );
+    await vi.advanceTimersByTimeAsync(expected.at(-1) ?? 0);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'http_error', status: 503 });
+    expect(times).toEqual(expected);
+  });
+
+  it('stops an attempt that is still running at the limit', async () => {
+    const { fetchImpl, times } = inTurn(replies(503), hangsUntilAborted);
+    const client = clientWith({ fetchImpl, maxRetries: 3, timeoutMs: 1_000 });
+    const outcome = observe(client.request('/v1/pages'));
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(outcome.state).toBe('pending');
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'timeout' });
+    expect(times).toEqual([0, 500]);
+  });
+
+  it('sends nothing more when a late timer ends the wait after the limit', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const { fetchImpl } = inTurn(replies(503));
+    const outcome = observe(clientWith({ fetchImpl, maxRetries: 3 }).request('/v1/pages'));
+    await vi.advanceTimersByTimeAsync(499);
+    expect(outcome.state).toBe('pending');
+
+    now.mockReturnValue(30_000);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'timeout' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('sdk retries and cancelling', () => {
+  useRetryClock();
+
+  it.each([
+    ['a reason', new Error('cancelled by the caller')],
+    ['null', null],
+  ])('ends a wait at once when the caller aborts with %s', async (_name, reason) => {
+    const caller = new AbortController();
+    const { fetchImpl } = inTurn(replies(503));
+    const client = clientWith({ fetchImpl, maxRetries: 3 });
+    const outcome = observe(client.request('/v1/pages', { signal: caller.signal }));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(outcome.state).toBe('pending');
+
+    caller.abort(reason);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toBe(reason);
+    expect(vi.getTimerCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not repeat a request whose abort reason looks like a lost connection', async () => {
+    const reason = new NotNoteError('network_error', 'cancelled by the caller');
+    const caller = new AbortController();
+    const { fetchImpl } = inTurn(replies(503), hangsUntilAborted);
+    const client = clientWith({ fetchImpl, maxRetries: 3 });
+    const outcome = observe(client.request('/v1/pages', { signal: caller.signal }));
+    await vi.advanceTimersByTimeAsync(600);
+    caller.abort(reason);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toBe(reason);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['success', [replies(503), succeeds], 500, 2],
+    ['the last error', [replies(503)], 1_500, 3],
+    ['an abort during a wait', [replies(503)], 700, 2],
+    ['the limit', [replies(503), hangsUntilAborted], 5_000, 2],
+    ['a wait that does not fit', [replies(503), replies(503, { 'retry-after': '9' })], 500, 2],
+  ] as [string, [typeof fetch, ...(typeof fetch)[]], number, number][])(
+    'leaves no timer or listener behind after %s',
+    async (name, answers, afterMs, calls) => {
+      const caller = new AbortController();
+      const { fetchImpl } = inTurn(...answers);
+      const client = clientWith({ fetchImpl, maxRetries: 2, timeoutMs: 5_000 });
+      const outcome = observe(client.request('/v1/pages', { signal: caller.signal }));
+      await vi.advanceTimersByTimeAsync(afterMs);
+      if (name === 'an abort during a wait') {
+        caller.abort();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      expect(outcome.state).not.toBe('pending');
+      expect(fetchImpl).toHaveBeenCalledTimes(calls);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0);
+      const internal = fetchImpl.mock.calls[0]?.[1]?.signal as AbortSignal;
+      expect(getEventListeners(internal, 'abort')).toHaveLength(0);
+    },
+  );
+});
+
+describe('sdk responses before a retry', () => {
+  useRetryClock();
+
+  function cancellable(cancel: () => void | Promise<void>): Response {
+    const text = new TextEncoder().encode('{"reason":"test"}');
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          controller.enqueue(text);
+          controller.close();
+        },
+        cancel,
+      },
+      { highWaterMark: 0 },
+    );
+    return new Response(body, { status: 503 });
+  }
+
+  it('cancels every response but the last, which stays unread', async () => {
+    const cancelled: number[] = [];
+    const responses = [1, 2, 3].map((number) =>
+      cancellable(() => {
+        cancelled.push(number);
+      }),
+    );
+    let calls = 0;
+    const fetchImpl: typeof fetch = async () => responses[calls++] ?? Response.error();
+    const outcome = observe(clientWith({ fetchImpl, maxRetries: 2 }).request('/v1/pages'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cancelled).toEqual([1]);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(cancelled).toEqual([1, 2]);
+    expect(calls).toBe(3);
+    const { cause } = outcome.value as NotNoteHttpError;
+    expect(cause).toBe(responses[2]);
+    expect(cause.bodyUsed).toBe(false);
+    await expect(cause.text()).resolves.toBe('{"reason":"test"}');
+  });
+
+  it.each([
+    ['cannot be cancelled', () => cancellable(() => Promise.reject(new Error('cancel failed')))],
+    ['is never done cancelling', () => cancellable(() => new Promise<void>(() => undefined))],
+    ['does not exist', () => new Response(null, { status: 503 })],
+    [
+      'is locked',
+      () => {
+        const response = cancellable(() => undefined);
+        response.body?.getReader();
+        return response;
+      },
+    ],
+  ])('retries on time when the body %s', async (_name, response) => {
+    const { fetchImpl, times } = inTurn(async () => response(), succeeds);
+    const outcome = observe(clientWith({ fetchImpl, maxRetries: 1 }).request('/v1/pages'));
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(outcome).toEqual({ state: 'resolved', value: { ok: true } });
+    expect(times).toEqual([0, 500]);
+  });
+
+  it("throws the last attempt's error when the failures differ", async () => {
+    const failure = new TypeError('fetch failed');
+    const { fetchImpl } = inTurn(replies(503), () => Promise.reject(failure));
+    const outcome = observe(clientWith({ fetchImpl, maxRetries: 1 }).request('/v1/pages'));
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(outcome.value).toMatchObject({ code: 'network_error' });
+    expect((outcome.value as NotNoteError).cause).toBe(failure);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});
