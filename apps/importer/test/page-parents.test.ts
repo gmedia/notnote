@@ -698,13 +698,15 @@ describe('usage', () => {
         '  notnote-import page-parents <export.zip>\n' +
         '  notnote-import page-tree <folder>\n' +
         '  notnote-import page-tree <export.zip>\n' +
+        '  notnote-import missing-pages <folder>\n' +
+        '  notnote-import missing-pages <export.zip>\n' +
         '  notnote-import compare <old> <new>\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, missing-pages, compare, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, missing-pages, compare, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. ',
     );
   });
 });
