@@ -581,17 +581,17 @@ describe('usage', () => {
         '  notnote-import compare-layout <old> <new>\n' +
         '  notnote-import compare-checksums <old> <new>\n' +
         '  notnote-import compare-manifest <old> <new>\n' +
-        '  notnote-import compare-content <old> <new>\n' +
+        '  notnote-import compare-content <old> <new>\n  notnote-import compare-formatting <old> <new>\n' +
         '  notnote-import fidelity <folder>\n',
     );
     expect(stdout).toContain(
-      '\nFor compare, compare-parents, compare-layout, compare-checksums and compare-content, <old> and <new> are each a folder or a ZIP file, and the older export comes first.\n',
+      '\nFor compare, compare-parents, compare-layout, compare-checksums, compare-content and compare-formatting, <old> and <new> are each a folder or a ZIP file, and the older export comes first.\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content or formatting to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content or formatting to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content and formatting work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content and formatting work so far. ',
     );
   });
 });
