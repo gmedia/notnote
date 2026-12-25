@@ -418,6 +418,8 @@ describe('usage', () => {
         '  notnote-import page-parents <export.zip>',
         '  notnote-import page-tree <folder>',
         '  notnote-import page-tree <export.zip>',
+        '  notnote-import placeholders <folder>',
+        '  notnote-import placeholders <export.zip>',
         '  notnote-import compare <old> <new>',
         '  notnote-import compare-layout <old> <new>',
         '  notnote-import compare-checksums <old> <new>',
@@ -433,11 +435,11 @@ describe('usage', () => {
         '',
         'checksums needs --json if the path of a file is - or holds a control character.',
         '',
-        'Add --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.',
+        'Add --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.',
         '',
         'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
         '',
-        'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
+        'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
       ].join('\n'),
     );
   });

@@ -698,13 +698,15 @@ describe('usage', () => {
         '  notnote-import page-parents <export.zip>\n' +
         '  notnote-import page-tree <folder>\n' +
         '  notnote-import page-tree <export.zip>\n' +
+        '  notnote-import placeholders <folder>\n' +
+        '  notnote-import placeholders <export.zip>\n' +
         '  notnote-import compare <old> <new>\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums and fidelity work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, compare, compare-layout, compare-checksums and fidelity work so far. ',
     );
   });
 });
