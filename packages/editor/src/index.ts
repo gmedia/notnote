@@ -172,6 +172,7 @@ const MARK_TAGS: ReadonlyMap<string, MarkKey> = new Map<string, MarkKey>([
   ['strong', 'bold'],
   ['em', 'italic'],
   ['s', 'strikethrough'],
+  ['del', 'strikethrough'],
   ['u', 'underline'],
   ['code', 'code'],
 ]);
@@ -271,6 +272,27 @@ function decodeEntities(value: string): string {
   }
   parts.push(value.slice(index));
   return parts.join('');
+}
+
+function normalizeColor(value: string): string {
+  return COLORS_WITHOUT_ELEMENT.has(value) ? 'default' : value;
+}
+
+function highlightColor(className: string): string | undefined {
+  const decoded = decodeEntities(className);
+  let start = 0;
+  while (start < decoded.length) {
+    while (start < decoded.length && isAsciiWhitespace(decoded.charAt(start))) start += 1;
+    if (start >= decoded.length) return undefined;
+    let end = start;
+    while (end < decoded.length && !isAsciiWhitespace(decoded.charAt(end))) end += 1;
+    const token = decoded.slice(start, end);
+    if (token.startsWith('highlight-')) {
+      return normalizeColor(token.slice('highlight-'.length));
+    }
+    start = end;
+  }
+  return undefined;
 }
 
 interface ScannedTag {
@@ -455,7 +477,7 @@ export function htmlToRichText(html: string): RichTextSpan[] {
       const mark = MARK_TAGS.get(tag.name);
       if (mark !== undefined) {
         if (counts[mark] > 0) counts[mark] -= 1;
-      } else if (tag.name === 'span') {
+      } else if (tag.name === 'span' || tag.name === 'mark') {
         const previous = colorStack.pop();
         if (previous !== undefined) color = previous;
       } else if (tag.name === 'a') {
@@ -478,8 +500,14 @@ export function htmlToRichText(html: string): RichTextSpan[] {
       colorStack.push(color);
       const rawColor = tag.attributes.get('data-color');
       if (rawColor !== undefined) {
-        const decoded = decodeEntities(rawColor);
-        color = COLORS_WITHOUT_ELEMENT.has(decoded) ? 'default' : decoded;
+        color = normalizeColor(decodeEntities(rawColor));
+      }
+    } else if (tag.name === 'mark') {
+      colorStack.push(color);
+      const rawClass = tag.attributes.get('class');
+      if (rawClass !== undefined) {
+        const parsed = highlightColor(rawClass);
+        if (parsed !== undefined) color = parsed;
       }
     } else if (tag.name === 'a') {
       linkStack.push(link);

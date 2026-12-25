@@ -345,6 +345,55 @@ describe('htmlToRichText', () => {
     expect(htmlToRichText(`<${tag}>a</${tag}>`)).toEqual([span('a', { [annotation]: true })]);
   });
 
+  it('parses del into strikethrough', () => {
+    expect(htmlToRichText('<del>old</del>')).toEqual([span('old', { strikethrough: true })]);
+  });
+
+  it('applies the s mark rules to del', () => {
+    expect(htmlToRichText('<DEL>a</del>')).toEqual([span('a', { strikethrough: true })]);
+    expect(htmlToRichText('<Del>a</dEl>')).toEqual([span('a', { strikethrough: true })]);
+    expect(htmlToRichText('<del><del>a</del>b</del>')).toEqual([
+      span('ab', { strikethrough: true }),
+    ]);
+    expect(htmlToRichText('<del>a</del><del>b</del>')).toEqual([
+      span('ab', { strikethrough: true }),
+    ]);
+    expect(htmlToRichText('<del><strong>ab</del>c</strong>')).toEqual([
+      span('ab', { strikethrough: true, bold: true }),
+      span('c', { bold: true }),
+    ]);
+    expect(htmlToRichText('<del>a')).toEqual([span('a', { strikethrough: true })]);
+    expect(htmlToRichText('a</del>b')).toEqual([span('ab')]);
+    expect(htmlToRichText('<del>a</del foo="x">b')).toEqual([
+      span('a', { strikethrough: true }),
+      span('b'),
+    ]);
+    expect(htmlToRichText('<del>a</del/>b')).toEqual([
+      span('a', { strikethrough: true }),
+      span('b'),
+    ]);
+    expect(htmlToRichText('<del class="x" data-color="red">a</del>')).toEqual([
+      span('a', { strikethrough: true }),
+    ]);
+  });
+
+  it('treats self-closing del as a no-op and <del/ > as an open tag', () => {
+    expect(htmlToRichText('<del/>a')).toEqual([span('a')]);
+    expect(htmlToRichText('<del />a')).toEqual([span('a')]);
+    expect(htmlToRichText('<del/ >a')).toEqual([span('a', { strikethrough: true })]);
+  });
+
+  it('shares one strikethrough counter between s and del', () => {
+    expect(htmlToRichText('<del>a</s>b</del>')).toEqual([
+      span('a', { strikethrough: true }),
+      span('b'),
+    ]);
+    expect(htmlToRichText('<s>a</del>b</s>')).toEqual([
+      span('a', { strikethrough: true }),
+      span('b'),
+    ]);
+  });
+
   it('handles nested, repeated, and mismatched marks', () => {
     expect(htmlToRichText('<strong><em>a</em></strong>')).toEqual([
       span('a', { bold: true, italic: true }),
@@ -399,7 +448,7 @@ describe('htmlToRichText', () => {
 
   it('keeps unknown tags transparent', () => {
     expect(htmlToRichText('<div><p>a</p></div>')).toEqual([span('a')]);
-    expect(htmlToRichText('<del>b</del><b>i</b><i>u</i><mark>m</mark>')).toEqual([span('bium')]);
+    expect(htmlToRichText('<b>i</b><i>u</i>')).toEqual([span('iu')]);
     expect(htmlToRichText('<script>alert(1)</script>')).toEqual([span('alert(1)')]);
     expect(htmlToRichText('<script><strong>x</strong></script>')).toEqual([
       span('x', { bold: true }),
@@ -500,6 +549,182 @@ describe('htmlToRichText', () => {
     ]);
     expect(htmlToRichText('a</span>b')).toEqual([span('ab')]);
     expect(htmlToRichText('<span data-color="red">a')).toEqual([span('a', { color: 'red' })]);
+  });
+
+  it('parses mark highlight colors', () => {
+    expect(
+      htmlToRichText(
+        '<mark class="highlight-pink">p</mark><mark class="highlight-yellow_background">b</mark>',
+      ),
+    ).toEqual([span('p', { color: 'pink' }), span('b', { color: 'yellow_background' })]);
+    expect(htmlToRichText('<mark class="highlight-teal">a</mark>')).toEqual([
+      span('a', { color: 'teal' }),
+    ]);
+    expect(htmlToRichText('<mark class="highlight-teal_background">a</mark>')).toEqual([
+      span('a', { color: 'teal_background' }),
+    ]);
+    expect(htmlToRichText('<mark class="highlight-Default">a</mark>')).toEqual([
+      span('a', { color: 'Default' }),
+    ]);
+  });
+
+  it.each(['highlight-default', 'highlight-default_background', 'highlight-'])(
+    'normalizes mark class %s to default',
+    (className) => {
+      expect(htmlToRichText(`<mark class="${className}">a</mark>`)).toEqual([span('a')]);
+    },
+  );
+
+  it('decodes class entities once before splitting tokens', () => {
+    expect(htmlToRichText('<mark class="highlight-&#112;ink">a</mark>')).toEqual([
+      span('a', { color: 'pink' }),
+    ]);
+    expect(htmlToRichText('<mark class="highlight-a&amp;b">a</mark>')).toEqual([
+      span('a', { color: 'a&b' }),
+    ]);
+    expect(htmlToRichText('<mark class="highlight-a&amp;lt;b">a</mark>')).toEqual([
+      span('a', { color: 'a&lt;b' }),
+    ]);
+  });
+
+  it('splits class on ASCII whitespace and uses the first highlight token', () => {
+    expect(
+      htmlToRichText('<mark class="note\thighlight-pink\nother\r\fhighlight-blue">a</mark>'),
+    ).toEqual([span('a', { color: 'pink' })]);
+    expect(htmlToRichText('<mark class="highlight-red highlight-blue">a</mark>')).toEqual([
+      span('a', { color: 'red' }),
+    ]);
+    expect(htmlToRichText('<mark class="highlight- highlight-pink">a</mark>')).toEqual([span('a')]);
+  });
+
+  it('keeps non-ASCII whitespace inside a class token', () => {
+    expect(htmlToRichText('<mark class="highlight-pink\u00a0highlight-blue">a</mark>')).toEqual([
+      span('a', { color: 'pink\u00a0highlight-blue' }),
+    ]);
+  });
+
+  it('matches the highlight- prefix case-sensitively and keeps suffix case', () => {
+    expect(htmlToRichText('<mark class="Highlight-pink">a</mark>')).toEqual([span('a')]);
+    expect(htmlToRichText('<mark class="highlight-Pink">a</mark>')).toEqual([
+      span('a', { color: 'Pink' }),
+    ]);
+    expect(
+      htmlToRichText('<span data-color="red"><mark class="Highlight-pink">a</mark></span>'),
+    ).toEqual([span('a', { color: 'red' })]);
+  });
+
+  it('reads mark class with the existing attribute rules', () => {
+    expect(htmlToRichText('<mark class="highlight-red" class="highlight-blue">a</mark>')).toEqual([
+      span('a', { color: 'red' }),
+    ]);
+    expect(htmlToRichText('<mark CLASS="highlight-pink">a</mark>')).toEqual([
+      span('a', { color: 'pink' }),
+    ]);
+    expect(htmlToRichText("<mark class='highlight-pink'>a</mark>")).toEqual([
+      span('a', { color: 'pink' }),
+    ]);
+    expect(htmlToRichText('<mark class=highlight-pink>a</mark>')).toEqual([
+      span('a', { color: 'pink' }),
+    ]);
+    expect(htmlToRichText('<mark class=highlight-pink/>a')).toEqual([
+      span('a', { color: 'pink/' }),
+    ]);
+  });
+
+  it.each(['', '   ', 'note'])(
+    'leaves the current color unchanged for mark class %j',
+    (className) => {
+      expect(
+        htmlToRichText(`<span data-color="red"><mark class="${className}">a</mark>b</span>`),
+      ).toEqual([span('ab', { color: 'red' })]);
+    },
+  );
+
+  it('leaves the current color unchanged for a mark without class', () => {
+    expect(htmlToRichText('<span data-color="red"><mark>a</mark>b</span>')).toEqual([
+      span('ab', { color: 'red' }),
+    ]);
+    expect(htmlToRichText('<mark>a</mark>')).toEqual([span('a')]);
+    expect(htmlToRichText('<span data-color="red"><mark class>a</mark>b</span>')).toEqual([
+      span('ab', { color: 'red' }),
+    ]);
+  });
+
+  it('shares one color stack between mark and span', () => {
+    expect(
+      htmlToRichText('<span data-color="red"><mark class="highlight-blue">a</mark>b</span>'),
+    ).toEqual([span('a', { color: 'blue' }), span('b', { color: 'red' })]);
+    expect(
+      htmlToRichText('<mark class="highlight-pink"><span data-color="blue">a</span>b</mark>'),
+    ).toEqual([span('a', { color: 'blue' }), span('b', { color: 'pink' })]);
+    expect(
+      htmlToRichText(
+        '<mark class="highlight-pink"><mark class="highlight-yellow_background">a</mark>b</mark>',
+      ),
+    ).toEqual([span('a', { color: 'yellow_background' }), span('b', { color: 'pink' })]);
+  });
+
+  it('pops one color level on a mismatched mark or span close', () => {
+    expect(
+      htmlToRichText('<mark class="highlight-pink"><span data-color="blue">a</mark>b</span>'),
+    ).toEqual([span('a', { color: 'blue' }), span('b', { color: 'pink' })]);
+    expect(
+      htmlToRichText('<span data-color="red"><mark class="highlight-pink">a</span>b</mark>'),
+    ).toEqual([span('a', { color: 'pink' }), span('b', { color: 'red' })]);
+    expect(htmlToRichText('<span data-color="red"><mark>a</span>b</mark>c')).toEqual([
+      span('ab', { color: 'red' }),
+      span('c'),
+    ]);
+  });
+
+  it('treats self-closing mark as a no-op', () => {
+    expect(htmlToRichText('<mark class="highlight-pink"/>a')).toEqual([span('a')]);
+    expect(htmlToRichText('<mark class="highlight-pink" />a')).toEqual([span('a')]);
+    expect(htmlToRichText('<span data-color="red"><mark class="highlight-pink"/>a</span>')).toEqual(
+      [span('a', { color: 'red' })],
+    );
+  });
+
+  it('ignores data-color on mark and highlight classes on span', () => {
+    expect(htmlToRichText('<mark data-color="red">a</mark>')).toEqual([span('a')]);
+    expect(
+      htmlToRichText('<span data-color="red"><mark data-color="blue">a</mark></span>'),
+    ).toEqual([span('a', { color: 'red' })]);
+    expect(htmlToRichText('<span class="highlight-pink">a</span>')).toEqual([span('a')]);
+    expect(
+      htmlToRichText('<mark class="highlight-pink"><span class="highlight-blue">a</span></mark>'),
+    ).toEqual([span('a', { color: 'pink' })]);
+  });
+
+  it('ignores stray mark closes and keeps unclosed mark colors', () => {
+    expect(htmlToRichText('a</mark>b')).toEqual([span('ab')]);
+    expect(htmlToRichText('<mark class="highlight-pink">a')).toEqual([
+      span('a', { color: 'pink' }),
+    ]);
+    expect(
+      htmlToRichText('<mark class="highlight-pink">a</mark><mark class="highlight-pink">b</mark>'),
+    ).toEqual([span('ab', { color: 'pink' })]);
+  });
+
+  it('keeps special characters in a mark color and escapes them on output', () => {
+    const spans = htmlToRichText('<mark class="highlight-&lt;x&gt;&amp;&quot;">a</mark>');
+    expect(spans).toEqual([span('a', { color: '<x>&"' })]);
+    expect(richTextToHtml(spans)).toBe('<span data-color="&lt;x&gt;&amp;&quot;">a</span>');
+  });
+
+  it('combines del and mark with other marks, links, and br', () => {
+    expect(htmlToRichText('<del><mark class="highlight-pink">a</mark></del>')).toEqual([
+      span('a', { strikethrough: true, color: 'pink' }),
+    ]);
+    expect(richTextToHtml(htmlToRichText('<del><mark class="highlight-pink">a</mark></del>'))).toBe(
+      '<span data-color="pink"><s>a</s></span>',
+    );
+    expect(htmlToRichText('<del><strong>a<br>b</strong></del>')).toEqual([
+      span('a\nb', { strikethrough: true, bold: true }),
+    ]);
+    expect(htmlToRichText('<del><a href="/x">a</a></del>')).toEqual([
+      span('a', { strikethrough: true }, '/x'),
+    ]);
   });
 
   it.each([
@@ -729,6 +954,30 @@ describe('htmlToRichText', () => {
     expect(roundTrip([span('\n\n\r\n\r\r')])).toEqual([span('\n\n\n\n\n')]);
   });
 
+  it('round-trips Notion del and mark forms through the serializer', () => {
+    expect(roundTrip(htmlToRichText('<del>a</del>'))).toEqual([span('a', { strikethrough: true })]);
+    expect(roundTrip(htmlToRichText('<mark class="highlight-pink">a</mark>'))).toEqual([
+      span('a', { color: 'pink' }),
+    ]);
+    expect(roundTrip(htmlToRichText('<mark class="highlight-default">a</mark>'))).toEqual([
+      span('a'),
+    ]);
+    expect(roundTrip(htmlToRichText('<mark class="highlight-teal">a</mark>'))).toEqual([
+      span('a', { color: 'teal' }),
+    ]);
+    const nested = htmlToRichText(
+      '<mark class="highlight-pink"><mark class="highlight-yellow_background">a</mark>b</mark>',
+    );
+    expect(nested).toEqual([
+      span('a', { color: 'yellow_background' }),
+      span('b', { color: 'pink' }),
+    ]);
+    expect(roundTrip(nested)).toEqual(nested);
+    expect(roundTrip(htmlToRichText('<del><mark class="highlight-pink">a</mark></del>'))).toEqual([
+      span('a', { strikethrough: true, color: 'pink' }),
+    ]);
+  });
+
   it('never throws on hostile input and returns only safe data', () => {
     const hostileInputs = [
       '<script>alert(1)</script>',
@@ -757,5 +1006,15 @@ describe('htmlToRichText', () => {
   it('parses 100,000 br tags without stack overflow', () => {
     const html = '<br>'.repeat(100_000);
     expect(htmlToRichText(html)).toEqual([span('\n'.repeat(100_000))]);
+  });
+
+  it('parses 100,000 nested and unclosed del and mark tags under 2,000 ms', () => {
+    const tags = '<del><mark class="highlight-pink">'.repeat(50_000);
+    const nested = `${tags}a${'</mark></del>'.repeat(50_000)}`;
+    const unclosed = `${tags}a`;
+    const started = performance.now();
+    expect(htmlToRichText(nested)).toEqual([span('a', { strikethrough: true, color: 'pink' })]);
+    expect(htmlToRichText(unclosed)).toEqual([span('a', { strikethrough: true, color: 'pink' })]);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });
