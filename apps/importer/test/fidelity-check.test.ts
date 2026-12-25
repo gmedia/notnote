@@ -235,6 +235,38 @@ describe('a passing export', () => {
   });
 });
 
+describe('an export with a tab block', () => {
+  const TAB_EXAMPLE: Files = {
+    [HOME]:
+      `<title>Home</title><div class="page-body"><p id="${U1}">Intro</p>` +
+      `<div id="${U2}" class="tab" data-notion-tab-container="">` +
+      `<details id="${U3}" open="" class="tab-page"><summary>Overview</summary>` +
+      '<div class="indented"><p id="44444444-4444-4444-4444-444444444444">Scope</p></div></details>' +
+      '<details id="55555555-5555-5555-5555-555555555555" open="" class="tab-page">' +
+      '<summary>Risks</summary><div class="indented">' +
+      '<p id="66666666-6666-6666-6666-666666666666">Delay</p></div></details>' +
+      '</div></div>',
+  };
+
+  it.each(SHAPES)('passes with every block native for %s', (_case, write) => {
+    expect(run('fidelity', write(TAB_EXAMPLE), '--check')).toEqual({
+      exitCode: 0,
+      stdout:
+        'Pages:        1\n' +
+        'Blocks:       4\n' +
+        'Native:       4 (100.0%)\n' +
+        'Placeholders: 0 (0.0%)\n' +
+        'Links:        0, 0 resolved, 0 missing\n' +
+        'Expiring:     0\n' +
+        'Outside:      0\n' +
+        'Relations:    0, 0 resolved, 0 missing\n' +
+        'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
+        'Unsupported:  0\n',
+      stderr: '',
+    });
+  });
+});
+
 describe('just below the targets', () => {
   it('misses all three targets even when a rounded percentage equals the target', () => {
     const path = writeFolder(fixtureWith(18, 2, 48, 1));
