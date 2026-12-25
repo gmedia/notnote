@@ -35,6 +35,7 @@ import {
 } from './fidelity.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
 import { listPageParents, type PageParent, type PageWithParents } from './page-parents.js';
+import { listPageTree, type ExportPageTree, type PageTreeNode } from './page-tree.js';
 import { listPages, type ExportedPage } from './pages.js';
 import { listPeople, type ExportedPerson } from './people.js';
 import { listRelations, type ExportedRelation, type ExportRelations } from './relations.js';
@@ -98,6 +99,8 @@ export function usage(): string {
     '  notnote-import row-pages <export.zip>',
     '  notnote-import page-parents <folder>',
     '  notnote-import page-parents <export.zip>',
+    '  notnote-import page-tree <folder>',
+    '  notnote-import page-tree <export.zip>',
     '  notnote-import compare <old> <new>',
     '  notnote-import compare-layout <old> <new>',
     '  notnote-import compare-checksums <old> <new>',
@@ -113,11 +116,11 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -170,6 +173,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'page-parents') {
     return runPageParents(args, output);
+  }
+  if (command === 'page-tree') {
+    return runPageTree(args, output);
   }
   if (command === 'compare') {
     return runCompare(args, output);
@@ -317,6 +323,15 @@ function runPageParents(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ pages: result }),
   });
   return pages === undefined ? 1 : 0;
+}
+
+function runPageTree(args: readonly string[], output: CliOutput): number {
+  const tree = printExport(args, output, {
+    read: listPageTree,
+    toText: pageTreeReport,
+    toJson: (result) => ({ tree: result.tree }),
+  });
+  return tree === undefined ? 1 : 0;
 }
 
 function runCompare(args: readonly string[], output: CliOutput): number {
@@ -702,6 +717,31 @@ function parentText(parent: PageParent): string {
     return `unknown ${parent.folder}`;
   }
   return `${parent.kind} ${parent.title} ${parent.id}`;
+}
+
+function pageTreeReport({ tree, pages }: ExportPageTree): string {
+  const lines = tree.flatMap((node) => pageTreeLines(node)).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(pagesTotal(pages));
+  return lines.join('\n');
+}
+
+function pageTreeLines(node: PageTreeNode, depth = 0): string[] {
+  const indent = '  '.repeat(depth);
+  return [
+    `${indent}${pageTreeNodeLine(node)}`,
+    ...node.children.flatMap((child) => pageTreeLines(child, depth + 1)),
+  ];
+}
+
+function pageTreeNodeLine(node: PageTreeNode): string {
+  if (node.kind === 'unknown') {
+    return `Unknown: ${node.folder}`;
+  }
+  const label = node.kind === 'page' ? 'Page' : 'Database';
+  return `${label}: ${node.title} -> ${NOTION_ADDRESS_START}${node.id}`;
 }
 
 function fidelityReport({
