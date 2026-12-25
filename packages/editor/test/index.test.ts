@@ -475,14 +475,29 @@ describe('richTextToMarkdown', () => {
     expect(richTextToMarkdown([span('\u00a0a\u00a0', { bold: true })])).toBe('\u00a0**a**\u00a0');
   });
 
-  it('moves edge whitespace outside all wrappers when emphasis is present', () => {
-    expect(richTextToMarkdown([span(' a ', { bold: true }, '/p')])).toBe(' [**a**](/p) ');
+  it('moves edge whitespace outside emphasis wrappers but keeps outer wrappers', () => {
+    expect(richTextToMarkdown([span(' a ', { bold: true }, '/p')])).toBe('[ **a** ](/p)');
     expect(richTextToMarkdown([span(' a ', { bold: true, color: 'red' })])).toBe(
-      ' <span data-color="red">**a**</span> ',
+      '<span data-color="red"> **a** </span>',
     );
     expect(richTextToMarkdown([span(' a ', { bold: true, underline: true })])).toBe(
       ' **<u>a</u>** ',
     );
+  });
+
+  it('keeps shared link and colour wrappers open across peeled whitespace', () => {
+    expect(richTextToMarkdown([span('a', {}, '/p'), span(' b', { bold: true }, '/p')])).toBe(
+      '[a **b**](/p)',
+    );
+    expect(
+      richTextToMarkdown([span('a', { color: 'red' }), span(' b', { bold: true, color: 'red' })]),
+    ).toBe('<span data-color="red">a **b**</span>');
+    expect(richTextToMarkdown([span('a ', { bold: true }, '/p'), span('b', {}, '/p')])).toBe(
+      '[**a** b](/p)',
+    );
+    expect(
+      richTextToMarkdown([span('a ', { bold: true, color: 'red' }), span('b', { color: 'red' })]),
+    ).toBe('<span data-color="red">**a** b</span>');
   });
 
   it('keeps edge spaces inside non-emphasis wrappers', () => {
@@ -593,6 +608,20 @@ describe('richTextToMarkdown', () => {
 
   it('escapes an ordered-list marker at the end of a group before a wrapper', () => {
     expect(richTextToMarkdown([span('a\n'), span('1.', { bold: true })])).toBe('a<br>**1\\.**');
+  });
+
+  it('recognises ordered-list markers split across groups', () => {
+    expect(richTextToMarkdown([span('1', { bold: true }), span('. x')])).toBe('**1**\\. x');
+    expect(richTextToMarkdown([span('1.', { bold: true }), span('x')])).toBe('**1.**x');
+    expect(richTextToMarkdown([span('1'), span('. x', { bold: true })])).toBe('1**\\. x**');
+    expect(richTextToMarkdown([span('1', { bold: true }), span('2. x')])).toBe('**1**2\\. x');
+    expect(richTextToMarkdown([span('1234', { bold: true }), span('56789. x')])).toBe(
+      '**1234**56789\\. x',
+    );
+    expect(richTextToMarkdown([span('12345', { bold: true }), span('67890. x')])).toBe(
+      '**12345**67890. x',
+    );
+    expect(richTextToMarkdown([span('1.\u00a0', { bold: true })])).toBe('**1.**\u00a0');
   });
 
   it('escapes ampersands and pipes outside code', () => {
@@ -732,6 +761,15 @@ describe('richTextToMarkdown', () => {
     expect(richTextToMarkdown([span(`a${lineBreak}b`)])).toBe('a<br>b');
   });
 
+  it('normalises CRLF split across spans into one line break', () => {
+    expect(richTextToMarkdown([span('a\r', { bold: true }), span('\nb')])).toBe('**a**<br>b');
+    expect(richTextToMarkdown([span('a\r'), span('\nb', { bold: true })])).toBe('a<br>**b**');
+    expect(
+      richTextToMarkdown([span('a\r', { bold: true }), span('', { italic: true }), span('\nb')]),
+    ).toBe('**a**<br>b');
+    expect(richTextToMarkdown([span('\r', { bold: true }), span('\n')])).toBe('<br>');
+  });
+
   it('writes one <br> for each of several line breaks and never returns line endings', () => {
     expect(richTextToMarkdown([span('\n\n\r\n\r\r')])).toBe('<br><br><br><br><br>');
     expect(
@@ -840,7 +878,7 @@ describe('richTextToMarkdown', () => {
       span('End'),
     ]);
     expect(result).toBe(
-      'Read [**the plan** \\& notes](https://example.com/?a=1\\&b=2)<span data-color="red_background"><br>Today</span>  **bold**   [<span data-color="red">***~~<u>all marks</u>~~***</span>](/p) `` code `x` ``<br>1\\. not a list<br>\\# not headinga\\_b\\*c\\[d\\]e\\<f\\>g\\~h\\|i\\&j\\\\k\\`l[site](</my page(1)\\<x\\>>)**x**`a b`  End',
+      'Read [**the plan** \\& notes](https://example.com/?a=1\\&b=2)<span data-color="red_background"><br>Today</span>  **bold**  [<span data-color="red"> ***~~<u>all marks</u>~~*** </span>](/p)`` code `x` ``<br>1\\. not a list<br>\\# not headinga\\_b\\*c\\[d\\]e\\<f\\>g\\~h\\|i\\&j\\\\k\\`l[site](</my page(1)\\<x\\>>)**x**`a b`  End',
     );
     expect(result).not.toMatch(/[\r\n]/);
   });

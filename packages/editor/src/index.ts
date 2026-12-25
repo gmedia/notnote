@@ -571,8 +571,8 @@ function effectiveMarkdownLink(link: string | null): string | null {
   return isSafeLink(link) ? link : null;
 }
 
-function markdownFormatOf(span: RichTextSpan): MarkdownFormat {
-  if (isMarkdownWhitespaceOnly(span.text)) return PLAIN_MARKDOWN_FORMAT;
+function markdownFormatOf(span: RichTextSpan, text: string): MarkdownFormat {
+  if (isMarkdownWhitespaceOnly(text)) return PLAIN_MARKDOWN_FORMAT;
   return {
     link: effectiveMarkdownLink(span.link),
     color: COLORS_WITHOUT_ELEMENT.has(span.annotations.color) ? null : span.annotations.color,
@@ -626,6 +626,7 @@ function encodeMarkdownDestination(link: string): string {
 
 interface MarkdownLineState {
   spaces: number;
+  digits: number;
 }
 
 const MARKDOWN_ESCAPES: ReadonlyMap<string, string> = new Map<string, string>([
@@ -646,24 +647,17 @@ function isAsciiDigit(char: string): boolean {
   return char >= '0' && char <= '9';
 }
 
-function isOrderedListMarker(text: string, start: number): boolean {
-  let digits = 0;
-  let pos = start;
-  while (pos < text.length && isAsciiDigit(text.charAt(pos))) {
-    digits += 1;
-    if (digits > 9) return false;
-    pos += 1;
-  }
-  if (digits === 0) return false;
-  const delimiter = text.charAt(pos);
-  if (delimiter !== '.' && delimiter !== ')') return false;
-  const next = pos + 1;
-  if (next >= text.length) return true;
-  const follower = text.charAt(next);
-  return follower === ' ' || follower === '\t' || follower === '\r' || follower === '\n';
+function isOrderedListFollower(char: string): boolean {
+  return char === '' || char === ' ' || char === '\t' || char === '\r' || char === '\n';
 }
 
-function renderMarkdownPlainText(text: string, state: MarkdownLineState, out: string[]): void {
+function renderMarkdownPlainText(
+  text: string,
+  state: MarkdownLineState,
+  out: string[],
+  globalText: string,
+  start: number,
+): void {
   let index = 0;
   while (index < text.length) {
     const char = text.charAt(index);
@@ -672,10 +666,28 @@ function renderMarkdownPlainText(text: string, state: MarkdownLineState, out: st
       index += char === '\r' && text.charAt(index + 1) === '\n' ? 2 : 1;
       out.push('<br>');
       state.spaces = 0;
+      state.digits = 0;
       continue;
     }
 
-    if (state.spaces >= 0) {
+    if (state.digits > 0) {
+      if (isAsciiDigit(char)) {
+        out.push(char);
+        index += 1;
+        state.digits = state.digits < 9 ? state.digits + 1 : 0;
+        continue;
+      }
+      if (char === '.' || char === ')') {
+        const follower = globalText.charAt(start + index + 1);
+        out.push(isOrderedListFollower(follower) ? `\\${char}` : char);
+        index += 1;
+        state.digits = 0;
+        state.spaces = -1;
+        continue;
+      }
+      state.digits = 0;
+      state.spaces = -1;
+    } else if (state.spaces >= 0) {
       if (char === ' ') {
         out.push(' ');
         index += 1;
@@ -684,18 +696,10 @@ function renderMarkdownPlainText(text: string, state: MarkdownLineState, out: st
         continue;
       }
       if (isAsciiDigit(char)) {
-        if (isOrderedListMarker(text, index)) {
-          let end = index;
-          while (end < text.length && isAsciiDigit(text.charAt(end))) end += 1;
-          out.push(text.slice(index, end));
-          out.push(`\\${text.charAt(end)}`);
-          index = end + 1;
-          state.spaces = -1;
-          continue;
-        }
         out.push(char);
         index += 1;
         state.spaces = -1;
+        state.digits = 1;
         continue;
       }
       if (char === '#' || char === '+' || char === '=' || char === '-') {
@@ -704,6 +708,7 @@ function renderMarkdownPlainText(text: string, state: MarkdownLineState, out: st
         state.spaces = -1;
         continue;
       }
+      state.spaces = -1;
     }
 
     const escaped = MARKDOWN_ESCAPES.get(char);
@@ -714,6 +719,7 @@ function renderMarkdownPlainText(text: string, state: MarkdownLineState, out: st
     }
     index += 1;
     state.spaces = -1;
+    state.digits = 0;
   }
 }
 
@@ -751,10 +757,7 @@ interface MarkdownWrapper {
   readonly close: string;
 }
 
-function markdownWrappersOf(
-  format: MarkdownFormat,
-  codeParts: CodeSpanParts | null,
-): readonly MarkdownWrapper[] {
+function markdownOuterWrappersOf(format: MarkdownFormat): readonly MarkdownWrapper[] {
   const wrappers: MarkdownWrapper[] = [];
   if (format.link !== null) {
     wrappers.push({ open: '[', close: `](${encodeMarkdownDestination(format.link)})` });
@@ -765,6 +768,14 @@ function markdownWrappersOf(
       close: '</span>',
     });
   }
+  return wrappers;
+}
+
+function markdownWrappersOf(
+  format: MarkdownFormat,
+  codeParts: CodeSpanParts | null,
+): readonly MarkdownWrapper[] {
+  const wrappers: MarkdownWrapper[] = [...markdownOuterWrappersOf(format)];
   if (format.bold) wrappers.push({ open: '**', close: '**' });
   if (format.italic) wrappers.push({ open: '*', close: '*' });
   if (format.strikethrough) wrappers.push({ open: '~~', close: '~~' });
@@ -780,6 +791,29 @@ function appendCloseWrappers(wrappers: readonly MarkdownWrapper[], out: string[]
   }
 }
 
+function transitionWrappers(
+  openWrappers: readonly MarkdownWrapper[],
+  nextWrappers: readonly MarkdownWrapper[],
+  out: string[],
+): readonly MarkdownWrapper[] {
+  let shared = 0;
+  while (
+    shared < nextWrappers.length &&
+    shared < openWrappers.length &&
+    nextWrappers[shared]?.open === openWrappers[shared]?.open &&
+    nextWrappers[shared]?.close === openWrappers[shared]?.close
+  ) {
+    shared += 1;
+  }
+
+  appendCloseWrappers(openWrappers.slice(shared), out);
+  for (let index = shared; index < nextWrappers.length; index += 1) {
+    const wrapper = nextWrappers[index];
+    if (wrapper !== undefined) out.push(wrapper.open);
+  }
+  return nextWrappers;
+}
+
 interface MarkdownGroup {
   readonly format: MarkdownFormat;
   readonly parts: string[];
@@ -787,24 +821,42 @@ interface MarkdownGroup {
 
 export function richTextToMarkdown(spans: readonly RichTextSpan[]): string {
   const groups: MarkdownGroup[] = [];
+  let pendingCarriageReturn = false;
   for (const span of spans) {
     if (span.text === '') continue;
-    const format = markdownFormatOf(span);
+    let text = span.text;
+    if (pendingCarriageReturn) {
+      pendingCarriageReturn = false;
+      if (text.charAt(0) === '\n') {
+        text = text.slice(1);
+        if (text === '') continue;
+      }
+    }
+    pendingCarriageReturn = text.endsWith('\r');
+    text = text.replace(/\r\n|\r|\n/g, '\n');
+    const format = markdownFormatOf(span, text);
     const last = groups[groups.length - 1];
     if (last !== undefined && sameMarkdownFormat(last.format, format)) {
-      last.parts.push(span.text);
+      last.parts.push(text);
     } else {
-      groups.push({ format, parts: [span.text] });
+      groups.push({ format, parts: [text] });
     }
   }
 
+  const merged = groups.map((group) => ({
+    format: group.format,
+    text: group.parts.join(''),
+  }));
+  const globalText = merged.map((group) => group.text).join('');
   const out: string[] = [];
-  const lineState: MarkdownLineState = { spaces: 0 };
+  const lineState: MarkdownLineState = { spaces: 0, digits: 0 };
   let openWrappers: readonly MarkdownWrapper[] = [];
+  let groupStart = 0;
 
-  for (const group of groups) {
+  for (const group of merged) {
     const { format } = group;
-    let text = group.parts.join('');
+    const groupEnd = groupStart + group.text.length;
+    let text = group.text;
     let leading = '';
     let trailing = '';
 
@@ -824,47 +876,36 @@ export function richTextToMarkdown(spans: readonly RichTextSpan[]): string {
       }
     }
 
+    const coreStart = groupStart + leading.length;
     if (leading !== '') {
-      appendCloseWrappers(openWrappers, out);
-      openWrappers = [];
-      renderMarkdownPlainText(leading, lineState, out);
+      openWrappers = transitionWrappers(openWrappers, markdownOuterWrappersOf(format), out);
+      renderMarkdownPlainText(leading, lineState, out, globalText, groupStart);
     }
 
-    if (text === '') continue;
+    if (text === '') {
+      groupStart = groupEnd;
+      continue;
+    }
 
     let codeParts: CodeSpanParts | null = null;
     if (format.code) codeParts = codeSpanParts(text);
     const wrappers = markdownWrappersOf(format, codeParts);
-
-    let shared = 0;
-    while (
-      shared < wrappers.length &&
-      shared < openWrappers.length &&
-      wrappers[shared]?.open === openWrappers[shared]?.open &&
-      wrappers[shared]?.close === openWrappers[shared]?.close
-    ) {
-      shared += 1;
-    }
-
-    appendCloseWrappers(openWrappers.slice(shared), out);
-    for (let index = shared; index < wrappers.length; index += 1) {
-      const wrapper = wrappers[index];
-      if (wrapper !== undefined) out.push(wrapper.open);
-    }
-    openWrappers = wrappers;
+    openWrappers = transitionWrappers(openWrappers, wrappers, out);
 
     if (codeParts !== null) {
       out.push(codeParts.content);
       lineState.spaces = -1;
+      lineState.digits = 0;
     } else {
-      renderMarkdownPlainText(text, lineState, out);
+      renderMarkdownPlainText(text, lineState, out, globalText, coreStart);
     }
 
     if (trailing !== '') {
-      appendCloseWrappers(openWrappers, out);
-      openWrappers = [];
-      renderMarkdownPlainText(trailing, lineState, out);
+      openWrappers = transitionWrappers(openWrappers, markdownOuterWrappersOf(format), out);
+      renderMarkdownPlainText(trailing, lineState, out, globalText, coreStart + text.length);
     }
+
+    groupStart = groupEnd;
   }
 
   appendCloseWrappers(openWrappers, out);
