@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BLOCK_TYPES } from '@notnote/shared';
 import type { RichTextAnnotations, RichTextSpan } from '@notnote/shared';
 import { BLOCK_CAPABILITIES, isTextBlock, richTextToHtml, supportsChildren } from '../src/index';
+import { htmlToRichText } from '../src/index';
 
 describe('editor block registry', () => {
   it('covers every declared block type', () => {
@@ -265,5 +266,496 @@ describe('richTextToHtml', () => {
     const inAttributes = richTextToHtml([span('a', { color: hostile }, `/${hostile}`)]);
     expect(inAttributes).toMatch(/^<a href="[^"<>]*"><span data-color="[^"<>]*">a<\/span><\/a>$/);
     expect(inAttributes.replace(allowedTags, '')).toBe('a');
+  });
+});
+
+describe('htmlToRichText', () => {
+  const plain: RichTextAnnotations = {
+    bold: false,
+    italic: false,
+    strikethrough: false,
+    underline: false,
+    code: false,
+    color: 'default',
+  };
+
+  const span = (
+    text: string,
+    annotations: Partial<RichTextAnnotations> = {},
+    link: string | null = null,
+  ): RichTextSpan => ({ text, annotations: { ...plain, ...annotations }, link });
+
+  const baseColors = [
+    'gray',
+    'brown',
+    'orange',
+    'yellow',
+    'green',
+    'blue',
+    'purple',
+    'pink',
+    'red',
+  ];
+
+  const roundTrip = (spans: RichTextSpan[]): RichTextSpan[] =>
+    htmlToRichText(richTextToHtml(spans));
+
+  it('returns an empty list for an empty string', () => {
+    expect(htmlToRichText('')).toEqual([]);
+  });
+
+  it('parses plain text into one span with default annotations and no link', () => {
+    expect(htmlToRichText('plain text')).toEqual([span('plain text')]);
+    expect(Object.keys(htmlToRichText('a')[0]?.annotations ?? {}).sort()).toEqual([
+      'bold',
+      'code',
+      'color',
+      'italic',
+      'strikethrough',
+      'underline',
+    ]);
+  });
+
+  it('turns br into a line break and ignores stray end br', () => {
+    expect(htmlToRichText('<br>')).toEqual([span('\n')]);
+    expect(htmlToRichText('<BR/>')).toEqual([span('\n')]);
+    expect(htmlToRichText('a<br>b')).toEqual([span('a\nb')]);
+    expect(htmlToRichText('<br><br>')).toEqual([span('\n\n')]);
+    expect(htmlToRichText('a</br>b')).toEqual([span('ab')]);
+  });
+
+  it('keeps active marks, links, and colors across br', () => {
+    expect(htmlToRichText('<strong>a<br>b</strong>')).toEqual([span('a\nb', { bold: true })]);
+    expect(htmlToRichText('<a href="/x">a<br>b</a>')).toEqual([span('a\nb', {}, '/x')]);
+    expect(htmlToRichText('<span data-color="red">a<br>b</span>')).toEqual([
+      span('a\nb', { color: 'red' }),
+    ]);
+    expect(
+      htmlToRichText('<strong><a href="/x"><span data-color="red">a<br>b</span></a></strong>'),
+    ).toEqual([span('a\nb', { bold: true, color: 'red' }, '/x')]);
+  });
+
+  it.each([
+    ['strong', 'bold'],
+    ['em', 'italic'],
+    ['s', 'strikethrough'],
+    ['u', 'underline'],
+    ['code', 'code'],
+  ] as const)('parses %s into its annotation', (tag, annotation) => {
+    expect(htmlToRichText(`<${tag}>a</${tag}>`)).toEqual([span('a', { [annotation]: true })]);
+  });
+
+  it('handles nested, repeated, and mismatched marks', () => {
+    expect(htmlToRichText('<strong><em>a</em></strong>')).toEqual([
+      span('a', { bold: true, italic: true }),
+    ]);
+    expect(htmlToRichText('<strong><strong>a</strong>b</strong>')).toEqual([
+      span('ab', { bold: true }),
+    ]);
+    expect(htmlToRichText('<strong>a</strong><strong>b</strong>')).toEqual([
+      span('ab', { bold: true }),
+    ]);
+    expect(htmlToRichText('<strong><em>ab</strong>c</em>')).toEqual([
+      span('ab', { bold: true, italic: true }),
+      span('c', { italic: true }),
+    ]);
+    expect(htmlToRichText('<strong>a<em>b</strong>c</em>')).toEqual([
+      span('a', { bold: true }),
+      span('b', { bold: true, italic: true }),
+      span('c', { italic: true }),
+    ]);
+    expect(htmlToRichText('<strong>a')).toEqual([span('a', { bold: true })]);
+    expect(htmlToRichText('a</strong>b')).toEqual([span('ab')]);
+  });
+
+  it.each(['strong', 'em', 's', 'u', 'code'])('treats self-closing <%s/> as a no-op', (tag) => {
+    expect(htmlToRichText(`<${tag}/>a`)).toEqual([span('a')]);
+    expect(htmlToRichText(`<${tag} />a`)).toEqual([span('a')]);
+  });
+
+  it('treats self-closing span and anchor as no-ops', () => {
+    expect(htmlToRichText('<span data-color="red"/>a')).toEqual([span('a')]);
+    expect(htmlToRichText('<a href="/x"/>a')).toEqual([span('a')]);
+  });
+
+  it('only treats a slash immediately before > as self-closing', () => {
+    expect(htmlToRichText('<strong/ >a')).toEqual([span('a', { bold: true })]);
+    expect(htmlToRichText('<a href=/x/>a</a>')).toEqual([span('a', {}, '/x/')]);
+  });
+
+  it('matches tag and end-tag names case-insensitively', () => {
+    expect(htmlToRichText('<STRONG>a</strong>')).toEqual([span('a', { bold: true })]);
+    expect(htmlToRichText('<Strong>a</sTrOnG>')).toEqual([span('a', { bold: true })]);
+    expect(htmlToRichText('<BR>')).toEqual([span('\n')]);
+  });
+
+  it('closes marks when end tags carry attributes or a trailing slash', () => {
+    expect(htmlToRichText('<strong>a</strong foo="x">b')).toEqual([
+      span('a', { bold: true }),
+      span('b'),
+    ]);
+    expect(htmlToRichText('<strong>a</strong/>b')).toEqual([span('a', { bold: true }), span('b')]);
+  });
+
+  it('keeps unknown tags transparent', () => {
+    expect(htmlToRichText('<div><p>a</p></div>')).toEqual([span('a')]);
+    expect(htmlToRichText('<del>b</del><b>i</b><i>u</i><mark>m</mark>')).toEqual([span('bium')]);
+    expect(htmlToRichText('<script>alert(1)</script>')).toEqual([span('alert(1)')]);
+    expect(htmlToRichText('<script><strong>x</strong></script>')).toEqual([
+      span('x', { bold: true }),
+    ]);
+    expect(htmlToRichText('<style>a<b>c</b></style>')).toEqual([span('ac')]);
+    expect(htmlToRichText('<title>t</title><textarea>a</textarea>')).toEqual([span('ta')]);
+  });
+
+  it('skips comments and declarations', () => {
+    expect(htmlToRichText('a<!-- comment -->b')).toEqual([span('ab')]);
+    expect(htmlToRichText('a<!-->b')).toEqual([span('ab')]);
+    expect(htmlToRichText('a<!--->b')).toEqual([span('ab')]);
+    expect(htmlToRichText('a<!-- x --!>b')).toEqual([span('ab')]);
+    expect(htmlToRichText('a<!-- <!-- -->b')).toEqual([span('ab')]);
+    expect(htmlToRichText('a<!-- unclosed')).toEqual([span('a')]);
+    expect(htmlToRichText('a<!DOCTYPE html>b')).toEqual([span('ab')]);
+    expect(htmlToRichText('a<!bogus>b')).toEqual([span('ab')]);
+    expect(htmlToRichText('a<?xml version="1.0"?>b')).toEqual([span('ab')]);
+    expect(htmlToRichText('a<!unclosed')).toEqual([span('a')]);
+  });
+
+  it('keeps a stray < as text', () => {
+    expect(htmlToRichText('a < b')).toEqual([span('a < b')]);
+    expect(htmlToRichText('1<2')).toEqual([span('1<2')]);
+    expect(htmlToRichText('<>')).toEqual([span('<>')]);
+    expect(htmlToRichText('</>')).toEqual([span('</>')]);
+    expect(htmlToRichText('< strong>')).toEqual([span('< strong>')]);
+    expect(htmlToRichText('<1>')).toEqual([span('<1>')]);
+    expect(htmlToRichText('<<strong>x</strong>')).toEqual([span('<'), span('x', { bold: true })]);
+  });
+
+  it('treats malformed tags as literal < and keeps scanning', () => {
+    expect(htmlToRichText('<strong')).toEqual([span('<strong')]);
+    expect(htmlToRichText('<a href="x')).toEqual([span('<a href="x')]);
+    expect(htmlToRichText('<a href="x>text')).toEqual([span('<a href="x>text')]);
+    expect(htmlToRichText('</strong')).toEqual([span('</strong')]);
+  });
+
+  it('reads double-quoted, single-quoted, and unquoted attributes', () => {
+    expect(htmlToRichText('<a href="/x">a</a>')).toEqual([span('a', {}, '/x')]);
+    expect(htmlToRichText("<a href='/x'>a</a>")).toEqual([span('a', {}, '/x')]);
+    expect(htmlToRichText('<a href=/x>a</a>')).toEqual([span('a', {}, '/x')]);
+    expect(htmlToRichText('<a href = "/x" >a</a>')).toEqual([span('a', {}, '/x')]);
+    expect(htmlToRichText('<a href="/x?a=1>2">a</a>')).toEqual([span('a', {}, '/x?a=1>2')]);
+    expect(htmlToRichText('<a HREF="/x">a</a>')).toEqual([span('a', {}, '/x')]);
+  });
+
+  it('uses the first duplicate attribute and treats missing values as empty', () => {
+    expect(htmlToRichText('<a href="/x" href="/y">a</a>')).toEqual([span('a', {}, '/x')]);
+    expect(htmlToRichText('<span data-color="red" data-color="blue">a</span>')).toEqual([
+      span('a', { color: 'red' }),
+    ]);
+    expect(htmlToRichText('<span DATA-COLOR="red">a</span>')).toEqual([
+      span('a', { color: 'red' }),
+    ]);
+    expect(htmlToRichText('<a href>a</a>')).toEqual([span('a')]);
+    expect(htmlToRichText('<a href="">a</a>')).toEqual([span('a')]);
+    expect(htmlToRichText('<a href="   ">a</a>')).toEqual([span('a')]);
+    expect(htmlToRichText('<a href="http://[">a</a>')).toEqual([span('a')]);
+  });
+
+  it.each([...baseColors, ...baseColors.map((color) => `${color}_background`), 'teal', 'Default'])(
+    'parses span[data-color] for %s',
+    (color) => {
+      expect(htmlToRichText(`<span data-color="${color}">a</span>`)).toEqual([
+        span('a', { color }),
+      ]);
+    },
+  );
+
+  it.each(['default', 'default_background', ''])('normalizes data-color %j to default', (color) => {
+    expect(htmlToRichText(`<span data-color="${color}">a</span>`)).toEqual([span('a')]);
+  });
+
+  it('parses a boolean data-color as default', () => {
+    expect(htmlToRichText('<span data-color>a</span>')).toEqual([span('a')]);
+  });
+
+  it('ignores data-color on other tags', () => {
+    expect(htmlToRichText('<strong data-color="red">a</strong>')).toEqual([
+      span('a', { bold: true }),
+    ]);
+  });
+
+  it('nests and restores span colors', () => {
+    expect(
+      htmlToRichText('<span data-color="red"><span data-color="blue">a</span>b</span>'),
+    ).toEqual([span('a', { color: 'blue' }), span('b', { color: 'red' })]);
+    expect(htmlToRichText('<span data-color="red"><span>a</span>b</span>')).toEqual([
+      span('ab', { color: 'red' }),
+    ]);
+    expect(
+      htmlToRichText('<span data-color="red">a<span data-color="blue">b</span>c</span>'),
+    ).toEqual([
+      span('a', { color: 'red' }),
+      span('b', { color: 'blue' }),
+      span('c', { color: 'red' }),
+    ]);
+    expect(htmlToRichText('a</span>b')).toEqual([span('ab')]);
+    expect(htmlToRichText('<span data-color="red">a')).toEqual([span('a', { color: 'red' })]);
+  });
+
+  it.each([
+    'http://a.example/b',
+    'https://a.example/b',
+    'ftp://a.example/b',
+    'ftps://a.example/b',
+    'mailto:a@b.example',
+    'tel:+123',
+    'callto:+123',
+    'sms:+123',
+    'cid:part',
+    'xmpp:a@b.example',
+    'HTTPS://A.example',
+    'MailTo:a@b.example',
+    '/p',
+    'page.html',
+    '#part',
+    '?q=1',
+    '//a.example/b',
+    ' /p ',
+  ])('parses safe link %j exactly', (link) => {
+    expect(htmlToRichText(`<a href="${link}">a</a>`)).toEqual([span('a', {}, link)]);
+  });
+
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,a',
+    'vbscript:a',
+    'file:///a',
+    'blob:https://a.example/b',
+    'notion://a.example/b',
+    'JavaScript:alert(1)',
+    '  javascript:alert(1)',
+    '\u0001javascript:alert(1)',
+    'java\nscript:alert(1)',
+    'java\tscript:alert(1)',
+    '\u00a0javascript:alert(1)',
+    '\ufeffjavascript:alert(1)',
+    'https://',
+    'http://[',
+    '',
+    ' ',
+    '\n',
+  ])('does not return unsafe link %j', (link) => {
+    expect(htmlToRichText(`<a href="${link}">a</a>`)).toEqual([span('a')]);
+  });
+
+  it('decodes entities in href before validating and keeps safe links', () => {
+    expect(htmlToRichText('<a href="/p?a=1&amp;b=2">a</a>')).toEqual([span('a', {}, '/p?a=1&b=2')]);
+    expect(htmlToRichText('<a href="javascript&#58;alert(1)">a</a>')).toEqual([span('a')]);
+    expect(htmlToRichText('<a href="https://example.com/?a=1&amp;b=2">a</a>')).toEqual([
+      span('a', {}, 'https://example.com/?a=1&b=2'),
+    ]);
+  });
+
+  it('nests and restores links', () => {
+    expect(htmlToRichText('<a href="/x"><a href="/y">a</a>b</a>')).toEqual([
+      span('a', {}, '/y'),
+      span('b', {}, '/x'),
+    ]);
+    expect(htmlToRichText('<a href="/x"><a href="javascript:alert(1)">a</a>b</a>')).toEqual([
+      span('ab', {}, '/x'),
+    ]);
+    expect(htmlToRichText('<a href="/x"><a>a</a>b</a>')).toEqual([span('ab', {}, '/x')]);
+    expect(htmlToRichText('<a href="/x"><a href="">a</a>b</a>')).toEqual([span('ab', {}, '/x')]);
+    expect(htmlToRichText('<a href="/x"><a href="   ">a</a>b</a>')).toEqual([span('ab', {}, '/x')]);
+    expect(htmlToRichText('<a href="/x"><a href="http://[">a</a>b</a>')).toEqual([
+      span('ab', {}, '/x'),
+    ]);
+    expect(htmlToRichText('<a href="/x">a')).toEqual([span('a', {}, '/x')]);
+    expect(htmlToRichText('a</a>b')).toEqual([span('ab')]);
+    expect(htmlToRichText('<a data-color="red" href="/x">a</a>')).toEqual([span('a', {}, '/x')]);
+  });
+
+  it.each([
+    ['&amp;', '&'],
+    ['&lt;', '<'],
+    ['&gt;', '>'],
+    ['&quot;', '"'],
+    ['&apos;', "'"],
+    ['&nbsp;', '\u00a0'],
+  ])('decodes named entity %s', (input, expected) => {
+    expect(htmlToRichText(input)).toEqual([span(expected)]);
+  });
+
+  it.each([
+    '&AMP;',
+    '&Amp;',
+    '&LT;',
+    '&amp',
+    '&#65',
+    '&amp ;',
+    '&unknown;',
+    '&#;',
+    '&#x;',
+    '&#xG;',
+  ])('keeps malformed or unknown reference %j literal', (input) => {
+    expect(htmlToRichText(input)).toEqual([span(input)]);
+  });
+
+  it.each([
+    ['&#65;', 'A'],
+    ['&#x41;', 'A'],
+    ['&#X41;', 'A'],
+    ['&#x1f600;', '😀'],
+    ['&#00065;', 'A'],
+    ['&#13;', '\r'],
+    ['&#x10FFFF;', String.fromCodePoint(0x10ffff)],
+  ])('decodes numeric reference %s', (input, expected) => {
+    expect(htmlToRichText(input)).toEqual([span(expected)]);
+  });
+
+  it.each([
+    '&#0;',
+    '&#x0;',
+    '&#xD800;',
+    '&#xDFFF;',
+    '&#x110000;',
+    '&#999999999999999999999999;',
+    '&#xFFFFFFFFFFFFFFFF;',
+  ])('maps invalid numeric reference %s to U+FFFD', (input) => {
+    expect(htmlToRichText(input)).toEqual([span('\ufffd')]);
+  });
+
+  it('decodes entities in one pass without re-tokenizing', () => {
+    expect(htmlToRichText('&amp;lt;')).toEqual([span('&lt;')]);
+    expect(htmlToRichText('&#38;#65;')).toEqual([span('&#65;')]);
+    expect(htmlToRichText('&amp;amp;')).toEqual([span('&amp;')]);
+    expect(htmlToRichText('&lt;strong&gt;')).toEqual([span('<strong>')]);
+    expect(htmlToRichText('&#60;strong&#62;')).toEqual([span('<strong>')]);
+  });
+
+  it('decodes entities in href and data-color', () => {
+    expect(htmlToRichText('<span data-color="re&#100;">a</span>')).toEqual([
+      span('a', { color: 'red' }),
+    ]);
+    expect(htmlToRichText('<span data-color="&amp;">a</span>')).toEqual([
+      span('a', { color: '&' }),
+    ]);
+    expect(htmlToRichText('<a href="/x?a=1&amp;b=2">a</a>')).toEqual([span('a', {}, '/x?a=1&b=2')]);
+  });
+
+  it('keeps literal and malformed ampersands', () => {
+    expect(htmlToRichText('a & b')).toEqual([span('a & b')]);
+    expect(htmlToRichText('&&amp;')).toEqual([span('&&')]);
+  });
+
+  it('preserves whitespace, line endings, NUL, BOM, and controls literally', () => {
+    const text = ' \t\r\n\r\u0000\ufeffx';
+    expect(htmlToRichText(text)).toEqual([span(text)]);
+    expect(htmlToRichText('a\rb')).toEqual([span('a\rb')]);
+  });
+
+  it('merges adjacent equal spans and drops empty text', () => {
+    expect(htmlToRichText('<strong>a</strong><strong>b</strong>')).toEqual([
+      span('ab', { bold: true }),
+    ]);
+    expect(
+      htmlToRichText('<span data-color="red">a</span><span data-color="red">b</span>'),
+    ).toEqual([span('ab', { color: 'red' })]);
+    expect(htmlToRichText('<a href="/x">a</a><a href="/x">b</a>')).toEqual([span('ab', {}, '/x')]);
+    expect(htmlToRichText('<strong></strong>')).toEqual([]);
+    expect(htmlToRichText('<!-- -->')).toEqual([]);
+  });
+
+  it('returns fresh, deterministic results', () => {
+    const input = '<strong>a</strong><em>b</em>';
+    const first = htmlToRichText(input);
+    const second = htmlToRichText(input);
+    expect(first).toEqual(second);
+    expect(first).not.toBe(second);
+    expect(first[0]).not.toBe(second[0]);
+    expect(first[0]?.annotations).not.toBe(second[0]?.annotations);
+    Object.assign(first[0] ?? {}, { text: 'changed' });
+    Object.assign(first[0]?.annotations ?? {}, { bold: false });
+    expect(htmlToRichText(input)).toEqual([span('a', { bold: true }), span('b', { italic: true })]);
+  });
+
+  it('round-trips the explicit normalization fixtures', () => {
+    expect(roundTrip([span('a', { bold: true }), span('a', { bold: true })])).toEqual([
+      span('aa', { bold: true }),
+    ]);
+    expect(roundTrip([span('a', { color: 'default_background' })])).toEqual([span('a')]);
+    expect(roundTrip([span('a', {}, 'javascript:alert(1)')])).toEqual([span('a')]);
+  });
+
+  it('round-trips existing serializer fixtures', () => {
+    const url = 'https://example.com/?a=1&b=2';
+    const paragraph = [
+      span('Read '),
+      span('the plan', { bold: true }, url),
+      span(' & notes', {}, url),
+      span('\nToday', { color: 'red_background' }),
+    ];
+    expect(roundTrip(paragraph)).toEqual(paragraph);
+
+    const everything = span(
+      'a',
+      { code: true, underline: true, strikethrough: true, italic: true, bold: true, color: 'red' },
+      '/p',
+    );
+    expect(roundTrip([everything])).toEqual([everything]);
+
+    const linked = [
+      span('a', {}, '/p'),
+      span('b', { bold: true }, '/p'),
+      span('c', { italic: true }, '/p'),
+    ];
+    expect(roundTrip(linked)).toEqual(linked);
+
+    const twoLinks = [span('a', {}, '/p'), span('b', {}, '/q')];
+    expect(roundTrip(twoLinks)).toEqual(twoLinks);
+
+    const colored = [span('a', { color: 'red' }), span('b', { color: 'blue' })];
+    expect(roundTrip(colored)).toEqual(colored);
+
+    expect(roundTrip([span('&<>\u00a0"\'&lt;')])).toEqual([span('&<>\u00a0"\'&lt;')]);
+    const specialLink = '/&<>\u00a0"\'&lt;';
+    expect(roundTrip([span('a', {}, specialLink)])).toEqual([span('a', {}, specialLink)]);
+    const specialColor = '&<>\u00a0"\'&lt;';
+    expect(roundTrip([span('a', { color: specialColor })])).toEqual([
+      span('a', { color: specialColor }),
+    ]);
+
+    expect(roundTrip([span('a\nb')])).toEqual([span('a\nb')]);
+    expect(roundTrip([span('\n\n\r\n\r\r')])).toEqual([span('\n\n\n\n\n')]);
+  });
+
+  it('never throws on hostile input and returns only safe data', () => {
+    const hostileInputs = [
+      '<script>alert(1)</script>',
+      '"><img src=x onerror=alert(1)>',
+      '" onclick="alert(1)',
+      '</a></span><script>alert(1)</script>',
+      '&lt;script&gt;',
+      '\u0000<\nsvg onload=alert(1)>',
+      '<!--',
+    ];
+    const allowedTags =
+      /<a href="[^"<>]*">|<span data-color="[^"<>]*">|<\/(?:a|span)>|<\/?(?:strong|em|s|u|code)>|<br>/g;
+
+    for (const hostile of hostileInputs) {
+      const spans = htmlToRichText(hostile);
+      expect(spans.every((item) => item.link === null)).toBe(true);
+      expect(richTextToHtml(spans).replace(allowedTags, '')).not.toMatch(/[<>]/);
+    }
+  });
+
+  it('parses 100,000 nested strong tags without stack overflow', () => {
+    const html = '<strong>'.repeat(100_000) + 'a' + '</strong>'.repeat(100_000);
+    expect(htmlToRichText(html)).toEqual([span('a', { bold: true })]);
+  });
+
+  it('parses 100,000 br tags without stack overflow', () => {
+    const html = '<br>'.repeat(100_000);
+    expect(htmlToRichText(html)).toEqual([span('\n'.repeat(100_000))]);
   });
 });
