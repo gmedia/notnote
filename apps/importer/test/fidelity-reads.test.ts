@@ -13,24 +13,22 @@ vi.mock('node:fs', async (importOriginal) => {
 const HOME = 'Home 0123456789abcdef0123456789abcdef.html';
 const CALL = 'Call 11112222333344445555666677778888.html';
 const TASKS = 'Tasks aaaabbbbccccddddeeeeffff00001111';
+const ROW_PAGE = `Tasks/${CALL}`;
 const CONTENT =
   '<title>Name</title><div class="page-body">' +
   '<p id="11111111-1111-1111-1111-111111111111">Note</p></div>';
 
-const FILES = [
-  HOME,
-  'index.html',
+const CSV_FILES = [`${TASKS}.csv`, `${TASKS}_all.csv`];
+const PAGES = [HOME, 'index.html', `${TASKS}.html`, ROW_PAGE, `Home/${CALL}`, `Home/Tasks/${CALL}`];
+const OTHER_FILES = [
   'data.csv',
   '11112222333344445555666677778888.html',
-  `${TASKS}.csv`,
-  `${TASKS}_all.csv`,
-  `${TASKS}.html`,
-  `Home/${CALL}`,
-  `Home/Tasks/${CALL}`,
   'Home/index.html',
   'Home/picture.png',
   `__MACOSX/${HOME}`,
 ];
+const FILES = [...CSV_FILES, ...PAGES, ...OTHER_FILES];
+const FLAGS = [[[]], [['--json']], [['--check']], [['--json', '--check']]];
 
 let parent = '';
 let folder = '';
@@ -67,20 +65,30 @@ function filesReadFor(...args: string[]): string[] {
     .sort();
 }
 
-it.each([[[]], [['--json']], [['--check']], [['--json', '--check']]])(
-  'fidelity reads each page and sitemap once and nothing else %j',
+function inFolder(names: readonly string[]): string[] {
+  return names.map((name) => `export/${name}`).sort();
+}
+
+it.each(FLAGS)(
+  'fidelity reads each page, sitemap and counted CSV once, each row page twice and nothing else %j',
   (flags) => {
     expect(filesReadFor(folder, ...flags)).toEqual(
-      [HOME, 'index.html', `${TASKS}.html`, `Home/${CALL}`, `Home/Tasks/${CALL}`]
-        .map((name) => `export/${name}`)
-        .sort(),
+      inFolder([...PAGES, `${TASKS}_all.csv`, ROW_PAGE]),
     );
   },
 );
 
-it.each([[[]], [['--json']], [['--check']], [['--json', '--check']]])(
-  'fidelity reads a ZIP once and nothing else %j',
+it.each(FLAGS)(
+  'fidelity reads each page and sitemap once and nothing else without a database %j',
   (flags) => {
-    expect(filesReadFor(zip, ...flags)).toEqual(['export.zip']);
+    for (const name of CSV_FILES) {
+      rmSync(join(folder, name));
+    }
+
+    expect(filesReadFor(folder, ...flags)).toEqual(inFolder(PAGES));
   },
 );
+
+it.each(FLAGS)('fidelity reads a ZIP once and nothing else %j', (flags) => {
+  expect(filesReadFor(zip, ...flags)).toEqual(['export.zip']);
+});

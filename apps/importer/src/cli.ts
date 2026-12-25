@@ -38,7 +38,12 @@ import { listPageParents, type PageParent, type PageWithParents } from './page-p
 import { listPageTree, type ExportPageTree, type PageTreeNode } from './page-tree.js';
 import { listPages, type ExportedPage } from './pages.js';
 import { listPeople, type ExportedPerson } from './people.js';
-import { listRelations, type ExportedRelation, type ExportRelations } from './relations.js';
+import {
+  countRelationLinks,
+  listRelations,
+  type ExportedRelation,
+  type ExportRelations,
+} from './relations.js';
 import { listRowPages, type ExportRowPages, type ExportedRowPage } from './row-page-list.js';
 
 const VALUE_COLUMN = 14;
@@ -415,8 +420,7 @@ function runFidelity(args: readonly string[], output: CliOutput): number {
     return 1;
   }
 
-  const { nativeBlockCoverage, placeholderRate: placeholder, linkResolution } = checked.check;
-  return nativeBlockCoverage.passed && placeholder.passed && linkResolution.passed ? 0 : 2;
+  return Object.values(checked.check).every(({ passed }) => passed) ? 0 : 2;
 }
 
 function fidelityJson(result: ExportFidelity): object {
@@ -424,6 +428,7 @@ function fidelityJson(result: ExportFidelity): object {
     pages: result.pages,
     blocks: result.blocks,
     links: result.links,
+    relations: result.relations,
     unsupported: result.unsupported,
   };
 }
@@ -556,15 +561,12 @@ function relationsReport({ databases, rowPages, relations }: ExportRelations): s
   if (lines.length > 0) {
     lines.push('');
   }
-  const notInExport = relations.reduce((total, relation) => total + relation.notInExport, 0);
-  const inExport = relations
-    .flatMap(({ targets, unknownDatabase }) => [...targets, { links: unknownDatabase }])
-    .reduce((total, { links }) => total + links, 0);
+  const { total, missing } = countRelationLinks(relations);
   lines.push(
     `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
     `${'Row pages:'.padEnd(VALUE_COLUMN)}${rowPages}`,
     `${'Relations:'.padEnd(VALUE_COLUMN)}${relations.length}`,
-    `${'Links:'.padEnd(VALUE_COLUMN)}${inExport + notInExport}, ${notInExport} not in this export`,
+    `${'Links:'.padEnd(VALUE_COLUMN)}${total}, ${missing} not in this export`,
   );
   return lines.join('\n');
 }
@@ -748,6 +750,7 @@ function fidelityReport({
   pages,
   blocks,
   links,
+  relations,
   unsupported,
   unsupportedBlocks,
 }: ExportFidelity): string {
@@ -765,6 +768,7 @@ function fidelityReport({
     `${'Links:'.padEnd(VALUE_COLUMN)}${links.local}, ${links.resolved} resolved, ${links.missing} missing`,
     `${'Expiring:'.padEnd(VALUE_COLUMN)}${links.expiring}`,
     `${'Outside:'.padEnd(VALUE_COLUMN)}${links.outside}`,
+    `${'Relations:'.padEnd(VALUE_COLUMN)}${relations.total}, ${relations.resolved} resolved, ${relations.missing} missing`,
     `${'Unsupported:'.padEnd(VALUE_COLUMN)}${unsupported.length}`,
   );
   return lines.join('\n');
@@ -778,7 +782,12 @@ function fidelityCheckReport(fidelity: ExportFidelity, check: FidelityCheck): st
 
 function missedLines(check: FidelityCheck): string[] {
   const lines: string[] = [];
-  const { nativeBlockCoverage, placeholderRate: placeholder, linkResolution } = check;
+  const {
+    nativeBlockCoverage,
+    placeholderRate: placeholder,
+    linkResolution,
+    relationIntegrity,
+  } = check;
   if (!nativeBlockCoverage.passed) {
     lines.push(
       `Missed: nativeBlockCoverage ${percent(nativeBlockCoverage.actual)} < ${percent(nativeBlockCoverage.target)}`,
@@ -792,6 +801,11 @@ function missedLines(check: FidelityCheck): string[] {
   if (!linkResolution.passed) {
     lines.push(
       `Missed: linkResolution ${percent(linkResolution.actual)} < ${percent(linkResolution.target)}`,
+    );
+  }
+  if (!relationIntegrity.passed) {
+    lines.push(
+      `Missed: relationIntegrity ${percent(relationIntegrity.actual)} < ${percent(relationIntegrity.target)}`,
     );
   }
   return lines;

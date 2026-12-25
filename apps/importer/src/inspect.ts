@@ -75,14 +75,13 @@ interface Classification {
 }
 
 export function inspectExport(path: string): ExportInspection {
-  return scanExport(path);
+  return scanExport(openHtmlExport(path));
 }
 
 export function scanExport(
-  path: string,
+  { files, exported, counted }: HtmlExport,
   visit?: (page: PageFile, html: string) => void,
 ): ExportInspection {
-  const { files, exported, counted } = openHtmlExport(path);
   const { databases, attachments, linkSources } = classify(counted);
   const pages = findPages(counted);
   const listed = new Map(pages.map((page) => [page.file.name, page]));

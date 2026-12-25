@@ -4,8 +4,9 @@ import {
   placeholderRate,
   type NotionBlockType,
 } from '@notnote/notion-import';
-import { scanExport } from './inspect.js';
+import { openHtmlExport, scanExport } from './inspect.js';
 import { findFidelityBlockTypes } from './links.js';
+import { countRelationLinks, findRelations, type RelationTotals } from './relations.js';
 
 export interface FidelityBlocks {
   readonly total: number;
@@ -32,6 +33,7 @@ export interface ExportFidelity {
   readonly pages: number;
   readonly blocks: FidelityBlocks;
   readonly links: FidelityLinks;
+  readonly relations: RelationTotals;
   readonly unsupported: readonly string[];
   readonly unsupportedBlocks: readonly UnsupportedBlocks[];
 }
@@ -46,14 +48,17 @@ export interface FidelityCheck {
   readonly nativeBlockCoverage: FidelityTargetCheck;
   readonly placeholderRate: FidelityTargetCheck;
   readonly linkResolution: FidelityTargetCheck;
+  readonly relationIntegrity: FidelityTargetCheck;
 }
 
 export function readFidelity(path: string): ExportFidelity {
+  const htmlExport = openHtmlExport(path);
+  const relations = countRelationLinks(findRelations(htmlExport.counted).relations);
   let native = 0;
   let placeholders = 0;
   const placeholderCounts = new Map<NotionBlockType, number>();
 
-  const inspection = scanExport(path, (_page, html) => {
+  const inspection = scanExport(htmlExport, (_page, html) => {
     for (const type of findFidelityBlockTypes(html)) {
       if (isNativeMapping(type)) {
         native += 1;
@@ -83,6 +88,7 @@ export function readFidelity(path: string): ExportFidelity {
       expiring: expiring.length,
       outside: outside.length,
     },
+    relations,
     unsupported,
     unsupportedBlocks: unsupported.map((type) => ({
       type,
@@ -94,6 +100,8 @@ export function readFidelity(path: string): ExportFidelity {
 export function checkFidelity(fidelity: ExportFidelity): FidelityCheck {
   const { local, resolved } = fidelity.links;
   const linkResolution = local === 0 ? 1 : resolved / local;
+  const { relations } = fidelity;
+  const relationIntegrity = relations.total === 0 ? 1 : relations.resolved / relations.total;
   const targets = DEFAULT_FIDELITY_TARGETS;
   return {
     nativeBlockCoverage: {
@@ -110,6 +118,11 @@ export function checkFidelity(fidelity: ExportFidelity): FidelityCheck {
       actual: linkResolution,
       target: targets.linkResolution,
       passed: linkResolution >= targets.linkResolution,
+    },
+    relationIntegrity: {
+      actual: relationIntegrity,
+      target: targets.relationIntegrity,
+      passed: relationIntegrity >= targets.relationIntegrity,
     },
   };
 }
