@@ -379,7 +379,7 @@ describe('usage', () => {
       '\n  notnote-import attachments <folder>\n  notnote-import attachments <export.zip>\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity and manifest work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. ',
     );
   });
 });
