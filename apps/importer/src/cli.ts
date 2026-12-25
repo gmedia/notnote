@@ -31,6 +31,7 @@ import {
   type ExportedDataSource,
   type ExportDataSources,
 } from './databases.js';
+import { listDuplicateTitles, type DuplicateTitleGroup } from './duplicate-titles.js';
 import { listEmbeds, type ExportedEmbed } from './embeds.js';
 import {
   checkFidelity,
@@ -112,6 +113,8 @@ export function usage(): string {
     '  notnote-import page-parents <export.zip>',
     '  notnote-import page-tree <folder>',
     '  notnote-import page-tree <export.zip>',
+    '  notnote-import duplicate-titles <folder>',
+    '  notnote-import duplicate-titles <export.zip>',
     '  notnote-import compare <old> <new>',
     '  notnote-import compare-layout <old> <new>',
     '  notnote-import compare-checksums <old> <new>',
@@ -132,11 +135,11 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -192,6 +195,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'page-tree') {
     return runPageTree(args, output);
+  }
+  if (command === 'duplicate-titles') {
+    return runDuplicateTitles(args, output);
   }
   if (command === 'compare') {
     return runCompare(args, output);
@@ -354,6 +360,15 @@ function runPageTree(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ tree: result.tree }),
   });
   return tree === undefined ? 1 : 0;
+}
+
+function runDuplicateTitles(args: readonly string[], output: CliOutput): number {
+  const groups = printExport(args, output, {
+    read: listDuplicateTitles,
+    toText: duplicateTitlesReport,
+    toJson: (result) => ({ duplicateTitles: result }),
+  });
+  return groups === undefined ? 1 : 0;
 }
 
 function runCompare(args: readonly string[], output: CliOutput): number {
@@ -777,6 +792,23 @@ function pageTreeLines(node: PageTreeNode, depth = 0): string[] {
   return [
     `${indent}${pageTreeNodeLine(node)}`,
     ...node.children.flatMap((child) => pageTreeLines(child, depth + 1)),
+  ];
+}
+
+function duplicateTitlesReport(groups: readonly DuplicateTitleGroup[]): string {
+  const lines = groups.flatMap(duplicateTitleLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const pages = groups.reduce((total, group) => total + group.pages.length, 0);
+  lines.push(`Duplicate titles: ${groups.length}`, pagesTotal(pages));
+  return lines.join('\n');
+}
+
+function duplicateTitleLines({ title, pages }: DuplicateTitleGroup): string[] {
+  return [
+    `Duplicate: ${title} (pages: ${pages.length})`,
+    ...pages.map(({ id, folder }) => pageLine({ title, id, folder })),
   ];
 }
 
