@@ -84,7 +84,13 @@ export function listProperties(path: string): readonly DatabaseProperties[] {
 }
 
 export function readProperties(path: string, useRows: UseRows): ExportedProperties {
-  const { counted } = openHtmlExport(path);
+  return findProperties(openHtmlExport(path).counted, useRows);
+}
+
+export function findProperties(
+  counted: readonly ExportFile[],
+  useRows: UseRows,
+): ExportedProperties {
   const filesById = databaseFiles(counted);
   const headers = [...filesById].map(([id, files]) => readDatabaseHeader(id, files));
   const rowPages = findRowPages(counted, filesById);

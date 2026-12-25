@@ -34,6 +34,7 @@ const EXAMPLE_REPORT =
   'Links:        2, 1 resolved, 1 missing\n' +
   'Expiring:     1\n' +
   'Outside:      0\n' +
+  'Relations:    0, 0 resolved, 0 missing\n' +
   'Unsupported:  1\n';
 
 const FAILING_TEXT =
@@ -52,11 +53,13 @@ const FAILING_JSON = {
     placeholderRate: 1 / 3,
   },
   links: { local: 2, resolved: 1, missing: 1, expiring: 1, outside: 0 },
+  relations: { total: 0, resolved: 0, missing: 0 },
   unsupported: ['unsupported'],
   targets: {
     nativeBlockCoverage: { actual: 2 / 3, target: 0.95, passed: false },
     placeholderRate: { actual: 1 / 3, target: 0.05, passed: false },
     linkResolution: { actual: 0.5, target: 0.98, passed: false },
+    relationIntegrity: { actual: 1, target: 0.98, passed: true },
   },
 };
 
@@ -70,6 +73,7 @@ const PASSING_TEXT =
   'Links:        50, 49 resolved, 1 missing\n' +
   'Expiring:     0\n' +
   'Outside:      0\n' +
+  'Relations:    0, 0 resolved, 0 missing\n' +
   'Unsupported:  1\n';
 
 const cleanups: (() => void)[] = [];
@@ -203,11 +207,19 @@ describe('a passing export', () => {
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe('');
     const parsed = JSON.parse(result.stdout) as Record<string, unknown>;
-    expect(Object.keys(parsed)).toEqual(['pages', 'blocks', 'links', 'unsupported', 'targets']);
+    expect(Object.keys(parsed)).toEqual([
+      'pages',
+      'blocks',
+      'links',
+      'relations',
+      'unsupported',
+      'targets',
+    ]);
     expect(parsed.targets).toEqual({
       nativeBlockCoverage: { actual: 0.95, target: 0.95, passed: true },
       placeholderRate: { actual: 0.05, target: 0.05, passed: true },
       linkResolution: { actual: 0.98, target: 0.98, passed: true },
+      relationIntegrity: { actual: 1, target: 0.98, passed: true },
     });
   });
 });
@@ -230,6 +242,7 @@ describe('just below the targets', () => {
       nativeBlockCoverage: { actual: 0.9, target: 0.95, passed: false },
       placeholderRate: { actual: 0.1, target: 0.05, passed: false },
       linkResolution: { actual: 48 / 49, target: 0.98, passed: false },
+      relationIntegrity: { actual: 1, target: 0.98, passed: true },
     });
   });
 });
@@ -248,6 +261,7 @@ describe('zero cases', () => {
         'Links:        0, 0 resolved, 0 missing\n' +
         'Expiring:     0\n' +
         'Outside:      0\n' +
+        'Relations:    0, 0 resolved, 0 missing\n' +
         'Unsupported:  0\n' +
         'Missed: nativeBlockCoverage 0.0% < 95.0%\n',
       stderr: '',
@@ -260,6 +274,7 @@ describe('zero cases', () => {
       nativeBlockCoverage: { actual: 0, target: 0.95, passed: false },
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },
+      relationIntegrity: { actual: 1, target: 0.98, passed: true },
     });
   });
 
@@ -279,6 +294,7 @@ describe('zero cases', () => {
       nativeBlockCoverage: { actual: 1, target: 0.95, passed: true },
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },
+      relationIntegrity: { actual: 1, target: 0.98, passed: true },
     });
   });
 });
@@ -293,6 +309,7 @@ function synthetic(
     pages: 1,
     blocks: { total: 1, native: 1, placeholders: 0, nativeCoverage, placeholderRate },
     links: { local, resolved, missing: local - resolved, expiring: 0, outside: 0 },
+    relations: { total: 0, resolved: 0, missing: 0 },
     unsupported: [],
     unsupportedBlocks: [],
   };
@@ -304,6 +321,7 @@ describe('checkFidelity', () => {
       nativeBlockCoverage: { actual: 0.95, target: 0.95, passed: true },
       placeholderRate: { actual: 0.05, target: 0.05, passed: true },
       linkResolution: { actual: 0.98, target: 0.98, passed: true },
+      relationIntegrity: { actual: 1, target: 0.98, passed: true },
     });
   });
 
@@ -312,6 +330,7 @@ describe('checkFidelity', () => {
       nativeBlockCoverage: { actual: 0.9499, target: 0.95, passed: false },
       placeholderRate: { actual: 0.0501, target: 0.05, passed: false },
       linkResolution: { actual: 0.979, target: 0.98, passed: false },
+      relationIntegrity: { actual: 1, target: 0.98, passed: true },
     });
   });
 
@@ -320,6 +339,7 @@ describe('checkFidelity', () => {
       nativeBlockCoverage: { actual: 0.9501, target: 0.95, passed: true },
       placeholderRate: { actual: 0.0499, target: 0.05, passed: true },
       linkResolution: { actual: 0.981, target: 0.98, passed: true },
+      relationIntegrity: { actual: 1, target: 0.98, passed: true },
     });
   });
 
@@ -328,6 +348,7 @@ describe('checkFidelity', () => {
       nativeBlockCoverage: { actual: 0, target: 0.95, passed: false },
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },
+      relationIntegrity: { actual: 1, target: 0.98, passed: true },
     });
   });
 });
