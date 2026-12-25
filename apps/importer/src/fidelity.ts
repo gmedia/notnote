@@ -4,7 +4,7 @@ import {
   placeholderRate,
   type NotionBlockType,
 } from '@notnote/notion-import';
-import { openHtmlExport, scanExport } from './inspect.js';
+import { openHtmlExport, scanExport, type FileTotals } from './inspect.js';
 import { findFidelityBlockTypes } from './links.js';
 import { countRelationLinks, findRelations, type RelationTotals } from './relations.js';
 
@@ -34,6 +34,7 @@ export interface ExportFidelity {
   readonly blocks: FidelityBlocks;
   readonly links: FidelityLinks;
   readonly relations: RelationTotals;
+  readonly files: FileTotals;
   readonly unsupported: readonly string[];
   readonly unsupportedBlocks: readonly UnsupportedBlocks[];
 }
@@ -49,6 +50,7 @@ export interface FidelityCheck {
   readonly placeholderRate: FidelityTargetCheck;
   readonly linkResolution: FidelityTargetCheck;
   readonly relationIntegrity: FidelityTargetCheck;
+  readonly fileRetrieval: FidelityTargetCheck;
 }
 
 export function readFidelity(path: string): ExportFidelity {
@@ -58,7 +60,7 @@ export function readFidelity(path: string): ExportFidelity {
   let placeholders = 0;
   const placeholderCounts = new Map<NotionBlockType, number>();
 
-  const inspection = scanExport(htmlExport, (_page, html) => {
+  const { inspection, files } = scanExport(htmlExport, (_page, html) => {
     for (const type of findFidelityBlockTypes(html)) {
       if (isNativeMapping(type)) {
         native += 1;
@@ -89,6 +91,7 @@ export function readFidelity(path: string): ExportFidelity {
       outside: outside.length,
     },
     relations,
+    files,
     unsupported,
     unsupportedBlocks: unsupported.map((type) => ({
       type,
@@ -100,8 +103,9 @@ export function readFidelity(path: string): ExportFidelity {
 export function checkFidelity(fidelity: ExportFidelity): FidelityCheck {
   const { local, resolved } = fidelity.links;
   const linkResolution = local === 0 ? 1 : resolved / local;
-  const { relations } = fidelity;
+  const { relations, files } = fidelity;
   const relationIntegrity = relations.total === 0 ? 1 : relations.resolved / relations.total;
+  const fileRetrieval = files.total === 0 ? 1 : files.retrieved / files.total;
   const targets = DEFAULT_FIDELITY_TARGETS;
   return {
     nativeBlockCoverage: {
@@ -123,6 +127,11 @@ export function checkFidelity(fidelity: ExportFidelity): FidelityCheck {
       actual: relationIntegrity,
       target: targets.relationIntegrity,
       passed: relationIntegrity >= targets.relationIntegrity,
+    },
+    fileRetrieval: {
+      actual: fileRetrieval,
+      target: targets.fileRetrieval,
+      passed: fileRetrieval >= targets.fileRetrieval,
     },
   };
 }

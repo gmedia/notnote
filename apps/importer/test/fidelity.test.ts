@@ -53,6 +53,12 @@ interface Report {
     readonly resolved: number;
     readonly missing: number;
   };
+  readonly files: {
+    readonly total: number;
+    readonly retrieved: number;
+    readonly missing: number;
+    readonly expiring: number;
+  };
   readonly unsupported: readonly string[];
 }
 
@@ -138,6 +144,7 @@ const EXAMPLE_TEXT =
   'Expiring:     1\n' +
   'Outside:      0\n' +
   'Relations:    0, 0 resolved, 0 missing\n' +
+  'Files:        3, 1 retrieved, 1 missing, 1 expiring\n' +
   'Unsupported:  1\n';
 
 const EXAMPLE_JSON = {
@@ -151,6 +158,7 @@ const EXAMPLE_JSON = {
   },
   links: { local: 2, resolved: 1, missing: 1, expiring: 1, outside: 0 },
   relations: { total: 0, resolved: 0, missing: 0 },
+  files: { total: 3, retrieved: 1, missing: 1, expiring: 1 },
   unsupported: ['unsupported'],
 };
 
@@ -180,6 +188,7 @@ describe('the report', () => {
         'Expiring:     0\n' +
         'Outside:      0\n' +
         'Relations:    0, 0 resolved, 0 missing\n' +
+        'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
         'Unsupported:  0\n',
       stderr: '',
     });
@@ -194,6 +203,7 @@ describe('the report', () => {
       },
       links: { local: 0, resolved: 0, missing: 0, expiring: 0, outside: 0 },
       relations: { total: 0, resolved: 0, missing: 0 },
+      files: { total: 0, retrieved: 0, missing: 0, expiring: 0 },
       unsupported: [],
     });
   });
@@ -212,6 +222,7 @@ describe('the report', () => {
         'Expiring:     0\n' +
         'Outside:      0\n' +
         'Relations:    0, 0 resolved, 0 missing\n' +
+        'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
         'Unsupported:  0\n',
       stderr: '',
     });
@@ -234,6 +245,7 @@ describe('the report', () => {
         'Expiring:     0\n' +
         'Outside:      0\n' +
         'Relations:    0, 0 resolved, 0 missing\n' +
+        'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
         'Unsupported:  1\n',
       stderr: '',
     });

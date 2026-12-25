@@ -429,6 +429,7 @@ function fidelityJson(result: ExportFidelity): object {
     blocks: result.blocks,
     links: result.links,
     relations: result.relations,
+    files: result.files,
     unsupported: result.unsupported,
   };
 }
@@ -751,6 +752,7 @@ function fidelityReport({
   blocks,
   links,
   relations,
+  files,
   unsupported,
   unsupportedBlocks,
 }: ExportFidelity): string {
@@ -769,6 +771,7 @@ function fidelityReport({
     `${'Expiring:'.padEnd(VALUE_COLUMN)}${links.expiring}`,
     `${'Outside:'.padEnd(VALUE_COLUMN)}${links.outside}`,
     `${'Relations:'.padEnd(VALUE_COLUMN)}${relations.total}, ${relations.resolved} resolved, ${relations.missing} missing`,
+    `${'Files:'.padEnd(VALUE_COLUMN)}${files.total}, ${files.retrieved} retrieved, ${files.missing} missing, ${files.expiring} expiring`,
     `${'Unsupported:'.padEnd(VALUE_COLUMN)}${unsupported.length}`,
   );
   return lines.join('\n');
@@ -787,6 +790,7 @@ function missedLines(check: FidelityCheck): string[] {
     placeholderRate: placeholder,
     linkResolution,
     relationIntegrity,
+    fileRetrieval,
   } = check;
   if (!nativeBlockCoverage.passed) {
     lines.push(
@@ -806,6 +810,11 @@ function missedLines(check: FidelityCheck): string[] {
   if (!relationIntegrity.passed) {
     lines.push(
       `Missed: relationIntegrity ${percent(relationIntegrity.actual)} < ${percent(relationIntegrity.target)}`,
+    );
+  }
+  if (!fileRetrieval.passed) {
+    lines.push(
+      `Missed: fileRetrieval ${percent(fileRetrieval.actual)} < ${percent(fileRetrieval.target)}`,
     );
   }
   return lines;

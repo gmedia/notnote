@@ -35,13 +35,15 @@ const EXAMPLE_REPORT =
   'Expiring:     1\n' +
   'Outside:      0\n' +
   'Relations:    0, 0 resolved, 0 missing\n' +
+  'Files:        3, 1 retrieved, 1 missing, 1 expiring\n' +
   'Unsupported:  1\n';
 
 const FAILING_TEXT =
   EXAMPLE_REPORT +
   'Missed: nativeBlockCoverage 66.7% < 95.0%\n' +
   'Missed: placeholderRate 33.3% > 5.0%\n' +
-  'Missed: linkResolution 50.0% < 98.0%\n';
+  'Missed: linkResolution 50.0% < 98.0%\n' +
+  'Missed: fileRetrieval 33.3% < 99.5%\n';
 
 const FAILING_JSON = {
   pages: 1,
@@ -54,19 +56,21 @@ const FAILING_JSON = {
   },
   links: { local: 2, resolved: 1, missing: 1, expiring: 1, outside: 0 },
   relations: { total: 0, resolved: 0, missing: 0 },
+  files: { total: 3, retrieved: 1, missing: 1, expiring: 1 },
   unsupported: ['unsupported'],
   targets: {
     nativeBlockCoverage: { actual: 2 / 3, target: 0.95, passed: false },
     placeholderRate: { actual: 1 / 3, target: 0.05, passed: false },
     linkResolution: { actual: 0.5, target: 0.98, passed: false },
     relationIntegrity: { actual: 1, target: 0.98, passed: true },
+    fileRetrieval: { actual: 1 / 3, target: 0.995, passed: false },
   },
 };
 
 const PASSING_TEXT =
   'Unsupported: unsupported (blocks: 1)\n' +
   '\n' +
-  'Pages:        1\n' +
+  'Pages:        50\n' +
   'Blocks:       20\n' +
   'Native:       19 (95.0%)\n' +
   'Placeholders: 1 (5.0%)\n' +
@@ -74,6 +78,7 @@ const PASSING_TEXT =
   'Expiring:     0\n' +
   'Outside:      0\n' +
   'Relations:    0, 0 resolved, 0 missing\n' +
+  'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
   'Unsupported:  1\n';
 
 const cleanups: (() => void)[] = [];
@@ -121,6 +126,10 @@ function blockId(index: number): string {
   return `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`;
 }
 
+function pageName(title: string, index: number): string {
+  return `${title} ${index.toString(16).padStart(32, '0')}.html`;
+}
+
 function fixtureWith(
   native: number,
   placeholders: number,
@@ -135,11 +144,11 @@ function fixtureWith(
     ).join('');
   const existingLinks = Array.from(
     { length: existing },
-    (_, index) => `<a href="file-${index}.pdf">file ${index}</a>`,
+    (_, index) => `<a href="${pageName('Page', index)}">page ${index}</a>`,
   ).join('');
   const missingLinks = Array.from(
     { length: missing },
-    (_, index) => `<a href="missing-${index}.pdf">missing ${index}</a>`,
+    (_, index) => `<a href="${pageName('Missing', index)}">missing ${index}</a>`,
   ).join('');
   const files: Record<string, string> = {
     [HOME]:
@@ -148,7 +157,7 @@ function fixtureWith(
       '</div>',
   };
   for (let index = 0; index < existing; index += 1) {
-    files[`file-${index}.pdf`] = 'file';
+    files[pageName('Page', index)] = '';
   }
   return files;
 }
@@ -212,6 +221,7 @@ describe('a passing export', () => {
       'blocks',
       'links',
       'relations',
+      'files',
       'unsupported',
       'targets',
     ]);
@@ -220,6 +230,7 @@ describe('a passing export', () => {
       placeholderRate: { actual: 0.05, target: 0.05, passed: true },
       linkResolution: { actual: 0.98, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 });
@@ -243,6 +254,7 @@ describe('just below the targets', () => {
       placeholderRate: { actual: 0.1, target: 0.05, passed: false },
       linkResolution: { actual: 48 / 49, target: 0.98, passed: false },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 });
@@ -262,6 +274,7 @@ describe('zero cases', () => {
         'Expiring:     0\n' +
         'Outside:      0\n' +
         'Relations:    0, 0 resolved, 0 missing\n' +
+        'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
         'Unsupported:  0\n' +
         'Missed: nativeBlockCoverage 0.0% < 95.0%\n',
       stderr: '',
@@ -275,6 +288,7 @@ describe('zero cases', () => {
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 
@@ -295,6 +309,7 @@ describe('zero cases', () => {
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 });
@@ -310,6 +325,7 @@ function synthetic(
     blocks: { total: 1, native: 1, placeholders: 0, nativeCoverage, placeholderRate },
     links: { local, resolved, missing: local - resolved, expiring: 0, outside: 0 },
     relations: { total: 0, resolved: 0, missing: 0 },
+    files: { total: 0, retrieved: 0, missing: 0, expiring: 0 },
     unsupported: [],
     unsupportedBlocks: [],
   };
@@ -322,6 +338,7 @@ describe('checkFidelity', () => {
       placeholderRate: { actual: 0.05, target: 0.05, passed: true },
       linkResolution: { actual: 0.98, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 
@@ -331,6 +348,7 @@ describe('checkFidelity', () => {
       placeholderRate: { actual: 0.0501, target: 0.05, passed: false },
       linkResolution: { actual: 0.979, target: 0.98, passed: false },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 
@@ -340,6 +358,7 @@ describe('checkFidelity', () => {
       placeholderRate: { actual: 0.0499, target: 0.05, passed: true },
       linkResolution: { actual: 0.981, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 
@@ -349,6 +368,7 @@ describe('checkFidelity', () => {
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 });
