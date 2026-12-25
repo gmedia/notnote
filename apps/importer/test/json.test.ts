@@ -400,6 +400,8 @@ describe('usage', () => {
         '  notnote-import properties <export.zip>',
         '  notnote-import relations <folder>',
         '  notnote-import relations <export.zip>',
+        '  notnote-import missing-relations <folder>',
+        '  notnote-import missing-relations <export.zip>',
         '  notnote-import attachments <folder>',
         '  notnote-import attachments <export.zip>',
         '  notnote-import checksums <folder>',
@@ -444,7 +446,7 @@ describe('usage', () => {
         '',
         'checksums needs --json if the path of a file is - or holds a control character.',
         '',
-        'Add --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest or content to print the result as JSON.',
+        'Add --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest or content to print the result as JSON.',
         '',
         'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
         '',
@@ -452,7 +454,7 @@ describe('usage', () => {
         '',
         'content is experimental: its name and output may change.',
         '',
-        'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest and content work so far. The other commands follow in Phase 0/1.',
+        'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest and content work so far. The other commands follow in Phase 0/1.',
       ].join('\n'),
     );
   });
