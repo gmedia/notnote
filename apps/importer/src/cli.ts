@@ -46,6 +46,11 @@ import {
   type ExportFidelity,
   type FidelityCheck,
 } from './fidelity.js';
+import {
+  listFormatting,
+  type ExportedFormattingPage,
+  type ExportFormatting,
+} from './formatting.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
 import { readManifest, type ExportManifest } from './manifest.js';
 import { listPageParents, type PageParent, type PageWithParents } from './page-parents.js';
@@ -70,6 +75,13 @@ const CHECK_FLAG = '--check';
 const OPTION_START = '--';
 const CHANGE_LABELS = { added: 'Added', removed: 'Removed', changed: 'Changed' } as const;
 const CONTENT_LABELS = { text: 'Text', address: 'Address', tick: 'Tick' } as const;
+const FORMATTING_LABELS = [
+  ['bold', 'Bold'],
+  ['italic', 'Italic'],
+  ['strikethrough', 'Strikethrough'],
+  ['underline', 'Underline'],
+  ['code', 'Code'],
+] as const;
 
 export interface Output {
   write(text: string): unknown;
@@ -140,6 +152,8 @@ export function usage(): string {
     '  notnote-import manifest <export.zip>',
     '  notnote-import content <folder>',
     '  notnote-import content <export.zip>',
+    '  notnote-import formatting <folder>',
+    '  notnote-import formatting <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
@@ -152,7 +166,7 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest or content to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content or formatting to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
@@ -160,7 +174,7 @@ export function usage(): string {
     '',
     'content is experimental: its name and output may change.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest and content work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content and formatting work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -249,6 +263,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'content') {
     return runContent(args, output);
+  }
+  if (command === 'formatting') {
+    return runFormatting(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -569,6 +586,15 @@ function runContent(args: readonly string[], output: CliOutput): number {
   return pages === undefined ? 1 : 0;
 }
 
+function runFormatting(args: readonly string[], output: CliOutput): number {
+  const result = printExport(args, output, {
+    read: listFormatting,
+    toText: formattingReport,
+    toJson: ({ pages }) => ({ pages }),
+  });
+  return result === undefined ? 1 : 0;
+}
+
 function printExport<T>(
   args: readonly string[],
   output: CliOutput,
@@ -651,6 +677,43 @@ function contentPageLines(page: ExportedContentPage): string[] {
     pageLine(page),
     ...page.content.map(([kind, value]) => `  ${CONTENT_LABELS[kind]}: ${value}`),
   ];
+}
+
+function formattingReport({ pages, pagesRead }: ExportFormatting): string {
+  const lines = pages.flatMap(formattingPageLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Formatting:'.padEnd(VALUE_COLUMN)}${formattingTotal(pages)}`,
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages.length} of ${pagesRead}`,
+  );
+  return lines.join('\n');
+}
+
+function formattingPageLines(page: ExportedFormattingPage): string[] {
+  const { formatting } = page;
+  return [
+    pageLine(page),
+    ...FORMATTING_LABELS.filter(([key]) => formatting[key] > 0).map(
+      ([key, label]) => `  ${label}: ${formatting[key]}`,
+    ),
+    ...formatting.colors.map(({ name, count }) => `  Color ${name}: ${count}`),
+  ];
+}
+
+function formattingTotal(pages: readonly ExportedFormattingPage[]): number {
+  return pages.reduce(
+    (total, { formatting }) =>
+      total +
+      formatting.bold +
+      formatting.italic +
+      formatting.strikethrough +
+      formatting.underline +
+      formatting.code +
+      formatting.colors.reduce((sum, { count }) => sum + count, 0),
+    0,
+  );
 }
 
 function databasesReport(databases: readonly ExportedDatabase[]): string {
