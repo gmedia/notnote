@@ -114,12 +114,10 @@ function findParentPageFolders(
   const idsByTitleFolder = new Map<string, Set<string>>();
   const filesByTitleFolder = new Map<string, Map<string, PageFile>>();
   for (const [id, files] of pagesById) {
-    if (!foldersById.has(id)) {
-      for (const file of files) {
-        const folder = `${rawFolderOf(file.file)}${file.name}/`;
-        addTo(idsByTitleFolder, folder, id);
-        addFile(filesByTitleFolder, folder, id, file);
-      }
+    for (const file of files) {
+      const folder = `${rawFolderOf(file.file)}${file.name}/`;
+      addTo(idsByTitleFolder, folder, id);
+      addFile(filesByTitleFolder, folder, id, file);
     }
   }
   for (const [folder, ids] of idsByTitleFolder) {

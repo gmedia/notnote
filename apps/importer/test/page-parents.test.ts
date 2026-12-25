@@ -257,6 +257,42 @@ describe('a parent page folder', () => {
     );
   });
 
+  it('keeps a title-only folder ambiguous when only one page has an id folder', () => {
+    const files = {
+      [HOME]: '<title>Home</title>',
+      [`Home ${OTHER_ID}.html`]: '<title>Other</title>',
+      [`Home ${HOME_ID}/${CHILD}`]: '<title>Child</title>',
+      [`Home/${ORPHAN}`]: '<title>Orphan</title>',
+    };
+
+    expect(pageParents(files)).toEqual(
+      listed(
+        4,
+        line('Child', CHILD_ID, `page Home ${HOME_ID}`),
+        line('Home', HOME_ID, 'workspace'),
+        line('Orphan', ORPHAN_ID, 'unknown Home'),
+        line('Other', OTHER_ID, 'workspace'),
+      ),
+    );
+  });
+
+  it('is still used when the same page also has an id folder', () => {
+    const files = {
+      [HOME]: '<title>Home</title>',
+      [`Home ${HOME_ID}/${CHILD}`]: '<title>Child</title>',
+      [`Home/${ORPHAN}`]: '<title>Orphan</title>',
+    };
+
+    expect(pageParents(files)).toEqual(
+      listed(
+        3,
+        line('Child', CHILD_ID, `page Home ${HOME_ID}`),
+        line('Home', HOME_ID, 'workspace'),
+        line('Orphan', ORPHAN_ID, `page Home ${HOME_ID}`),
+      ),
+    );
+  });
+
   it('is beaten by an id folder', () => {
     const files = {
       [`Tasks ${TASKS_ID}.html`]: '<title>Id Page</title>',
