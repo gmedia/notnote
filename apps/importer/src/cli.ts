@@ -21,6 +21,7 @@ import {
   type ManifestChange,
   type ManifestComparison,
 } from './compare-manifest.js';
+import { compareParents, type ParentChange, type ParentsComparison } from './compare-parents.js';
 import {
   listDatabases,
   listDataSources,
@@ -116,6 +117,7 @@ export function usage(): string {
     '  notnote-import duplicate-titles <folder>',
     '  notnote-import duplicate-titles <export.zip>',
     '  notnote-import compare <old> <new>',
+    '  notnote-import compare-parents <old> <new>',
     '  notnote-import compare-layout <old> <new>',
     '  notnote-import compare-checksums <old> <new>',
     '  notnote-import compare-manifest <old> <new>',
@@ -127,7 +129,7 @@ export function usage(): string {
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'For compare, compare-layout and compare-checksums, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+    'For compare, compare-parents, compare-layout and compare-checksums, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
     'For compare-manifest, <old> and <new> are each a folder, a ZIP file or a .json file saved with manifest --json, and the older one comes first.',
     '',
@@ -135,11 +137,11 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -201,6 +203,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'compare') {
     return runCompare(args, output);
+  }
+  if (command === 'compare-parents') {
+    return runCompareParents(args, output);
   }
   if (command === 'compare-layout') {
     return runCompareLayout(args, output);
@@ -380,6 +385,20 @@ function runCompare(args: readonly string[], output: CliOutput): number {
 
   const comparison = printResult(args, output, () => compareExports(oldPath, newPath), {
     toText: comparisonReport,
+    toJson: (result) => result,
+  });
+  return comparison === undefined ? 1 : 0;
+}
+
+function runCompareParents(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareParents(oldPath, newPath), {
+    toText: parentComparisonReport,
     toJson: (result) => result,
   });
   return comparison === undefined ? 1 : 0;
@@ -947,6 +966,37 @@ function comparisonReport({ pages, unchanged }: ExportComparison): string {
 function changeLine({ change, title, previousTitle, id }: PageChange): string {
   const was = previousTitle === null ? '' : ` (was: ${previousTitle})`;
   return `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}${was}`;
+}
+
+function parentComparisonReport({ pages, unchanged }: ParentsComparison): string {
+  const lines = pages.map(parentChangeLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: ParentChange['change']) =>
+    pages.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function parentChangeLine({ change, title, id, parents, previousParents }: ParentChange): string {
+  const start = `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}`;
+  if (change === 'added') {
+    return `${start} (parents: ${parentList(parents)})`;
+  }
+  if (change === 'removed') {
+    return `${start} (was: ${parentList(previousParents)})`;
+  }
+  return `${start} (was: ${parentList(previousParents)}, now: ${parentList(parents)})`;
+}
+
+function parentList(parents: readonly PageParent[]): string {
+  return parents.map(parentText).join('; ');
 }
 
 function layoutComparisonReport({ databases, unchanged }: LayoutComparison): string {
