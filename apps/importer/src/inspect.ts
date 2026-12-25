@@ -404,8 +404,8 @@ function idsInNames(files: readonly string[]): Set<string> {
 }
 
 function linkedPageId(link: string): string | undefined {
-  const [, , id] =
-    PAGE_NAME.exec(basename(link)) ?? PAGE_NAME.exec(basename(decodedPath(link))) ?? [];
+  const decoded = percentDecode(link.replace(/[?#].*$/s, ''));
+  const [, , id] = PAGE_NAME.exec(basename(link)) ?? PAGE_NAME.exec(basename(decoded)) ?? [];
   return id?.toLowerCase();
 }
 
@@ -415,13 +415,9 @@ function resolveLink(page: string, link: string, existing: ReadonlySet<string>):
     return asWritten;
   }
 
-  const linkPath = decodedPath(link);
-  return linkPath === '' ? page.normalize('NFC') : resolvePath(page, linkPath);
-}
-
-function decodedPath(link: string): string {
   const cutAt = link.search(/[?#]/);
-  return percentDecode(cutAt === -1 ? link : link.slice(0, cutAt));
+  const linkPath = cutAt === -1 ? link : link.slice(0, cutAt);
+  return linkPath === '' ? page.normalize('NFC') : resolvePath(page, percentDecode(linkPath));
 }
 
 function resolvePath(page: string, linkPath: string): string {

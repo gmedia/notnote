@@ -575,6 +575,47 @@ describe('a sitemap above the folders of all pages', () => {
   });
 });
 
+describe('a link in a page to a name with # or ?', () => {
+  const NAMES: [string, string, object][] = [
+    [`C# notes ${CHILD_ID}.html`, 'C', { total: 0, retrieved: 0, missing: 0, expiring: 0 }],
+    [`Why? Because ${CHILD_ID}.html`, 'Why', { total: 0, retrieved: 0, missing: 0, expiring: 0 }],
+    ['C# notes.pdf', 'C', { total: 1, retrieved: 1, missing: 0, expiring: 0 }],
+    ['why? because.pdf', 'why', { total: 1, retrieved: 1, missing: 0, expiring: 0 }],
+  ];
+
+  it.each(NAMES)('still finds %s in inspect, Links: and Files:', (name, _cut, files) => {
+    for (const address of [name, encodeURIComponent(name)]) {
+      const path = writeFolder({ [HOME]: page(address), [name]: page() });
+
+      expect(JSON.parse(run('inspect', path, '--json').stdout)).toMatchObject({
+        localLinks: 1,
+        missing: [],
+      });
+      expect(checked(path)).toMatchObject({
+        links: { local: 1, resolved: 1, missing: 0 },
+        files,
+      });
+    }
+  });
+
+  it.each(NAMES)('still names the same missing file for a lost %s', (name, cut) => {
+    for (const [address, target] of [
+      [name, cut],
+      [encodeURIComponent(name), name],
+    ] as const) {
+      const path = writeFolder({ [HOME]: page(address) });
+
+      expect(JSON.parse(run('inspect', path, '--json').stdout)).toMatchObject({
+        localLinks: 1,
+        missing: [{ page: HOME, target }],
+      });
+      expect(checked(path)).toMatchObject({
+        links: { local: 1, resolved: 0, missing: 1 },
+      });
+    }
+  });
+});
+
 describe('privacy', () => {
   it.each(SHAPES)('prints no title, ID or link, for %s', (_case, write) => {
     const path = write({
