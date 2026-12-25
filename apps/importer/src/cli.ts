@@ -6,6 +6,11 @@ import { listBlocks, type ExportedBlock } from './blocks.js';
 import { listChecksums, type ExportedChecksum } from './checksums.js';
 import { compareExports, type ExportComparison, type PageChange } from './compare.js';
 import {
+  compareBlockTypes,
+  type BlockTypeComparison,
+  type BlockTypePageChange,
+} from './compare-block-types.js';
+import {
   compareChecksums,
   type AttachmentChange,
   type ChecksumComparison,
@@ -154,11 +159,12 @@ export function usage(): string {
     '  notnote-import content <export.zip>',
     '  notnote-import formatting <folder>',
     '  notnote-import formatting <export.zip>',
+    '  notnote-import compare-block-types <old> <new>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'For compare, compare-parents, compare-layout, compare-checksums and compare-content, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+    'For compare, compare-parents, compare-layout, compare-checksums, compare-content and compare-block-types, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
     'For compare-manifest, <old> and <new> are each a folder, a ZIP file or a .json file saved with manifest --json, and the older one comes first.',
     '',
@@ -166,7 +172,7 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content or formatting to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting or compare-block-types to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
@@ -174,7 +180,7 @@ export function usage(): string {
     '',
     'content is experimental: its name and output may change.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content and formatting work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting and compare-block-types work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -254,6 +260,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'compare-content') {
     return runCompareContent(args, output);
+  }
+  if (command === 'compare-block-types') {
+    return runCompareBlockTypes(args, output);
   }
   if (command === 'fidelity') {
     return runFidelity(args, output);
@@ -509,6 +518,20 @@ function runCompareContent(args: readonly string[], output: CliOutput): number {
 
   const comparison = printResult(args, output, () => compareContent(oldPath, newPath), {
     toText: contentComparisonReport,
+    toJson: (result) => result,
+  });
+  return comparison === undefined ? 1 : 0;
+}
+
+function runCompareBlockTypes(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareBlockTypes(oldPath, newPath), {
+    toText: blockTypeComparisonReport,
     toJson: (result) => result,
   });
   return comparison === undefined ? 1 : 0;
@@ -1156,6 +1179,43 @@ function contentChangeLines(page: ContentPageChange): string[] {
     lines.push('  Content reordered');
   }
   return lines;
+}
+
+function blockTypeComparisonReport({ pages, unchanged }: BlockTypeComparison): string {
+  const lines = pages.map(blockTypeChangeLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: BlockTypePageChange['change']) =>
+    pages.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function blockTypeChangeLine({
+  change,
+  title,
+  id,
+  previousBlocks,
+  blocks,
+}: BlockTypePageChange): string {
+  const start = `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}`;
+  if (change === 'added') {
+    return `${start} (blocks: ${blockTypeList(blocks)})`;
+  }
+  if (change === 'removed') {
+    return `${start} (was: ${blockTypeList(previousBlocks)})`;
+  }
+  return `${start} (was: ${blockTypeList(previousBlocks)}, now: ${blockTypeList(blocks)})`;
+}
+
+function blockTypeList(types: BlockTypePageChange['blocks']): string {
+  return types.length === 0 ? 'none' : types.join(', ');
 }
 
 function parentComparisonReport({ pages, unchanged }: ParentsComparison): string {
