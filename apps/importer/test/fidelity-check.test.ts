@@ -28,6 +28,7 @@ const EXAMPLE_REPORT =
   'Unsupported: unsupported (blocks: 1)\n' +
   '\n' +
   'Pages:        1\n' +
+  'Sitemap:      0, 0 exported, 0 missing\n' +
   'Blocks:       3\n' +
   'Native:       2 (66.7%)\n' +
   'Placeholders: 1 (33.3%)\n' +
@@ -47,6 +48,7 @@ const FAILING_TEXT =
 
 const FAILING_JSON = {
   pages: 1,
+  sitemap: { total: 0, exported: 0, missing: 0 },
   blocks: {
     total: 3,
     native: 2,
@@ -59,6 +61,7 @@ const FAILING_JSON = {
   files: { total: 3, retrieved: 1, missing: 1, expiring: 1 },
   unsupported: ['unsupported'],
   targets: {
+    pageCoverage: { actual: 1, target: 1, passed: true },
     nativeBlockCoverage: { actual: 2 / 3, target: 0.95, passed: false },
     placeholderRate: { actual: 1 / 3, target: 0.05, passed: false },
     linkResolution: { actual: 0.5, target: 0.98, passed: false },
@@ -71,6 +74,7 @@ const PASSING_TEXT =
   'Unsupported: unsupported (blocks: 1)\n' +
   '\n' +
   'Pages:        50\n' +
+  'Sitemap:      0, 0 exported, 0 missing\n' +
   'Blocks:       20\n' +
   'Native:       19 (95.0%)\n' +
   'Placeholders: 1 (5.0%)\n' +
@@ -218,6 +222,7 @@ describe('a passing export', () => {
     const parsed = JSON.parse(result.stdout) as Record<string, unknown>;
     expect(Object.keys(parsed)).toEqual([
       'pages',
+      'sitemap',
       'blocks',
       'links',
       'relations',
@@ -226,6 +231,7 @@ describe('a passing export', () => {
       'targets',
     ]);
     expect(parsed.targets).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0.95, target: 0.95, passed: true },
       placeholderRate: { actual: 0.05, target: 0.05, passed: true },
       linkResolution: { actual: 0.98, target: 0.98, passed: true },
@@ -253,6 +259,7 @@ describe('an export with a tab block', () => {
       exitCode: 0,
       stdout:
         'Pages:        1\n' +
+        'Sitemap:      0, 0 exported, 0 missing\n' +
         'Blocks:       4\n' +
         'Native:       4 (100.0%)\n' +
         'Placeholders: 0 (0.0%)\n' +
@@ -282,6 +289,7 @@ describe('just below the targets', () => {
       readonly targets: unknown;
     };
     expect(json.targets).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0.9, target: 0.95, passed: false },
       placeholderRate: { actual: 0.1, target: 0.05, passed: false },
       linkResolution: { actual: 48 / 49, target: 0.98, passed: false },
@@ -299,6 +307,7 @@ describe('zero cases', () => {
       exitCode: 2,
       stdout:
         'Pages:        1\n' +
+        'Sitemap:      0, 0 exported, 0 missing\n' +
         'Blocks:       0\n' +
         'Native:       0 (0.0%)\n' +
         'Placeholders: 0 (0.0%)\n' +
@@ -316,6 +325,7 @@ describe('zero cases', () => {
       readonly targets: unknown;
     };
     expect(json.targets).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0, target: 0.95, passed: false },
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },
@@ -337,6 +347,7 @@ describe('zero cases', () => {
       readonly targets: unknown;
     };
     expect(json.targets).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 1, target: 0.95, passed: true },
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },
@@ -354,6 +365,7 @@ function synthetic(
 ): ExportFidelity {
   return {
     pages: 1,
+    sitemap: { total: 0, exported: 0, missing: 0 },
     blocks: { total: 1, native: 1, placeholders: 0, nativeCoverage, placeholderRate },
     links: { local, resolved, missing: local - resolved, expiring: 0, outside: 0 },
     relations: { total: 0, resolved: 0, missing: 0 },
@@ -366,6 +378,7 @@ function synthetic(
 describe('checkFidelity', () => {
   it('passes exactly at the targets', () => {
     expect(checkFidelity(synthetic(0.95, 0.05, 50, 49))).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0.95, target: 0.95, passed: true },
       placeholderRate: { actual: 0.05, target: 0.05, passed: true },
       linkResolution: { actual: 0.98, target: 0.98, passed: true },
@@ -376,6 +389,7 @@ describe('checkFidelity', () => {
 
   it('fails just below a minimum and just above the maximum', () => {
     expect(checkFidelity(synthetic(0.9499, 0.0501, 1000, 979))).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0.9499, target: 0.95, passed: false },
       placeholderRate: { actual: 0.0501, target: 0.05, passed: false },
       linkResolution: { actual: 0.979, target: 0.98, passed: false },
@@ -386,6 +400,7 @@ describe('checkFidelity', () => {
 
   it('passes just above a minimum and just below the maximum', () => {
     expect(checkFidelity(synthetic(0.9501, 0.0499, 1000, 981))).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0.9501, target: 0.95, passed: true },
       placeholderRate: { actual: 0.0499, target: 0.05, passed: true },
       linkResolution: { actual: 0.981, target: 0.98, passed: true },
@@ -396,6 +411,7 @@ describe('checkFidelity', () => {
 
   it('treats zero blocks and zero local links as specified', () => {
     expect(checkFidelity(synthetic(0, 0, 0, 0))).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0, target: 0.95, passed: false },
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },

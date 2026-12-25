@@ -426,6 +426,7 @@ function runFidelity(args: readonly string[], output: CliOutput): number {
 function fidelityJson(result: ExportFidelity): object {
   return {
     pages: result.pages,
+    sitemap: result.sitemap,
     blocks: result.blocks,
     links: result.links,
     relations: result.relations,
@@ -749,6 +750,7 @@ function pageTreeNodeLine(node: PageTreeNode): string {
 
 function fidelityReport({
   pages,
+  sitemap,
   blocks,
   links,
   relations,
@@ -764,6 +766,7 @@ function fidelityReport({
   }
   lines.push(
     `${'Pages:'.padEnd(VALUE_COLUMN)}${pages}`,
+    `${'Sitemap:'.padEnd(VALUE_COLUMN)}${sitemap.total}, ${sitemap.exported} exported, ${sitemap.missing} missing`,
     `${'Blocks:'.padEnd(VALUE_COLUMN)}${blocks.total}`,
     `${'Native:'.padEnd(VALUE_COLUMN)}${blocks.native} (${percent(blocks.nativeCoverage)})`,
     `${'Placeholders:'.padEnd(VALUE_COLUMN)}${blocks.placeholders} (${percent(blocks.placeholderRate)})`,
@@ -786,12 +789,18 @@ function fidelityCheckReport(fidelity: ExportFidelity, check: FidelityCheck): st
 function missedLines(check: FidelityCheck): string[] {
   const lines: string[] = [];
   const {
+    pageCoverage,
     nativeBlockCoverage,
     placeholderRate: placeholder,
     linkResolution,
     relationIntegrity,
     fileRetrieval,
   } = check;
+  if (!pageCoverage.passed) {
+    lines.push(
+      `Missed: pageCoverage ${percent(pageCoverage.actual)} < ${percent(pageCoverage.target)}`,
+    );
+  }
   if (!nativeBlockCoverage.passed) {
     lines.push(
       `Missed: nativeBlockCoverage ${percent(nativeBlockCoverage.actual)} < ${percent(nativeBlockCoverage.target)}`,

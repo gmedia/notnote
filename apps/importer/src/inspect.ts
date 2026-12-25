@@ -58,6 +58,12 @@ export interface FileTotals {
   readonly expiring: number;
 }
 
+export interface SitemapTotals {
+  readonly total: number;
+  readonly exported: number;
+  readonly missing: number;
+}
+
 export interface ExportScan {
   readonly inspection: ExportInspection;
   readonly files: FileTotals;
@@ -73,6 +79,11 @@ export interface PageFile {
   readonly file: ExportFile;
   readonly name: string;
   readonly id: string;
+}
+
+export interface ExportVisitor {
+  readonly page: (page: PageFile, html: string) => void;
+  readonly sitemap: (links: readonly string[]) => void;
 }
 
 interface OpenedExport {
@@ -93,12 +104,13 @@ export function inspectExport(path: string): ExportInspection {
 
 export function scanExport(
   { files, exported, counted }: HtmlExport,
-  visit?: (page: PageFile, html: string) => void,
+  visitor?: ExportVisitor,
 ): ExportScan {
   const { databases, attachments, linkSources, topFolders } = classify(counted);
   const pages = findPages(counted);
   const listed = new Map(pages.map((page) => [page.file.name, page]));
   const sources = new Set(linkSources);
+  const sitemaps = visitor === undefined ? new Set<string>() : findSitemaps(counted);
   const existing = new Set(files.map(({ name }) => name.normalize('NFC')));
   const exportedIds = idsInNames(namesOf(exported));
   const missing: MissingFile[] = [];
@@ -108,13 +120,22 @@ export function scanExport(
   const expiringFiles = new Set<string>();
   let localLinks = 0;
 
-  for (const { name: page, readText } of files.filter(({ name }) => sources.has(name))) {
+  for (const { name: page, readText } of files) {
+    if (!sources.has(page) && !sitemaps.has(page)) {
+      continue;
+    }
     const html = reading(page, readText);
     const listedPage = listed.get(page);
     if (listedPage !== undefined) {
-      visit?.(listedPage, html);
+      visitor?.page(listedPage, html);
     }
     const links = findLinks(html);
+    if (sitemaps.has(page)) {
+      visitor?.sitemap(links.local);
+    }
+    if (!sources.has(page)) {
+      continue;
+    }
     const targets = new Set(links.local.map((link) => resolveLink(page, link, existing)));
     localLinks += targets.size;
     for (const target of [...targets].sort()) {
@@ -159,10 +180,26 @@ export function scanExport(
   };
 }
 
+export function countSitemapPages(
+  counted: readonly ExportFile[],
+  links: readonly string[],
+): SitemapTotals {
+  const databaseIds = findDatabaseIds(counted);
+  const pageIds = new Set(findPages(counted).map(({ id }) => id));
+  const listedIds = new Set<string>();
+  for (const link of links) {
+    const id = linkedPageId(link);
+    if (id !== undefined && !databaseIds.has(id)) {
+      listedIds.add(id);
+    }
+  }
+
+  const exported = [...listedIds].filter((id) => pageIds.has(id)).length;
+  return { total: listedIds.size, exported, missing: listedIds.size - exported };
+}
+
 export function findPages(counted: readonly ExportFile[]): PageFile[] {
-  const databaseIds = new Set(
-    counted.map((file) => readDatabaseName(basename(file.name))?.databaseId),
-  );
+  const databaseIds = findDatabaseIds(counted);
   return counted.flatMap((file) => {
     const [, name, writtenId] = PAGE_NAME.exec(basename(file.name)) ?? [];
     const id = writtenId?.toLowerCase();
@@ -171,6 +208,10 @@ export function findPages(counted: readonly ExportFile[]): PageFile[] {
     }
     return [{ file, name, id }];
   });
+}
+
+function findDatabaseIds(counted: readonly ExportFile[]): ReadonlySet<string | undefined> {
+  return new Set(counted.map((file) => readDatabaseName(basename(file.name))?.databaseId));
 }
 
 export function findAttachments(counted: readonly ExportFile[]): readonly ExportFile[] {
@@ -308,6 +349,31 @@ function classify(files: readonly ExportFile[]): Classification {
   };
 }
 
+function findSitemaps(counted: readonly ExportFile[]): ReadonlySet<string> {
+  const sitemaps = new Set<string>();
+  const folders = new Set<string>();
+  for (const file of namesOf(counted)) {
+    const name = basename(file);
+    if (SITEMAP_NAME.test(name)) {
+      sitemaps.add(file);
+    } else if (PAGE_NAME.test(name) || readDatabaseName(name) !== undefined) {
+      folders.add(dirname(file));
+    }
+  }
+  return new Set([...sitemaps].filter((file) => !hasFolderAbove(dirname(file), folders)));
+}
+
+function hasFolderAbove(folder: string, folders: ReadonlySet<string>): boolean {
+  let current = folder;
+  while (current !== '.') {
+    current = dirname(current);
+    if (folders.has(current)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isLinkedFile(target: string, topFolders: ReadonlySet<string>): boolean {
   const name = basename(target);
   const isSitemap = SITEMAP_NAME.test(name) && topFolders.has(dirname(target));
@@ -337,15 +403,25 @@ function idsInNames(files: readonly string[]): Set<string> {
   return ids;
 }
 
+function linkedPageId(link: string): string | undefined {
+  const [, , id] =
+    PAGE_NAME.exec(basename(link)) ?? PAGE_NAME.exec(basename(decodedPath(link))) ?? [];
+  return id?.toLowerCase();
+}
+
 function resolveLink(page: string, link: string, existing: ReadonlySet<string>): string {
   const asWritten = resolvePath(page, link);
   if (existing.has(asWritten)) {
     return asWritten;
   }
 
+  const linkPath = decodedPath(link);
+  return linkPath === '' ? page.normalize('NFC') : resolvePath(page, linkPath);
+}
+
+function decodedPath(link: string): string {
   const cutAt = link.search(/[?#]/);
-  const linkPath = cutAt === -1 ? link : link.slice(0, cutAt);
-  return linkPath === '' ? page.normalize('NFC') : resolvePath(page, percentDecode(linkPath));
+  return percentDecode(cutAt === -1 ? link : link.slice(0, cutAt));
 }
 
 function resolvePath(page: string, linkPath: string): string {
