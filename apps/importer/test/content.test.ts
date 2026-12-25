@@ -482,12 +482,13 @@ describe('privacy', () => {
     ['compare-layout', true],
     ['compare-checksums', true],
     ['compare-manifest', true],
+    ['compare-content', true],
     ['fidelity', false],
     ['manifest', false],
     ['content', false],
   ];
 
-  it('prints page content only from content', () => {
+  it('prints page content only from content and compare-content', () => {
     const folder = writeFolder({
       [HOME]:
         '<title>Home</title><body><p>SECRET</p><a href="https://example.com/SECRET">SECRET</a></body>',
@@ -496,14 +497,23 @@ describe('privacy', () => {
       [`Tasks/Call ${CALL_ID}.html`]: '<title>Call</title><p>SECRET</p>',
       'photo.png': 'SECRET',
     });
+    const changed = writeFolder({
+      [HOME]:
+        '<title>Home</title><body><p>Public</p><a href="https://example.com/Public">Public</a></body>',
+      [`Tasks ${TASKS_ID}.csv`]: 'Name\nPublic\n',
+      [`Tasks ${TASKS_ID}.html`]: titled('Tasks'),
+      [`Tasks/Call ${CALL_ID}.html`]: '<title>Call</title><p>Public</p>',
+      'photo.png': 'Public',
+    });
 
     for (const [command, twoPaths] of COMMANDS) {
-      const args = twoPaths ? [folder, folder] : [folder];
+      const args =
+        command === 'compare-content' ? [folder, changed] : twoPaths ? [folder, folder] : [folder];
       for (const flags of [[], ['--json']]) {
         const result = run(command, ...flags, ...args);
 
         expect(result.exitCode).toBe(0);
-        if (command === 'content') {
+        if (command === 'content' || command === 'compare-content') {
           expect(result.stdout).toContain('SECRET');
         } else {
           expect(result.stdout).not.toContain('SECRET');
@@ -568,11 +578,13 @@ describe('usage', () => {
         '  notnote-import plan   --source notion --workspace <id>\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, fidelity, manifest or content to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest or content to print the result as JSON.\n',
     );
-    expect(stdout).toContain('\ncontent is experimental: its name and output may change.\n');
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, fidelity, manifest and content work so far. ',
+      '\ncompare-content is experimental: its name and output may change.\n\ncontent is experimental: its name and output may change.\n',
+    );
+    expect(stdout).toContain(
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest and content work so far. ',
     );
   });
 });
