@@ -52,6 +52,9 @@ const PAGE_FILE_END = /^([\da-f]{32})\.html$/i;
 const PAGE_FILE_END_LENGTH = 37;
 
 const CLASS_SEPARATOR = /[\t\n\f\r ]+/;
+const HIGHLIGHT_PREFIX = 'highlight-';
+const DEFAULT_COLORS: ReadonlySet<string> = new Set(['default', 'default_background', '']);
+const LINK_END = /<\/link[\t\n\f\r />]/gi;
 const PAGE_BODY_CLASS = 'page-body';
 const PROPERTIES_CLASS = 'properties';
 const PROPERTY_ROW_CLASS = /^property-row-(.+)$/s;
@@ -244,6 +247,31 @@ export interface PropertyRow {
 
 export type ContentPiece = readonly [kind: 'text' | 'address' | 'tick', value: string];
 
+export interface FormattingColor {
+  readonly name: string;
+  readonly count: number;
+}
+
+export interface FormattingCounts {
+  readonly bold: number;
+  readonly italic: number;
+  readonly strikethrough: number;
+  readonly underline: number;
+  readonly code: number;
+  readonly colors: readonly FormattingColor[];
+}
+
+type FormattingMark = Exclude<keyof FormattingCounts, 'colors'>;
+
+const FORMATTING_MARKS: ReadonlyMap<string, FormattingMark> = new Map([
+  ['strong', 'bold'],
+  ['em', 'italic'],
+  ['s', 'strikethrough'],
+  ['del', 'strikethrough'],
+  ['u', 'underline'],
+  ['code', 'code'],
+]);
+
 interface Tag {
   readonly name: string;
   readonly isStartTag: boolean;
@@ -251,6 +279,7 @@ interface Tag {
   readonly href: string | undefined;
   readonly classNames: string;
   readonly id: string;
+  readonly dataColor: string | undefined;
   readonly end: number;
 }
 
@@ -467,6 +496,89 @@ function withoutSignature(address: string): string {
   }
   const { host, pathname } = new URL(address);
   return isNotionFile(host, pathname) ? `https://${host}${pathname}` : address;
+}
+
+export function findFormatting(html: string): FormattingCounts {
+  const counts: Record<FormattingMark, number> = {
+    bold: 0,
+    italic: 0,
+    strikethrough: 0,
+    underline: 0,
+    code: 0,
+  };
+  const colors = new Map<string, number>();
+  let preDepth = 0;
+  let linkEnd = -1;
+  let linkCloseMissing = false;
+
+  for (const { tag, start } of markup(html)) {
+    if (linkEnd !== -1) {
+      if (start <= linkEnd) {
+        continue;
+      }
+      linkEnd = -1;
+    }
+    if (tag === undefined) {
+      continue;
+    }
+    if (tag.name === 'pre') {
+      if (tag.isStartTag) {
+        if (html.charAt(tag.end - 2) !== '/') {
+          preDepth += 1;
+        }
+      } else if (preDepth > 0) {
+        preDepth -= 1;
+      }
+      continue;
+    }
+    if (preDepth > 0) {
+      continue;
+    }
+    if (tag.name === 'link') {
+      if (tag.isStartTag && !linkCloseMissing) {
+        const close = startOfMatch(LINK_END, html, tag.end);
+        if (close === -1) {
+          linkCloseMissing = true;
+        } else {
+          linkEnd = close;
+        }
+      }
+      continue;
+    }
+    if (!tag.isStartTag) {
+      continue;
+    }
+
+    const mark = FORMATTING_MARKS.get(tag.name);
+    if (mark !== undefined) {
+      counts[mark] += 1;
+    } else if (tag.name === 'mark') {
+      const color = markColor(tag.classNames);
+      if (color !== undefined) {
+        colors.set(color, (colors.get(color) ?? 0) + 1);
+      }
+    } else if (tag.name === 'span' && tag.dataColor !== undefined) {
+      const color = decodeEntities(tag.dataColor);
+      if (!DEFAULT_COLORS.has(color)) {
+        colors.set(color, (colors.get(color) ?? 0) + 1);
+      }
+    }
+  }
+
+  const sortedColors = [...colors.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return { ...counts, colors: sortedColors };
+}
+
+function markColor(classNames: string): string | undefined {
+  for (const token of decodeEntities(classNames).split(CLASS_SEPARATOR)) {
+    if (token.startsWith(HIGHLIGHT_PREFIX)) {
+      const color = token.slice(HIGHLIGHT_PREFIX.length);
+      return DEFAULT_COLORS.has(color) ? undefined : color;
+    }
+  }
+  return undefined;
 }
 
 export function findBlockTypes(html: string): NotionBlockType[] {
@@ -859,6 +971,7 @@ function readTag(html: string, start: number): Tag | undefined {
   const values = new Map<string, string>();
   let classNames: string | undefined;
   let id: string | undefined;
+  let dataColor: string | undefined;
   let position = nameStart + name.length;
 
   for (;;) {
@@ -874,6 +987,7 @@ function readTag(html: string, start: number): Tag | undefined {
         href: values.get('href'),
         classNames: classNames ?? '',
         id: id ?? '',
+        dataColor,
         end: position + 1,
       };
     }
@@ -907,6 +1021,8 @@ function readTag(html: string, start: number): Tag | undefined {
       classNames ??= value;
     } else if (key === 'id') {
       id ??= value;
+    } else if (key === 'data-color') {
+      dataColor ??= value;
     }
   }
 }
