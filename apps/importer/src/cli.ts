@@ -17,6 +17,11 @@ import {
   type PropertyChange,
 } from './compare-layout.js';
 import {
+  compareManifests,
+  type ManifestChange,
+  type ManifestComparison,
+} from './compare-manifest.js';
+import {
   listDatabases,
   listDataSources,
   listProperties,
@@ -110,6 +115,7 @@ export function usage(): string {
     '  notnote-import compare <old> <new>',
     '  notnote-import compare-layout <old> <new>',
     '  notnote-import compare-checksums <old> <new>',
+    '  notnote-import compare-manifest <old> <new>',
     '  notnote-import fidelity <folder>',
     '  notnote-import fidelity <export.zip>',
     '  notnote-import manifest <folder>',
@@ -120,15 +126,17 @@ export function usage(): string {
     '',
     'For compare, compare-layout and compare-checksums, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
+    'For compare-manifest, <old> and <new> are each a folder, a ZIP file or a .json file saved with manifest --json, and the older one comes first.',
+    '',
     'To check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.',
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity or manifest to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -193,6 +201,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'compare-checksums') {
     return runCompareChecksums(args, output);
+  }
+  if (command === 'compare-manifest') {
+    return runCompareManifest(args, output);
   }
   if (command === 'fidelity') {
     return runFidelity(args, output);
@@ -382,6 +393,20 @@ function runCompareChecksums(args: readonly string[], output: CliOutput): number
 
   const comparison = printResult(args, output, () => compareChecksums(oldPath, newPath), {
     toText: checksumComparisonReport,
+    toJson: (result) => result,
+  });
+  return comparison === undefined ? 1 : 0;
+}
+
+function runCompareManifest(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareManifests(oldPath, newPath), {
+    toText: manifestComparisonReport,
     toJson: (result) => result,
   });
   return comparison === undefined ? 1 : 0;
@@ -969,6 +994,35 @@ function checksumChangeLine({ change, path, previousSha256, sha256 }: Attachment
     return `Removed: ${path} (was: ${previousSha256})`;
   }
   return `Changed: ${path} (was: ${previousSha256}, now: ${sha256})`;
+}
+
+function manifestComparisonReport({ pages, databases, unchanged }: ManifestComparison): string {
+  const lines = [
+    ...pages.map((page) => manifestChangeLine('Page', page)),
+    ...databases.map((database) => manifestChangeLine('Database', database)),
+  ].map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${manifestChangeTotals(pages, unchanged.pages)}`,
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${manifestChangeTotals(databases, unchanged.databases)}`,
+  );
+  return lines.join('\n');
+}
+
+function manifestChangeLine(
+  kind: 'Page' | 'Database',
+  { change, title, previousTitle, id }: ManifestChange,
+): string {
+  const was = previousTitle === null ? '' : ` (was: ${previousTitle})`;
+  return `${kind} ${change}: ${title} -> ${NOTION_ADDRESS_START}${id}${was}`;
+}
+
+function manifestChangeTotals(changes: readonly ManifestChange[], unchanged: number): string {
+  const total = (wanted: ManifestChange['change']) =>
+    changes.filter(({ change }) => change === wanted).length;
+  return `${total('added')} added, ${total('removed')} removed, ${total('changed')} changed, ${unchanged} unchanged`;
 }
 
 function inspectionReport({

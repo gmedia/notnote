@@ -390,13 +390,13 @@ describe('usage', () => {
       '\n  notnote-import attachments <export.zip>\n  notnote-import checksums <folder>\n  notnote-import checksums <export.zip>\n  notnote-import embeds <folder>\n',
     );
     expect(stdout).toContain(
-      ' and the older export comes first.\n\nTo check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.\n\nchecksums needs --json if the path of a file is - or holds a control character.\n\nAdd --json to ',
+      ' and the older one comes first.\n\nTo check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.\n\nchecksums needs --json if the path of a file is - or holds a control character.\n\nAdd --json to ',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity or manifest to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, fidelity and manifest work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. ',
     );
   });
 });
