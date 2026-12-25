@@ -51,6 +51,18 @@ export interface ExportInspection {
   readonly outside: readonly OutsideLink[];
 }
 
+export interface FileTotals {
+  readonly total: number;
+  readonly retrieved: number;
+  readonly missing: number;
+  readonly expiring: number;
+}
+
+export interface ExportScan {
+  readonly inspection: ExportInspection;
+  readonly files: FileTotals;
+}
+
 export interface HtmlExport {
   readonly files: readonly ExportFile[];
   readonly exported: readonly ExportFile[];
@@ -72,17 +84,18 @@ interface Classification {
   readonly databases: number;
   readonly attachments: readonly ExportFile[];
   readonly linkSources: readonly string[];
+  readonly topFolders: ReadonlySet<string>;
 }
 
 export function inspectExport(path: string): ExportInspection {
-  return scanExport(openHtmlExport(path));
+  return scanExport(openHtmlExport(path)).inspection;
 }
 
 export function scanExport(
   { files, exported, counted }: HtmlExport,
   visit?: (page: PageFile, html: string) => void,
-): ExportInspection {
-  const { databases, attachments, linkSources } = classify(counted);
+): ExportScan {
+  const { databases, attachments, linkSources, topFolders } = classify(counted);
   const pages = findPages(counted);
   const listed = new Map(pages.map((page) => [page.file.name, page]));
   const sources = new Set(linkSources);
@@ -91,6 +104,8 @@ export function scanExport(
   const missing: MissingFile[] = [];
   const expiring: ExpiringLink[] = [];
   const outside: OutsideLink[] = [];
+  const localFiles = new Set<string>();
+  const expiringFiles = new Set<string>();
   let localLinks = 0;
 
   for (const { name: page, readText } of files.filter(({ name }) => sources.has(name))) {
@@ -106,9 +121,13 @@ export function scanExport(
       if (!existing.has(target)) {
         missing.push({ page, target });
       }
+      if (isLinkedFile(target, topFolders)) {
+        localFiles.add(target);
+      }
     }
     for (const address of [...new Set(links.expiring)].sort()) {
       expiring.push({ page, address });
+      expiringFiles.add(address);
     }
     if (PAGE_NAME.test(basename(page))) {
       const addresses = links.notionPages
@@ -120,14 +139,23 @@ export function scanExport(
     }
   }
 
+  const retrieved = [...localFiles].filter((file) => existing.has(file)).length;
   return {
-    pages: pages.length,
-    databases,
-    attachments: attachments.length,
-    localLinks,
-    missing,
-    expiring,
-    outside,
+    inspection: {
+      pages: pages.length,
+      databases,
+      attachments: attachments.length,
+      localLinks,
+      missing,
+      expiring,
+      outside,
+    },
+    files: {
+      total: localFiles.size + expiringFiles.size,
+      retrieved,
+      missing: localFiles.size - retrieved,
+      expiring: expiringFiles.size,
+    },
   };
 }
 
@@ -272,7 +300,18 @@ function classify(files: readonly ExportFile[]): Classification {
     }
   }
 
-  return { databases: databaseIds.size, attachments, linkSources };
+  return {
+    databases: databaseIds.size,
+    attachments,
+    linkSources,
+    topFolders: new Set([...topFolders].map((folder) => folder.normalize('NFC'))),
+  };
+}
+
+function isLinkedFile(target: string, topFolders: ReadonlySet<string>): boolean {
+  const name = basename(target);
+  const isSitemap = SITEMAP_NAME.test(name) && topFolders.has(dirname(target));
+  return !isSitemap && !PAGE_NAME.test(name) && readDatabaseName(name) === undefined;
 }
 
 function idsInNames(files: readonly string[]): Set<string> {

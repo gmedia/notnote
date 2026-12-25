@@ -44,6 +44,7 @@ const EXAMPLE_TEXT =
   'Expiring:     0\n' +
   'Outside:      1\n' +
   'Relations:    1, 0 resolved, 1 missing\n' +
+  'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
   'Unsupported:  0\n';
 
 const EXAMPLE_JSON = {
@@ -51,6 +52,7 @@ const EXAMPLE_JSON = {
   blocks: { total: 2, native: 2, placeholders: 0, nativeCoverage: 1, placeholderRate: 0 },
   links: { local: 0, resolved: 0, missing: 0, expiring: 0, outside: 1 },
   relations: { total: 1, resolved: 0, missing: 1 },
+  files: { total: 0, retrieved: 0, missing: 0, expiring: 0 },
   unsupported: [],
 };
 
@@ -59,6 +61,7 @@ const EXAMPLE_TARGETS = {
   placeholderRate: { actual: 0, target: 0.05, passed: true },
   linkResolution: { actual: 1, target: 0.98, passed: true },
   relationIntegrity: { actual: 0, target: 0.98, passed: false },
+  fileRetrieval: { actual: 1, target: 0.995, passed: true },
 };
 
 const FLAGS = [[], ['--json'], ['--check'], ['--json', '--check']];
@@ -254,7 +257,7 @@ describe('the count', () => {
       `\nLinks:        ${expected.total}, ${expected.missing} not in this export\n`,
     );
     expect(run('fidelity', path).stdout).toContain(
-      `\nRelations:    ${expected.total}, ${expected.resolved} resolved, ${expected.missing} missing\nUnsupported:`,
+      `\nRelations:    ${expected.total}, ${expected.resolved} resolved, ${expected.missing} missing\nFiles:`,
     );
   });
 
@@ -310,7 +313,7 @@ describe('the target', () => {
     });
   });
 
-  it('is the last one when all four are missed', () => {
+  it('comes after the other three when all four are missed', () => {
     const path = writeFolder({
       ...withCall(row('Project', TO_MISSING_FILE)),
       [HOME]: page('', '<div id="33333333-3333-3333-3333-333333333333"></div>'),
@@ -330,6 +333,7 @@ describe('the target', () => {
       'placeholderRate',
       'linkResolution',
       'relationIntegrity',
+      'fileRetrieval',
     ]);
   });
 });
