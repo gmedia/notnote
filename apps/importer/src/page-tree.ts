@@ -151,14 +151,53 @@ export function buildPageTree(pages: readonly PageWithParents[]): ExportPageTree
     });
   }
 
+  const promote = (entry: PageEntry): void => {
+    roots.push({
+      node: buildPage(entry, NO_ANCESTORS),
+      title: entry.title,
+      id: entry.id,
+      order: entry.index,
+    });
+  };
+  const entriesByKey = new Map<string, PageEntry[]>();
+  for (const entry of entries) {
+    addChild(entriesByKey, pageKey(entry.title, entry.id), entry);
+  }
+  const parentEntries = (entry: PageEntry): PageEntry[] =>
+    entry.parents.flatMap((parent) =>
+      parent.kind === 'page' ? (entriesByKey.get(pageKey(parent.title, parent.id)) ?? []) : [],
+    );
+  const isOnCycle = (start: PageEntry): boolean => {
+    const seen = new Set<number>();
+    const stack = [...parentEntries(start)];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (current === undefined) {
+        continue;
+      }
+      if (current.index === start.index) {
+        return true;
+      }
+      if (!seen.has(current.index)) {
+        seen.add(current.index);
+        stack.push(...parentEntries(current));
+      }
+    }
+    return false;
+  };
+  for (const entry of entries) {
+    if (!visited.has(entry.index) && parentEntries(entry).length === 0) {
+      promote(entry);
+    }
+  }
+  for (const entry of entries) {
+    if (!visited.has(entry.index) && isOnCycle(entry)) {
+      promote(entry);
+    }
+  }
   for (const entry of entries) {
     if (!visited.has(entry.index)) {
-      roots.push({
-        node: buildPage(entry, NO_ANCESTORS),
-        title: entry.title,
-        id: entry.id,
-        order: entry.index,
-      });
+      promote(entry);
     }
   }
 

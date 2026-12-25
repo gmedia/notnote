@@ -579,6 +579,68 @@ describe('multiple parents, duplicates and cycles', () => {
     });
   });
 
+  it('promotes the top of an unreachable chain before its child', () => {
+    const pages: PageWithParents[] = [
+      {
+        title: 'Child',
+        id: 'c',
+        parents: [{ kind: 'page', title: 'Parent', id: 'p' }],
+      },
+      {
+        title: 'Parent',
+        id: 'p',
+        parents: [{ kind: 'page', title: 'Missing', id: 'm' }],
+      },
+    ];
+
+    expect(buildPageTree(pages)).toEqual({
+      tree: [
+        {
+          kind: 'page',
+          title: 'Parent',
+          id: 'p',
+          children: [{ kind: 'page', title: 'Child', id: 'c', children: [] }],
+        },
+      ],
+      pages: 2,
+    });
+  });
+
+  it('does not promote a child of an unreachable cycle as a second root', () => {
+    const pages: PageWithParents[] = [
+      {
+        title: 'Child',
+        id: 'c',
+        parents: [{ kind: 'page', title: 'A', id: 'a' }],
+      },
+      {
+        title: 'A',
+        id: 'a',
+        parents: [{ kind: 'page', title: 'B', id: 'b' }],
+      },
+      {
+        title: 'B',
+        id: 'b',
+        parents: [{ kind: 'page', title: 'A', id: 'a' }],
+      },
+    ];
+
+    expect(buildPageTree(pages)).toEqual({
+      tree: [
+        {
+          kind: 'page',
+          title: 'A',
+          id: 'a',
+          children: [
+            { kind: 'page', title: 'B', id: 'b', children: [] },
+            { kind: 'page', title: 'Child', id: 'c', children: [] },
+          ],
+        },
+      ],
+      pages: 3,
+    });
+  });
+
   it('matches page parents by both title and id', () => {
     const pages: PageWithParents[] = [
       {
