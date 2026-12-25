@@ -173,6 +173,12 @@ describe('broken-anchors read counts and sequences', () => {
       expect(readPaths(text.entries)).toEqual([outer]);
       expect(readPaths(json.entries)).toEqual([outer]);
       expect(json.entries).toEqual(text.entries);
+      expect(text.result.stdout).toContain(`Broken anchor: ${PART}/`);
+      const parsed = JSON.parse(json.result.stdout);
+      for (const entry of parsed.broken) {
+        expect(entry.page.startsWith(`${PART}/`)).toBe(true);
+        expect(entry.target.startsWith(`${PART}/`)).toBe(true);
+      }
     }
   });
 

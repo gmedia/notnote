@@ -56,17 +56,6 @@ const CANONICAL_BROKEN = [
   { page: O, target: H, fragment: 'missing' },
 ];
 
-const CANONICAL_TEXT = [
-  `Broken anchor: ${H} -> ${H} #missing`,
-  `Broken anchor: ${H} -> ${O} #gone`,
-  `Broken anchor: ${O} -> ${H} #missing`,
-  '',
-  'Pages:        2',
-  'Links:        8',
-  'Broken:       3',
-  '',
-].join('\n');
-
 const cleanups: (() => void)[] = [];
 
 afterEach(() => {
@@ -115,9 +104,9 @@ function anchors(hrefs: readonly string[], extra = ''): string {
 }
 
 describe('canonical fixture', () => {
-  const containers: Array<[string, () => string]> = [
-    ['folder', () => writeFolder(CANONICAL_FILES)],
-    ['plain ZIP', () => writeZip(buildZip(entriesOf(CANONICAL_FILES)))],
+  const containers: Array<[string, () => string, string]> = [
+    ['folder', () => writeFolder(CANONICAL_FILES), ''],
+    ['plain ZIP', () => writeZip(buildZip(entriesOf(CANONICAL_FILES))), ''],
     [
       'part-ZIP stored',
       () =>
@@ -130,6 +119,7 @@ describe('canonical fixture', () => {
             },
           ]),
         ),
+      `${PART}/`,
     ],
     [
       'part-ZIP deflated',
@@ -142,32 +132,82 @@ describe('canonical fixture', () => {
             },
           ]),
         ),
+      `${PART}/`,
     ],
   ];
 
-  it.each(containers)('prints exact text for %s', (_label, makePath) => {
+  const expectedFor = (prefix: string) => {
+    const broken = CANONICAL_BROKEN.map(({ page, target, fragment }) => ({
+      page: `${prefix}${page}`,
+      target: `${prefix}${target}`,
+      fragment,
+    }));
+    const text = [
+      ...broken.map(
+        ({ page, target, fragment }) => `Broken anchor: ${page} -> ${target} #${fragment}`,
+      ),
+      '',
+      'Pages:        2',
+      'Links:        8',
+      'Broken:       3',
+      '',
+    ].join('\n');
+    return { broken, text };
+  };
+
+  it.each(containers)('prints exact text for %s', (_label, makePath, prefix) => {
     const path = makePath();
     expect(run('broken-anchors', path)).toEqual({
       exitCode: 0,
-      stdout: CANONICAL_TEXT,
+      stdout: expectedFor(prefix).text,
       stderr: '',
     });
     expect(run('broken-anchors', path, '--json').exitCode).toBe(0);
     expect(JSON.parse(run('broken-anchors', path, '--json').stdout)).toEqual({
       pages: 2,
       links: 8,
-      broken: CANONICAL_BROKEN,
+      broken: expectedFor(prefix).broken,
     });
   });
 
-  it.each(containers)('prints exact --json for %s', (_label, makePath) => {
+  it.each(containers)('prints exact --json for %s', (_label, makePath, prefix) => {
     const path = makePath();
-    const expected = `${JSON.stringify({ pages: 2, links: 8, broken: CANONICAL_BROKEN }, null, 2)}\n`;
+    const expected = `${JSON.stringify({ pages: 2, links: 8, broken: expectedFor(prefix).broken }, null, 2)}\n`;
     expect(run('broken-anchors', path, '--json')).toEqual({
       exitCode: 0,
       stdout: expected,
       stderr: '',
     });
+  });
+
+  it('prefixes part-ZIP page and target names on relative, same-page and non-page target links', () => {
+    const subId = '66666666666666666666666666666666';
+    const deepPage = `sub/Deep ${subId}.html`;
+    const inner = buildZip(
+      entriesOf({
+        [deepPage]: anchors([
+          `../${O}?q=1#goneHere`,
+          `../plain.html#missingInPlain`,
+          '?q=1#sameGone',
+          '../../outside.html#esc',
+        ]),
+        [O]: '<p id="ok"></p>',
+        'plain.html': '<p>plain</p>',
+      }),
+    );
+    const outer = writeZip(buildZip([{ name: PART, content: inner }]), 'nested-part.zip');
+    const result = run('broken-anchors', outer, '--json');
+    expect(result).toMatchObject({ exitCode: 0, stderr: '' });
+    expect(JSON.parse(result.stdout)).toEqual({
+      pages: 2,
+      links: 3,
+      broken: [
+        { page: `${PART}/${deepPage}`, target: `${PART}/${O}`, fragment: 'goneHere' },
+        { page: `${PART}/${deepPage}`, target: `${PART}/plain.html`, fragment: 'missingInPlain' },
+        { page: `${PART}/${deepPage}`, target: `${PART}/${deepPage}`, fragment: 'sameGone' },
+      ],
+    });
+    expect(result.stdout).not.toContain('outside');
   });
 
   it('resolves percent-encoded target paths and query strings before #', () => {

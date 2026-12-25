@@ -225,6 +225,16 @@ export function openHtmlExport(path: string): HtmlExport {
   return { files, exported, counted: exported.filter(({ name }) => isCounted(name, isFolder)) };
 }
 
+export function htmlExportFromFiles(
+  path: string,
+  files: readonly ExportFile[],
+  isFolder: boolean,
+): HtmlExport {
+  const exported = files.filter(({ name }) => !dirname(name).split('/').includes(SYSTEM_FOLDER));
+  checkHtmlExport(path, namesOf(exported));
+  return { files, exported, counted: exported.filter(({ name }) => isCounted(name, isFolder)) };
+}
+
 function namesOf(files: readonly ExportFile[]): string[] {
   return files.map(({ name }) => name);
 }
