@@ -2,6 +2,14 @@ import { findPages, openHtmlExport, reading } from './inspect.js';
 import { findFormatting, type FormattingCounts } from './links.js';
 import { folderOf, pageTitle } from './pages.js';
 
+export const FORMATTING_LABELS = [
+  ['bold', 'Bold'],
+  ['italic', 'Italic'],
+  ['strikethrough', 'Strikethrough'],
+  ['underline', 'Underline'],
+  ['code', 'Code'],
+] as const;
+
 export interface ExportedFormattingPage {
   readonly title: string;
   readonly id: string;
