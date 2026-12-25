@@ -346,7 +346,7 @@ describe('usage', () => {
       '\n  notnote-import pages <folder>\n  notnote-import pages <export.zip>\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, compare, compare-layout, compare-checksums and fidelity work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, compare, compare-layout, compare-checksums and fidelity work so far. ',
     );
   });
 });
