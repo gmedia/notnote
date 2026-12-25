@@ -64,6 +64,19 @@ export interface SitemapTotals {
   readonly missing: number;
 }
 
+export interface Sitemap {
+  readonly name: string;
+  readonly links: readonly string[];
+}
+
+export interface ListedPage {
+  readonly title: string;
+  readonly id: string;
+  readonly path: string;
+  readonly sitemap: string;
+  readonly isExported: boolean;
+}
+
 export interface ExportScan {
   readonly inspection: ExportInspection;
   readonly files: FileTotals;
@@ -90,6 +103,8 @@ interface OpenedExport {
   readonly files: readonly ExportFile[];
   readonly isFolder: boolean;
 }
+
+type PageLink = Pick<ListedPage, 'title' | 'id' | 'path'>;
 
 interface Classification {
   readonly databases: number;
@@ -184,18 +199,37 @@ export function countSitemapPages(
   counted: readonly ExportFile[],
   links: readonly string[],
 ): SitemapTotals {
+  return countListedPages(findListedPages(counted, [{ name: '', links }]));
+}
+
+export function countListedPages(listed: readonly ListedPage[]): SitemapTotals {
+  const exported = listed.filter(({ isExported }) => isExported).length;
+  return { total: listed.length, exported, missing: listed.length - exported };
+}
+
+export function findListedPages(
+  counted: readonly ExportFile[],
+  sitemaps: readonly Sitemap[],
+): ListedPage[] {
   const databaseIds = findDatabaseIds(counted);
   const pageIds = new Set(findPages(counted).map(({ id }) => id));
-  const listedIds = new Set<string>();
-  for (const link of links) {
-    const id = linkedPageId(link);
-    if (id !== undefined && !databaseIds.has(id)) {
-      listedIds.add(id);
+  const listed = new Map<string, ListedPage>();
+  for (const { name: sitemap, links } of sitemaps) {
+    for (const link of links) {
+      const page = readPageLink(link);
+      if (page !== undefined && !databaseIds.has(page.id) && !listed.has(page.id)) {
+        listed.set(page.id, { ...page, sitemap, isExported: pageIds.has(page.id) });
+      }
     }
   }
+  return [...listed.values()];
+}
 
-  const exported = [...listedIds].filter((id) => pageIds.has(id)).length;
-  return { total: listedIds.size, exported, missing: listedIds.size - exported };
+export function readSitemaps(counted: readonly ExportFile[]): Sitemap[] {
+  const sitemaps = findSitemaps(counted);
+  return counted
+    .filter(({ name }) => sitemaps.has(name))
+    .map(({ name, readText }) => ({ name, links: findLinks(reading(name, readText)).local }));
 }
 
 export function findPages(counted: readonly ExportFile[]): PageFile[] {
@@ -403,10 +437,15 @@ function idsInNames(files: readonly string[]): Set<string> {
   return ids;
 }
 
-function linkedPageId(link: string): string | undefined {
-  const decoded = percentDecode(link.replace(/[?#].*$/s, ''));
-  const [, , id] = PAGE_NAME.exec(basename(link)) ?? PAGE_NAME.exec(basename(decoded)) ?? [];
-  return id?.toLowerCase();
+function readPageLink(link: string): PageLink | undefined {
+  return readPagePath(link) ?? readPagePath(percentDecode(link.replace(/[?#].*$/s, '')));
+}
+
+function readPagePath(path: string): PageLink | undefined {
+  const [, title, id] = PAGE_NAME.exec(basename(path)) ?? [];
+  return title === undefined || id === undefined
+    ? undefined
+    : { title, id: id.toLowerCase(), path };
 }
 
 function resolveLink(page: string, link: string, existing: ReadonlySet<string>): string {
@@ -421,8 +460,11 @@ function resolveLink(page: string, link: string, existing: ReadonlySet<string>):
 }
 
 function resolvePath(page: string, linkPath: string): string {
-  const resolved = linkPath.startsWith('/') ? normalize(linkPath) : join(dirname(page), linkPath);
-  return resolved.normalize('NFC');
+  return resolveAsWritten(page, linkPath).normalize('NFC');
+}
+
+export function resolveAsWritten(page: string, linkPath: string): string {
+  return linkPath.startsWith('/') ? normalize(linkPath) : join(dirname(page), linkPath);
 }
 
 export function reading<T>(name: string, read: () => T): T {
