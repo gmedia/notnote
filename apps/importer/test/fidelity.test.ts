@@ -819,7 +819,7 @@ describe('usage', () => {
     expect(exitCode).toBe(0);
     expect(stdout).toBe(`${usage()}\n`);
     expect(stdout).toContain(
-      '\n  notnote-import compare <old> <new>\n' +
+      '\n  notnote-import compare <old> <new>\n  notnote-import compare-parents <old> <new>\n' +
         '  notnote-import compare-layout <old> <new>\n' +
         '  notnote-import compare-checksums <old> <new>\n' +
         '  notnote-import compare-manifest <old> <new>\n' +
@@ -830,10 +830,10 @@ describe('usage', () => {
         '  notnote-import plan ',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. ',
     );
   });
 });
