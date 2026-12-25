@@ -746,6 +746,56 @@ describe('privacy, outside paths, bad args and errors', () => {
       });
     }
   });
+
+  it('resolves top-only target links without reading unreadable or damaged targets', () => {
+    const extra = 'shared-extra.html';
+    const folder = writeFolder({
+      [H]: `<title>H</title>${anchors([`${extra}#top`, `${extra}#TOP`, '#missing'])}`,
+      [extra]: '<p>x</p>',
+    });
+    const extraPath = join(folder, extra);
+    unreadable.paths.add(extraPath);
+
+    for (const args of [
+      ['broken-anchors', folder, '--json'],
+      ['broken-anchors', folder],
+    ]) {
+      vi.mocked(readFileSync).mockClear();
+      const result = run(...args);
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(vi.mocked(readFileSync).mock.calls.some(([p]) => p === extraPath)).toBe(false);
+    }
+    expect(JSON.parse(run('broken-anchors', folder, '--json').stdout)).toEqual({
+      pages: 1,
+      links: 3,
+      broken: [{ page: H, target: H, fragment: 'missing' }],
+    });
+    unreadable.paths.clear();
+
+    const damagedTargetZip = writeZip(
+      buildZip([
+        { name: H, content: `<title>H</title>${anchors([`${extra}#top`, `${extra}#TOP`])}` },
+        { name: extra, content: '<p>x</p>', checksum: 123 },
+      ]),
+      'top-only-damaged-target.zip',
+    );
+    for (const args of [
+      ['broken-anchors', damagedTargetZip],
+      ['broken-anchors', damagedTargetZip, '--json'],
+    ]) {
+      expect(run(...args)).toEqual({
+        exitCode: 0,
+        stdout: expect.any(String),
+        stderr: '',
+      });
+    }
+    expect(JSON.parse(run('broken-anchors', damagedTargetZip, '--json').stdout)).toEqual({
+      pages: 1,
+      links: 2,
+      broken: [],
+    });
+  });
 });
 
 describe('performance', () => {

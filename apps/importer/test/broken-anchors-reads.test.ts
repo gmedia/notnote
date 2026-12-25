@@ -1,10 +1,13 @@
 import {
+  closeSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   statSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -191,5 +194,62 @@ describe('broken-anchors read counts and sequences', () => {
     const text = callsOf('broken-anchors', singleDir);
     const reads = readPaths(text.entries);
     expect(reads).toEqual([join(singleDir, H), join(singleDir, 'other.html')]);
+  });
+
+  it('never reads a target linked only with top fragments in folder and ZIP', () => {
+    const singleDir = join(parent, 'top-only');
+    mkdirSync(singleDir);
+    writeFileSync(
+      join(singleDir, H),
+      '<a href="other.html#top">a</a><a href="other.html#TOP">b</a>',
+    );
+    writeFileSync(join(singleDir, 'other.html'), '<p>unread</p>');
+
+    for (const args of [
+      ['broken-anchors', singleDir],
+      ['broken-anchors', singleDir, '--json'],
+    ]) {
+      const { entries, result } = callsOf(...args);
+      expect(readPaths(entries)).toEqual([join(singleDir, H)]);
+      expect(JSON.parse(run('broken-anchors', singleDir, '--json').stdout)).toEqual({
+        pages: 1,
+        links: 2,
+        broken: [],
+      });
+      expect(result.exitCode).toBe(0);
+    }
+
+    const topZip = join(parent, 'top-only.zip');
+    writeFileSync(
+      topZip,
+      buildZip([
+        { name: H, content: '<a href="other.html#top">a</a><a href="other.html#Top">b</a>' },
+        { name: 'other.html', content: '<p>unread</p>', checksum: 123 },
+      ]),
+    );
+    const zipRun = callsOf('broken-anchors', topZip);
+    expect(readPaths(zipRun.entries)).toEqual([topZip]);
+    expect(zipRun.result.stdout).toBe('Pages:        1\nLinks:        2\nBroken:       0\n');
+  });
+
+  it('rejects a ZIP of 2 GiB or more before calling readFileSync on it', () => {
+    const hugeZip = join(parent, 'huge.zip');
+    closeSync(openSync(hugeZip, 'w'));
+    truncateSync(hugeZip, 2 ** 31);
+
+    for (const args of [
+      ['broken-anchors', hugeZip],
+      ['broken-anchors', hugeZip, '--json'],
+    ]) {
+      vi.mocked(statSync).mockClear();
+      vi.mocked(lstatSync).mockClear();
+      vi.mocked(readFileSync).mockClear();
+      expect(run(...args)).toEqual({
+        exitCode: 1,
+        stdout: '',
+        stderr: `Cannot inspect ${hugeZip}: it is 2 GiB or larger, unzip it and its parts into one folder and inspect that\n`,
+      });
+      expect(vi.mocked(readFileSync).mock.calls).toEqual([]);
+    }
   });
 });

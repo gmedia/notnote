@@ -145,8 +145,11 @@ export function listBrokenAnchors(path: string): BrokenAnchors {
   const broken: BrokenAnchor[] = [];
   for (const { page, candidates } of perPage) {
     for (const { target, fragment } of candidates) {
+      if (TOP_FRAGMENT.test(fragment)) {
+        continue;
+      }
       const scan = targetScan(target, htmlFilesByNfc, scanCache);
-      if (TOP_FRAGMENT.test(fragment) || scan.ids.has(fragment) || scan.anchorNames.has(fragment)) {
+      if (scan.ids.has(fragment) || scan.anchorNames.has(fragment)) {
         continue;
       }
       broken.push({ page, target, fragment });
@@ -167,6 +170,9 @@ function openAnchorsExport(path: string): HtmlExport {
   }
   if (!stats.isFile()) {
     return openHtmlExport(path);
+  }
+  if (stats.size > MAX_ZIP_SIZE) {
+    throw zipUnsupported(path, 'it is 2 GiB or larger');
   }
   const bytes = reading(path, () => readFileSync(path));
   const files = readZipFiles(path, stats.size, bytes);
