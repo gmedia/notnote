@@ -477,7 +477,7 @@ describe('a file that is not a manifest', () => {
   function expectRefused(content: string | Buffer): void {
     const bad = writeText(content, 'b\nad.json');
     const good = writeManifest(OLD_MANIFEST);
-    const shown = bad.replace('\n', '\\u000a');
+    const shown = bad.replaceAll('\n', '\\u000a');
     const result = {
       exitCode: 1,
       stdout: '',
