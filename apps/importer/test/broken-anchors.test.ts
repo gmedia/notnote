@@ -210,6 +210,72 @@ describe('canonical fixture', () => {
     expect(result.stdout).not.toContain('outside');
   });
 
+  it('keeps duplicate relative names from two parts and the outer archive distinct', () => {
+    const sharedId = '55555555555555555555555555555555';
+    const outerId = '77777777777777777777777777777777';
+    const sharedPage = `Shared ${sharedId}.html`;
+    const outerPage = `Outer ${outerId}.html`;
+    const part1 = 'Export-1-Part-1.zip';
+    const part2 = 'Export-1-Part-2.zip';
+    const outer = writeZip(
+      buildZip([
+        {
+          name: part1,
+          content: buildZip(
+            entriesOf({
+              [sharedPage]: anchors(['plain.html#onlyInPart1', 'plain.html#part1Broken']),
+              'plain.html': '<p id="onlyInPart1"></p>',
+            }),
+          ),
+        },
+        {
+          name: part2,
+          content: buildZip(
+            entriesOf({
+              [sharedPage]: anchors(['plain.html#onlyInPart2', 'plain.html#part2Broken']),
+              'plain.html': '<p id="onlyInPart2"></p>',
+            }),
+          ),
+          stored: true,
+        },
+        { name: 'plain.html', content: '<p id="outerOnly"></p>' },
+        { name: outerPage, content: anchors(['plain.html#outerOnly']) },
+      ]),
+      'two-parts.zip',
+    );
+    const broken = [
+      {
+        page: `${part1}/${sharedPage}`,
+        target: `${part1}/plain.html`,
+        fragment: 'part1Broken',
+      },
+      {
+        page: `${part2}/${sharedPage}`,
+        target: `${part2}/plain.html`,
+        fragment: 'part2Broken',
+      },
+    ];
+    const expectedJson = `${JSON.stringify({ pages: 3, links: 5, broken }, null, 2)}\n`;
+    expect(run('broken-anchors', outer, '--json')).toEqual({
+      exitCode: 0,
+      stdout: expectedJson,
+      stderr: '',
+    });
+    expect(run('broken-anchors', outer)).toEqual({
+      exitCode: 0,
+      stdout: [
+        `Broken anchor: ${broken[0].page} -> ${broken[0].target} #part1Broken`,
+        `Broken anchor: ${broken[1].page} -> ${broken[1].target} #part2Broken`,
+        '',
+        'Pages:        3',
+        'Links:        5',
+        'Broken:       2',
+        '',
+      ].join('\n'),
+      stderr: '',
+    });
+  });
+
   it('resolves percent-encoded target paths and query strings before #', () => {
     const encodedO = encodeURIComponent(O);
     const folder = writeFolder({

@@ -204,19 +204,23 @@ function readZipFiles(path: string, size: number, bytes: Buffer): ExportFile[] {
   }
 
   return [...items.values()]
-    .sort((a, b) => (a.name < b.name ? -1 : 1))
+    .sort((a, b) => compareText(zipItemExportName(a), zipItemExportName(b)))
     .map((item) => ({
-      name: item.source.part === undefined ? item.name : `${item.source.part}/${item.name}`,
+      name: zipItemExportName(item),
       readText: () => readZipContent(item).toString('utf8'),
       readSize: () => item.size,
       readPieces: () => [readZipContent(item)],
     }));
 }
 
+function zipItemExportName(item: ZipItem): string {
+  return item.source.part === undefined ? item.name : `${item.source.part}/${item.name}`;
+}
+
 function addZipItems(items: Map<string, ZipItem>, source: ZipSource): void {
   for (const item of listZipEntries(source)) {
     if (!FOLDER_NAME_END.test(item.name)) {
-      items.set(item.name, item);
+      items.set(zipItemExportName(item), item);
     }
   }
 }
