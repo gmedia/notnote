@@ -522,6 +522,281 @@ export function htmlToRichText(html: string): RichTextSpan[] {
   return spans;
 }
 
+const RAW_NAMES: ReadonlySet<string> = new Set(['style', 'script', 'title', 'textarea']);
+
+const RAW_CLOSE_RES: ReadonlyMap<string, RegExp> = new Map<string, RegExp>([
+  ['style', /<\/style(?=[ \t\n\f\r/>])/gi],
+  ['script', /<\/script(?=[ \t\n\f\r/>])/gi],
+  ['title', /<\/title(?=[ \t\n\f\r/>])/gi],
+  ['textarea', /<\/textarea(?=[ \t\n\f\r/>])/gi],
+]);
+
+const EQUATION_CLASS = 'notion-text-equation-token';
+const ANNOTATION_CLOSE_RE = /<\/annotation(?=[ \t\n\f\r/>])/gi;
+const TEX_TRIM_RE = /^(?:\s|\\|\\\s)*(.*?)[\s\\]*$/s;
+
+function rawCloseEnd(html: string, name: string, from: number): number {
+  const re = RAW_CLOSE_RES.get(name);
+  if (re === undefined) return html.length;
+  re.lastIndex = from;
+  const match = re.exec(html);
+  if (match === null) {
+    re.lastIndex = 0;
+    return html.length;
+  }
+  const closeBracket = html.indexOf('>', re.lastIndex);
+  re.lastIndex = 0;
+  return closeBracket === -1 ? html.length : closeBracket + 1;
+}
+
+function isEquationTokenTag(tag: ScannedTag): boolean {
+  if (tag.name !== 'span' || tag.closing || tag.selfClosing) return false;
+  const rawClass = tag.attributes.get('class');
+  if (rawClass === undefined) return false;
+  const decoded = decodeEntities(rawClass);
+  let start = 0;
+  while (start < decoded.length) {
+    while (start < decoded.length && isAsciiWhitespace(decoded.charAt(start))) start += 1;
+    if (start >= decoded.length) return false;
+    let end = start;
+    while (end < decoded.length && !isAsciiWhitespace(decoded.charAt(end))) end += 1;
+    if (decoded.slice(start, end) === EQUATION_CLASS) return true;
+    start = end;
+  }
+  return false;
+}
+
+interface TokenBounds {
+  readonly innerEnd: number;
+  readonly nextPos: number;
+}
+
+function findTokenBounds(html: string, innerStart: number): TokenBounds | null {
+  let pos = innerStart;
+  let depth = 1;
+  while (pos < html.length) {
+    if (html.charAt(pos) !== '<') {
+      const next = html.indexOf('<', pos);
+      pos = next === -1 ? html.length : next;
+      continue;
+    }
+    if (html.startsWith('<!--', pos)) {
+      pos = skipComment(html, pos);
+      continue;
+    }
+    if (html.startsWith('<!', pos) || html.startsWith('<?', pos)) {
+      const close = html.indexOf('>', pos + 2);
+      pos = close === -1 ? html.length : close + 1;
+      continue;
+    }
+    const isEnd = html.charAt(pos + 1) === '/' && isAsciiLetter(html.charAt(pos + 2));
+    const isStart = isAsciiLetter(html.charAt(pos + 1));
+    if (isEnd || isStart) {
+      const tag = scanTag(html, pos);
+      if (tag !== null) {
+        if (!tag.closing && !tag.selfClosing && RAW_NAMES.has(tag.name)) {
+          pos = rawCloseEnd(html, tag.name, tag.end);
+          continue;
+        }
+        if (tag.name === 'span') {
+          if (tag.closing) {
+            depth -= 1;
+            if (depth === 0) return { innerEnd: pos, nextPos: tag.end };
+            pos = tag.end;
+            continue;
+          }
+          if (!tag.selfClosing) depth += 1;
+          pos = tag.end;
+          continue;
+        }
+      }
+    }
+    pos += 1;
+  }
+  return null;
+}
+
+function extractTokenLatex(inner: string): string {
+  let pos = 0;
+  while (pos < inner.length) {
+    const lt = inner.indexOf('<', pos);
+    if (lt === -1) return '';
+    pos = lt;
+    if (inner.startsWith('<!--', pos)) {
+      pos = skipComment(inner, pos);
+      continue;
+    }
+    if (inner.startsWith('<!', pos) || inner.startsWith('<?', pos)) {
+      const close = inner.indexOf('>', pos + 2);
+      pos = close === -1 ? inner.length : close + 1;
+      continue;
+    }
+    const isEnd = inner.charAt(pos + 1) === '/' && isAsciiLetter(inner.charAt(pos + 2));
+    const isStart = isAsciiLetter(inner.charAt(pos + 1));
+    if (isEnd || isStart) {
+      const tag = scanTag(inner, pos);
+      if (tag !== null) {
+        if (!tag.closing && !tag.selfClosing && RAW_NAMES.has(tag.name)) {
+          pos = rawCloseEnd(inner, tag.name, tag.end);
+          continue;
+        }
+        if (!tag.closing && tag.name === 'annotation') {
+          if (tag.selfClosing) return '';
+          ANNOTATION_CLOSE_RE.lastIndex = tag.end;
+          const match = ANNOTATION_CLOSE_RE.exec(inner);
+          ANNOTATION_CLOSE_RE.lastIndex = 0;
+          const closeStart = match === null ? inner.length : match.index;
+          const raw = decodeEntities(inner.slice(tag.end, closeStart));
+          return raw.replace(TEX_TRIM_RE, '$1').replace(/[\r\n]+/g, ' ');
+        }
+        pos = tag.end;
+        continue;
+      }
+    }
+    pos += 1;
+  }
+  return '';
+}
+
+/**
+ * Converts Notion inline HTML into rich text, replacing inline KaTeX equation tokens with
+ * `$...$` text spans and omitting raw-text elements (`style`, `script`, `title`, `textarea`).
+ */
+export function notionInlineHtmlToRichText(html: string): RichTextSpan[] {
+  const spans: RichTextSpan[] = [];
+  const counts: Record<MarkKey, number> = {
+    bold: 0,
+    italic: 0,
+    strikethrough: 0,
+    underline: 0,
+    code: 0,
+  };
+  let color = 'default';
+  const colorStack: string[] = [];
+  let link: string | null = null;
+  const linkStack: (string | null)[] = [];
+
+  const appendText = (text: string): void => {
+    if (text === '') return;
+    const annotations: RichTextSpan['annotations'] = {
+      bold: counts.bold > 0,
+      italic: counts.italic > 0,
+      strikethrough: counts.strikethrough > 0,
+      underline: counts.underline > 0,
+      code: counts.code > 0,
+      color,
+    };
+    const last = spans[spans.length - 1];
+    if (
+      last !== undefined &&
+      last.link === link &&
+      sameAnnotations(last.annotations, annotations)
+    ) {
+      spans[spans.length - 1] = { text: last.text + text, annotations: last.annotations, link };
+    } else {
+      spans.push({ text, annotations, link });
+    }
+  };
+
+  let pos = 0;
+  while (pos < html.length) {
+    if (html.charAt(pos) !== '<') {
+      const next = html.indexOf('<', pos);
+      const end = next === -1 ? html.length : next;
+      appendText(decodeEntities(html.slice(pos, end)));
+      pos = end;
+      continue;
+    }
+
+    if (html.startsWith('<!--', pos)) {
+      pos = skipComment(html, pos);
+      continue;
+    }
+    if (html.startsWith('<!', pos) || html.startsWith('<?', pos)) {
+      const close = html.indexOf('>', pos + 2);
+      pos = close === -1 ? html.length : close + 1;
+      continue;
+    }
+
+    const isEnd = html.charAt(pos + 1) === '/' && isAsciiLetter(html.charAt(pos + 2));
+    const isStart = isAsciiLetter(html.charAt(pos + 1));
+    if (!isEnd && !isStart) {
+      appendText('<');
+      pos += 1;
+      continue;
+    }
+
+    const tag = scanTag(html, pos);
+    if (tag === null) {
+      appendText('<');
+      pos += 1;
+      continue;
+    }
+    pos = tag.end;
+
+    if (tag.closing) {
+      const mark = MARK_TAGS.get(tag.name);
+      if (mark !== undefined) {
+        if (counts[mark] > 0) counts[mark] -= 1;
+      } else if (tag.name === 'span' || tag.name === 'mark') {
+        const previous = colorStack.pop();
+        if (previous !== undefined) color = previous;
+      } else if (tag.name === 'a') {
+        const previous = linkStack.pop();
+        if (previous !== undefined) link = previous;
+      }
+      continue;
+    }
+
+    if (!tag.selfClosing && RAW_NAMES.has(tag.name)) {
+      pos = rawCloseEnd(html, tag.name, tag.end);
+      continue;
+    }
+
+    if (isEquationTokenTag(tag)) {
+      const bounds = findTokenBounds(html, tag.end);
+      if (bounds === null) break;
+      const latex = extractTokenLatex(html.slice(tag.end, bounds.innerEnd));
+      if (latex !== '') appendText('$' + latex + '$');
+      pos = bounds.nextPos;
+      continue;
+    }
+
+    if (tag.name === 'br') {
+      appendText('\n');
+      continue;
+    }
+    if (tag.selfClosing) continue;
+
+    const mark = MARK_TAGS.get(tag.name);
+    if (mark !== undefined) {
+      counts[mark] += 1;
+    } else if (tag.name === 'span') {
+      colorStack.push(color);
+      const rawColor = tag.attributes.get('data-color');
+      if (rawColor !== undefined) {
+        color = normalizeColor(decodeEntities(rawColor));
+      }
+    } else if (tag.name === 'mark') {
+      colorStack.push(color);
+      const rawClass = tag.attributes.get('class');
+      if (rawClass !== undefined) {
+        const parsed = highlightColor(rawClass);
+        if (parsed !== undefined) color = parsed;
+      }
+    } else if (tag.name === 'a') {
+      linkStack.push(link);
+      const rawHref = tag.attributes.get('href');
+      if (rawHref !== undefined) {
+        const decoded = decodeEntities(rawHref);
+        if (isSafeLink(decoded)) link = decoded;
+      }
+    }
+  }
+
+  return spans;
+}
+
 interface MarkdownFormat {
   readonly link: string | null;
   readonly color: string | null;

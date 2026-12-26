@@ -9,6 +9,7 @@ import {
   supportsChildren,
 } from '../src/index';
 import { htmlToRichText } from '../src/index';
+import { notionInlineHtmlToRichText } from '../src/index';
 
 describe('editor block registry', () => {
   it('covers every declared block type', () => {
@@ -1652,5 +1653,702 @@ describe('htmlToRichText', () => {
     expect(htmlToRichText(nested)).toEqual([span('a', { strikethrough: true, color: 'pink' })]);
     expect(htmlToRichText(unclosed)).toEqual([span('a', { strikethrough: true, color: 'pink' })]);
     expect(performance.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe('notionInlineHtmlToRichText', () => {
+  const TO = '<span class="notion-text-equation-token">';
+  const A = (x: string): string => `<annotation>${x}</annotation>`;
+  const T = (x: string): string => `${TO}${x}</span>`;
+  const s = (
+    t: string,
+    o: Partial<RichTextAnnotations> = {},
+    l: string | null = null,
+  ): RichTextSpan => ({
+    text: t,
+    annotations: {
+      bold: false,
+      italic: false,
+      strikethrough: false,
+      underline: false,
+      code: false,
+      color: 'default',
+      ...o,
+    },
+    link: l,
+  });
+  const E = (t: string): RichTextSpan[] => [s(t)];
+
+  const workedExampleHtml = `a${T('<span>' + A('x=a\\#b') + '</span><span class="katex-html" aria-hidden="true">x=a#b</span>')}b<style>.katex{color:red}</style>c<br><em>d</em>`;
+  const workedExampleExpected: RichTextSpan[] = [
+    {
+      text: 'a$x=a\\#b$bc\n',
+      annotations: {
+        bold: false,
+        italic: false,
+        strikethrough: false,
+        underline: false,
+        code: false,
+        color: 'default',
+      },
+      link: null,
+    },
+    {
+      text: 'd',
+      annotations: {
+        bold: false,
+        italic: true,
+        strikethrough: false,
+        underline: false,
+        code: false,
+        color: 'default',
+      },
+      link: null,
+    },
+  ];
+
+  describe('export, worked example, shape, purity and safety of contract', () => {
+    it('is a function and converts the worked example to exact span literals', () => {
+      expect(typeof notionInlineHtmlToRichText).toBe('function');
+      expect(notionInlineHtmlToRichText(workedExampleHtml)).toEqual(workedExampleExpected);
+      expect(notionInlineHtmlToRichText(workedExampleHtml)).toEqual([
+        s('a$x=a\\#b$bc\n'),
+        s('d', { italic: true }),
+      ]);
+      expect(notionInlineHtmlToRichText('')).toEqual([]);
+      const plain = notionInlineHtmlToRichText('plain text');
+      expect(plain).toEqual([s('plain text')]);
+      expect(Object.keys(plain[0]?.annotations ?? {}).sort()).toEqual([
+        'bold',
+        'code',
+        'color',
+        'italic',
+        'strikethrough',
+        'underline',
+      ]);
+    });
+
+    it('returns fresh objects and never shares annotations between result spans', () => {
+      const input = `<em>a</em><strong>b</strong>${T(A('c'))}`;
+      const first = notionInlineHtmlToRichText(input);
+      const second = notionInlineHtmlToRichText(input);
+      expect(first).toEqual(second);
+      expect(first).not.toBe(second);
+      expect(first.length).toBe(3);
+      for (let i = 0; i < first.length; i += 1) {
+        for (let j = 0; j < first.length; j += 1) {
+          if (i !== j) {
+            expect(first[i]).not.toBe(first[j]);
+            expect(first[i]?.annotations).not.toBe(first[j]?.annotations);
+          }
+        }
+        expect(first[i]).not.toBe(second[i]);
+        expect(first[i]?.annotations).not.toBe(second[i]?.annotations);
+      }
+      Object.assign(first[0] ?? {}, { text: 'changed' });
+      Object.assign(first[0]?.annotations ?? {}, { bold: true, italic: true });
+      expect(notionInlineHtmlToRichText(input)).toEqual([
+        s('a', { italic: true }),
+        s('b', { bold: true }),
+        s('$c$'),
+      ]);
+    });
+
+    it('never throws on hostile, malformed, lone-surrogate or deeply nested inputs', () => {
+      const hostileInputs = [
+        '<script>alert(1)</script>',
+        '"><img src=x onerror=alert(1)>',
+        '" onclick="alert(1)',
+        '</a></span><script>alert(1)</script>',
+        '&lt;script&gt;',
+        '\u0000<\nsvg onload=alert(1)>',
+        '<!--',
+        '\uD800x\uDC00',
+        '\u0000\ufeff',
+        '<style',
+        '</style',
+        TO.slice(0, -1),
+        '<annotation',
+        TO + A('unclosed'),
+      ];
+      for (const hostile of hostileInputs) {
+        const spans = notionInlineHtmlToRichText(hostile);
+        expect(Array.isArray(spans)).toBe(true);
+        expect(notionInlineHtmlToRichText(hostile)).toEqual(spans);
+      }
+      const strongNest = '<strong>'.repeat(100_000) + T(A('k')) + '</strong>'.repeat(100_000);
+      expect(notionInlineHtmlToRichText(strongNest)).toEqual([s('$k$', { bold: true })]);
+      const spanNest = '<span>'.repeat(100_000) + T(A('k')) + '</span>'.repeat(100_000);
+      expect(notionInlineHtmlToRichText(spanNest)).toEqual(E('$k$'));
+    });
+  });
+
+  describe('baseline parity', () => {
+    const HTML_BASELINE_INPUTS: readonly string[] = [
+      '',
+      'plain text',
+      '<br>',
+      '<BR/>',
+      'a<br>b',
+      '<br><br>',
+      'a</br>b',
+      '<strong>a<br>b</strong>',
+      '<a href="/x">a<br>b</a>',
+      '<span data-color="red">a<br>b</span>',
+      '<strong><a href="/x"><span data-color="red">a<br>b</span></a></strong>',
+      '<strong>a</strong>',
+      '<em>a</em>',
+      '<s>a</s>',
+      '<u>a</u>',
+      '<code>a</code>',
+      '<del>old</del>',
+      '<DEL>a</del>',
+      '<Del>a</dEl>',
+      '<del><del>a</del>b</del>',
+      '<del>a</del><del>b</del>',
+      '<del><strong>ab</del>c</strong>',
+      '<del>a',
+      'a</del>b',
+      '<del>a</del foo="x">b',
+      '<del>a</del/>b',
+      '<del class="x" data-color="red">a</del>',
+      '<del/>a',
+      '<del />a',
+      '<del/ >a',
+      '<del>a</s>b</del>',
+      '<s>a</del>b</s>',
+      '<strong><em>a</em></strong>',
+      '<strong><strong>a</strong>b</strong>',
+      '<strong>a</strong><strong>b</strong>',
+      '<strong><em>ab</strong>c</em>',
+      '<strong>a<em>b</strong>c</em>',
+      '<strong>a',
+      'a</strong>b',
+      '<strong/>a',
+      '<em />a',
+      '<s/>a',
+      '<u/>a',
+      '<code/>a',
+      '<span data-color="red"/>a',
+      '<a href="/x"/>a',
+      '<strong/ >a',
+      '<a href=/x/>a</a>',
+      '<STRONG>a</strong>',
+      '<Strong>a</sTrOnG>',
+      '<BR>',
+      '<strong>a</strong foo="x">b',
+      '<strong>a</strong/>b',
+      '<div><p>a</p></div>',
+      '<b>i</b><i>u</i>',
+      'a<!-- comment -->b',
+      'a<!-->b',
+      'a<!--->b',
+      'a<!-- x --!>b',
+      'a<!-- <!-- -->b',
+      'a<!-- unclosed',
+      'a<!DOCTYPE html>b',
+      'a<!bogus>b',
+      'a<?xml version="1.0"?>b',
+      'a<!unclosed',
+      'a < b',
+      '1<2',
+      '<>',
+      '</>',
+      '< strong>',
+      '<1>',
+      '<<strong>x</strong>',
+      '<strong',
+      '<a href="x',
+      '<a href="x>text',
+      '</strong',
+      '<a href="/x">a</a>',
+      "<a href='/x'>a</a>",
+      '<a href=/x>a</a>',
+      '<a href = "/x" >a</a>',
+      '<a href="/x?a=1>2">a</a>',
+      '<a HREF="/x">a</a>',
+      '<a href="/x" href="/y">a</a>',
+      '<span data-color="red" data-color="blue">a</span>',
+      '<span DATA-COLOR="red">a</span>',
+      '<a href>a</a>',
+      '<a href="">a</a>',
+      '<a href="   ">a</a>',
+      '<a href="http://[">a</a>',
+      '<span data-color="red"><span data-color="blue">a</span>b</span>',
+      '<span data-color="red"><span>a</span>b</span>',
+      '<span data-color="red">a<span data-color="blue">b</span>c</span>',
+      'a</span>b',
+      '<span data-color="red">a',
+      '<mark class="highlight-pink">p</mark><mark class="highlight-yellow_background">b</mark>',
+      '<mark class="highlight-&#112;ink">a</mark>',
+      '<mark class="highlight-a&amp;lt;b">a</mark>',
+      '<mark class="note\thighlight-pink\nother\r\fhighlight-blue">a</mark>',
+      '<mark class="highlight-pink\u00a0highlight-blue">a</mark>',
+      '<mark class="Highlight-pink">a</mark>',
+      '<mark class="highlight-red" class="highlight-blue">a</mark>',
+      '<mark CLASS="highlight-pink">a</mark>',
+      "<mark class='highlight-pink'>a</mark>",
+      '<mark class=highlight-pink>a</mark>',
+      '<mark class=highlight-pink/>a',
+      '<mark class="highlight-pink"><span data-color="blue">a</span>b</mark>',
+      '<mark class="highlight-pink"><span data-color="blue">a</mark>b</span>',
+      '<span data-color="red"><mark class="highlight-pink">a</span>b</mark>',
+      '<mark data-color="red">a</mark>',
+      '<span class="highlight-pink">a</span>',
+      '<del><mark class="highlight-pink">a</mark></del>',
+      '<del><strong>a<br>b</strong></del>',
+      '<del><a href="/x">a</a></del>',
+      'javascript:alert(1)',
+      '<a href="javascript:alert(1)">a</a>',
+      '<a href="data:text/html,a">a</a>',
+      '<a href="java\nscript:alert(1)">a</a>',
+      '<a href="\u00a0javascript:alert(1)">a</a>',
+      '<a href="\ufeffjavascript:alert(1)">a</a>',
+      '<a href="mailto:a@b.example">a</a>',
+      '<a href="xmpp:a@b.example">a</a>',
+      '<a href="//a.example/b">a</a>',
+      '<a href=" /p ">a</a>',
+      '<a href="/p?a=1&amp;b=2">a</a>',
+      '<a href="javascript&#58;alert(1)">a</a>',
+      '<a href="/x"><a href="/y">a</a>b</a>',
+      '<a href="/x"><a href="javascript:alert(1)">a</a>b</a>',
+      '<a href="/x"><a>a</a>b</a>',
+      '&amp;',
+      '&lt;',
+      '&gt;',
+      '&quot;',
+      '&apos;',
+      '&nbsp;',
+      '&AMP;',
+      '&amp',
+      '&#65',
+      '&amp ;',
+      '&unknown;',
+      '&#xG;',
+      '&#65;',
+      '&#x41;',
+      '&#X41;',
+      '&#x1f600;',
+      '&#13;',
+      '&#x10FFFF;',
+      '&#0;',
+      '&#xD800;',
+      '&#x110000;',
+      '&#999999999999999999999999;',
+      '&amp;lt;',
+      '&#38;#65;',
+      '&lt;strong&gt;',
+      '<span data-color="re&#100;">a</span>',
+      '<span data-color="&amp;">a</span>',
+      'a & b',
+      '&&amp;',
+      ' \t\r\n\r\u0000\ufeffx',
+      '<strong>a</strong><strong>b</strong>',
+      '<strong></strong>',
+      '"><img src=x onerror=alert(1)>',
+      '\u0000<\nsvg onload=alert(1)>',
+      '<style/>a',
+      '<script/>b',
+      '<title/>c',
+      '<textarea/>d',
+    ];
+
+    it('matches htmlToRichText on curated non-special existing test inputs', () => {
+      expect(HTML_BASELINE_INPUTS.length).toBeGreaterThanOrEqual(100);
+      for (const input of HTML_BASELINE_INPUTS) {
+        expect(notionInlineHtmlToRichText(input), input).toEqual(htmlToRichText(input));
+      }
+    });
+
+    it('matches htmlToRichText on 10,000 fixed-seed PRNG strings', () => {
+      let state = 0x144c0ffe;
+      const nextUint = (): number => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = state;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return (t ^ (t >>> 14)) >>> 0;
+      };
+      const fragments: readonly string[] = [
+        '<span>',
+        '<span data-color="red">',
+        '</span>',
+        '<mark class="highlight-blue">',
+        '</mark>',
+        '<strong>',
+        '</strong>',
+        '<em>',
+        '</em>',
+        '<del>',
+        '</del>',
+        '<code>',
+        '</code>',
+        '<a href="/x">',
+        '<a href="javascript:1">',
+        '</a>',
+        '<u>',
+        '</u>',
+        '<s>',
+        '</s>',
+        '<br>',
+        '<br/>',
+        '</br>',
+        '<div>',
+        '</div>',
+        '<figure>',
+        '</figure>',
+        '<annotation>',
+        '</annotation>',
+        '<img src="x">',
+        '<style/>',
+        '<script/>',
+        '<title/>',
+        '<textarea/>',
+        '<span class="notion-text-equation-token"/>',
+        '&amp;',
+        '&lt;',
+        '&gt;',
+        '&quot;',
+        '&apos;',
+        '&nbsp;',
+        '&#65;',
+        '&#x41;',
+        '&#0;',
+        '&bogus;',
+        '&#x;',
+        '&amp',
+        '&',
+        'alpha',
+        'beta',
+        'x',
+        '0',
+        ' ',
+        '\t',
+        '\n',
+        '\r',
+        '\f',
+        '=',
+        '#',
+        '\\',
+        '$',
+        '<',
+        '<>',
+        '</>',
+        '<<',
+        '< ',
+        '<1',
+        '</ ',
+      ];
+      for (let index = 0; index < 10_000; index += 1) {
+        const length = nextUint() % 40;
+        let input = '';
+        for (let part = 0; part < length; part += 1) {
+          input += fragments[nextUint() % fragments.length];
+        }
+        expect(notionInlineHtmlToRichText(input), `${index}: ${JSON.stringify(input)}`).toEqual(
+          htmlToRichText(input),
+        );
+      }
+    });
+  });
+
+  describe('raw skip', () => {
+    it.each([
+      ['a<style>x</style>b', 'ab'],
+      ['a<SCRIPT>x</SCRIPT>b', 'ab'],
+      ['a<style>x</stylex>y</style>b', 'ab'],
+      ['a<style>open', 'a'],
+      ['a<style/>b', 'ab'],
+    ] as const)('skips raw text for %j', (input, text) => {
+      expect(notionInlineHtmlToRichText(input)).toEqual(E(text));
+    });
+
+    it('handles entities split by raw skip, outer marks and empty input', () => {
+      expect(notionInlineHtmlToRichText('&am<style>x</style>p;')).toEqual(E('&amp;'));
+      expect(notionInlineHtmlToRichText('<strong>a<style>x</style>b</strong>')).toEqual([
+        s('ab', { bold: true }),
+      ]);
+      expect(notionInlineHtmlToRichText('')).toEqual([]);
+    });
+
+    it.each(['style', 'script', 'title', 'textarea'])(
+      'skips %s case-insensitively with ws or slash close delimiters',
+      (name: string) => {
+        expect(notionInlineHtmlToRichText(`a<${name}>x</${name}>b`)).toEqual(E('ab'));
+        expect(
+          notionInlineHtmlToRichText(`a<${name.toUpperCase()}>x</${name.toUpperCase()}>b`),
+        ).toEqual(E('ab'));
+        expect(notionInlineHtmlToRichText(`a<${name}>x</${name}\n>b`)).toEqual(E('ab'));
+        expect(notionInlineHtmlToRichText(`a<${name}>x</${name}/>b`)).toEqual(E('ab'));
+        expect(notionInlineHtmlToRichText(`a<${name}>x</${name}`)).toEqual(E('a'));
+        expect(notionInlineHtmlToRichText(`a<${name}>x</${name}X>b`)).toEqual(E('a'));
+      },
+    );
+
+    it('treats NBSP after close name as non-delimiter and jumps to next > after matched close', () => {
+      expect(notionInlineHtmlToRichText('a<style>x</style\u00a0>b')).toEqual(E('a'));
+      expect(notionInlineHtmlToRichText('a<style>x</style\u00a0>y</style>b')).toEqual(E('ab'));
+      expect(notionInlineHtmlToRichText('a<style>x</style bar="1">y</style>b')).toEqual(E('ayb'));
+    });
+
+    it('touches no mark, color or link stacks while skipping raw bodies', () => {
+      expect(
+        notionInlineHtmlToRichText(
+          '<span data-color="blue">a<style></span><strong><mark class="highlight-red"></style>b</span>c',
+        ),
+      ).toEqual([s('ab', { color: 'blue' }), s('c')]);
+      expect(
+        notionInlineHtmlToRichText(
+          '<a href="https://example.com">x<script>href="javascript:1"</script>y</a>',
+        ),
+      ).toEqual([s('xy', {}, 'https://example.com')]);
+    });
+  });
+
+  describe('token tag', () => {
+    it('matches exact case-sensitive notion-text-equation-token class on non-self-closing span', () => {
+      expect(notionInlineHtmlToRichText(T(A('k')))).toEqual(E('$k$'));
+      expect(
+        notionInlineHtmlToRichText(
+          '<span class="b notion-text-equation-token">' + A('k') + '</span>',
+        ),
+      ).toEqual(E('$k$'));
+      expect(
+        notionInlineHtmlToRichText(
+          '<span class="xnotion-text-equation-token">' + A('k') + '</span>',
+        ),
+      ).toEqual(E('k'));
+      expect(
+        notionInlineHtmlToRichText(
+          '<span class="Notion-Text-Equation-Token">' + A('k') + '</span>',
+        ),
+      ).toEqual(E('k'));
+      expect(
+        notionInlineHtmlToRichText('<span class="notion-text-equation-token"/>' + A('k')),
+      ).toEqual(E('k'));
+      expect(
+        notionInlineHtmlToRichText('<figure class="equation">' + A('k') + '</figure>'),
+      ).toEqual(E('k'));
+    });
+
+    it('follows attribute and ASCII whitespace decoding rules', () => {
+      expect(
+        notionInlineHtmlToRichText(
+          '<span CLASS="notion-text-equation-token">' + A('k') + '</span>',
+        ),
+      ).toEqual(E('$k$'));
+      expect(
+        notionInlineHtmlToRichText(
+          '<span class="b" class="notion-text-equation-token">' + A('k') + '</span>',
+        ),
+      ).toEqual(E('k'));
+      expect(
+        notionInlineHtmlToRichText(
+          '<span class="notion-text-equation-token" class="b">' + A('k') + '</span>',
+        ),
+      ).toEqual(E('$k$'));
+      expect(
+        notionInlineHtmlToRichText('<span class=notion-text-equation-token>' + A('k') + '</span>'),
+      ).toEqual(E('$k$'));
+      expect(
+        notionInlineHtmlToRichText('<span class=notion-text-equation-token/>' + A('k')),
+      ).toEqual(E('k'));
+      expect(
+        notionInlineHtmlToRichText(
+          '<span class="notion-text-equation&#45;token">' + A('k') + '</span>',
+        ),
+      ).toEqual(E('$k$'));
+      expect(
+        notionInlineHtmlToRichText(
+          '<span class="notion-text-equation-token\u00a0">' + A('k') + '</span>',
+        ),
+      ).toEqual(E('k'));
+      expect(
+        notionInlineHtmlToRichText(
+          '<span class="notion-text-equation&amp;token">' + A('k') + '</span>',
+        ),
+      ).toEqual(E('k'));
+      expect(
+        notionInlineHtmlToRichText(
+          '<span class="a\tnotion-text-equation-token\nb\f\r">' + A('k') + '</span>',
+        ),
+      ).toEqual(E('$k$'));
+      expect(
+        notionInlineHtmlToRichText(
+          '<span class="notion-text-equation-token"/ >' + A('k') + '</span>',
+        ),
+      ).toEqual(E('$k$'));
+      expect(
+        notionInlineHtmlToRichText('<div class="notion-text-equation-token">' + A('k') + '</div>'),
+      ).toEqual(E('k'));
+      expect(
+        notionInlineHtmlToRichText(
+          '<mark class="notion-text-equation-token">' + A('k') + '</mark>',
+        ),
+      ).toEqual(E('k'));
+    });
+  });
+
+  describe('bounds', () => {
+    it('walks span depth, skips raw bodies and self-closing spans, and stops on unclosed tokens', () => {
+      expect(notionInlineHtmlToRichText('x' + T('<span>' + A('z') + '</span>mid') + 'y')).toEqual(
+        E('x$z$y'),
+      );
+      expect(notionInlineHtmlToRichText(T('<style></span></style>' + A('ok')))).toEqual(E('$ok$'));
+      expect(notionInlineHtmlToRichText('a' + TO + '<span>b')).toEqual(E('a'));
+      expect(notionInlineHtmlToRichText(T('<span/>' + A('s')))).toEqual(E('$s$'));
+      expect(notionInlineHtmlToRichText('a' + TO + A('k') + 'tail')).toEqual(E('a'));
+    });
+
+    it('handles comments, non-span tags, inner spans and nested tokens inside bounds', () => {
+      expect(notionInlineHtmlToRichText(T('<!-- </span> -->' + A('c')))).toEqual(E('$c$'));
+      expect(notionInlineHtmlToRichText(T('<div>' + A('k') + '</div>'))).toEqual(E('$k$'));
+      expect(notionInlineHtmlToRichText(T('<span data-color="red">' + A('k') + '</span>'))).toEqual(
+        E('$k$'),
+      );
+      expect(notionInlineHtmlToRichText(T(A('first') + T(A('second'))))).toEqual(E('$first$'));
+      expect(notionInlineHtmlToRichText('a' + TO + A('k') + '</span' + 'b')).toEqual(E('a'));
+    });
+  });
+
+  describe('TeX extraction and cleanup', () => {
+    it('matches all TeX examples from the specification', () => {
+      expect(notionInlineHtmlToRichText(T(A(' a\nc ')))).toEqual(E('$a c$'));
+      expect(notionInlineHtmlToRichText(T(A('a &amp;lt; b')))).toEqual(E('$a &lt; b$'));
+      expect(
+        notionInlineHtmlToRichText('x' + T('<annotation/><annotation>y</annotation>') + 'z'),
+      ).toEqual(E('xz'));
+      expect(notionInlineHtmlToRichText('x' + T('') + 'y')).toEqual(E('xy'));
+      expect(notionInlineHtmlToRichText('x' + T('<annotation>x &amp; y') + 'z')).toEqual(
+        E('x$x & y$z'),
+      );
+      expect(
+        notionInlineHtmlToRichText('x' + T('<style>' + A('bad') + '</style>' + A('ok')) + 'y'),
+      ).toEqual(E('x$ok$y'));
+      expect(notionInlineHtmlToRichText(T(A('h(x)\\')))).toEqual(E('$h(x)$'));
+    });
+
+    it('handles annotation case, close boundaries, inner tags, encoding and decoys', () => {
+      expect(notionInlineHtmlToRichText(T('<ANNOTATION>k</ANNOTATION>'))).toEqual(E('$k$'));
+      expect(notionInlineHtmlToRichText(T('<annotation>x</ANNOTATION>'))).toEqual(E('$x$'));
+      expect(notionInlineHtmlToRichText(T('<annotation>x</annotation foo="bar">y'))).toEqual(
+        E('$x$'),
+      );
+      expect(notionInlineHtmlToRichText(T(A('a<b>c</b>d')))).toEqual(E('$a<b>c</b>d$'));
+      expect(notionInlineHtmlToRichText(T(A('a<br>b')))).toEqual(E('$a<br>b$'));
+      expect(
+        notionInlineHtmlToRichText(T('<annotation encoding="text/plain">k</annotation>')),
+      ).toEqual(E('$k$'));
+      expect(
+        notionInlineHtmlToRichText(
+          T(
+            '<!-- ' +
+              A('comment') +
+              ' --><title>' +
+              A('t') +
+              '</title><textarea>' +
+              A('ta') +
+              '</textarea><script>' +
+              A('s') +
+              '</script>' +
+              A('ok'),
+          ),
+        ),
+      ).toEqual(E('$ok$'));
+      expect(
+        notionInlineHtmlToRichText(
+          T('<annotation> \n </annotation><annotation>later</annotation>'),
+        ),
+      ).toEqual([]);
+      expect(notionInlineHtmlToRichText('x' + T('<annotation>\\</annotation>') + 'z')).toEqual(
+        E('xz'),
+      );
+    });
+
+    it('applies the exact TASK.md trim regex including leading single backslash', () => {
+      expect(notionInlineHtmlToRichText(T(A('\\alpha')))).toEqual(E('$alpha$'));
+    });
+  });
+
+  describe('state, safety and roundtrip', () => {
+    it('inherits outer marks, color and safe link, merges neighbors and handles br', () => {
+      expect(
+        notionInlineHtmlToRichText(
+          '<strong><span data-color="blue"><a href="https://example.com">' +
+            T(A('k')) +
+            '</a></span></strong>',
+        ),
+      ).toEqual([s('$k$', { bold: true, color: 'blue' }, 'https://example.com')]);
+      expect(notionInlineHtmlToRichText('<strong>pre ' + T(A('k')) + ' post</strong>')).toEqual([
+        s('pre $k$ post', { bold: true }),
+      ]);
+      expect(
+        notionInlineHtmlToRichText('<a href="javascript:alert(1)">' + T(A('k')) + '</a>'),
+      ).toEqual(E('$k$'));
+      expect(notionInlineHtmlToRichText('a<br>' + T(A('x')))).toEqual(E('a\n$x$'));
+      expect(notionInlineHtmlToRichText(T('<br>' + A('x')))).toEqual(E('$x$'));
+      expect(notionInlineHtmlToRichText('<em>b</em>' + T(A('a')) + '<code>c</code>')).toEqual([
+        s('b', { italic: true }),
+        s('$a$'),
+        s('c', { code: true }),
+      ]);
+      expect(
+        notionInlineHtmlToRichText('<strong>a<style>bad</style>' + T(A('k')) + 'b</strong>'),
+      ).toEqual([s('a$k$b', { bold: true })]);
+      expect(
+        notionInlineHtmlToRichText(
+          '<span class="notion-text-equation-token" data-color="red">' + A('k') + '</span>',
+        ),
+      ).toEqual(E('$k$'));
+    });
+
+    it('appends TeX directly as text without re-parsing HTML or double-decoding entities', () => {
+      const injected = notionInlineHtmlToRichText(T(A('&lt;img src=x&gt;')));
+      expect(injected).toEqual(E('$<img src=x>$'));
+      expect(richTextToHtml(injected)).toBe('$&lt;img src=x&gt;$');
+      const scriptTex = notionInlineHtmlToRichText(T(A('&lt;script&gt;x&lt;/script&gt;')));
+      expect(scriptTex).toEqual(E('$<script>x</script>$'));
+      expect(richTextToHtml(scriptTex)).toBe('$&lt;script&gt;x&lt;/script&gt;$');
+    });
+
+    it('round-trips worked-example and blue/bold/link outputs through richTextToHtml and htmlToRichText', () => {
+      const worked = notionInlineHtmlToRichText(workedExampleHtml);
+      expect(htmlToRichText(richTextToHtml(worked))).toEqual(worked);
+      const blueBoldLink = notionInlineHtmlToRichText(
+        '<strong><span data-color="blue"><a href="https://example.com">' +
+          T(A('k')) +
+          '</a></span></strong>',
+      );
+      expect(htmlToRichText(richTextToHtml(blueBoldLink))).toEqual(blueBoldLink);
+    });
+  });
+
+  describe('speed', () => {
+    const assertSpeed = (input: string, expected: RichTextSpan[]): void => {
+      expect(notionInlineHtmlToRichText(input)).toEqual(expected);
+      for (let run = 0; run < 3; run += 1) {
+        const started = performance.now();
+        const result = notionInlineHtmlToRichText(input);
+        const elapsed = performance.now() - started;
+        expect(elapsed).toBeLessThan(2_000);
+        expect(result).toEqual(expected);
+      }
+    };
+
+    it('parses 50,000 nested spans around text under 2,000 ms per timed run', () => {
+      assertSpeed('<span>'.repeat(50_000) + 'x' + '</span>'.repeat(50_000), E('x'));
+    });
+
+    it('skips 50,000 style blocks under 2,000 ms per timed run', () => {
+      assertSpeed('<style>a{b:c}</style>'.repeat(50_000), []);
+    });
+
+    it('skips an unclosed style hiding 50,000 decoy closes and annotations under 2,000 ms', () => {
+      assertSpeed('a<style>' + '</span><annotation>bad</annotation>'.repeat(50_000), E('a'));
+    });
+
+    it('converts 50,000 equation tokens under 2,000 ms per timed run', () => {
+      assertSpeed((TO + A('x') + '</span>').repeat(50_000), E('$x$'.repeat(50_000)));
+    });
   });
 });
