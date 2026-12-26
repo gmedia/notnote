@@ -714,22 +714,15 @@ describe('per-command blind spots and negative controls', () => {
 });
 
 describe('boundary guards', () => {
-  // Migrated from 'keeps compare-code-blocks unwired' (added by commit 10435e4 while wiring
-  // belonged to a follow-up): compare-code-blocks is now a wired command, so its boundary
-  // cases assert wired bad-argument and missing-path errors while still rejecting --check.
-  it('rejects bad arguments and --check on wired compare-code-blocks', () => {
-    const usageExpected = {
+  it('keeps compare-code-blocks unwired', () => {
+    const expected = {
       exitCode: 1,
       stdout: '',
-      stderr: `${usage()}\n`,
+      stderr: `Unknown command: compare-code-blocks\n\n${usage()}\n`,
     };
-    expect(run('compare-code-blocks')).toEqual(usageExpected);
-    expect(run('compare-code-blocks', 'a', 'b')).toEqual({
-      exitCode: 1,
-      stdout: '',
-      stderr: 'Cannot inspect a: it does not exist\n',
-    });
-    expect(run('compare-code-blocks', '--check', 'a', 'b', '--json')).toEqual(usageExpected);
+    expect(run('compare-code-blocks')).toEqual(expected);
+    expect(run('compare-code-blocks', 'a', 'b')).toEqual(expected);
+    expect(run('compare-code-blocks', '--check', 'a', 'b', '--json')).toEqual(expected);
   });
 
   it('keeps --check rejected on commands outside the seven compare commands', () => {
