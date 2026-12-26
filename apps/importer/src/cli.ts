@@ -189,6 +189,8 @@ export function usage(): string {
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
+    'Add --check to compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content and compare-block-types to print the usual report and exit 0 when there are no differences, 2 on differences and 1 on an error.',
+    '',
     'compare-content is experimental: its name and output may change.',
     '',
     'content is experimental: its name and output may change.',
@@ -476,7 +478,7 @@ function runDuplicateTitles(args: readonly string[], output: CliOutput): number 
 }
 
 function runCompare(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -486,11 +488,17 @@ function runCompare(args: readonly string[], output: CliOutput): number {
     toText: comparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareParents(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -500,11 +508,17 @@ function runCompareParents(args: readonly string[], output: CliOutput): number {
     toText: parentComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareLayout(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -514,11 +528,17 @@ function runCompareLayout(args: readonly string[], output: CliOutput): number {
     toText: layoutComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.databases.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareChecksums(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -528,11 +548,17 @@ function runCompareChecksums(args: readonly string[], output: CliOutput): number
     toText: checksumComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.attachments.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareManifest(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -542,11 +568,20 @@ function runCompareManifest(args: readonly string[], output: CliOutput): number 
     toText: manifestComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (
+    args.includes(CHECK_FLAG) &&
+    (comparison.pages.length > 0 || comparison.databases.length > 0)
+  ) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareContent(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -556,11 +591,17 @@ function runCompareContent(args: readonly string[], output: CliOutput): number {
     toText: contentComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareBlockTypes(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -570,7 +611,13 @@ function runCompareBlockTypes(args: readonly string[], output: CliOutput): numbe
     toText: blockTypeComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function isOption(arg: string): boolean {
