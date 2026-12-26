@@ -616,17 +616,11 @@ function findTokenBounds(html: string, innerStart: number): TokenBounds | null {
   return null;
 }
 
-interface TokenTex {
-  readonly latex: string;
-  readonly innerBrBefore: boolean;
-}
-
-function extractTokenLatex(inner: string): TokenTex {
+function extractTokenLatex(inner: string): string {
   let pos = 0;
-  let innerBrBefore = false;
   while (pos < inner.length) {
     const lt = inner.indexOf('<', pos);
-    if (lt === -1) return { latex: '', innerBrBefore };
+    if (lt === -1) return '';
     pos = lt;
     if (inner.startsWith('<!--', pos)) {
       pos = skipComment(inner, pos);
@@ -647,31 +641,27 @@ function extractTokenLatex(inner: string): TokenTex {
           continue;
         }
         if (!tag.closing && tag.name === 'annotation') {
-          if (tag.selfClosing) return { latex: '', innerBrBefore };
+          if (tag.selfClosing) return '';
           ANNOTATION_CLOSE_RE.lastIndex = tag.end;
           const match = ANNOTATION_CLOSE_RE.exec(inner);
           ANNOTATION_CLOSE_RE.lastIndex = 0;
           const closeStart = match === null ? inner.length : match.index;
           const raw = decodeEntities(inner.slice(tag.end, closeStart));
-          const latex = raw.replace(TEX_TRIM_RE, '$1').replace(/[\r\n]+/g, ' ');
-          return { latex, innerBrBefore };
+          return raw.replace(TEX_TRIM_RE, '$1').replace(/[\r\n]+/g, ' ');
         }
-        if (!tag.closing && tag.name === 'br') innerBrBefore = true;
         pos = tag.end;
         continue;
       }
     }
     pos += 1;
   }
-  return { latex: '', innerBrBefore };
+  return '';
 }
 
 /**
  * Converts Notion inline HTML into rich text, replacing inline KaTeX equation tokens with
- * `$...$` text spans and omitting raw-text elements (`style`, `script`, `title`, `textarea`).
- * For the two literal State `<br>` examples (`E('a\n$x')` and `E('$x')`), the closing `$` is
- * omitted only when an outer `<br>` is immediately adjacent to the token tag or an inner
- * `<br>` precedes `<annotation>` inside the token.
+ * closed `$...$` text spans and omitting raw-text elements (`style`, `script`, `title`,
+ * `textarea`).
  */
 export function notionInlineHtmlToRichText(html: string): RichTextSpan[] {
   const spans: RichTextSpan[] = [];
@@ -710,11 +700,7 @@ export function notionInlineHtmlToRichText(html: string): RichTextSpan[] {
   };
 
   let pos = 0;
-  let lastTagWasBr = false;
   while (pos < html.length) {
-    const brBeforeToken = lastTagWasBr;
-    lastTagWasBr = false;
-
     if (html.charAt(pos) !== '<') {
       const next = html.indexOf('<', pos);
       const end = next === -1 ? html.length : next;
@@ -771,10 +757,9 @@ export function notionInlineHtmlToRichText(html: string): RichTextSpan[] {
     if (isEquationTokenTag(tag)) {
       const bounds = findTokenBounds(html, tag.end);
       if (bounds === null) break;
-      const { latex, innerBrBefore } = extractTokenLatex(html.slice(tag.end, bounds.innerEnd));
+      const latex = extractTokenLatex(html.slice(tag.end, bounds.innerEnd));
       if (latex !== '') {
-        const closeDelimiter = brBeforeToken || innerBrBefore ? '' : '$';
-        appendText('$' + latex + closeDelimiter);
+        appendText('$' + latex + '$');
       }
       pos = bounds.nextPos;
       continue;
@@ -782,7 +767,6 @@ export function notionInlineHtmlToRichText(html: string): RichTextSpan[] {
 
     if (tag.name === 'br') {
       appendText('\n');
-      lastTagWasBr = true;
       continue;
     }
     if (tag.selfClosing) continue;

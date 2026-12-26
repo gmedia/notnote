@@ -2285,13 +2285,15 @@ describe('notionInlineHtmlToRichText', () => {
       expect(
         notionInlineHtmlToRichText('<a href="javascript:alert(1)">' + T(A('k')) + '</a>'),
       ).toEqual(E('$k$'));
-      expect(notionInlineHtmlToRichText('a<br>' + T(A('x')))).toEqual(E('a\n$x'));
-      expect(notionInlineHtmlToRichText(T('<br>' + A('x')))).toEqual(E('$x'));
+      expect(notionInlineHtmlToRichText('a<br>' + T(A('x')))).toEqual(E('a\n$x$'));
+      expect(notionInlineHtmlToRichText(T('<br>' + A('x')))).toEqual(E('$x$'));
       expect(notionInlineHtmlToRichText('a<br>')).toEqual(E('a\n'));
       expect(notionInlineHtmlToRichText('a<br><span>x</span>' + T(A('y')))).toEqual(E('a\nx$y$'));
-      expect(notionInlineHtmlToRichText(T('<br><style></style>' + A('q')))).toEqual(E('$q'));
+      expect(notionInlineHtmlToRichText(T('<br><style></style>' + A('q')))).toEqual(E('$q$'));
+      expect(notionInlineHtmlToRichText(T('<br><br>' + A('x')))).toEqual(E('$x$'));
+      expect(notionInlineHtmlToRichText(T(A('a<br>b')))).toEqual(E('$a<br>b$'));
       expect(notionInlineHtmlToRichText('<strong>a<br>' + T(A('x')) + '</strong>')).toEqual([
-        s('a\n$x', { bold: true }),
+        s('a\n$x$', { bold: true }),
       ]);
       expect(notionInlineHtmlToRichText('a<br><' + T(A('x')))).toEqual(E('a\n<$x$'));
       expect(notionInlineHtmlToRichText('a<br><!--c-->' + T(A('x')))).toEqual(E('a\n$x$'));
