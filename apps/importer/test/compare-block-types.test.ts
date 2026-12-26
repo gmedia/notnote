@@ -213,13 +213,13 @@ describe('usage and CLI argument handling', () => {
   it('updates the four usage spots and keeps unrelated lines unchanged', () => {
     const text = usage();
     expect(text).toContain(
-      '  notnote-import formatting <export.zip>\n  notnote-import compare-block-types <old> <new>\n  notnote-import plan',
+      '  notnote-import formatting <export.zip>\n  notnote-import compare-block-types <old> <new>\n  notnote-import broken-anchors <folder>\n  notnote-import broken-anchors <export.zip>\n  notnote-import plan',
     );
     expect(text).toContain(
-      'compare-manifest, compare-content, fidelity, manifest, content, formatting or compare-block-types to print the result as JSON.',
+      'compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types or broken-anchors to print the result as JSON.',
     );
     expect(text).toContain(
-      'compare-manifest, compare-content, fidelity, manifest, content, formatting and compare-block-types work so far. The other commands follow in Phase 0/1.',
+      'compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types and broken-anchors work so far. The other commands follow in Phase 0/1.',
     );
     expect(text).toContain(
       'For compare, compare-parents, compare-layout, compare-checksums, compare-content and compare-block-types, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',

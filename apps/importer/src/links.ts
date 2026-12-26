@@ -280,7 +280,14 @@ interface Tag {
   readonly classNames: string;
   readonly id: string;
   readonly dataColor: string | undefined;
+  readonly anchorName: string | undefined;
   readonly end: number;
+}
+
+export interface AnchorScan {
+  readonly hrefs: readonly string[];
+  readonly ids: ReadonlySet<string>;
+  readonly anchorNames: ReadonlySet<string>;
 }
 
 interface Markup {
@@ -916,6 +923,31 @@ function* markup(html: string): Generator<Markup, void, undefined> {
   }
 }
 
+export function scanAnchors(html: string): AnchorScan {
+  const hrefs: string[] = [];
+  const ids = new Set<string>();
+  const anchorNames = new Set<string>();
+
+  for (const { tag } of markup(html)) {
+    if (tag === undefined || !tag.isStartTag) {
+      continue;
+    }
+    if (tag.id !== '') {
+      ids.add(decodeEntities(tag.id));
+    }
+    if (tag.name === 'a') {
+      if (tag.anchorName !== undefined) {
+        anchorNames.add(decodeEntities(tag.anchorName));
+      }
+      if (tag.href !== undefined) {
+        hrefs.push(decodeEntities(tag.href));
+      }
+    }
+  }
+
+  return { hrefs, ids, anchorNames };
+}
+
 export function findLinks(html: string): Links {
   const links: string[] = [];
   for (const tag of startTags(html)) {
@@ -972,6 +1004,7 @@ function readTag(html: string, start: number): Tag | undefined {
   let classNames: string | undefined;
   let id: string | undefined;
   let dataColor: string | undefined;
+  let anchorName: string | undefined;
   let position = nameStart + name.length;
 
   for (;;) {
@@ -988,6 +1021,7 @@ function readTag(html: string, start: number): Tag | undefined {
         classNames: classNames ?? '',
         id: id ?? '',
         dataColor,
+        anchorName,
         end: position + 1,
       };
     }
@@ -1023,6 +1057,8 @@ function readTag(html: string, start: number): Tag | undefined {
       id ??= value;
     } else if (key === 'data-color') {
       dataColor ??= value;
+    } else if (key === 'name') {
+      anchorName ??= value;
     }
   }
 }

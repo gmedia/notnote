@@ -225,6 +225,16 @@ export function openHtmlExport(path: string): HtmlExport {
   return { files, exported, counted: exported.filter(({ name }) => isCounted(name, isFolder)) };
 }
 
+export function htmlExportFromFiles(
+  path: string,
+  files: readonly ExportFile[],
+  isFolder: boolean,
+): HtmlExport {
+  const exported = files.filter(({ name }) => !dirname(name).split('/').includes(SYSTEM_FOLDER));
+  checkHtmlExport(path, namesOf(exported));
+  return { files, exported, counted: exported.filter(({ name }) => isCounted(name, isFolder)) };
+}
+
 function namesOf(files: readonly ExportFile[]): string[] {
   return files.map(({ name }) => name);
 }
@@ -409,7 +419,7 @@ function linkedPageId(link: string): string | undefined {
   return id?.toLowerCase();
 }
 
-function resolveLink(page: string, link: string, existing: ReadonlySet<string>): string {
+export function resolveLink(page: string, link: string, existing: ReadonlySet<string>): string {
   const asWritten = resolvePath(page, link);
   if (existing.has(asWritten)) {
     return asWritten;

@@ -3,6 +3,7 @@ import { APP_NAME, NotNoteError } from '@notnote/shared';
 import { listAttachments, type ExportedAttachment } from './attachments.js';
 import { listBacklinks, type ExportBacklinks, type LinkedPage } from './backlinks.js';
 import { listBlocks, type ExportedBlock } from './blocks.js';
+import { listBrokenAnchors, type BrokenAnchors } from './broken-anchors.js';
 import { listChecksums, type ExportedChecksum } from './checksums.js';
 import { compareExports, type ExportComparison, type PageChange } from './compare.js';
 import {
@@ -160,6 +161,8 @@ export function usage(): string {
     '  notnote-import formatting <folder>',
     '  notnote-import formatting <export.zip>',
     '  notnote-import compare-block-types <old> <new>',
+    '  notnote-import broken-anchors <folder>',
+    '  notnote-import broken-anchors <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
@@ -172,7 +175,7 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting or compare-block-types to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types or broken-anchors to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
@@ -180,7 +183,7 @@ export function usage(): string {
     '',
     'content is experimental: its name and output may change.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting and compare-block-types work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types and broken-anchors work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -263,6 +266,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'compare-block-types') {
     return runCompareBlockTypes(args, output);
+  }
+  if (command === 'broken-anchors') {
+    return runBrokenAnchors(args, output);
   }
   if (command === 'fidelity') {
     return runFidelity(args, output);
@@ -539,6 +545,39 @@ function runCompareBlockTypes(args: readonly string[], output: CliOutput): numbe
 
 function isOption(arg: string): boolean {
   return arg.startsWith(OPTION_START);
+}
+
+function runBrokenAnchors(args: readonly string[], output: CliOutput): number {
+  const [path, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!path || rest.length > 0 || isOption(path)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const result = printResult(args, output, () => listBrokenAnchors(path), {
+    toText: brokenAnchorsReport,
+    toJson: ({ pages, links, broken }) => ({
+      pages,
+      links,
+      broken: broken.map(({ page, target, fragment }) => ({ page, target, fragment })),
+    }),
+  });
+  return result === undefined ? 1 : 0;
+}
+
+function brokenAnchorsReport({ broken, pages, links }: BrokenAnchors): string {
+  const lines = broken
+    .map(({ page, target, fragment }) => `Broken anchor: ${page} -> ${target} #${fragment}`)
+    .map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages}`,
+    `${'Links:'.padEnd(VALUE_COLUMN)}${links}`,
+    `${'Broken:'.padEnd(VALUE_COLUMN)}${broken.length}`,
+  );
+  return lines.join('\n');
 }
 
 function runFidelity(args: readonly string[], output: CliOutput): number {
