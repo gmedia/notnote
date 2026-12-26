@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { NotNoteError } from '@notnote/shared';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli, usage } from '../src/cli';
 import {
   compareEquations,
@@ -10,9 +10,11 @@ import {
   type EquationPageChange,
 } from '../src/compare-equations';
 import { findPages, openHtmlExport } from '../src/inspect';
+import * as inspectModule from '../src/inspect';
 import * as root from '../src/index';
 import { findContent, findEquations, type Equation } from '../src/links';
 import { pageTitle } from '../src/pages';
+import type { ExportFile } from '../src/zip';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const NOTES_ID = '1'.repeat(32);
@@ -125,6 +127,27 @@ function refEscape(text: string): string {
   return [...text]
     .map((ch) => (/\p{Cc}/u.test(ch) ? `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}` : ch))
     .join('');
+}
+
+function permutations<T>(items: readonly T[]): T[][] {
+  if (items.length === 0) {
+    return [[]];
+  }
+  return items.flatMap((item, index) =>
+    permutations([...items.slice(0, index), ...items.slice(index + 1)]).map((rest) => [
+      item,
+      ...rest,
+    ]),
+  );
+}
+
+function exportFile(name: string, html: string): ExportFile {
+  return {
+    name,
+    readText: () => html,
+    readSize: () => Buffer.byteLength(html),
+    readPieces: () => [Buffer.from(html)],
+  };
 }
 
 function exampleFilesOld(): Files {
@@ -801,6 +824,67 @@ describe('matching, canonical duplicates, titles, and file inclusion', () => {
       removed: [b('canon')],
       reordered: false,
     });
+  });
+
+  it('breaks exact file.name ties by JSON.stringify(equations) then title by code units', () => {
+    const sharedName = `Shared ${DUP_ID}.html`;
+    const byEquationsWinsDespiteLaterTitle = pageHtml(blockEq('a'), 'Zulu title');
+    const byTitleWinsAmongEqualEquations = pageHtml(blockEq('a'), 'Alpha title');
+    const sameTupleDifferentMarkup = pageHtml(
+      blockEq('a') + '<p>non-equation tail</p>',
+      'Alpha title',
+    );
+    const equationsOnlyWinnerBeatsHigherTitle = pageHtml(blockEq('z'), 'Aardvark title');
+    const pool = [
+      equationsOnlyWinnerBeatsHigherTitle,
+      byEquationsWinsDespiteLaterTitle,
+      byTitleWinsAmongEqualEquations,
+      sameTupleDifferentMarkup,
+    ];
+    const expectedKeys = pool.map((html) => [
+      sharedName,
+      JSON.stringify(findEquations(html)),
+      pageTitle(html, sharedName),
+    ]);
+    expect(expectedKeys[0]?.[0]).toBe(expectedKeys[1]?.[0]);
+    expect(expectedKeys[1]?.[0]).toBe(expectedKeys[2]?.[0]);
+    expect(expectedKeys[1]?.[1]).not.toBe(expectedKeys[0]?.[1]);
+    expect(expectedKeys[0]?.[2]).toBe('Aardvark title');
+    expect('Zulu title' > 'Aardvark title').toBe(true);
+    expect('Alpha title' < 'Zulu title').toBe(true);
+    expect(expectedKeys[2]).toEqual(expectedKeys[3]);
+
+    const allOrders = permutations(pool);
+    expect(allOrders).toHaveLength(24);
+    const spy = vi.spyOn(inspectModule, 'openHtmlExport');
+    try {
+      const baselineFiles = [
+        exportFile(`Baseline ${DUP_ID}.html`, pageHtml(blockEq('baseline'), 'Baseline')),
+      ];
+      const expected: EquationComparison = {
+        pages: [
+          {
+            change: 'changed',
+            title: 'Alpha title',
+            id: DUP_ID,
+            added: [b('a')],
+            removed: [b('baseline')],
+            reordered: false,
+          },
+        ],
+        unchanged: 0,
+      };
+      for (const order of allOrders) {
+        const collidingFiles = order.map((html) => exportFile(sharedName, html));
+        spy.mockImplementation((path: string) => {
+          const files = path === 'colliding-new' ? collidingFiles : baselineFiles;
+          return { files, exported: files, counted: files };
+        });
+        expect(compareEquations('baseline-old', 'colliding-new')).toEqual(expected);
+      }
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('keeps A-note/B-note canonical choice invariant across creation order and containers', () => {
