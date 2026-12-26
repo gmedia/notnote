@@ -393,10 +393,10 @@ describe('usage', () => {
       ' and the older one comes first.\n\nTo check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.\n\nchecksums needs --json if the path of a file is - or holds a control character.\n\nAdd --json to ',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types or broken-anchors to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types and broken-anchors work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors and equations work so far. ',
     );
   });
 });

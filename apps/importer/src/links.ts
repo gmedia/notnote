@@ -261,6 +261,31 @@ export interface FormattingCounts {
   readonly colors: readonly FormattingColor[];
 }
 
+export interface Equation {
+  readonly kind: 'block' | 'inline';
+  readonly latex: string;
+}
+
+type EquationKind = Equation['kind'];
+
+interface ActiveEquation {
+  readonly kind: EquationKind;
+  found: boolean;
+  latex: string;
+}
+
+interface AnnotationCollection {
+  readonly owner: ActiveEquation;
+  text: string;
+  textStart: number;
+}
+
+interface EquationElement {
+  readonly name: string;
+  readonly container: ActiveEquation | undefined;
+  readonly annotation: AnnotationCollection | undefined;
+}
+
 type FormattingMark = Exclude<keyof FormattingCounts, 'colors'>;
 
 const FORMATTING_MARKS: ReadonlyMap<string, FormattingMark> = new Map([
@@ -495,6 +520,114 @@ export function findContent(html: string): ContentPiece[] {
   text += decodeEntities(html.slice(textStart));
   endText();
   return pieces;
+}
+
+export function findEquations(html: string): Equation[] {
+  const equations: Equation[] = [];
+  const stack: EquationElement[] = [];
+  let active: ActiveEquation | undefined;
+  let collecting: AnnotationCollection | undefined;
+
+  for (const { tag, start, end } of markup(html)) {
+    if (collecting !== undefined && start > collecting.textStart) {
+      collecting.text += decodeEntities(html.slice(collecting.textStart, start));
+    }
+
+    if (tag === undefined) {
+      if (collecting !== undefined) {
+        collecting.textStart = end === -1 ? html.length : end;
+      }
+      continue;
+    }
+
+    if (!tag.isStartTag) {
+      const index = lastOpenIndex(stack, tag.name);
+      while (index !== -1 && stack.length > index) {
+        const frame = stack.pop();
+        if (frame === undefined) {
+          break;
+        }
+        if (collecting !== undefined && frame.annotation === collecting) {
+          collecting.owner.found = true;
+          collecting.owner.latex = collecting.text;
+          collecting = undefined;
+        }
+        if (active !== undefined && frame.container === active) {
+          if (active.found) {
+            equations.push({ kind: active.kind, latex: active.latex });
+          }
+          active = undefined;
+        }
+      }
+      if (collecting !== undefined) {
+        collecting.textStart = tag.end;
+      }
+      continue;
+    }
+
+    const selfClosing = html.charAt(tag.end - 2) === '/';
+    const isVoid = FIDELITY_VOID_ELEMENTS.has(tag.name) || selfClosing;
+    let textStart = tag.end;
+    if (TEXT_ONLY_ELEMENT_ENDS.has(tag.name)) {
+      textStart = end === -1 ? html.length : end;
+    }
+
+    let container: ActiveEquation | undefined;
+    const kind = equationKind(tag);
+    if (kind !== undefined && active === undefined && !isVoid) {
+      container = { kind, found: false, latex: '' };
+      active = container;
+    }
+
+    if (
+      tag.name === 'annotation' &&
+      active !== undefined &&
+      !active.found &&
+      collecting === undefined
+    ) {
+      if (selfClosing) {
+        active.found = true;
+        active.latex = '';
+      } else {
+        collecting = { owner: active, text: '', textStart: tag.end };
+        stack.push({ name: tag.name, container: undefined, annotation: collecting });
+      }
+    } else if (!isVoid) {
+      stack.push({ name: tag.name, container, annotation: undefined });
+    }
+
+    if (collecting !== undefined) {
+      collecting.textStart = textStart;
+    }
+  }
+
+  for (const frame of stack) {
+    const container = frame.container;
+    if (container !== undefined && container.found) {
+      equations.push({ kind: container.kind, latex: container.latex });
+    }
+  }
+  return equations;
+}
+
+function equationKind(tag: Tag): EquationKind | undefined {
+  const classes = decodeEntities(tag.classNames).split(CLASS_SEPARATOR);
+  if (tag.name === 'figure' && classes.includes('equation')) {
+    return 'block';
+  }
+  if (tag.name === 'span' && classes.includes('notion-text-equation-token')) {
+    return 'inline';
+  }
+  return undefined;
+}
+
+function lastOpenIndex(stack: readonly EquationElement[], name: string): number {
+  for (let index = stack.length - 1; index >= 0; index -= 1) {
+    if (stack[index]?.name === name) {
+      return index;
+    }
+  }
+  return -1;
 }
 
 function withoutSignature(address: string): string {
