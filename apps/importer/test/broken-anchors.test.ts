@@ -899,18 +899,19 @@ describe('usage', () => {
     const text = usage();
     expect(text).toContain(
       '  notnote-import compare-block-types <old> <new>\n' +
+        '  notnote-import compare-equations <old> <new>\n' +
         '  notnote-import broken-anchors <folder>\n' +
         '  notnote-import broken-anchors <export.zip>\n  notnote-import code-blocks <folder>\n  notnote-import code-blocks <export.zip>\n  notnote-import compare-code-blocks <old> <new>\n' +
         '  notnote-import plan   --source notion --workspace <id>',
     );
     expect(text).toContain(
-      'formatting, compare-block-types, broken-anchors, equations, code-blocks or compare-code-blocks to print the result as JSON.',
+      'formatting, compare-block-types, compare-equations, broken-anchors, equations, code-blocks or compare-code-blocks to print the result as JSON.',
     );
     expect(text).toContain(
-      'formatting, compare-block-types, broken-anchors, equations, code-blocks and compare-code-blocks work so far.',
+      'formatting, compare-block-types, compare-equations, broken-anchors, equations, code-blocks and compare-code-blocks work so far.',
     );
     expect(text).toContain(
-      'For compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-block-types and compare-code-blocks, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+      'For compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-formatting, compare-block-types, compare-equations and compare-code-blocks, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     );
     expect(text).not.toContain('broken-anchors is experimental');
     expect(text).toContain('compare-content is experimental: its name and output may change.');

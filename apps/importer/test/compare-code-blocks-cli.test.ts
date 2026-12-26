@@ -523,7 +523,7 @@ describe('compare-code-blocks error matrix and precedence', () => {
     const goodOld = writeFolder(OLD_WORKED);
 
     const cases: [string, string][] = [
-      [missingOld, `Cannot inspect ${missingOld.replace('\n', '\\u000a')}: it does not exist`],
+      [missingOld, `Cannot inspect ${missingOld.replaceAll('\n', '\\u000a')}: it does not exist`],
       [txtFile, `Cannot inspect ${txtFile}: it is not a folder`],
       [
         mdFolder,
@@ -558,7 +558,7 @@ describe('compare-code-blocks error matrix and precedence', () => {
       expect(both.stderr).not.toContain(missingNew);
     }
     expect(run('compare-code-blocks', missingOld, goodOld).stderr).toBe(
-      `Cannot inspect ${missingOld.replace('\n', '\\u000a')}: it does not exist\n`,
+      `Cannot inspect ${missingOld.replaceAll('\n', '\\u000a')}: it does not exist\n`,
     );
   });
 });

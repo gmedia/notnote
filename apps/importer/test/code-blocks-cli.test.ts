@@ -19,15 +19,6 @@ const P = (id: string | null, l: string | null, t: string): string =>
   `<pre${id ? ` id="${id}"` : ''} class="code"><code${l ? ` class="${l}"` : ''}>${t}</code></pre>`;
 const pg = (t: string, b: string): string => `<title>${t}</title><div class="page-body">${b}</div>`;
 
-const OLD_WORKED: Files = {
-  [`Alpha ${A}.html`]: pg(
-    'Alpha',
-    P('b1', 'language-Python', 'print(1)<br>x = 2 &amp; 3') +
-      P(null, 'language-Plain Text', 'same'),
-  ),
-  [`Beta ${B}.html`]: pg('Beta', P('old1', 'language-Go', 'fmt.Println("bye")')),
-};
-
 const NEW_WORKED: Files = {
   [`Alpha renamed ${A}.html`]: pg(
     'Alpha renamed',
@@ -417,7 +408,7 @@ describe('code-blocks error matrix', () => {
     );
 
     const cases: [string, string][] = [
-      [missing, `Cannot inspect ${missing.replace('\n', '\\u000a')}: it does not exist`],
+      [missing, `Cannot inspect ${missing.replaceAll('\n', '\\u000a')}: it does not exist`],
       [txtFile, `Cannot inspect ${txtFile}: it is not a folder`],
       [zipBak, `Cannot inspect ${zipBak}: it is not a folder`],
       [
@@ -509,15 +500,15 @@ describe('usage', () => {
     ]);
 
     expect(text).toContain(
-      'For compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-block-types and compare-code-blocks, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+      'For compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-formatting, compare-block-types, compare-equations and compare-code-blocks, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     );
     expect(text).toContain(
-      `Add --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors, equations, code-blocks or compare-code-blocks to print the result as JSON.`,
+      `Add --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors, equations, code-blocks or compare-code-blocks to print the result as JSON.`,
     );
     expect(text).toContain(
-      'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors, equations, code-blocks and compare-code-blocks work so far. The other commands follow in Phase 0/1.',
+      'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors, equations, code-blocks and compare-code-blocks work so far. The other commands follow in Phase 0/1.',
     );
-    expect(text).not.toContain('compare-content and compare-block-types');
+    expect(text).not.toContain('compare-content and compare-block-types, <old> and <new>');
     expect(text).not.toContain('broken-anchors or equations');
     expect(text).not.toContain('broken-anchors and equations');
     expect(text).not.toContain('code-blocks is experimental');
