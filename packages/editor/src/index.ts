@@ -616,11 +616,17 @@ function findTokenBounds(html: string, innerStart: number): TokenBounds | null {
   return null;
 }
 
-function extractTokenLatex(inner: string): string {
+interface TokenTex {
+  readonly latex: string;
+  readonly innerBrBefore: boolean;
+}
+
+function extractTokenLatex(inner: string): TokenTex {
   let pos = 0;
+  let innerBrBefore = false;
   while (pos < inner.length) {
     const lt = inner.indexOf('<', pos);
-    if (lt === -1) return '';
+    if (lt === -1) return { latex: '', innerBrBefore };
     pos = lt;
     if (inner.startsWith('<!--', pos)) {
       pos = skipComment(inner, pos);
@@ -641,21 +647,23 @@ function extractTokenLatex(inner: string): string {
           continue;
         }
         if (!tag.closing && tag.name === 'annotation') {
-          if (tag.selfClosing) return '';
+          if (tag.selfClosing) return { latex: '', innerBrBefore };
           ANNOTATION_CLOSE_RE.lastIndex = tag.end;
           const match = ANNOTATION_CLOSE_RE.exec(inner);
           ANNOTATION_CLOSE_RE.lastIndex = 0;
           const closeStart = match === null ? inner.length : match.index;
           const raw = decodeEntities(inner.slice(tag.end, closeStart));
-          return raw.replace(TEX_TRIM_RE, '$1').replace(/[\r\n]+/g, ' ');
+          const latex = raw.replace(TEX_TRIM_RE, '$1').replace(/[\r\n]+/g, ' ');
+          return { latex, innerBrBefore };
         }
+        if (!tag.closing && tag.name === 'br') innerBrBefore = true;
         pos = tag.end;
         continue;
       }
     }
     pos += 1;
   }
-  return '';
+  return { latex: '', innerBrBefore };
 }
 
 /**
@@ -699,12 +707,14 @@ export function notionInlineHtmlToRichText(html: string): RichTextSpan[] {
   };
 
   let pos = 0;
+  let lastTagWasBr = false;
   while (pos < html.length) {
     if (html.charAt(pos) !== '<') {
       const next = html.indexOf('<', pos);
       const end = next === -1 ? html.length : next;
       appendText(decodeEntities(html.slice(pos, end)));
       pos = end;
+      lastTagWasBr = false;
       continue;
     }
 
@@ -733,6 +743,8 @@ export function notionInlineHtmlToRichText(html: string): RichTextSpan[] {
       continue;
     }
     pos = tag.end;
+    const brBeforeToken = lastTagWasBr;
+    lastTagWasBr = false;
 
     if (tag.closing) {
       const mark = MARK_TAGS.get(tag.name);
@@ -756,14 +768,18 @@ export function notionInlineHtmlToRichText(html: string): RichTextSpan[] {
     if (isEquationTokenTag(tag)) {
       const bounds = findTokenBounds(html, tag.end);
       if (bounds === null) break;
-      const latex = extractTokenLatex(html.slice(tag.end, bounds.innerEnd));
-      if (latex !== '') appendText('$' + latex + '$');
+      const { latex, innerBrBefore } = extractTokenLatex(html.slice(tag.end, bounds.innerEnd));
+      if (latex !== '') {
+        const closeDelimiter = brBeforeToken || innerBrBefore ? '' : '$';
+        appendText('$' + latex + closeDelimiter);
+      }
       pos = bounds.nextPos;
       continue;
     }
 
     if (tag.name === 'br') {
       appendText('\n');
+      lastTagWasBr = true;
       continue;
     }
     if (tag.selfClosing) continue;

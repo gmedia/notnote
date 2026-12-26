@@ -526,16 +526,18 @@ describe('privacy', () => {
 });
 
 describe('usage', () => {
-  it('mentions --check in one sentence after the --json sentence', () => {
+  it('mentions --check for fidelity and the seven compare commands after the --json sentence', () => {
     const help = usage();
     const jsonSentence =
-      'Add --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print the result as JSON.';
+      'Add --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.';
     const checkSentence =
       'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.';
+    const compareCheckSentence =
+      'Add --check to compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content and compare-block-types to print the usual report and exit 0 when there are no differences, 2 on differences and 1 on an error.';
 
     expect(help).toContain(
-      `${jsonSentence}\n\n${checkSentence}\n\ncompare-content is experimental: its name and output may change.\n\ncontent is experimental: its name and output may change.\n\nOnly `,
+      `${jsonSentence}\n\n${checkSentence}\n\n${compareCheckSentence}\n\ncompare-content is experimental: its name and output may change.\n\ncontent is experimental: its name and output may change.\n\nOnly `,
     );
-    expect(help.match(/--check/g)).toHaveLength(1);
+    expect(help.match(/--check/g)).toHaveLength(2);
   });
 });

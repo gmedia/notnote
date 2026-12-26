@@ -691,17 +691,17 @@ describe('usage', () => {
     expect(stdout).toContain(
       '\n  notnote-import compare-checksums <old> <new>\n' +
         '  notnote-import compare-manifest <old> <new>\n' +
-        '  notnote-import compare-content <old> <new>\n' +
+        '  notnote-import compare-content <old> <new>\n  notnote-import compare-formatting <old> <new>\n' +
         '  notnote-import fidelity <folder>\n',
     );
     expect(stdout).toContain(
       ' and the older export comes first.\n\nFor compare-manifest, <old> and <new> are each a folder, a ZIP file or a .json file saved with manifest --json, and the older one comes first.\n\n',
     );
     expect(stdout).toMatch(
-      /\nAdd --json to .*, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print /,
+      /\nAdd --json to .*, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print /,
     );
     expect(stdout).toMatch(
-      /\nOnly .*, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors and equations work so far\. /,
+      /\nOnly .*, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far\. /,
     );
   });
 });
