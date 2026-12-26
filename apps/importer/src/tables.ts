@@ -271,7 +271,7 @@ function nextEvent(html: string, from: number): ScanEvent {
       if (tag === undefined) {
         return { kind: 'end', start, end: html.length };
       }
-      if (tag.isStartTag && !tag.selfClosing) {
+      if (tag.isStartTag) {
         const raw = RAW_ENDS.get(tag.name);
         if (raw !== undefined) {
           raw.lastIndex = tag.end;

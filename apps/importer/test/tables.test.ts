@@ -321,6 +321,19 @@ describe('findTables cell text and entities', () => {
     expect(oneTableText('<a href="SECRET" title="SECRET">link</a><img alt="SECRET">')).toBe('link');
   });
 
+  it.each(['script', 'style', 'title', 'textarea'])(
+    'skips self-closing %s raw text through its matching closing tag',
+    (tag) => {
+      expect(
+        oneTableText(`a<${tag}/>SECRET<br></td><table><tr><td>hidden</td></tr></table></${tag}>b`),
+      ).toBe('ab');
+      expect(oneTableText(`before<${tag} />unclosed <br> SECRET`)).toBe('before');
+      expect(oneTableText(`<${tag.toUpperCase()}/>SECRET</${tag.toUpperCase()} >after`)).toBe(
+        'after',
+      );
+    },
+  );
+
   it('skips nested katex-html subtrees and keeps annotation text once', () => {
     const html =
       '<td>a<span class="katex"><span class="katex-mathml"><math><semantics><annotation>x+1</annotation>' +
