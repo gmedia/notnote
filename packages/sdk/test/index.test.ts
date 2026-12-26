@@ -1691,3 +1691,731 @@ describe('sdk request query parameters', () => {
     expect(new Headers(sentInit?.headers).get('x-keep')).toBe('1');
   });
 });
+
+const TIMEOUT_MESSAGE = (ms: number) => `Request did not finish within ${ms} ms`;
+const TIMEOUT_RANGE_MESSAGE = 'timeoutMs must be a whole number from 1 to 2147483647';
+const MAX_RETRIES_RANGE_MESSAGE = 'maxRetries must be a whole number from 0';
+
+async function expectRejectsWith(
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> {
+  const error = await rejectionOf(promise);
+  expect(error).toBeInstanceOf(NotNoteError);
+  expect(error).toMatchObject({ code, message });
+  expect('cause' in (error as object)).toBe(false);
+}
+
+function expectCleanOverrideInit(init: RequestInit | undefined): void {
+  expect(init).toBeDefined();
+  expect(init).not.toHaveProperty('timeoutMs');
+  expect(init).not.toHaveProperty('maxRetries');
+}
+
+function expectNoCallerListeners(signal: AbortSignal): void {
+  expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+}
+
+describe('per-call override fields and fetch init', () => {
+  useRetryClock();
+
+  it('strips request override fields from fetch init while keeping method, body, and headers', async () => {
+    let sentInput: unknown;
+    let sentInit: RequestInit | undefined;
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      sentInput = input;
+      sentInit = init;
+      return new Response('{"ok":true}');
+    });
+    const init: SdkRequestInit = {
+      method: 'POST',
+      body: 'payload',
+      headers: { 'x-call': 'override' },
+      timeoutMs: 2_000,
+      maxRetries: 3,
+    };
+    const client = clientWith({ fetchImpl });
+
+    await expect(client.request('/v1/pages', init)).resolves.toEqual({ ok: true });
+
+    expect(sentInput).toBe(`${BASE_URL}/v1/pages`);
+    expectCleanOverrideInit(sentInit);
+    const built = new Request(String(sentInput), sentInit);
+    expect(built.method).toBe('POST');
+    expect(built.headers.get('x-call')).toBe('override');
+    expect(built.headers.get('accept')).toBe('application/json');
+    await expect(built.text()).resolves.toBe('payload');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('strips health override fields from fetch init and sends a plain GET', async () => {
+    let sentInput: unknown;
+    let sentInit: RequestInit | undefined;
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      sentInput = input;
+      sentInit = init;
+      return new Response(JSON.stringify(HEALTH_PAYLOAD));
+    });
+    const client = clientWith({ fetchImpl });
+
+    await expect(client.health({ timeoutMs: 2_000, maxRetries: 3 })).resolves.toEqual(
+      HEALTH_PAYLOAD,
+    );
+
+    expect(sentInput).toBe(`${BASE_URL}/v1/health`);
+    expectCleanOverrideInit(sentInit);
+    expect(sentInit).not.toHaveProperty('method');
+    expect(sentInit).not.toHaveProperty('body');
+    expect(sentInit).not.toHaveProperty('content-type');
+    expect(new Headers(sentInit?.headers).has('content-type')).toBe(false);
+    const built = new Request(String(sentInput), sentInit);
+    expect(built.method).toBe('GET');
+    expect(built.body).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['omitted overrides', {}],
+    ['undefined timeoutMs', { timeoutMs: undefined }],
+    ['undefined maxRetries', { maxRetries: undefined }],
+    ['both undefined', { timeoutMs: undefined, maxRetries: undefined }],
+  ])('guard: keeps client URL, retry count, and timeout for %s', async (_name, overrides) => {
+    const retry = inTurn(replies(503), succeeds);
+    const urls: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>((input, init) => {
+      urls.push(String(input));
+      return retry.fetchImpl(input, init);
+    });
+    const retryClient = clientWith({ maxRetries: 1, fetchImpl });
+    const retryOutcome = observe(retryClient.request('/v1/pages', overrides));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(retryOutcome).toEqual({ state: 'resolved', value: { ok: true } });
+    expect(retry.times).toEqual([0, 500]);
+    expect(urls).toEqual([`${BASE_URL}/v1/pages`, `${BASE_URL}/v1/pages`]);
+
+    const hangRun = inTurn(hangsUntilAborted);
+    const timeoutClient = clientWith({ timeoutMs: 123, fetchImpl: hangRun.fetchImpl });
+    const timeoutOutcome = observe(timeoutClient.request('/v1/pages', overrides));
+    await vi.advanceTimersByTimeAsync(122);
+    expect(timeoutOutcome.state).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(timeoutOutcome.state).toBe('rejected');
+    expect(timeoutOutcome.value).toMatchObject({
+      code: 'timeout',
+      message: TIMEOUT_MESSAGE(123),
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('per-call maxRetries override', () => {
+  useRetryClock();
+
+  it('raises a client maxRetries of 0 to 2 for one call and cleans up', async () => {
+    const { fetchImpl, times } = inTurn(replies(503), replies(503), succeeds);
+    const caller = new AbortController();
+    const client = clientWith({ maxRetries: 0, fetchImpl });
+    const outcome = observe(client.request('/v1/pages', { maxRetries: 2, signal: caller.signal }));
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    expect(outcome).toEqual({ state: 'resolved', value: { ok: true } });
+    expect(times).toEqual([0, 500, 1_500]);
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+
+  it('lowers a client maxRetries of 3 to 0 for one call and cleans up', async () => {
+    const { fetchImpl, times } = inTurn(replies(503));
+    const caller = new AbortController();
+    const client = clientWith({ maxRetries: 3, fetchImpl });
+    const outcome = observe(client.request('/v1/pages', { maxRetries: 0, signal: caller.signal }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'http_error', status: 503 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(times).toEqual([0]);
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+
+  it('lowers a client maxRetries of 3 to 1 for one call and cleans up', async () => {
+    const { fetchImpl, times } = inTurn(replies(503));
+    const caller = new AbortController();
+    const client = clientWith({ maxRetries: 3, fetchImpl });
+    const outcome = observe(client.request('/v1/pages', { maxRetries: 1, signal: caller.signal }));
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'http_error', status: 503 });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(times).toEqual([0, 500]);
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+
+  it('never makes POST, DELETE, or bodied GET repeatable and never leaks maxRetries', async () => {
+    const inits: SdkRequestInit[] = [
+      { method: 'POST', json: { a: 1 }, maxRetries: 5 },
+      { method: 'POST', body: 'x', maxRetries: 5 },
+      { method: 'DELETE', maxRetries: 5 },
+      { method: 'GET', body: 'x', maxRetries: 5 },
+    ];
+    for (const init of inits) {
+      const fetchImpl = vi.fn<typeof fetch>(async (_input, callInit) => {
+        expectCleanOverrideInit(callInit);
+        return new Response('{}', { status: 503 });
+      });
+      const client = clientWith({ fetchImpl });
+      const error = await rejectionOf(client.request('/v1/pages', init));
+      expect(error).toMatchObject({ code: 'http_error', status: 503 });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
+  it('does not retry timeouts, 400, or 404 with call maxRetries 5 and keeps client timeout', async () => {
+    const hangRun = inTurn(hangsUntilAborted);
+    const timeoutClient = clientWith({ timeoutMs: 100, fetchImpl: hangRun.fetchImpl });
+    const timeoutOutcome = observe(timeoutClient.request('/v1/pages', { maxRetries: 5 }));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(timeoutOutcome.state).toBe('rejected');
+    expect(timeoutOutcome.value).toMatchObject({
+      code: 'timeout',
+      message: TIMEOUT_MESSAGE(100),
+    });
+    expect(hangRun.fetchImpl).toHaveBeenCalledTimes(1);
+    expectCleanOverrideInit(hangRun.fetchImpl.mock.calls[0]?.[1]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    for (const status of [400, 404]) {
+      const run = inTurn(replies(status));
+      const client = clientWith({ maxRetries: 4, fetchImpl: run.fetchImpl });
+      const outcome = observe(client.request('/v1/pages', { maxRetries: 5 }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(outcome.value).toMatchObject({ code: 'http_error', status });
+      expect(run.fetchImpl).toHaveBeenCalledTimes(1);
+      expectCleanOverrideInit(run.fetchImpl.mock.calls[0]?.[1]);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
+  it('keeps Retry-After and backoff policy with call maxRetries 2 and random 0.4', async () => {
+    vi.mocked(Math.random).mockReturnValue(0.4);
+    const { fetchImpl, times } = inTurn(replies(503, { 'retry-after': '2' }));
+    const client = clientWith({ maxRetries: 0, timeoutMs: 30_000, fetchImpl });
+    const outcome = observe(client.request('/v1/pages', { maxRetries: 2 }));
+    await vi.advanceTimersByTimeAsync(4_000);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'http_error', status: 503 });
+    expect(times).toEqual([0, 2_000, 4_000]);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['429', replies(429)],
+    ['500', replies(500)],
+    ['502', replies(502)],
+    ['503', replies(503)],
+    ['504', replies(504)],
+    ['a refused connection', refusesConnection],
+  ])('guard: retries %s once to 200 with maxRetries 1', async (_name, reply) => {
+    const { fetchImpl, times } = inTurn(reply, succeeds);
+    const outcome = observe(
+      clientWith({ maxRetries: 1, fetchImpl }).request('/v1/pages', { maxRetries: 1 }),
+    );
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(outcome).toEqual({ state: 'resolved', value: { ok: true } });
+    expect(times).toEqual([0, 500]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('per-call timeoutMs override bounds whole request', () => {
+  useRetryClock();
+
+  it('bounds retries to 2000 ms with call timeoutMs 2000 and maxRetries 5', async () => {
+    const { fetchImpl, times } = inTurn(replies(503));
+    const caller = new AbortController();
+    const client = clientWith({ timeoutMs: 30_000, fetchImpl });
+    const outcome = observe(
+      client.request('/v1/pages', { timeoutMs: 2_000, maxRetries: 5, signal: caller.signal }),
+    );
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'http_error', status: 503 });
+    expect(times).toEqual([0, 500, 1_500]);
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+
+  it('bounds retries to 600 ms with call timeoutMs 600 and maxRetries 5', async () => {
+    const { fetchImpl, times } = inTurn(replies(503));
+    const caller = new AbortController();
+    const client = clientWith({ timeoutMs: 30_000, fetchImpl });
+    const outcome = observe(
+      client.request('/v1/pages', { timeoutMs: 600, maxRetries: 5, signal: caller.signal }),
+    );
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'http_error', status: 503 });
+    expect(times).toEqual([0, 500]);
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+
+  it('extends a client timeout of 100 ms to call timeoutMs 30000 on hang', async () => {
+    const { fetchImpl, times } = inTurn(hangsUntilAborted);
+    const caller = new AbortController();
+    const client = clientWith({ timeoutMs: 100, fetchImpl });
+    const outcome = observe(
+      client.request('/v1/pages', { timeoutMs: 30_000, signal: caller.signal }),
+    );
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(outcome.state).toBe('pending');
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(outcome.state).toBe('pending');
+    await vi.advanceTimersByTimeAsync(900);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toBeInstanceOf(NotNoteError);
+    expect(outcome.value).toMatchObject({
+      code: 'timeout',
+      message: TIMEOUT_MESSAGE(30_000),
+    });
+    expect('cause' in (outcome.value as object)).toBe(false);
+    expect(times).toEqual([0]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+
+  it('shortens a client timeout of 30000 ms to call timeoutMs 50 on hang', async () => {
+    const { fetchImpl } = inTurn(hangsUntilAborted);
+    const caller = new AbortController();
+    const client = clientWith({ timeoutMs: 30_000, fetchImpl });
+    const outcome = observe(client.request('/v1/pages', { timeoutMs: 50, signal: caller.signal }));
+
+    await vi.advanceTimersByTimeAsync(49);
+    expect(outcome.state).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toBeInstanceOf(NotNoteError);
+    expect(outcome.value).toMatchObject({
+      code: 'timeout',
+      message: TIMEOUT_MESSAGE(50),
+    });
+    expect('cause' in (outcome.value as object)).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+});
+
+describe('per-call timeoutMs validation', () => {
+  useRetryClock();
+
+  it('accepts 1 and 2147483647 as call timeoutMs bounds', async () => {
+    const shortHang = inTurn(hangsUntilAborted);
+    const shortClient = clientWith({ timeoutMs: 30_000, fetchImpl: shortHang.fetchImpl });
+    const shortOutcome = observe(shortClient.request('/v1/pages', { timeoutMs: 1 }));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(shortOutcome.value).toMatchObject({
+      code: 'timeout',
+      message: TIMEOUT_MESSAGE(1),
+    });
+    expect(shortHang.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const longHang = inTurn(hangsUntilAborted);
+    const longClient = clientWith({ timeoutMs: 50, fetchImpl: longHang.fetchImpl });
+    const longOutcome = observe(longClient.request('/v1/pages', { timeoutMs: 2_147_483_647 }));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(longOutcome.state).toBe('pending');
+    await vi.advanceTimersByTimeAsync(2_147_483_647 - 50);
+    expect(longOutcome.value).toMatchObject({
+      code: 'timeout',
+      message: TIMEOUT_MESSAGE(2_147_483_647),
+    });
+    expect('cause' in (longOutcome.value as object)).toBe(false);
+    expect(longHang.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648, null, '3'])(
+    'rejects %s as call timeoutMs with zero side effects',
+    async (value) => {
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response('{}'));
+      const caller = new AbortController();
+      const client = clientWith({ fetchImpl });
+
+      await expectRejectsWith(
+        client.request('/v1/pages', {
+          timeoutMs: value as unknown as number,
+          signal: caller.signal,
+        }),
+        'invalid_timeout',
+        TIMEOUT_RANGE_MESSAGE,
+      );
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expectNoCallerListeners(caller.signal);
+    },
+  );
+
+  it('guard: createClient still throws synchronously on invalid timeoutMs and accepts bounds', () => {
+    for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648, null]) {
+      expect(() => clientWith({ timeoutMs: value as number })).toThrow(NotNoteError);
+    }
+    expect(() => clientWith({ timeoutMs: 1 })).not.toThrow();
+    expect(() => clientWith({ timeoutMs: 2_147_483_647 })).not.toThrow();
+  });
+});
+
+describe('per-call maxRetries validation', () => {
+  useRetryClock();
+
+  it.each([
+    {
+      label: '0 over client 3',
+      clientMaxRetries: 3,
+      callMaxRetries: 0,
+      advanceMs: 0,
+      expectedTimes: [0],
+      resolves: false,
+    },
+    {
+      label: '3 over client 0',
+      clientMaxRetries: 0,
+      callMaxRetries: 3,
+      advanceMs: 3_500,
+      expectedTimes: [0, 500, 1_500, 3_500],
+      resolves: false,
+    },
+    {
+      label: '1000000 over client 0',
+      clientMaxRetries: 0,
+      callMaxRetries: 1_000_000,
+      advanceMs: 15_500,
+      expectedTimes: [0, 500, 1_500, 3_500, 7_500, 15_500],
+      resolves: true,
+    },
+  ])('accepts maxRetries $label', async (testCase) => {
+    const sequence = testCase.resolves
+      ? inTurn(replies(503), replies(503), replies(503), replies(503), replies(503), succeeds)
+      : inTurn(replies(503));
+    const client = clientWith({
+      maxRetries: testCase.clientMaxRetries,
+      fetchImpl: sequence.fetchImpl,
+    });
+    const outcome = observe(client.request('/v1/pages', { maxRetries: testCase.callMaxRetries }));
+    await vi.advanceTimersByTimeAsync(testCase.advanceMs);
+
+    if (testCase.resolves) {
+      expect(outcome).toEqual({ state: 'resolved', value: { ok: true } });
+    } else {
+      expect(outcome.state).toBe('rejected');
+      expect(outcome.value).toMatchObject({ code: 'http_error', status: 503 });
+    }
+    expect(sequence.times).toEqual(testCase.expectedTimes);
+    expect(sequence.fetchImpl).toHaveBeenCalledTimes(testCase.expectedTimes.length);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, null, '3'])(
+    'rejects %s as call maxRetries with zero side effects',
+    async (value) => {
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response('{}'));
+      const caller = new AbortController();
+      const client = clientWith({ fetchImpl });
+
+      await expectRejectsWith(
+        client.request('/v1/pages', {
+          maxRetries: value as unknown as number,
+          signal: caller.signal,
+        }),
+        'invalid_max_retries',
+        MAX_RETRIES_RANGE_MESSAGE,
+      );
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expectNoCallerListeners(caller.signal);
+    },
+  );
+
+  it('guard: createClient still throws synchronously on invalid maxRetries', () => {
+    for (const value of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, null]) {
+      expect(() => clientWith({ maxRetries: value as number })).toThrow(NotNoteError);
+    }
+  });
+
+  it('guard: json and body conflict rejects invalid_body before timeoutMs override validation', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('{}'));
+    const caller = new AbortController();
+    const client = clientWith({ fetchImpl });
+
+    await expectRejectsWith(
+      client.request('/v1/pages', {
+        method: 'POST',
+        json: {},
+        body: 'x',
+        timeoutMs: 0,
+        signal: caller.signal,
+      }),
+      'invalid_body',
+      'json and body cannot be used together',
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+});
+
+describe('per-call override getter and signal order', () => {
+  useRetryClock();
+
+  it('rejects pre-aborted request before override getters and keeps override working later', async () => {
+    const reason = new Error('cancelled before overrides');
+    const fetchImpl = vi.fn(hangsUntilAborted);
+    const client = clientWith({ fetchImpl });
+    let read = false;
+    const init: SdkRequestInit = {
+      signal: AbortSignal.abort(reason),
+      get timeoutMs(): number {
+        read = true;
+        throw new Error('timeoutMs getter ran');
+      },
+      get maxRetries(): number {
+        read = true;
+        throw new Error('maxRetries getter ran');
+      },
+    };
+
+    await expect(rejectionOf(client.request('/v1/pages', init))).resolves.toBe(reason);
+    expect(read).toBe(false);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    const outcome = observe(client.request('/v1/pages', { timeoutMs: 50 }));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(outcome.value).toMatchObject({ code: 'timeout', message: TIMEOUT_MESSAGE(50) });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects pre-aborted health before override getters and keeps override working later', async () => {
+    const reason = new Error('cancelled health before overrides');
+    const fetchImpl = vi.fn(hangsUntilAborted);
+    const client = clientWith({ fetchImpl });
+    let read = false;
+    const options = {
+      signal: AbortSignal.abort(reason),
+      get timeoutMs(): number {
+        read = true;
+        throw new Error('timeoutMs getter ran');
+      },
+      get maxRetries(): number {
+        read = true;
+        throw new Error('maxRetries getter ran');
+      },
+    };
+
+    await expect(rejectionOf(client.health(options))).resolves.toBe(reason);
+    expect(read).toBe(false);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    const outcome = observe(client.health({ timeoutMs: 50 }));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(outcome.value).toMatchObject({ code: 'timeout', message: TIMEOUT_MESSAGE(50) });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['request timeoutMs', 'request maxRetries', 'health timeoutMs', 'health maxRetries'])(
+    'propagates throwing %s getter unchanged without side effects and keeps defaults for later calls',
+    async (which) => {
+      const failure = new Error(`getter failure for ${which}`);
+      const caller = new AbortController();
+      let hangNext = false;
+      const fetchImpl = vi.fn<typeof fetch>((input, init) => {
+        if (hangNext || String(input).endsWith('/hang')) {
+          return hangsUntilAborted(input, init);
+        }
+        return succeeds(input, init);
+      });
+      const client = clientWith({ maxRetries: 0, timeoutMs: 30_000, fetchImpl });
+      const [kind, field] = which.split(' ') as ['request' | 'health', 'timeoutMs' | 'maxRetries'];
+      const options = {
+        signal: caller.signal,
+        get [field](): number {
+          throw failure;
+        },
+      };
+      const call =
+        kind === 'request' ? client.request('/v1/pages', options) : client.health(options);
+
+      await expect(rejectionOf(call)).resolves.toBe(failure);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expectNoCallerListeners(caller.signal);
+
+      if (kind === 'request') {
+        await expect(client.request('/v1/pages')).resolves.toEqual({ ok: true });
+        const override = observe(client.request('/hang', { timeoutMs: 50 }));
+        await vi.advanceTimersByTimeAsync(50);
+        expect(override.value).toMatchObject({
+          code: 'timeout',
+          message: TIMEOUT_MESSAGE(50),
+        });
+      } else {
+        await expect(client.health()).resolves.toEqual({ ok: true });
+        hangNext = true;
+        const override = observe(client.health({ timeoutMs: 50 }));
+        await vi.advanceTimersByTimeAsync(50);
+        expect(override.value).toMatchObject({
+          code: 'timeout',
+          message: TIMEOUT_MESSAGE(50),
+        });
+      }
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+      expectNoCallerListeners(caller.signal);
+    },
+  );
+});
+
+describe('per-call health overrides', () => {
+  useRetryClock();
+
+  it('retries health with call maxRetries 2 and timeoutMs 5000 and cleans up', async () => {
+    const inits: (RequestInit | undefined)[] = [];
+    const urls: string[] = [];
+    const times: number[] = [];
+    const fetchImpl = vi.fn<typeof fetch>((input, init) => {
+      times.push(Date.now() - RETRY_START);
+      inits.push(init);
+      urls.push(String(input));
+      if (inits.length < 3) {
+        return replies(503)(input, init);
+      }
+      return new Response(JSON.stringify(HEALTH_PAYLOAD));
+    });
+    const caller = new AbortController();
+    const client = clientWith({ maxRetries: 0, fetchImpl });
+    const outcome = observe(
+      client.health({ maxRetries: 2, timeoutMs: 5_000, signal: caller.signal }),
+    );
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    expect(outcome).toEqual({ state: 'resolved', value: HEALTH_PAYLOAD });
+    expect(times).toEqual([0, 500, 1_500]);
+    expect(urls).toEqual([
+      `${BASE_URL}/v1/health`,
+      `${BASE_URL}/v1/health`,
+      `${BASE_URL}/v1/health`,
+    ]);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    for (const init of inits) {
+      expectCleanOverrideInit(init);
+      expect(init).not.toHaveProperty('method');
+      expect(init).not.toHaveProperty('body');
+      expect(init).not.toHaveProperty('content-type');
+      expect(new Headers(init?.headers).has('content-type')).toBe(false);
+    }
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+
+  it('bounds health timeout with call timeoutMs 50 on client 30000 and cleans up', async () => {
+    const { fetchImpl, times } = inTurn(hangsUntilAborted);
+    const caller = new AbortController();
+    const client = clientWith({ timeoutMs: 30_000, fetchImpl });
+    const outcome = observe(client.health({ timeoutMs: 50, signal: caller.signal }));
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'timeout', message: TIMEOUT_MESSAGE(50) });
+    expect('cause' in (outcome.value as object)).toBe(false);
+    expect(times).toEqual([0]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+
+  it('lowers health client maxRetries 3 to call maxRetries 0 on 503 and cleans up', async () => {
+    const { fetchImpl, times } = inTurn(replies(503));
+    const caller = new AbortController();
+    const client = clientWith({ maxRetries: 3, fetchImpl });
+    const outcome = observe(client.health({ maxRetries: 0, signal: caller.signal }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(outcome.state).toBe('rejected');
+    expect(outcome.value).toMatchObject({ code: 'http_error', status: 503 });
+    expect(times).toEqual([0]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expectCleanOverrideInit(fetchImpl.mock.calls[0]?.[1]);
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+
+  it.each([
+    ['timeoutMs', { timeoutMs: 0 }, 'invalid_timeout', TIMEOUT_RANGE_MESSAGE],
+    ['maxRetries', { maxRetries: -1 }, 'invalid_max_retries', MAX_RETRIES_RANGE_MESSAGE],
+  ] as const)('rejects health invalid %s with Z and N', async (_key, overrides, code, message) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(HEALTH_PAYLOAD)));
+    const caller = new AbortController();
+    const client = clientWith({ fetchImpl });
+
+    await expectRejectsWith(client.health({ ...overrides, signal: caller.signal }), code, message);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expectNoCallerListeners(caller.signal);
+  });
+
+  it('guard: health() and health({ signal }) keep URL, headers, retry, and abort behavior', async () => {
+    const healthOk = async () => new Response(JSON.stringify(HEALTH_PAYLOAD));
+    const retry = inTurn(replies(503), healthOk);
+    const plainClient = clientWith({ maxRetries: 1, fetchImpl: retry.fetchImpl });
+    const retryOutcome = observe(plainClient.health());
+    await vi.advanceTimersByTimeAsync(500);
+    expect(retryOutcome).toEqual({ state: 'resolved', value: HEALTH_PAYLOAD });
+    expect(retry.times).toEqual([0, 500]);
+    const urls = retry.fetchImpl.mock.calls.map(([input]) => String(input));
+    expect(urls).toEqual([`${BASE_URL}/v1/health`, `${BASE_URL}/v1/health`]);
+    const firstInit = retry.fetchImpl.mock.calls[0]?.[1];
+    expect(firstInit).not.toHaveProperty('method');
+    expect(firstInit).not.toHaveProperty('body');
+    expect(new Headers(firstInit?.headers).get('accept')).toBe('application/json');
+    expect(vi.getTimerCount()).toBe(0);
+
+    const reason = new Error('caller stopped health');
+    const signalFetch = vi.fn<typeof fetch>(hangsUntilAborted);
+    const signalClient = clientWith({ fetchImpl: signalFetch });
+    const preAborted = await rejectionOf(
+      signalClient.health({ signal: AbortSignal.abort(reason) }),
+    );
+    expect(preAborted).toBe(reason);
+    expect(signalFetch).not.toHaveBeenCalled();
+
+    const controller = new AbortController();
+    const liveOutcome = observe(signalClient.health({ signal: controller.signal }));
+    controller.abort(reason);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(liveOutcome.state).toBe('rejected');
+    expect(liveOutcome.value).toBe(reason);
+    expect(signalFetch).toHaveBeenCalledTimes(1);
+    expect(String(signalFetch.mock.calls[0]?.[0])).toBe(`${BASE_URL}/v1/health`);
+    expectNoCallerListeners(controller.signal);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
