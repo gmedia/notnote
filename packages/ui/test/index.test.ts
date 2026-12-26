@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   colors,
   fontSizes,
+  notionColorCss,
   notionColorStyle,
   radii,
   spacing,
@@ -308,5 +309,90 @@ describe('Notion colors', () => {
     for (const { pair, ratio } of ratios) {
       expect(ratio, pair).toBeGreaterThanOrEqual(4.5);
     }
+  });
+});
+
+describe('notionColorCss', () => {
+  const expectedEntries = NOTION_COLORS.flatMap((name) => [
+    { name, selector: `[data-color='${name}']`, declaration: `color: var(--nn-${name}-text)` },
+    {
+      name: `${name}_background`,
+      selector: `[data-color='${name}_background']`,
+      declaration: `background-color: var(--nn-${name}-background)`,
+    },
+  ]);
+
+  it('writes 18 top-level rules in text-then-background order with one trailing line break', () => {
+    const css = notionColorCss();
+    const rules = readRules(css);
+
+    expect(rules).toHaveLength(18);
+    expect(rules.every((rule) => rule.media === '')).toBe(true);
+    expect(rules.map((rule) => rule.selector)).toEqual(
+      expectedEntries.map((entry) => entry.selector),
+    );
+    expect(css.length).toBe(1252);
+    expect(css.endsWith('\n')).toBe(true);
+    expect(css.endsWith('\n\n')).toBe(false);
+    expect(css.split('\n')).toHaveLength(55);
+    expect(css.split('\n').filter((line) => line !== '')).toHaveLength(54);
+  });
+
+  it('sets only the matching color or background-color variable in each rule', () => {
+    const rules = readRules(notionColorCss());
+
+    for (const { selector, declaration } of expectedEntries) {
+      expect(rules.find((rule) => rule.selector === selector)?.declarations).toEqual([declaration]);
+    }
+    expect(rules.find((rule) => rule.selector === "[data-color='red']")?.declarations).toEqual([
+      'color: var(--nn-red-text)',
+    ]);
+    expect(
+      rules.find((rule) => rule.selector === "[data-color='red_background']")?.declarations,
+    ).toEqual(['background-color: var(--nn-red-background)']);
+  });
+
+  it('matches notionColorStyle and uses only variables defined in every themeCss rule', () => {
+    const rules = readRules(notionColorCss());
+    const themeRules = readRules(themeCss());
+
+    expect(themeCss().length).toBe(2425);
+    expect(themeCss()).not.toContain('data-color');
+    expect(themeRules).toHaveLength(3);
+
+    for (const name of NOTION_COLORS) {
+      const textStyle = notionColorStyle(name);
+      const backgroundStyle = notionColorStyle(`${name}_background`);
+      expect(textStyle.color).toBe(`var(--nn-${name}-text)`);
+      expect(backgroundStyle.backgroundColor).toBe(`var(--nn-${name}-background)`);
+      expect(
+        rules.find((rule) => rule.selector === `[data-color='${name}']`)?.declarations,
+      ).toEqual([`color: ${textStyle.color}`]);
+      expect(
+        rules.find((rule) => rule.selector === `[data-color='${name}_background']`)?.declarations,
+      ).toEqual([`background-color: ${backgroundStyle.backgroundColor}`]);
+    }
+
+    const references = rules.flatMap((rule) =>
+      rule.declarations.map((declaration) => declaration.slice(declaration.indexOf(' ') + 1)),
+    );
+    for (const reference of references) {
+      const variable = variableName(reference);
+      for (const themeRule of themeRules) {
+        const names = themeRule.declarations
+          .map((declaration) => declaration.slice(0, declaration.indexOf(':')))
+          .filter((name) => name !== 'color-scheme');
+        expect(names, themeRule.selector).toContain(variable);
+      }
+    }
+  });
+
+  it('omits default and teal rules and writes no less-than character', () => {
+    const selectors = readRules(notionColorCss()).map((rule) => rule.selector);
+
+    expect(selectors).not.toContain("[data-color='default']");
+    expect(selectors).not.toContain("[data-color='default_background']");
+    expect(selectors).not.toContain("[data-color='teal']");
+    expect(notionColorCss()).not.toContain('<');
   });
 });

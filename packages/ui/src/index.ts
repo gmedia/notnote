@@ -149,6 +149,18 @@ export function notionColorStyle(name: string): NotionColorStyle {
   return NOTION_COLOR_STYLES.get(name) ?? {};
 }
 
+export function notionColorCss(): string {
+  const rules: string[] = [];
+  for (const [name, style] of NOTION_COLOR_STYLES) {
+    if (style.color !== undefined) {
+      rules.push(`[data-color='${name}'] {\n  color: ${style.color};\n}`);
+    } else if (style.backgroundColor !== undefined) {
+      rules.push(`[data-color='${name}'] {\n  background-color: ${style.backgroundColor};\n}`);
+    }
+  }
+  return `${rules.join('\n')}\n`;
+}
+
 export const fontSizes = {
   xs: '12px',
   sm: '14px',
