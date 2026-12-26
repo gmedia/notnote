@@ -904,9 +904,11 @@ describe('usage', () => {
         '  notnote-import plan   --source notion --workspace <id>',
     );
     expect(text).toContain(
-      'formatting, compare-block-types or broken-anchors to print the result as JSON.',
+      'formatting, compare-block-types, broken-anchors or equations to print the result as JSON.',
     );
-    expect(text).toContain('formatting, compare-block-types and broken-anchors work so far.');
+    expect(text).toContain(
+      'formatting, compare-block-types, broken-anchors and equations work so far.',
+    );
     expect(text).toContain(
       'For compare, compare-parents, compare-layout, compare-checksums, compare-content and compare-block-types, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     );
