@@ -27,7 +27,6 @@ type ContainerKind = Shape | 'json';
 const HOME_ID = '0123456789abcdef0123456789abcdef';
 const TASKS_ID = 'aaaabbbbccccddddeeeeffff00001111';
 const PLAN_ID = '11112222333344445555666677778888';
-const EXTRA_ID = '99998888777766665555444433332222';
 const U1 = '11111111-1111-4111-8111-111111111111';
 const U2 = '22222222-2222-4222-8222-222222222222';
 const PART = 'Export-1-Part-1.zip';
