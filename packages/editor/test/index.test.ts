@@ -2302,6 +2302,20 @@ describe('notionInlineHtmlToRichText', () => {
       ).toEqual(E('$k$'));
     });
 
+    it('closes every emitted equation delimiter around outer br line breaks', () => {
+      const outerBr = notionInlineHtmlToRichText('a<br>' + T(A('x')));
+      const innerBr = notionInlineHtmlToRichText(T('<br>' + A('x')));
+      expect(outerBr).toEqual(E('a\n$x$'));
+      expect(outerBr).toEqual([s('a\n$x$')]);
+      expect(innerBr).toEqual(E('$x$'));
+      expect(innerBr).toEqual([s('$x$')]);
+      for (const spans of [outerBr, innerBr]) {
+        const texts = spans.map((span) => span.text).join('');
+        expect(texts.match(/\$[^$]+\$/g)).toEqual(['$x$']);
+        expect(texts.indexOf('$')).toBe(texts.lastIndexOf('$') - 2);
+      }
+    });
+
     it('appends TeX directly as text without re-parsing HTML or double-decoding entities', () => {
       const injected = notionInlineHtmlToRichText(T(A('&lt;img src=x&gt;')));
       expect(injected).toEqual(E('$<img src=x>$'));
