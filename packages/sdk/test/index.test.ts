@@ -2251,7 +2251,7 @@ describe('per-call override getter and signal order', () => {
         if (hangNext || String(input).endsWith('/hang')) {
           return hangsUntilAborted(input, init);
         }
-        return succeeds(input, init);
+        return new Response('{"ok":true}');
       });
       const client = clientWith({ maxRetries: 0, timeoutMs: 30_000, fetchImpl });
       const [kind, field] = which.split(' ') as ['request' | 'health', 'timeoutMs' | 'maxRetries'];
@@ -2306,7 +2306,7 @@ describe('per-call health overrides', () => {
       inits.push(init);
       urls.push(String(input));
       if (inits.length < 3) {
-        return replies(503)(input, init);
+        return new Response('{"reason":"test"}', { status: 503 });
       }
       return new Response(JSON.stringify(HEALTH_PAYLOAD));
     });
