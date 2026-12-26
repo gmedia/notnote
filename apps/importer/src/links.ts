@@ -213,6 +213,24 @@ const FIDELITY_SKIPPED_ELEMENTS: ReadonlySet<string> = new Set(['header']);
 const FIDELITY_SVG_MATH_ELEMENTS: ReadonlySet<string> = new Set(['svg', 'math']);
 const FIDELITY_UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
+export interface CountedBlock {
+  readonly type: NotionBlockType;
+  readonly id: string;
+  readonly element: string;
+  readonly classes: readonly string[];
+}
+
+type FoundBlockType = NotionBlockType | PendingFigure;
+
+interface FoundBlock extends Omit<CountedBlock, 'type'> {
+  readonly type: FoundBlockType;
+}
+
+interface FidelityScan {
+  readonly blocks: readonly FoundBlock[];
+  readonly types: readonly FoundBlockType[];
+}
+
 interface PendingFigure {
   bookmark: boolean;
   media: boolean;
@@ -743,7 +761,19 @@ function blockType(classes: readonly string[]): NotionBlockType | undefined {
 }
 
 export function findFidelityBlockTypes(html: string): NotionBlockType[] {
-  const types: NotionBlockType[] = [];
+  return scanFidelityBlocks(html).types.map(finalBlockType);
+}
+
+export function findFidelityBlocks(html: string): CountedBlock[] {
+  return scanFidelityBlocks(html).blocks.map((block) => ({
+    ...block,
+    type: finalBlockType(block.type),
+  }));
+}
+
+function scanFidelityBlocks(html: string): FidelityScan {
+  const blocks: FoundBlock[] = [];
+  const types: FoundBlockType[] = [];
   const stack: OpenElement[] = [];
   const openIndexes = new Map<string, number[]>();
   const openFigures: PendingFigure[] = [];
@@ -781,7 +811,7 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
       }
       if (entry.figure !== undefined) {
         openFigures.pop();
-        types.push(figureBlockType(entry.figure));
+        types.push(entry.figure);
       }
     }
   };
@@ -825,22 +855,23 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
       } else {
         countedBlock = true;
         const type = fidelityBlockType(tag.name, classes);
-        if (type !== undefined) {
-          types.push(type);
-        } else if (tag.name === 'figure') {
-          const figure: PendingFigure = {
+        if (type === undefined && tag.name === 'figure') {
+          pendingFigure = {
             bookmark: false,
             media: classes.includes(SOURCE_CLASS),
             blockDepth: countedBlocks + 1,
           };
-          if (isVoid) {
-            types.push(figureBlockType(figure));
-          } else {
-            pendingFigure = figure;
-          }
-        } else {
-          types.push('unsupported');
         }
+        const foundType = type ?? pendingFigure ?? 'unsupported';
+        if (pendingFigure === undefined || isVoid) {
+          types.push(foundType);
+        }
+        blocks.push({
+          type: foundType,
+          id: blockId(tag),
+          element: tag.name,
+          classes: classes.filter((className) => className !== ''),
+        });
       }
     }
 
@@ -893,9 +924,13 @@ export function findFidelityBlockTypes(html: string): NotionBlockType[] {
   }
 
   for (const figure of openFigures) {
-    types.push(figureBlockType(figure));
+    types.push(figure);
   }
-  return types;
+  return { blocks, types };
+}
+
+function finalBlockType(type: FoundBlockType): NotionBlockType {
+  return typeof type === 'string' ? type : figureBlockType(type);
 }
 
 function fidelityBlockType(name: string, classes: readonly string[]): NotionBlockType | undefined {
@@ -948,7 +983,7 @@ export function findPageLinks(html: string): string[] {
       }
     } else if (tag?.name === 'figure') {
       if (tag.isStartTag) {
-        figureIds.push(isLinkToPage(tag) ? figureId(tag) : figureIds.at(-1));
+        figureIds.push(isLinkToPage(tag) ? blockId(tag) : figureIds.at(-1));
       } else {
         figureIds.pop();
       }
@@ -973,7 +1008,7 @@ function isLinkToPage({ classNames }: Tag): boolean {
   return classNames.split(CLASS_SEPARATOR).includes(LINK_TO_PAGE_CLASS);
 }
 
-function figureId({ id }: Tag): string {
+function blockId({ id }: Tag): string {
   return decodeEntities(id).replaceAll('-', '').toLowerCase();
 }
 

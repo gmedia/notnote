@@ -76,6 +76,11 @@ import { listPageTree, type ExportPageTree, type PageTreeNode } from './page-tre
 import { listPages, type ExportedPage } from './pages.js';
 import { listPeople, type ExportedPerson } from './people.js';
 import {
+  listPlaceholders,
+  type ExportedPlaceholder,
+  type ExportPlaceholders,
+} from './placeholders.js';
+import {
   countRelationLinks,
   listMissingRelations,
   listRelations,
@@ -159,6 +164,8 @@ export function usage(): string {
     '  notnote-import page-parents <export.zip>',
     '  notnote-import page-tree <folder>',
     '  notnote-import page-tree <export.zip>',
+    '  notnote-import placeholders <folder>',
+    '  notnote-import placeholders <export.zip>',
     '  notnote-import duplicate-titles <folder>',
     '  notnote-import duplicate-titles <export.zip>',
     '  notnote-import compare <old> <new>',
@@ -192,7 +199,7 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
@@ -202,7 +209,7 @@ export function usage(): string {
     '',
     'content is experimental: its name and output may change.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -267,6 +274,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'page-tree') {
     return runPageTree(args, output);
+  }
+  if (command === 'placeholders') {
+    return runPlaceholders(args, output);
   }
   if (command === 'duplicate-titles') {
     return runDuplicateTitles(args, output);
@@ -479,6 +489,15 @@ function runPageTree(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ tree: result.tree }),
   });
   return tree === undefined ? 1 : 0;
+}
+
+function runPlaceholders(args: readonly string[], output: CliOutput): number {
+  const placeholders = printExport(args, output, {
+    read: listPlaceholders,
+    toText: placeholdersReport,
+    toJson: (result) => ({ placeholders: result.placeholders }),
+  });
+  return placeholders === undefined ? 1 : 0;
 }
 
 function runDuplicateTitles(args: readonly string[], output: CliOutput): number {
@@ -1240,6 +1259,27 @@ function pageTreeNodeLine(node: PageTreeNode): string {
   }
   const label = node.kind === 'page' ? 'Page' : 'Database';
   return `${label}: ${node.title} -> ${NOTION_ADDRESS_START}${node.id}`;
+}
+
+function placeholdersReport({
+  placeholders,
+  pagesWithPlaceholders,
+  pages,
+}: ExportPlaceholders): string {
+  const lines = placeholders.map(placeholderLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Placeholders:'.padEnd(VALUE_COLUMN)}${placeholders.length}`,
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pagesWithPlaceholders} of ${pages}`,
+  );
+  return lines.join('\n');
+}
+
+function placeholderLine({ title, id, blockId, element, classes }: ExportedPlaceholder): string {
+  const block = [element, ...classes].join('.');
+  return `Placeholder: ${block} -> ${title} -> ${NOTION_ADDRESS_START}${id}#${blockId}`;
 }
 
 function fidelityReport({
