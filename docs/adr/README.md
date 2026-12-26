@@ -28,3 +28,7 @@ Format: context, decision, consequences. Status values: `Proposed`, `Accepted`, 
 - [ADR-008](0008-tenancy-rls.md)
 
 Remaining records are tracked in the internal build plan and will be added as implementation starts.
+
+## Proposed ADRs
+
+- [ADR-018](0018-postgres-client-and-migrations.md)
