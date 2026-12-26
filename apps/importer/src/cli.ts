@@ -74,6 +74,11 @@ import {
   type MissingRelation,
 } from './relations.js';
 import { listRowPages, type ExportRowPages, type ExportedRowPage } from './row-page-list.js';
+import {
+  verifyChecksums,
+  type ChecksumMismatch,
+  type ChecksumVerification,
+} from './verify-checksums.js';
 
 const VALUE_COLUMN = 14;
 const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
@@ -133,6 +138,8 @@ export function usage(): string {
     '  notnote-import attachments <export.zip>',
     '  notnote-import checksums <folder>',
     '  notnote-import checksums <export.zip>',
+    '  notnote-import verify-checksums <folder> <list>',
+    '  notnote-import verify-checksums <export.zip> <list>',
     '  notnote-import embeds <folder>',
     '  notnote-import embeds <export.zip>',
     '  notnote-import people <folder>',
@@ -174,11 +181,11 @@ export function usage(): string {
     '',
     'For compare-manifest, <old> and <new> are each a folder, a ZIP file or a .json file saved with manifest --json, and the older one comes first.',
     '',
-    'To check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.',
+    'verify-checksums checks an export against a saved checksums list (text from checksums or .json from checksums --json) and exits 0 when every attachment matches and none is unlisted, 2 on a mismatch, and 1 on an error.',
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
@@ -186,7 +193,7 @@ export function usage(): string {
     '',
     'content is experimental: its name and output may change.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -227,6 +234,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'checksums') {
     return runChecksums(args, output);
+  }
+  if (command === 'verify-checksums') {
+    return runVerifyChecksums(args, output);
   }
   if (command === 'embeds') {
     return runEmbeds(args, output);
@@ -377,6 +387,20 @@ function runChecksums(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ checksums: result }),
   });
   return checksums === undefined ? 1 : 0;
+}
+
+function runVerifyChecksums(args: readonly string[], output: CliOutput): number {
+  const [exportPath, listPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!exportPath || !listPath || rest.length > 0 || isOption(exportPath) || isOption(listPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const result = printResult(args, output, () => verifyChecksums(exportPath, listPath), {
+    toText: checksumVerificationReport,
+    toJson: ({ matched, listed, mismatches }) => ({ matched, listed, mismatches }),
+  });
+  return result === undefined ? 1 : result.mismatches.length === 0 ? 0 : 2;
 }
 
 function runEmbeds(args: readonly string[], output: CliOutput): number {
@@ -946,6 +970,32 @@ function checksumsReport(checksums: readonly ExportedChecksum[]): string {
 function checksumLine({ path, sha256 }: ExportedChecksum): string {
   const start = path.includes('\\') ? '\\' : '';
   return `${start}${sha256}  ${path.replaceAll('\\', '\\\\')}`;
+}
+
+function checksumVerificationReport({ matched, mismatches }: ChecksumVerification): string {
+  const lines = mismatches.map(checksumMismatchLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (problem: ChecksumMismatch['problem']) =>
+    mismatches.filter((item) => item.problem === problem).length;
+  lines.push(
+    `${'Matched:'.padEnd(VALUE_COLUMN)}${matched}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Missing:'.padEnd(VALUE_COLUMN)}${total('missing')}`,
+    `${'Unlisted:'.padEnd(VALUE_COLUMN)}${total('unlisted')}`,
+  );
+  return lines.join('\n');
+}
+
+function checksumMismatchLine({ problem, path, expected, actual }: ChecksumMismatch): string {
+  if (problem === 'changed') {
+    return `Changed: ${path} (expected: ${expected}, actual: ${actual})`;
+  }
+  if (problem === 'missing') {
+    return `Missing: ${path} (expected: ${expected})`;
+  }
+  return `Unlisted: ${path} (actual: ${actual})`;
 }
 
 function embedsReport(embeds: readonly ExportedEmbed[]): string {
