@@ -1324,11 +1324,36 @@ describe('errors, escaping, summary-only output, and privacy', () => {
     expect(json.exitCode).toBe(0);
     expect(json.stderr).toBe('');
     expect(JSON.parse(json.stdout)).toEqual(result);
+    expect(json.stdout).toContain('\\u000a');
+    expect(json.stdout).toContain('\\u000d');
+    expect(json.stdout).toContain('\\u0009');
     expect(json.stdout).toContain('\\u001b');
     expect(json.stdout).toContain('\\u009b');
+    expect(json.stdout).toContain('"title": "New\\u000d\\u0009\\u001b\\u009bTitle"');
+    expect(json.stdout).toContain('"latex": "x\\u000ay\\u000dz\\u0009\\u001b[31m\\u009b"');
+    expect(json.stdout).not.toContain('\\n');
+    expect(json.stdout).not.toContain('\\r');
+    expect(json.stdout).not.toContain('\\t');
     for (const line of json.stdout.slice(0, -1).split('\n')) {
       expect(line).not.toMatch(/\p{Cc}/u);
     }
+  });
+
+  it('keeps literal backslash escape sequences intact while escaping JSON control characters', () => {
+    const oldDir = writeFolder(
+      { [NOTES_FILE]: pageHtml(blockEq('alpha')) },
+      'literal-backslash-old',
+    );
+    const newDir = writeFolder(
+      { [NOTES_FILE]: pageHtml(blockEq('\\n\\r\\t\\u000a\n')) },
+      'literal-backslash-new',
+    );
+    const result = compareEquations(oldDir, newDir);
+    const json = run('compare-equations', oldDir, newDir, '--json');
+    expect(json.exitCode).toBe(0);
+    expect(json.stderr).toBe('');
+    expect(json.stdout).toContain('"latex": "\\\\n\\\\r\\\\t\\\\u000a\\u000a"');
+    expect(JSON.parse(json.stdout)).toEqual(result);
   });
 
   it('prints exactly four padded summary lines with no leading blank when pages is empty', () => {

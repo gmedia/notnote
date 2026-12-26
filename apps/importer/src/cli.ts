@@ -111,6 +111,7 @@ export interface CliOutput {
 interface ResultFormat<T> {
   readonly toText: (result: T) => string;
   readonly toJson: (result: T) => object;
+  readonly toJsonText?: (result: T) => string;
 }
 
 interface ExportCommand<T> extends ResultFormat<T> {
@@ -656,6 +657,7 @@ function runCompareEquations(args: readonly string[], output: CliOutput): number
   const comparison = printResult(args, output, () => compareEquations(oldPath, newPath), {
     toText: equationComparisonReport,
     toJson: (result) => result,
+    toJsonText: equationJsonReport,
   });
   return comparison === undefined ? 1 : 0;
 }
@@ -800,7 +802,7 @@ function printResult<T>(
   args: readonly string[],
   { stdout, stderr }: CliOutput,
   read: () => T,
-  { toText, toJson }: ResultFormat<T>,
+  { toText, toJson, toJsonText }: ResultFormat<T>,
 ): T | undefined {
   let result: T;
   try {
@@ -813,7 +815,11 @@ function printResult<T>(
     return undefined;
   }
 
-  const report = args.includes(JSON_FLAG) ? jsonReport(toJson(result)) : toText(result);
+  const report = args.includes(JSON_FLAG)
+    ? toJsonText === undefined
+      ? jsonReport(toJson(result))
+      : toJsonText(result)
+    : toText(result);
   if (report !== '') {
     stdout.write(`${report}\n`);
   }
@@ -1478,6 +1484,18 @@ function equationComparisonReport({ pages, unchanged }: EquationComparison): str
     `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
   );
   return lines.join('\n');
+}
+
+function equationJsonReport(value: EquationComparison): string {
+  return JSON.stringify(value, null, 2).replace(
+    /\\(?:["\\/bfnrt]|u[0-9a-f]{4})|[\u007f-\u009f]/g,
+    (token) => {
+      if (token === '\\n') return '\\u000a';
+      if (token === '\\r') return '\\u000d';
+      if (token === '\\t') return '\\u0009';
+      return token.startsWith('\\') ? token : escapeCharacter(token);
+    },
+  );
 }
 
 function equationChangeLines({
