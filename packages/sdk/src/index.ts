@@ -17,8 +17,13 @@ export interface SdkOptions {
   readonly fetchImpl?: typeof fetch;
 }
 
+export type SdkQueryValue = string | number | boolean | null | undefined;
+export type SdkQueryParams =
+  Readonly<Record<string, SdkQueryValue | readonly SdkQueryValue[]>> | URLSearchParams;
+
 export interface SdkRequestInit extends RequestInit {
   readonly json?: unknown;
+  readonly query?: SdkQueryParams | undefined;
 }
 
 export interface HealthResponse {
@@ -81,7 +86,7 @@ export function createClient(options: SdkOptions): NotNoteClient {
         throw callerSignal.reason;
       }
 
-      const { json, ...fetchInit } = { ...init };
+      const { json, query, ...fetchInit } = { ...init };
       if (json !== undefined) {
         if (fetchInit.body !== undefined && fetchInit.body !== null) {
           throw new NotNoteError('invalid_body', 'json and body cannot be used together');
@@ -89,6 +94,7 @@ export function createClient(options: SdkOptions): NotNoteClient {
         fetchInit.body = encodeJson(json);
       }
 
+      const url = appendQuery(`${baseUrl}${path.startsWith('/') ? '' : '/'}${path}`, query);
       const controller = new AbortController();
       const { signal } = controller;
       const onCallerAbort = () => controller.abort(callerSignal?.reason);
@@ -116,7 +122,6 @@ export function createClient(options: SdkOptions): NotNoteClient {
             headers.set('content-type', 'application/json');
           }
 
-          const url = `${baseUrl}${path.startsWith('/') ? '' : '/'}${path}`;
           send = () => fetchImpl(url, { ...fetchInit, headers: new Headers(headers), signal });
         } catch (error) {
           throw failureOf(error, signal);
@@ -219,6 +224,42 @@ function encodeJson(value: unknown): string {
     throw new NotNoteError('invalid_body', message);
   }
   return text;
+}
+
+function appendQuery(url: string, query: SdkQueryParams | undefined): string {
+  if (query === undefined) {
+    return url;
+  }
+  const search = new URLSearchParams();
+  if (query instanceof URLSearchParams) {
+    query.forEach((value, key) => search.append(key, value));
+  } else {
+    for (const [key, value] of Object.entries(query)) {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item !== null && item !== undefined) {
+            search.append(key, String(item));
+          }
+        }
+      } else if (value !== null && value !== undefined) {
+        search.append(key, String(value));
+      }
+    }
+  }
+  const queryString = search.toString();
+  if (queryString === '') {
+    return url;
+  }
+  const hashIndex = url.indexOf('#');
+  const beforeHash = hashIndex === -1 ? url : url.slice(0, hashIndex);
+  const hash = hashIndex === -1 ? '' : url.slice(hashIndex);
+  const separator =
+    beforeHash.endsWith('?') || beforeHash.endsWith('&')
+      ? ''
+      : beforeHash.includes('?')
+        ? '&'
+        : '?';
+  return `${beforeHash}${separator}${queryString}${hash}`;
 }
 
 function isBodyless(response: Response, method = 'GET'): boolean {
