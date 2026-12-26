@@ -424,6 +424,8 @@ describe('usage', () => {
         '  notnote-import page-parents <export.zip>',
         '  notnote-import page-tree <folder>',
         '  notnote-import page-tree <export.zip>',
+        '  notnote-import missing-pages <folder>',
+        '  notnote-import missing-pages <export.zip>',
         '  notnote-import placeholders <folder>',
         '  notnote-import placeholders <export.zip>',
         '  notnote-import duplicate-titles <folder>',
@@ -459,7 +461,7 @@ describe('usage', () => {
         '',
         'checksums needs --json if the path of a file is - or holds a control character.',
         '',
-        'Add --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.',
+        'Add --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, missing-pages, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.',
         '',
         'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
         '',
@@ -469,7 +471,7 @@ describe('usage', () => {
         '',
         'content is experimental: its name and output may change.',
         '',
-        'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
+        'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, missing-pages, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
       ].join('\n'),
     );
   });

@@ -69,8 +69,9 @@ import {
   type ExportedFormattingPage,
   type ExportFormatting,
 } from './formatting.js';
-import { inspectExport, type ExportInspection } from './inspect.js';
+import { inspectExport, type ExportInspection, type SitemapTotals } from './inspect.js';
 import { readManifest, type ExportManifest } from './manifest.js';
+import { listMissingPages, type ExportMissingPages, type MissingPage } from './missing-pages.js';
 import { listPageParents, type PageParent, type PageWithParents } from './page-parents.js';
 import { listPageTree, type ExportPageTree, type PageTreeNode } from './page-tree.js';
 import { listPages, type ExportedPage } from './pages.js';
@@ -164,6 +165,8 @@ export function usage(): string {
     '  notnote-import page-parents <export.zip>',
     '  notnote-import page-tree <folder>',
     '  notnote-import page-tree <export.zip>',
+    '  notnote-import missing-pages <folder>',
+    '  notnote-import missing-pages <export.zip>',
     '  notnote-import placeholders <folder>',
     '  notnote-import placeholders <export.zip>',
     '  notnote-import duplicate-titles <folder>',
@@ -199,7 +202,7 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, missing-pages, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
@@ -209,7 +212,7 @@ export function usage(): string {
     '',
     'content is experimental: its name and output may change.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, missing-pages, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -274,6 +277,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'page-tree') {
     return runPageTree(args, output);
+  }
+  if (command === 'missing-pages') {
+    return runMissingPages(args, output);
   }
   if (command === 'placeholders') {
     return runPlaceholders(args, output);
@@ -489,6 +495,15 @@ function runPageTree(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ tree: result.tree }),
   });
   return tree === undefined ? 1 : 0;
+}
+
+function runMissingPages(args: readonly string[], output: CliOutput): number {
+  const missingPages = printExport(args, output, {
+    read: listMissingPages,
+    toText: missingPagesReport,
+    toJson: (result) => result,
+  });
+  return missingPages === undefined ? 1 : 0;
 }
 
 function runPlaceholders(args: readonly string[], output: CliOutput): number {
@@ -1261,6 +1276,24 @@ function pageTreeNodeLine(node: PageTreeNode): string {
   return `${label}: ${node.title} -> ${NOTION_ADDRESS_START}${node.id}`;
 }
 
+function missingPagesReport({ sitemap, missingPages }: ExportMissingPages): string {
+  const lines = missingPages.map(missingPageLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(sitemapTotal(sitemap));
+  return lines.join('\n');
+}
+
+function missingPageLine({ title, id, folder }: MissingPage): string {
+  const place = folder === '' ? '' : ` (in: ${folder})`;
+  return `Missing page: ${title} -> ${NOTION_ADDRESS_START}${id}${place}`;
+}
+
+function sitemapTotal({ total, exported, missing }: SitemapTotals): string {
+  return `${'Sitemap:'.padEnd(VALUE_COLUMN)}${total}, ${exported} exported, ${missing} missing`;
+}
+
 function placeholdersReport({
   placeholders,
   pagesWithPlaceholders,
@@ -1300,7 +1333,7 @@ function fidelityReport({
   }
   lines.push(
     `${'Pages:'.padEnd(VALUE_COLUMN)}${pages}`,
-    `${'Sitemap:'.padEnd(VALUE_COLUMN)}${sitemap.total}, ${sitemap.exported} exported, ${sitemap.missing} missing`,
+    sitemapTotal(sitemap),
     `${'Blocks:'.padEnd(VALUE_COLUMN)}${blocks.total}`,
     `${'Native:'.padEnd(VALUE_COLUMN)}${blocks.native} (${percent(blocks.nativeCoverage)})`,
     `${'Placeholders:'.padEnd(VALUE_COLUMN)}${blocks.placeholders} (${percent(blocks.placeholderRate)})`,

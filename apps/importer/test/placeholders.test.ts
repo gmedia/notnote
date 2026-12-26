@@ -553,10 +553,10 @@ describe('usage', () => {
     expect(stdout).toBe(`${usage()}\n`);
     expect(stdout).toContain(
       '\n  notnote-import page-tree <folder>\n' +
-        '  notnote-import page-tree <export.zip>\n' +
+        '  notnote-import page-tree <export.zip>\n  notnote-import missing-pages <folder>\n  notnote-import missing-pages <export.zip>\n' +
         '  notnote-import placeholders <folder>\n' +
         '  notnote-import placeholders <export.zip>\n',
     );
-    expect(stdout).toContain('page-tree, placeholders, duplicate-titles, compare,');
+    expect(stdout).toContain('page-tree, missing-pages, placeholders, duplicate-titles, compare,');
   });
 });
