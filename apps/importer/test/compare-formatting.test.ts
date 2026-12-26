@@ -13,7 +13,6 @@ const NOTES_ID = '44445555666677778888999900001111';
 const KEEP_ID = '55556666777788889999000011112222';
 const TASKS_ID = 'aaaabbbbccccddddeeeeffff00001111';
 const CALL_ID = '99998888777766665555444433332222';
-const DUP_ID = '66667777888899990000111122223333';
 const HOME = `Home ${HOME_ID}.html`;
 const PLAN = `Plan ${PLAN_ID}.html`;
 const OLD = `Old ${OLD_ID}.html`;
@@ -1037,13 +1036,13 @@ describe('usage', () => {
         '  notnote-import fidelity <folder>\n',
     );
     expect(stdout).toContain(
-      '\nFor compare, compare-parents, compare-layout, compare-checksums, compare-content and compare-formatting, <old> and <new> are each a folder or a ZIP file, and the older export comes first.\n',
+      '\nFor compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-formatting and compare-block-types, <old> and <new> are each a folder or a ZIP file, and the older export comes first.\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content or formatting to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content and formatting work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, broken-anchors and equations work so far. ',
     );
     expect(stdout).not.toContain('compare-formatting is experimental');
     expect(stdout).toContain(

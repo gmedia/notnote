@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { BLOCK_TYPES } from '@notnote/shared';
 import type { RichTextAnnotations, RichTextSpan } from '@notnote/shared';
-import { BLOCK_CAPABILITIES, isTextBlock, richTextToHtml, supportsChildren } from '../src/index';
+import {
+  BLOCK_CAPABILITIES,
+  isTextBlock,
+  richTextToHtml,
+  richTextToMarkdown,
+  supportsChildren,
+} from '../src/index';
 import { htmlToRichText } from '../src/index';
 
 describe('editor block registry', () => {
@@ -266,6 +272,636 @@ describe('richTextToHtml', () => {
     const inAttributes = richTextToHtml([span('a', { color: hostile }, `/${hostile}`)]);
     expect(inAttributes).toMatch(/^<a href="[^"<>]*"><span data-color="[^"<>]*">a<\/span><\/a>$/);
     expect(inAttributes.replace(allowedTags, '')).toBe('a');
+  });
+});
+
+describe('richTextToMarkdown', () => {
+  const plain: RichTextAnnotations = {
+    bold: false,
+    italic: false,
+    strikethrough: false,
+    underline: false,
+    code: false,
+    color: 'default',
+  };
+
+  const span = (
+    text: string,
+    annotations: Partial<RichTextAnnotations> = {},
+    link: string | null = null,
+  ): RichTextSpan => ({ text, annotations: { ...plain, ...annotations }, link });
+
+  const baseColors = [
+    'gray',
+    'brown',
+    'orange',
+    'yellow',
+    'green',
+    'blue',
+    'purple',
+    'pink',
+    'red',
+  ];
+
+  it('returns an empty string for an empty list and skips empty spans', () => {
+    expect(richTextToMarkdown([])).toBe('');
+    expect(
+      richTextToMarkdown([
+        span(''),
+        span('a', { bold: true }),
+        span('', { bold: true, color: 'red' }, '/p'),
+        span('b', { bold: true }),
+      ]),
+    ).toBe('**ab**');
+  });
+
+  it('keeps whitespace-only spans without wrappers', () => {
+    expect(richTextToMarkdown([span(' ')])).toBe(' ');
+    expect(richTextToMarkdown([span('  ', { bold: true, color: 'red' }, '/p')])).toBe('  ');
+    expect(richTextToMarkdown([span('\n', { code: true })])).toBe('<br>');
+  });
+
+  it.each([
+    ['bold', span('a', { bold: true }), '**a**'],
+    ['italic', span('a', { italic: true }), '*a*'],
+    ['strikethrough', span('a', { strikethrough: true }), '~~a~~'],
+    ['underline', span('a', { underline: true }), '<u>a</u>'],
+    ['code', span('a', { code: true }), '`a`'],
+    ['color', span('a', { color: 'red' }), '<span data-color="red">a</span>'],
+    ['link', span('a', {}, '/p'), '[a](/p)'],
+  ])('writes the Markdown for %s alone', (_name, input, expected) => {
+    expect(richTextToMarkdown([input])).toBe(expected);
+  });
+
+  it('nests all marks in the fixed order', () => {
+    const everything = span(
+      'a',
+      {
+        code: false,
+        underline: true,
+        strikethrough: true,
+        italic: true,
+        bold: true,
+        color: 'red',
+      },
+      '/p',
+    );
+    expect(richTextToMarkdown([everything])).toBe(
+      '[<span data-color="red">***~~<u>a</u>~~***</span>](/p)',
+    );
+    const withCode = span(
+      'a',
+      {
+        code: true,
+        underline: true,
+        strikethrough: true,
+        italic: true,
+        bold: true,
+        color: 'red',
+      },
+      '/p',
+    );
+    expect(richTextToMarkdown([withCode])).toBe(
+      '[<span data-color="red">***~~<u>`a`</u>~~***</span>](/p)',
+    );
+  });
+
+  it('orders wrappers from outermost to innermost', () => {
+    expect(richTextToMarkdown([span('a', { bold: true, italic: true })])).toBe('***a***');
+    expect(richTextToMarkdown([span('a', { bold: true, color: 'red' })])).toBe(
+      '<span data-color="red">**a**</span>',
+    );
+    expect(richTextToMarkdown([span('a', { code: true }, '/p')])).toBe('[`a`](/p)');
+    expect(richTextToMarkdown([span('a', { underline: true, italic: true })])).toBe('*<u>a</u>*');
+    expect(richTextToMarkdown([span('a', { strikethrough: true, bold: true })])).toBe('**~~a~~**');
+  });
+
+  it('keeps shared outer wrappers open and closes only unshared ones', () => {
+    expect(
+      richTextToMarkdown([span('a', { bold: true, italic: true }), span('b', { bold: true })]),
+    ).toBe('***a*b**');
+    expect(
+      richTextToMarkdown([span('a', { bold: true }), span('b', { bold: true, italic: true })]),
+    ).toBe('**a*b***');
+    expect(richTextToMarkdown([span('a', {}, '/p'), span('b', { bold: true }, '/p')])).toBe(
+      '[a**b**](/p)',
+    );
+    expect(
+      richTextToMarkdown([span('a', { color: 'red' }), span('b', { color: 'red', bold: true })]),
+    ).toBe('<span data-color="red">a**b**</span>');
+    expect(richTextToMarkdown([span('a', {}, '/p'), span('b', {}, '/q')])).toBe('[a](/p)[b](/q)');
+    expect(richTextToMarkdown([span('a', { color: 'red' }), span('b', { color: 'blue' })])).toBe(
+      '<span data-color="red">a</span><span data-color="blue">b</span>',
+    );
+  });
+
+  it('shares outer wrappers across a code span', () => {
+    expect(
+      richTextToMarkdown([span('a', { bold: true, code: true }), span('b', { bold: true })]),
+    ).toBe('**`a`b**');
+  });
+
+  it('merges adjacent spans that render identically', () => {
+    expect(richTextToMarkdown([span('a', { bold: true }), span('b', { bold: true })])).toBe(
+      '**ab**',
+    );
+    expect(richTextToMarkdown([span('a ', { bold: true }), span(' b', { bold: true })])).toBe(
+      '**a  b**',
+    );
+    expect(
+      richTextToMarkdown([
+        span('a`', { bold: true, code: true }),
+        span('b', { bold: true, code: true }),
+      ]),
+    ).toBe('**``a`b``**');
+    expect(
+      richTextToMarkdown([
+        span('a', { bold: true }),
+        span('', { bold: true }),
+        span('b', { bold: true }),
+      ]),
+    ).toBe('**ab**');
+  });
+
+  it('does not merge whitespace-only spans into formatted neighbours', () => {
+    expect(
+      richTextToMarkdown([
+        span('a', { bold: true }),
+        span(' ', { bold: true }),
+        span('b', { bold: true }),
+      ]),
+    ).toBe('**a** **b**');
+    expect(
+      richTextToMarkdown([span('a'), span(' ', { bold: true, color: 'red' }), span('b')]),
+    ).toBe('a b');
+  });
+
+  it('merges default colours and refused links into neighbours', () => {
+    expect(
+      richTextToMarkdown([
+        span('a', { color: 'default' }),
+        span('b', { color: 'default_background' }),
+        span('c', { color: '' }),
+      ]),
+    ).toBe('abc');
+    expect(
+      richTextToMarkdown([
+        span('a', { bold: true }, 'javascript:alert(1)'),
+        span('b', { bold: true }),
+      ]),
+    ).toBe('**ab**');
+    expect(
+      richTextToMarkdown([span('a', { bold: true }, '/p'), span('b', { bold: true }, '/q')]),
+    ).toBe('[**a**](/p)[**b**](/q)');
+  });
+
+  it.each([...baseColors, ...baseColors.map((color) => `${color}_background`), 'teal', 'Default'])(
+    'keeps the color name %s',
+    (color) => {
+      expect(richTextToMarkdown([span('a', { color })])).toBe(
+        `<span data-color="${color}">a</span>`,
+      );
+    },
+  );
+
+  it.each(['default', 'default_background', ''])('writes no element for the color %j', (color) => {
+    expect(richTextToMarkdown([span('a', { color })])).toBe('a');
+  });
+
+  it('moves edge whitespace outside emphasis wrappers', () => {
+    expect(richTextToMarkdown([span('  bold  ', { bold: true })])).toBe('  **bold**  ');
+    expect(richTextToMarkdown([span(' a ', { italic: true })])).toBe(' *a* ');
+    expect(richTextToMarkdown([span(' a ', { strikethrough: true })])).toBe(' ~~a~~ ');
+    expect(richTextToMarkdown([span('\u00a0a\u00a0', { bold: true })])).toBe('\u00a0**a**\u00a0');
+  });
+
+  it('moves edge whitespace outside emphasis wrappers but keeps outer wrappers', () => {
+    expect(richTextToMarkdown([span(' a ', { bold: true }, '/p')])).toBe('[ **a** ](/p)');
+    expect(richTextToMarkdown([span(' a ', { bold: true, color: 'red' })])).toBe(
+      '<span data-color="red"> **a** </span>',
+    );
+    expect(richTextToMarkdown([span(' a ', { bold: true, underline: true })])).toBe(
+      ' **<u>a</u>** ',
+    );
+  });
+
+  it('keeps shared link and colour wrappers open across peeled whitespace', () => {
+    expect(richTextToMarkdown([span('a', {}, '/p'), span(' b', { bold: true }, '/p')])).toBe(
+      '[a **b**](/p)',
+    );
+    expect(
+      richTextToMarkdown([span('a', { color: 'red' }), span(' b', { bold: true, color: 'red' })]),
+    ).toBe('<span data-color="red">a **b**</span>');
+    expect(richTextToMarkdown([span('a ', { bold: true }, '/p'), span('b', {}, '/p')])).toBe(
+      '[**a** b](/p)',
+    );
+    expect(
+      richTextToMarkdown([span('a ', { bold: true, color: 'red' }), span('b', { color: 'red' })]),
+    ).toBe('<span data-color="red">**a** b</span>');
+  });
+
+  it('keeps edge spaces inside non-emphasis wrappers', () => {
+    expect(richTextToMarkdown([span(' a ', {}, '/p')])).toBe('[ a ](/p)');
+    expect(richTextToMarkdown([span(' a ', { color: 'red' })])).toBe(
+      '<span data-color="red"> a </span>',
+    );
+    expect(richTextToMarkdown([span(' a ', { underline: true })])).toBe('<u> a </u>');
+  });
+
+  it('keeps edge spaces of code spans and wraps them with emphasis', () => {
+    expect(richTextToMarkdown([span(' a ', { code: true })])).toBe('`  a  `');
+    expect(richTextToMarkdown([span(' a ', { bold: true, code: true })])).toBe('**`  a  `**');
+    expect(richTextToMarkdown([span('a\n', { bold: true })])).toBe('**a**<br>');
+    expect(richTextToMarkdown([span('\na', { bold: true })])).toBe('<br>**a**');
+    expect(richTextToMarkdown([span('a\n', { code: true })])).toBe('`a `');
+    expect(richTextToMarkdown([span('\na', { code: true })])).toBe('` a`');
+  });
+
+  it.each([
+    ['\\', '\\\\'],
+    ['`', '\\`'],
+    ['*', '\\*'],
+    ['_', '\\_'],
+    ['[', '\\['],
+    [']', '\\]'],
+    ['<', '\\<'],
+    ['>', '\\>'],
+    ['~', '\\~'],
+    ['|', '\\|'],
+    ['&', '\\&'],
+  ])('escapes %j in plain text', (input, expected) => {
+    expect(richTextToMarkdown([span(input)])).toBe(expected);
+  });
+
+  it('escapes the same characters inside marks, colours, underline and link text', () => {
+    expect(richTextToMarkdown([span('*_&', { bold: true })])).toBe('**\\*\\_\\&**');
+    expect(richTextToMarkdown([span('*_&', { color: 'red' })])).toBe(
+      '<span data-color="red">\\*\\_\\&</span>',
+    );
+    expect(richTextToMarkdown([span('*_&', { underline: true })])).toBe('<u>\\*\\_\\&</u>');
+    expect(richTextToMarkdown([span('*_&', {}, '/p')])).toBe('[\\*\\_\\&](/p)');
+  });
+
+  it('leaves ordinary punctuation and non-ASCII text unchanged', () => {
+    const text = '! " # $ % \' ( ) , . / : ; = ? @ ^ { } + - 0-9 aZ é 😀';
+    expect(richTextToMarkdown([span(text)])).toBe(text);
+  });
+
+  it.each([
+    ['# heading', '\\# heading'],
+    ['> quote', '\\> quote'],
+    ['+ item', '\\+ item'],
+    ['= underline', '\\= underline'],
+    ['- item', '\\- item'],
+    ['#hashtag', '\\#hashtag'],
+    ['-5', '\\-5'],
+    ['+1', '\\+1'],
+    ['=x', '\\=x'],
+  ])('escapes the line-start marker in %j', (input, expected) => {
+    expect(richTextToMarkdown([span(input)])).toBe(expected);
+  });
+
+  it('escapes line-start markers after a line break', () => {
+    expect(richTextToMarkdown([span('a\n# b')])).toBe('a<br>\\# b');
+    expect(richTextToMarkdown([span('a\r\n# b')])).toBe('a<br>\\# b');
+    expect(richTextToMarkdown([span('a\r# b')])).toBe('a<br>\\# b');
+    expect(richTextToMarkdown([span('a\n1. x')])).toBe('a<br>1\\. x');
+  });
+
+  it('treats zero to three leading spaces as a line start and four spaces or a tab as not', () => {
+    expect(richTextToMarkdown([span(' # b')])).toBe(' \\# b');
+    expect(richTextToMarkdown([span('   # b')])).toBe('   \\# b');
+    expect(richTextToMarkdown([span('    # b')])).toBe('    # b');
+    expect(richTextToMarkdown([span('\t# b')])).toBe('\t# b');
+    expect(richTextToMarkdown([span('   - x')])).toBe('   \\- x');
+    expect(richTextToMarkdown([span('    - x')])).toBe('    - x');
+  });
+
+  it('tracks the line start across spans, wrappers, code and peeled spaces', () => {
+    expect(richTextToMarkdown([span('a'), span('# b')])).toBe('a# b');
+    expect(richTextToMarkdown([span('a\n'), span('# b', { bold: true })])).toBe('a<br>**\\# b**');
+    expect(richTextToMarkdown([span('# b', { bold: true })])).toBe('**\\# b**');
+    expect(richTextToMarkdown([span('x', { code: true }), span('# b')])).toBe('`x`# b');
+    expect(richTextToMarkdown([span('  # b', { bold: true })])).toBe('  **\\# b**');
+    expect(richTextToMarkdown([span('    # b', { bold: true })])).toBe('    **# b**');
+    expect(richTextToMarkdown([span('\n# b', { bold: true })])).toBe('<br>**\\# b**');
+  });
+
+  it.each([
+    ['1. x', '1\\. x'],
+    ['0) x', '0\\) x'],
+    ['123456789. x', '123456789\\. x'],
+    ['1.', '1\\.'],
+    ['1. ', '1\\. '],
+    ['1.\n', '1\\.<br>'],
+    ['  1. x', '  1\\. x'],
+  ])('escapes the ordered-list marker in %j', (input, expected) => {
+    expect(richTextToMarkdown([span(input)])).toBe(expected);
+  });
+
+  it.each(['1.5', '1.x', '1234567890. x', '1.\u00a0x', 'a1. x', '    1. x', '\t1. x'])(
+    'leaves the non-marker %j unchanged',
+    (input) => {
+      expect(richTextToMarkdown([span(input)])).toBe(input);
+    },
+  );
+
+  it('escapes an ordered-list marker at the end of a group before a wrapper', () => {
+    expect(richTextToMarkdown([span('a\n'), span('1.', { bold: true })])).toBe('a<br>**1\\.**');
+  });
+
+  it('recognises ordered-list markers split across groups', () => {
+    expect(richTextToMarkdown([span('1', { bold: true }), span('. x')])).toBe('**1**\\. x');
+    expect(richTextToMarkdown([span('1.', { bold: true }), span('x')])).toBe('**1.**x');
+    expect(richTextToMarkdown([span('1'), span('. x', { bold: true })])).toBe('1**\\. x**');
+    expect(richTextToMarkdown([span('1', { bold: true }), span('2. x')])).toBe('**1**2\\. x');
+    expect(richTextToMarkdown([span('1234', { bold: true }), span('56789. x')])).toBe(
+      '**1234**56789\\. x',
+    );
+    expect(richTextToMarkdown([span('12345', { bold: true }), span('67890. x')])).toBe(
+      '**12345**67890. x',
+    );
+    expect(richTextToMarkdown([span('1.\u00a0', { bold: true })])).toBe('**1.**\u00a0');
+  });
+
+  it('escapes ampersands and pipes outside code', () => {
+    expect(richTextToMarkdown([span('&amp;')])).toBe('\\&amp;');
+    expect(richTextToMarkdown([span('a & b | c')])).toBe('a \\& b \\| c');
+    expect(richTextToMarkdown([span('a|b', { code: true })])).toBe('`a|b`');
+    expect(richTextToMarkdown([span('&amp;', { code: true })])).toBe('`&amp;`');
+  });
+
+  it('preserves tabs, NBSP, BOM, NUL and other controls literally', () => {
+    const text = ' \t\u00a0\ufeff\u0000\u0001x';
+    expect(richTextToMarkdown([span(text)])).toBe(text);
+    expect(richTextToMarkdown([span('a\fb')])).toBe('a\fb');
+  });
+
+  it('chooses a code fence longer than any backtick run', () => {
+    expect(richTextToMarkdown([span('a', { code: true })])).toBe('`a`');
+    expect(richTextToMarkdown([span('a`b', { code: true })])).toBe('``a`b``');
+    expect(richTextToMarkdown([span('a```b', { code: true })])).toBe('````a```b````');
+  });
+
+  it('pads code spans only when CommonMark requires it', () => {
+    expect(richTextToMarkdown([span('`a', { code: true })])).toBe('`` `a ``');
+    expect(richTextToMarkdown([span('a`', { code: true })])).toBe('`` a` ``');
+    expect(richTextToMarkdown([span('`', { code: true })])).toBe('`` ` ``');
+    expect(richTextToMarkdown([span(' a ', { code: true })])).toBe('`  a  `');
+    expect(richTextToMarkdown([span(' a', { code: true })])).toBe('` a`');
+    expect(richTextToMarkdown([span('a ', { code: true })])).toBe('`a `');
+    expect(richTextToMarkdown([span('a  b', { code: true })])).toBe('`a  b`');
+  });
+
+  it('turns line endings in code into single spaces', () => {
+    expect(richTextToMarkdown([span('a\nb', { code: true })])).toBe('`a b`');
+    expect(richTextToMarkdown([span('a\r\nb', { code: true })])).toBe('`a b`');
+    expect(richTextToMarkdown([span('a\rb', { code: true })])).toBe('`a b`');
+    expect(richTextToMarkdown([span('a\n\nb', { code: true })])).toBe('`a  b`');
+  });
+
+  it('does not escape text inside code', () => {
+    const raw = '\\*_[]<>~|&';
+    expect(richTextToMarkdown([span(raw, { code: true })])).toBe(`\`${raw}\``);
+    expect(richTextToMarkdown([span('<script>&', { code: true })])).toBe('`<script>&`');
+  });
+
+  it.each([
+    'http://a.example/b',
+    'https://a.example/b',
+    'ftp://a.example/b',
+    'ftps://a.example/b',
+    'mailto:a@b.example',
+    'tel:+123',
+    'callto:+123',
+    'sms:+123',
+    'cid:part',
+    'xmpp:a@b.example',
+    'HTTPS://A.example',
+    'MailTo:a@b.example',
+    '/p',
+    'page.html',
+    '#part',
+    '?q=1',
+    '//a.example/b',
+  ])('writes the safe link %j', (link) => {
+    expect(richTextToMarkdown([span('a', {}, link)])).toBe(`[a](${link})`);
+  });
+
+  it('writes a trimmed link with spaces in angle brackets', () => {
+    expect(richTextToMarkdown([span('a', {}, ' /p ')])).toBe('[a](< /p >)');
+  });
+
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,a',
+    'vbscript:a',
+    'file:///a',
+    'blob:https://a.example/b',
+    'notion://a.example/b',
+    'JavaScript:alert(1)',
+    '  javascript:alert(1)',
+    '\u0001javascript:alert(1)',
+    'java\nscript:alert(1)',
+    'java\tscript:alert(1)',
+    '\u00a0javascript:alert(1)',
+    '\ufeffjavascript:alert(1)',
+    'https://',
+    'http://[',
+    '',
+    ' ',
+    '\n',
+  ])('refuses the link %j and keeps the text and its marks', (link) => {
+    expect(richTextToMarkdown([span('a', { bold: true, color: 'red' }, link)])).toBe(
+      '<span data-color="red">**a**</span>',
+    );
+  });
+
+  it.each(['https://a.example/\nb', 'https://a.example/\rb', 'https://a.example/\r\nb'])(
+    'drops a link destination with the line break %j',
+    (link) => {
+      expect(richTextToMarkdown([span('a', { bold: true }, link)])).toBe('**a**');
+    },
+  );
+
+  it.each([
+    ['/a b', '</a b>'],
+    ['/a(b)', '</a(b)>'],
+    ['/a<b>', '</a\\<b\\>>'],
+    ['/a b\\&c', '</a b\\\\\\&c>'],
+    ['/a\tb', '</a\tb>'],
+    ['/a\u0001b', '</a\u0001b>'],
+    ['/a\u007fb', '</a\u007fb>'],
+    ['/a\u00a0b', '/a\u00a0b'],
+  ])('encodes the destination %j as %j', (link, destination) => {
+    expect(richTextToMarkdown([span('a', {}, link)])).toBe(`[a](${destination})`);
+  });
+
+  it('escapes backslashes and ampersands in bare destinations', () => {
+    expect(richTextToMarkdown([span('a', {}, 'https://example.com/?a=1&b=2')])).toBe(
+      '[a](https://example.com/?a=1\\&b=2)',
+    );
+    expect(richTextToMarkdown([span('a', {}, '/a\\b')])).toBe('[a](/a\\\\b)');
+    expect(richTextToMarkdown([span('a', {}, 'javascript&colon;alert')])).toBe(
+      '[a](javascript\\&colon;alert)',
+    );
+    expect(richTextToMarkdown([span('a', {}, 'javascript&colon;alert(1)')])).toBe(
+      '[a](<javascript\\&colon;alert(1)>)',
+    );
+  });
+
+  it('escapes link text and turns line breaks in it into <br>', () => {
+    expect(richTextToMarkdown([span('a*b]c\nd', {}, '/p')])).toBe('[a\\*b\\]c<br>d](/p)');
+    expect(richTextToMarkdown([span('# b', {}, '/p')])).toBe('[\\# b](/p)');
+    expect(richTextToMarkdown([span('1. x', {}, '/p')])).toBe('[1\\. x](/p)');
+    expect(richTextToMarkdown([span(' ', {}, '/p')])).toBe(' ');
+  });
+
+  it.each(['\n', '\r\n', '\r'])('writes one <br> for the line break %j', (lineBreak) => {
+    expect(richTextToMarkdown([span(`a${lineBreak}b`)])).toBe('a<br>b');
+  });
+
+  it('normalises CRLF split across spans into one line break', () => {
+    expect(richTextToMarkdown([span('a\r', { bold: true }), span('\nb')])).toBe('**a**<br>b');
+    expect(richTextToMarkdown([span('a\r'), span('\nb', { bold: true })])).toBe('a<br>**b**');
+    expect(
+      richTextToMarkdown([span('a\r', { bold: true }), span('', { italic: true }), span('\nb')]),
+    ).toBe('**a**<br>b');
+    expect(richTextToMarkdown([span('\r', { bold: true }), span('\n')])).toBe('<br>');
+  });
+
+  it('writes one <br> for each of several line breaks and never returns line endings', () => {
+    expect(richTextToMarkdown([span('\n\n\r\n\r\r')])).toBe('<br><br><br><br><br>');
+    expect(
+      richTextToMarkdown([
+        span('a\nb', { bold: true }),
+        span('c\r\nd', { color: 'red' }, '/p'),
+        span('e\rf', { code: true }),
+        span('g\nh', { underline: true }),
+      ]),
+    ).not.toMatch(/[\r\n]/);
+  });
+
+  it('escapes the colour attribute and encodes line endings', () => {
+    expect(richTextToMarkdown([span('a', { color: 'a\nb\rc' })])).toBe(
+      '<span data-color="a&#10;b&#13;c">a</span>',
+    );
+    expect(richTextToMarkdown([span('a', { color: '&<>"\u00a0\n' })])).toBe(
+      '<span data-color="&amp;&lt;&gt;&quot;&nbsp;&#10;">a</span>',
+    );
+    const output = richTextToMarkdown([span('a', { color: 'a\n# b' })]);
+    expect(output).toBe('<span data-color="a&#10;# b">a</span>');
+    expect(output).not.toMatch(/[\r\n]/);
+  });
+
+  it('never emits unsafe raw HTML for hostile input', () => {
+    const hostileInputs = [
+      '<script>alert(1)</script>',
+      '"><img src=x onerror=alert(1)>',
+      '" onclick="alert(1)',
+      '</a></span><script>alert(1)</script>',
+      '&lt;script&gt;',
+      '\u0000<\nsvg onload=alert(1)>',
+      '<!--',
+    ];
+    const allowedTags = /<span data-color="[^"<>]*">|<\/span>|<u>|<\/u>|<br>/g;
+
+    for (const hostile of hostileInputs) {
+      const inText = richTextToMarkdown([span(hostile, { bold: true, underline: true })]);
+      expect(inText.replace(allowedTags, '')).not.toMatch(/(?<!\\)[<>]/);
+
+      const inColor = richTextToMarkdown([span('a', { color: hostile })]);
+      expect(inColor).toMatch(/^<span data-color="[^"<>]*">a<\/span>$/);
+
+      const inLink = richTextToMarkdown([span('a', {}, `/${hostile}`)]);
+      expect(inLink).not.toMatch(/[\r\n]/);
+    }
+  });
+
+  it('escapes hostile text and colour values exactly', () => {
+    expect(richTextToMarkdown([span('<script>alert(1)</script>', { bold: true })])).toBe(
+      '**\\<script\\>alert(1)\\</script\\>**',
+    );
+    expect(richTextToMarkdown([span('a', { color: '"><img src=x>' })])).toBe(
+      '<span data-color="&quot;&gt;&lt;img src=x&gt;">a</span>',
+    );
+  });
+
+  it('is deterministic and does not change the input', () => {
+    const input = [
+      span('a\n&', { bold: true, color: 'red' }, '/p?a&b'),
+      span('', { italic: true }, '/q'),
+      span(' b ', { code: true }, '/r'),
+      span('  ', { underline: true }),
+    ];
+    const copy = structuredClone(input);
+    for (const item of input) {
+      Object.freeze(item.annotations);
+      Object.freeze(item);
+    }
+    Object.freeze(input);
+
+    const first = richTextToMarkdown(input);
+    const second = richTextToMarkdown(input);
+    expect(first).toBe(second);
+    expect(input).toEqual(copy);
+    expect(first).not.toMatch(/[\r\n]/);
+  });
+
+  it('matches the full example', () => {
+    const url = 'https://example.com/?a=1&b=2';
+    const result = richTextToMarkdown([
+      span('Read '),
+      span('the plan', { bold: true }, url),
+      span(' & notes', {}, url),
+      span('\nToday', { color: 'red_background' }),
+      span('  bold  ', { bold: true }),
+      span(
+        ' all marks ',
+        {
+          bold: true,
+          italic: true,
+          strikethrough: true,
+          underline: true,
+          color: 'red',
+        },
+        '/p',
+      ),
+      span('code `x`', { code: true }),
+      span('\n1. not a list\n# not heading'),
+      span('a_b*c[d]e<f>g~h|i&j\\k`l'),
+      span('site', {}, '/my page(1)<x>'),
+      span('x', { bold: true }, 'javascript:alert(1)'),
+      span('a\nb', { code: true }),
+      span('  ', { bold: true }),
+      span('', { bold: true, color: 'red' }, '/p'),
+      span('End'),
+    ]);
+    expect(result).toBe(
+      'Read [**the plan** \\& notes](https://example.com/?a=1\\&b=2)<span data-color="red_background"><br>Today</span>  **bold**  [<span data-color="red"> ***~~<u>all marks</u>~~*** </span>](/p)`` code `x` ``<br>1\\. not a list<br>\\# not headinga\\_b\\*c\\[d\\]e\\<f\\>g\\~h\\|i\\&j\\\\k\\`l[site](</my page(1)\\<x\\>>)**x**`a b`  End',
+    );
+    expect(result).not.toMatch(/[\r\n]/);
+  });
+
+  it('handles a large input under 2,000 ms', () => {
+    const spans: RichTextSpan[] = [];
+    for (let index = 0; index < 50_000; index += 1) {
+      spans.push(span('a'));
+      spans.push(span('b', { bold: true }));
+    }
+    spans.push(span('\\*'.repeat(50_000)));
+    spans.push(span('`'.repeat(100_000), { code: true }));
+
+    const started = performance.now();
+    const result = richTextToMarkdown(spans);
+    const elapsed = performance.now() - started;
+
+    expect(result.startsWith('a**b**a**b**')).toBe(true);
+    expect(result.includes('\\\\\\*'.repeat(1000))).toBe(true);
+    const fence = '`'.repeat(100_001);
+    const content = '`'.repeat(100_000);
+    expect(result.endsWith(`${fence} ${content} ${fence}`)).toBe(true);
+    expect(elapsed).toBeLessThan(2_000);
   });
 });
 

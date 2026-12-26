@@ -3,8 +3,14 @@ import { APP_NAME, NotNoteError } from '@notnote/shared';
 import { listAttachments, type ExportedAttachment } from './attachments.js';
 import { listBacklinks, type ExportBacklinks, type LinkedPage } from './backlinks.js';
 import { listBlocks, type ExportedBlock } from './blocks.js';
+import { listBrokenAnchors, type BrokenAnchors } from './broken-anchors.js';
 import { listChecksums, type ExportedChecksum } from './checksums.js';
 import { compareExports, type ExportComparison, type PageChange } from './compare.js';
+import {
+  compareBlockTypes,
+  type BlockTypeComparison,
+  type BlockTypePageChange,
+} from './compare-block-types.js';
 import {
   compareChecksums,
   type AttachmentChange,
@@ -45,6 +51,7 @@ import {
 } from './databases.js';
 import { listDuplicateTitles, type DuplicateTitleGroup } from './duplicate-titles.js';
 import { listEmbeds, type ExportedEmbed } from './embeds.js';
+import { listEquations, type ExportedEquationPage, type ExportEquations } from './equations.js';
 import {
   checkFidelity,
   readFidelity,
@@ -73,6 +80,11 @@ import {
   type MissingRelation,
 } from './relations.js';
 import { listRowPages, type ExportRowPages, type ExportedRowPage } from './row-page-list.js';
+import {
+  verifyChecksums,
+  type ChecksumMismatch,
+  type ChecksumVerification,
+} from './verify-checksums.js';
 
 const VALUE_COLUMN = 14;
 const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
@@ -109,6 +121,8 @@ export function usage(): string {
     '  notnote-import inspect <export.zip>',
     '  notnote-import pages <folder>',
     '  notnote-import pages <export.zip>',
+    '  notnote-import equations <folder>',
+    '  notnote-import equations <export.zip>',
     '  notnote-import databases <folder>',
     '  notnote-import databases <export.zip>',
     '  notnote-import data-sources <folder>',
@@ -123,6 +137,8 @@ export function usage(): string {
     '  notnote-import attachments <export.zip>',
     '  notnote-import checksums <folder>',
     '  notnote-import checksums <export.zip>',
+    '  notnote-import verify-checksums <folder> <list>',
+    '  notnote-import verify-checksums <export.zip> <list>',
     '  notnote-import embeds <folder>',
     '  notnote-import embeds <export.zip>',
     '  notnote-import people <folder>',
@@ -154,27 +170,32 @@ export function usage(): string {
     '  notnote-import content <export.zip>',
     '  notnote-import formatting <folder>',
     '  notnote-import formatting <export.zip>',
+    '  notnote-import compare-block-types <old> <new>',
+    '  notnote-import broken-anchors <folder>',
+    '  notnote-import broken-anchors <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'For compare, compare-parents, compare-layout, compare-checksums, compare-content and compare-formatting, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+    'For compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-formatting and compare-block-types, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
     'For compare-manifest, <old> and <new> are each a folder, a ZIP file or a .json file saved with manifest --json, and the older one comes first.',
     '',
-    'To check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.',
+    'verify-checksums checks an export against a saved checksums list (text from checksums or .json from checksums --json) and exits 0 when every attachment matches and none is unlisted, 2 on a mismatch, and 1 on an error.',
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content or formatting to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
+    '',
+    'Add --check to compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content and compare-block-types to print the usual report and exit 0 when there are no differences, 2 on differences and 1 on an error.',
     '',
     'compare-content is experimental: its name and output may change.',
     '',
     'content is experimental: its name and output may change.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content and formatting work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -191,6 +212,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'pages') {
     return runPages(args, output);
+  }
+  if (command === 'equations') {
+    return runEquations(args, output);
   }
   if (command === 'databases') {
     return runDatabases(args, output);
@@ -212,6 +236,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'checksums') {
     return runChecksums(args, output);
+  }
+  if (command === 'verify-checksums') {
+    return runVerifyChecksums(args, output);
   }
   if (command === 'embeds') {
     return runEmbeds(args, output);
@@ -257,6 +284,12 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'compare-formatting') {
     return runCompareFormatting(args, output);
+  }
+  if (command === 'compare-block-types') {
+    return runCompareBlockTypes(args, output);
+  }
+  if (command === 'broken-anchors') {
+    return runBrokenAnchors(args, output);
   }
   if (command === 'fidelity') {
     return runFidelity(args, output);
@@ -361,6 +394,20 @@ function runChecksums(args: readonly string[], output: CliOutput): number {
   return checksums === undefined ? 1 : 0;
 }
 
+function runVerifyChecksums(args: readonly string[], output: CliOutput): number {
+  const [exportPath, listPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!exportPath || !listPath || rest.length > 0 || isOption(exportPath) || isOption(listPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const result = printResult(args, output, () => verifyChecksums(exportPath, listPath), {
+    toText: checksumVerificationReport,
+    toJson: ({ matched, listed, mismatches }) => ({ matched, listed, mismatches }),
+  });
+  return result === undefined ? 1 : result.mismatches.length === 0 ? 0 : 2;
+}
+
 function runEmbeds(args: readonly string[], output: CliOutput): number {
   const embeds = printExport(args, output, {
     read: listEmbeds,
@@ -434,7 +481,7 @@ function runDuplicateTitles(args: readonly string[], output: CliOutput): number 
 }
 
 function runCompare(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -444,11 +491,17 @@ function runCompare(args: readonly string[], output: CliOutput): number {
     toText: comparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareParents(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -458,11 +511,17 @@ function runCompareParents(args: readonly string[], output: CliOutput): number {
     toText: parentComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareLayout(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -472,11 +531,17 @@ function runCompareLayout(args: readonly string[], output: CliOutput): number {
     toText: layoutComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.databases.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareChecksums(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -486,11 +551,17 @@ function runCompareChecksums(args: readonly string[], output: CliOutput): number
     toText: checksumComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.attachments.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareManifest(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -500,11 +571,20 @@ function runCompareManifest(args: readonly string[], output: CliOutput): number 
     toText: manifestComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (
+    args.includes(CHECK_FLAG) &&
+    (comparison.pages.length > 0 || comparison.databases.length > 0)
+  ) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareContent(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -514,7 +594,33 @@ function runCompareContent(args: readonly string[], output: CliOutput): number {
     toText: contentComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
+}
+
+function runCompareBlockTypes(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareBlockTypes(oldPath, newPath), {
+    toText: blockTypeComparisonReport,
+    toJson: (result) => result,
+  });
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareFormatting(args: readonly string[], output: CliOutput): number {
@@ -533,6 +639,39 @@ function runCompareFormatting(args: readonly string[], output: CliOutput): numbe
 
 function isOption(arg: string): boolean {
   return arg.startsWith(OPTION_START);
+}
+
+function runBrokenAnchors(args: readonly string[], output: CliOutput): number {
+  const [path, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!path || rest.length > 0 || isOption(path)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const result = printResult(args, output, () => listBrokenAnchors(path), {
+    toText: brokenAnchorsReport,
+    toJson: ({ pages, links, broken }) => ({
+      pages,
+      links,
+      broken: broken.map(({ page, target, fragment }) => ({ page, target, fragment })),
+    }),
+  });
+  return result === undefined ? 1 : 0;
+}
+
+function brokenAnchorsReport({ broken, pages, links }: BrokenAnchors): string {
+  const lines = broken
+    .map(({ page, target, fragment }) => `Broken anchor: ${page} -> ${target} #${fragment}`)
+    .map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages}`,
+    `${'Links:'.padEnd(VALUE_COLUMN)}${links}`,
+    `${'Broken:'.padEnd(VALUE_COLUMN)}${broken.length}`,
+  );
+  return lines.join('\n');
 }
 
 function runFidelity(args: readonly string[], output: CliOutput): number {
@@ -607,6 +746,15 @@ function runFormatting(args: readonly string[], output: CliOutput): number {
   const result = printExport(args, output, {
     read: listFormatting,
     toText: formattingReport,
+    toJson: ({ pages }) => ({ pages }),
+  });
+  return result === undefined ? 1 : 0;
+}
+
+function runEquations(args: readonly string[], output: CliOutput): number {
+  const result = printExport(args, output, {
+    read: listEquations,
+    toText: equationsReport,
     toJson: ({ pages }) => ({ pages }),
   });
   return result === undefined ? 1 : 0;
@@ -731,6 +879,29 @@ function formattingTotal(pages: readonly ExportedFormattingPage[]): number {
       formatting.colors.reduce((sum, { count }) => sum + count, 0),
     0,
   );
+}
+
+function equationsReport({ pages, pagesRead }: ExportEquations): string {
+  const lines = pages.flatMap(equationsPageLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const all = pages.flatMap(({ equations }) => equations);
+  const block = all.filter(({ kind }) => kind === 'block').length;
+  lines.push(
+    `${'Equations:'.padEnd(VALUE_COLUMN)}${all.length} (block: ${block}, inline: ${all.length - block})`,
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages.length} of ${pagesRead}`,
+  );
+  return lines.join('\n');
+}
+
+function equationsPageLines({ equations, ...page }: ExportedEquationPage): string[] {
+  return [
+    pageLine(page),
+    ...equations.map(
+      ({ kind, latex }) => `  ${kind === 'block' ? 'Block' : 'Inline'} equation: ${latex}`,
+    ),
+  ];
 }
 
 function databasesReport(databases: readonly ExportedDatabase[]): string {
@@ -863,6 +1034,32 @@ function checksumsReport(checksums: readonly ExportedChecksum[]): string {
 function checksumLine({ path, sha256 }: ExportedChecksum): string {
   const start = path.includes('\\') ? '\\' : '';
   return `${start}${sha256}  ${path.replaceAll('\\', '\\\\')}`;
+}
+
+function checksumVerificationReport({ matched, mismatches }: ChecksumVerification): string {
+  const lines = mismatches.map(checksumMismatchLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (problem: ChecksumMismatch['problem']) =>
+    mismatches.filter((item) => item.problem === problem).length;
+  lines.push(
+    `${'Matched:'.padEnd(VALUE_COLUMN)}${matched}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Missing:'.padEnd(VALUE_COLUMN)}${total('missing')}`,
+    `${'Unlisted:'.padEnd(VALUE_COLUMN)}${total('unlisted')}`,
+  );
+  return lines.join('\n');
+}
+
+function checksumMismatchLine({ problem, path, expected, actual }: ChecksumMismatch): string {
+  if (problem === 'changed') {
+    return `Changed: ${path} (expected: ${expected}, actual: ${actual})`;
+  }
+  if (problem === 'missing') {
+    return `Missing: ${path} (expected: ${expected})`;
+  }
+  return `Unlisted: ${path} (actual: ${actual})`;
 }
 
 function embedsReport(embeds: readonly ExportedEmbed[]): string {
@@ -1205,6 +1402,43 @@ function formattingChangeLines(page: FormattingPageChange): string[] {
 function formattingLabel(name: string): string {
   const label = FORMATTING_LABELS.find(([key]) => key === name);
   return label === undefined ? name : label[1];
+}
+
+function blockTypeComparisonReport({ pages, unchanged }: BlockTypeComparison): string {
+  const lines = pages.map(blockTypeChangeLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: BlockTypePageChange['change']) =>
+    pages.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function blockTypeChangeLine({
+  change,
+  title,
+  id,
+  previousBlocks,
+  blocks,
+}: BlockTypePageChange): string {
+  const start = `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}`;
+  if (change === 'added') {
+    return `${start} (blocks: ${blockTypeList(blocks)})`;
+  }
+  if (change === 'removed') {
+    return `${start} (was: ${blockTypeList(previousBlocks)})`;
+  }
+  return `${start} (was: ${blockTypeList(previousBlocks)}, now: ${blockTypeList(blocks)})`;
+}
+
+function blockTypeList(types: BlockTypePageChange['blocks']): string {
+  return types.length === 0 ? 'none' : types.join(', ');
 }
 
 function parentComparisonReport({ pages, unchanged }: ParentsComparison): string {
