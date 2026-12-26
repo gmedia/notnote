@@ -216,13 +216,13 @@ describe('usage and CLI argument handling', () => {
       '  notnote-import formatting <export.zip>\n  notnote-import compare-block-types <old> <new>\n  notnote-import compare-equations <old> <new>\n  notnote-import broken-anchors <folder>\n  notnote-import broken-anchors <export.zip>\n  notnote-import plan',
     );
     expect(text).toContain(
-      'compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.',
+      'compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.',
     );
     expect(text).toContain(
-      'compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
+      'compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
     );
     expect(text).toContain(
-      'For compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-block-types and compare-equations, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+      'For compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-formatting, compare-block-types and compare-equations, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     );
     expect(text).toContain(
       'For compare-manifest, <old> and <new> are each a folder, a ZIP file or a .json file saved with manifest --json, and the older one comes first.',
@@ -244,7 +244,10 @@ describe('usage and CLI argument handling', () => {
     ['a', 'b', 'c'],
     ['a', 'b', '--jsn'],
     ['--jsn', 'a', 'b'],
-    ['--check', 'a', 'b'],
+    ['--check=true', 'a', 'b'],
+    ['--exit-code', 'a', 'b'],
+    ['--check', 'a'],
+    ['--check', 'a', 'b', 'c'],
     ['--unknown', 'b'],
     ['--', 'b'],
     ['--json'],

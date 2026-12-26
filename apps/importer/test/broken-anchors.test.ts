@@ -911,7 +911,7 @@ describe('usage', () => {
       'formatting, compare-block-types, compare-equations, broken-anchors and equations work so far.',
     );
     expect(text).toContain(
-      'For compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-block-types and compare-equations, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+      'For compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-formatting, compare-block-types and compare-equations, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     );
     expect(text).not.toContain('broken-anchors is experimental');
     expect(text).toContain('compare-content is experimental: its name and output may change.');
