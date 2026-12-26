@@ -74,6 +74,7 @@ import {
   type MissingRelation,
 } from './relations.js';
 import { listRowPages, type ExportRowPages, type ExportedRowPage } from './row-page-list.js';
+import { listTables, type ExportedTablePage, type ExportTables } from './tables.js';
 import {
   verifyChecksums,
   type ChecksumMismatch,
@@ -173,6 +174,8 @@ export function usage(): string {
     '  notnote-import compare-block-types <old> <new>',
     '  notnote-import broken-anchors <folder>',
     '  notnote-import broken-anchors <export.zip>',
+    '  notnote-import tables <folder>',
+    '  notnote-import tables <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
@@ -185,7 +188,7 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors, tables or equations to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
@@ -193,7 +196,7 @@ export function usage(): string {
     '',
     'content is experimental: its name and output may change.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors, tables and equations work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -285,6 +288,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'broken-anchors') {
     return runBrokenAnchors(args, output);
+  }
+  if (command === 'tables') {
+    return runTables(args, output);
   }
   if (command === 'fidelity') {
     return runFidelity(args, output);
@@ -687,6 +693,15 @@ function runFormatting(args: readonly string[], output: CliOutput): number {
   return result === undefined ? 1 : 0;
 }
 
+function runTables(args: readonly string[], output: CliOutput): number {
+  const result = printExport(args, output, {
+    read: listTables,
+    toText: tablesReport,
+    toJson: ({ pages }) => ({ pages }),
+  });
+  return result === undefined ? 1 : 0;
+}
+
 function runEquations(args: readonly string[], output: CliOutput): number {
   const result = printExport(args, output, {
     read: listEquations,
@@ -815,6 +830,30 @@ function formattingTotal(pages: readonly ExportedFormattingPage[]): number {
       formatting.colors.reduce((sum, { count }) => sum + count, 0),
     0,
   );
+}
+
+function tablesReport({ pages, pagesRead }: ExportTables): string {
+  const lines = pages.flatMap(tablesPageLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const totalTables = pages.reduce((total, page) => total + page.tables.length, 0);
+  lines.push(
+    `${'Tables:'.padEnd(VALUE_COLUMN)}${totalTables}`,
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages.length} of ${pagesRead}`,
+  );
+  return lines.join('\n');
+}
+
+function tablesPageLines(page: ExportedTablePage): string[] {
+  const lines = [pageLine(page)];
+  for (const table of page.tables) {
+    lines.push(`  Table (${table.rows.length} rows)`);
+    for (const row of table.rows) {
+      lines.push(`    Row: ${row.map((cell) => cell.text).join(' | ')}`);
+    }
+  }
+  return lines;
 }
 
 function equationsReport({ pages, pagesRead }: ExportEquations): string {
