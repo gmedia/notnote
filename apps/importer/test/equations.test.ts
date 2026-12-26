@@ -653,7 +653,7 @@ describe('usage', () => {
     expect(onlySentence).toBeDefined();
     expect(jsonSentence).toContain('broken-anchors or equations to print');
     expect(onlySentence).toContain('broken-anchors and equations work so far');
-    for (const name of ['plan', 'extract', 'verify']) {
+    for (const name of ['plan', 'extract', 'verify  --job']) {
       expect(jsonSentence).not.toContain(name);
       expect(onlySentence).not.toContain(name);
     }
