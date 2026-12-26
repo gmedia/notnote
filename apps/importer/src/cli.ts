@@ -3,19 +3,47 @@ import { APP_NAME, NotNoteError } from '@notnote/shared';
 import { listAttachments, type ExportedAttachment } from './attachments.js';
 import { listBacklinks, type ExportBacklinks, type LinkedPage } from './backlinks.js';
 import { listBlocks, type ExportedBlock } from './blocks.js';
+import { listBrokenAnchors, type BrokenAnchors } from './broken-anchors.js';
 import { listChecksums, type ExportedChecksum } from './checksums.js';
 import { compareExports, type ExportComparison, type PageChange } from './compare.js';
+import {
+  compareBlockTypes,
+  type BlockTypeComparison,
+  type BlockTypePageChange,
+} from './compare-block-types.js';
 import {
   compareChecksums,
   type AttachmentChange,
   type ChecksumComparison,
 } from './compare-checksums.js';
 import {
+  compareContent,
+  type ContentComparison,
+  type ContentPageChange,
+} from './compare-content.js';
+import {
+  compareEquations,
+  type EquationComparison,
+  type EquationPageChange,
+} from './compare-equations.js';
+import {
+  compareFormatting,
+  type FormattingComparison,
+  type FormattingPageChange,
+} from './compare-formatting.js';
+import {
   compareLayouts,
   type DatabaseLayoutChange,
   type LayoutComparison,
   type PropertyChange,
 } from './compare-layout.js';
+import {
+  compareManifests,
+  type ManifestChange,
+  type ManifestComparison,
+} from './compare-manifest.js';
+import { compareParents, type ParentChange, type ParentsComparison } from './compare-parents.js';
+import { listContent, type ExportedContentPage } from './content.js';
 import {
   listDatabases,
   listDataSources,
@@ -26,14 +54,23 @@ import {
   type ExportedDataSource,
   type ExportDataSources,
 } from './databases.js';
+import { listDuplicateTitles, type DuplicateTitleGroup } from './duplicate-titles.js';
 import { listEmbeds, type ExportedEmbed } from './embeds.js';
+import { listEquations, type ExportedEquationPage, type ExportEquations } from './equations.js';
 import {
   checkFidelity,
   readFidelity,
   type ExportFidelity,
   type FidelityCheck,
 } from './fidelity.js';
+import {
+  FORMATTING_LABELS,
+  listFormatting,
+  type ExportedFormattingPage,
+  type ExportFormatting,
+} from './formatting.js';
 import { inspectExport, type ExportInspection } from './inspect.js';
+import { readManifest, type ExportManifest } from './manifest.js';
 import { listPageParents, type PageParent, type PageWithParents } from './page-parents.js';
 import { listPageTree, type ExportPageTree, type PageTreeNode } from './page-tree.js';
 import { listPages, type ExportedPage } from './pages.js';
@@ -45,11 +82,19 @@ import {
 } from './placeholders.js';
 import {
   countRelationLinks,
+  listMissingRelations,
   listRelations,
   type ExportedRelation,
+  type ExportMissingRelations,
   type ExportRelations,
+  type MissingRelation,
 } from './relations.js';
 import { listRowPages, type ExportRowPages, type ExportedRowPage } from './row-page-list.js';
+import {
+  verifyChecksums,
+  type ChecksumMismatch,
+  type ChecksumVerification,
+} from './verify-checksums.js';
 
 const VALUE_COLUMN = 14;
 const NOTION_ADDRESS_START = 'https://app.notion.com/p/';
@@ -57,6 +102,7 @@ const JSON_FLAG = '--json';
 const CHECK_FLAG = '--check';
 const OPTION_START = '--';
 const CHANGE_LABELS = { added: 'Added', removed: 'Removed', changed: 'Changed' } as const;
+const CONTENT_LABELS = { text: 'Text', address: 'Address', tick: 'Tick' } as const;
 
 export interface Output {
   write(text: string): unknown;
@@ -70,6 +116,7 @@ export interface CliOutput {
 interface ResultFormat<T> {
   readonly toText: (result: T) => string;
   readonly toJson: (result: T) => object;
+  readonly toJsonText?: (result: T) => string;
 }
 
 interface ExportCommand<T> extends ResultFormat<T> {
@@ -85,6 +132,8 @@ export function usage(): string {
     '  notnote-import inspect <export.zip>',
     '  notnote-import pages <folder>',
     '  notnote-import pages <export.zip>',
+    '  notnote-import equations <folder>',
+    '  notnote-import equations <export.zip>',
     '  notnote-import databases <folder>',
     '  notnote-import databases <export.zip>',
     '  notnote-import data-sources <folder>',
@@ -93,10 +142,14 @@ export function usage(): string {
     '  notnote-import properties <export.zip>',
     '  notnote-import relations <folder>',
     '  notnote-import relations <export.zip>',
+    '  notnote-import missing-relations <folder>',
+    '  notnote-import missing-relations <export.zip>',
     '  notnote-import attachments <folder>',
     '  notnote-import attachments <export.zip>',
     '  notnote-import checksums <folder>',
     '  notnote-import checksums <export.zip>',
+    '  notnote-import verify-checksums <folder> <list>',
+    '  notnote-import verify-checksums <export.zip> <list>',
     '  notnote-import embeds <folder>',
     '  notnote-import embeds <export.zip>',
     '  notnote-import people <folder>',
@@ -113,26 +166,50 @@ export function usage(): string {
     '  notnote-import page-tree <export.zip>',
     '  notnote-import placeholders <folder>',
     '  notnote-import placeholders <export.zip>',
+    '  notnote-import duplicate-titles <folder>',
+    '  notnote-import duplicate-titles <export.zip>',
     '  notnote-import compare <old> <new>',
+    '  notnote-import compare-parents <old> <new>',
     '  notnote-import compare-layout <old> <new>',
     '  notnote-import compare-checksums <old> <new>',
+    '  notnote-import compare-manifest <old> <new>',
+    '  notnote-import compare-content <old> <new>',
+    '  notnote-import compare-formatting <old> <new>',
     '  notnote-import fidelity <folder>',
     '  notnote-import fidelity <export.zip>',
+    '  notnote-import manifest <folder>',
+    '  notnote-import manifest <export.zip>',
+    '  notnote-import content <folder>',
+    '  notnote-import content <export.zip>',
+    '  notnote-import formatting <folder>',
+    '  notnote-import formatting <export.zip>',
+    '  notnote-import compare-block-types <old> <new>',
+    '  notnote-import compare-equations <old> <new>',
+    '  notnote-import broken-anchors <folder>',
+    '  notnote-import broken-anchors <export.zip>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'For compare, compare-layout and compare-checksums, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+    'For compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-formatting, compare-block-types and compare-equations, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
-    'To check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.',
+    'For compare-manifest, <old> and <new> are each a folder, a ZIP file or a .json file saved with manifest --json, and the older one comes first.',
+    '',
+    'verify-checksums checks an export against a saved checksums list (text from checksums or .json from checksums --json) and exits 0 when every attachment matches and none is unlisted, 2 on a mismatch, and 1 on an error.',
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, compare, compare-layout, compare-checksums and fidelity work so far. The other commands follow in Phase 0/1.',
+    'Add --check to compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content and compare-block-types to print the usual report and exit 0 when there are no differences, 2 on differences and 1 on an error.',
+    '',
+    'compare-content is experimental: its name and output may change.',
+    '',
+    'content is experimental: its name and output may change.',
+    '',
+    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -150,6 +227,9 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   if (command === 'pages') {
     return runPages(args, output);
   }
+  if (command === 'equations') {
+    return runEquations(args, output);
+  }
   if (command === 'databases') {
     return runDatabases(args, output);
   }
@@ -162,11 +242,17 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   if (command === 'relations') {
     return runRelations(args, output);
   }
+  if (command === 'missing-relations') {
+    return runMissingRelations(args, output);
+  }
   if (command === 'attachments') {
     return runAttachments(args, output);
   }
   if (command === 'checksums') {
     return runChecksums(args, output);
+  }
+  if (command === 'verify-checksums') {
+    return runVerifyChecksums(args, output);
   }
   if (command === 'embeds') {
     return runEmbeds(args, output);
@@ -192,8 +278,14 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   if (command === 'placeholders') {
     return runPlaceholders(args, output);
   }
+  if (command === 'duplicate-titles') {
+    return runDuplicateTitles(args, output);
+  }
   if (command === 'compare') {
     return runCompare(args, output);
+  }
+  if (command === 'compare-parents') {
+    return runCompareParents(args, output);
   }
   if (command === 'compare-layout') {
     return runCompareLayout(args, output);
@@ -201,8 +293,35 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   if (command === 'compare-checksums') {
     return runCompareChecksums(args, output);
   }
+  if (command === 'compare-manifest') {
+    return runCompareManifest(args, output);
+  }
+  if (command === 'compare-content') {
+    return runCompareContent(args, output);
+  }
+  if (command === 'compare-formatting') {
+    return runCompareFormatting(args, output);
+  }
+  if (command === 'compare-block-types') {
+    return runCompareBlockTypes(args, output);
+  }
+  if (command === 'compare-equations') {
+    return runCompareEquations(args, output);
+  }
+  if (command === 'broken-anchors') {
+    return runBrokenAnchors(args, output);
+  }
   if (command === 'fidelity') {
     return runFidelity(args, output);
+  }
+  if (command === 'manifest') {
+    return runManifest(args, output);
+  }
+  if (command === 'content') {
+    return runContent(args, output);
+  }
+  if (command === 'formatting') {
+    return runFormatting(args, output);
   }
 
   output.stderr.write(`Unknown command: ${command}\n\n${usage()}\n`);
@@ -268,6 +387,15 @@ function runRelations(args: readonly string[], output: CliOutput): number {
   return relations === undefined ? 1 : 0;
 }
 
+function runMissingRelations(args: readonly string[], output: CliOutput): number {
+  const missing = printExport(args, output, {
+    read: listMissingRelations,
+    toText: missingRelationsReport,
+    toJson: (result) => ({ missingRelations: result.missingRelations }),
+  });
+  return missing === undefined ? 1 : 0;
+}
+
 function runAttachments(args: readonly string[], output: CliOutput): number {
   const attachments = printExport(args, output, {
     read: listAttachments,
@@ -284,6 +412,20 @@ function runChecksums(args: readonly string[], output: CliOutput): number {
     toJson: (result) => ({ checksums: result }),
   });
   return checksums === undefined ? 1 : 0;
+}
+
+function runVerifyChecksums(args: readonly string[], output: CliOutput): number {
+  const [exportPath, listPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!exportPath || !listPath || rest.length > 0 || isOption(exportPath) || isOption(listPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const result = printResult(args, output, () => verifyChecksums(exportPath, listPath), {
+    toText: checksumVerificationReport,
+    toJson: ({ matched, listed, mismatches }) => ({ matched, listed, mismatches }),
+  });
+  return result === undefined ? 1 : result.mismatches.length === 0 ? 0 : 2;
 }
 
 function runEmbeds(args: readonly string[], output: CliOutput): number {
@@ -358,8 +500,17 @@ function runPlaceholders(args: readonly string[], output: CliOutput): number {
   return placeholders === undefined ? 1 : 0;
 }
 
+function runDuplicateTitles(args: readonly string[], output: CliOutput): number {
+  const groups = printExport(args, output, {
+    read: listDuplicateTitles,
+    toText: duplicateTitlesReport,
+    toJson: (result) => ({ duplicateTitles: result }),
+  });
+  return groups === undefined ? 1 : 0;
+}
+
 function runCompare(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -369,11 +520,37 @@ function runCompare(args: readonly string[], output: CliOutput): number {
     toText: comparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
+}
+
+function runCompareParents(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareParents(oldPath, newPath), {
+    toText: parentComparisonReport,
+    toJson: (result) => result,
+  });
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareLayout(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -383,11 +560,17 @@ function runCompareLayout(args: readonly string[], output: CliOutput): number {
     toText: layoutComparisonReport,
     toJson: (result) => result,
   });
-  return comparison === undefined ? 1 : 0;
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.databases.length > 0) {
+    return 2;
+  }
+  return 0;
 }
 
 function runCompareChecksums(args: readonly string[], output: CliOutput): number {
-  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
   if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
     output.stderr.write(`${usage()}\n`);
     return 1;
@@ -397,11 +580,142 @@ function runCompareChecksums(args: readonly string[], output: CliOutput): number
     toText: checksumComparisonReport,
     toJson: (result) => result,
   });
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.attachments.length > 0) {
+    return 2;
+  }
+  return 0;
+}
+
+function runCompareManifest(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareManifests(oldPath, newPath), {
+    toText: manifestComparisonReport,
+    toJson: (result) => result,
+  });
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (
+    args.includes(CHECK_FLAG) &&
+    (comparison.pages.length > 0 || comparison.databases.length > 0)
+  ) {
+    return 2;
+  }
+  return 0;
+}
+
+function runCompareContent(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareContent(oldPath, newPath), {
+    toText: contentComparisonReport,
+    toJson: (result) => result,
+  });
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
+}
+
+function runCompareBlockTypes(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG && arg !== CHECK_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareBlockTypes(oldPath, newPath), {
+    toText: blockTypeComparisonReport,
+    toJson: (result) => result,
+  });
+  if (comparison === undefined) {
+    return 1;
+  }
+  if (args.includes(CHECK_FLAG) && comparison.pages.length > 0) {
+    return 2;
+  }
+  return 0;
+}
+
+function runCompareFormatting(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareFormatting(oldPath, newPath), {
+    toText: formattingComparisonReport,
+    toJson: (result) => result,
+  });
+  return comparison === undefined ? 1 : 0;
+}
+
+function runCompareEquations(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const comparison = printResult(args, output, () => compareEquations(oldPath, newPath), {
+    toText: equationComparisonReport,
+    toJson: (result) => result,
+    toJsonText: equationJsonReport,
+  });
   return comparison === undefined ? 1 : 0;
 }
 
 function isOption(arg: string): boolean {
   return arg.startsWith(OPTION_START);
+}
+
+function runBrokenAnchors(args: readonly string[], output: CliOutput): number {
+  const [path, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!path || rest.length > 0 || isOption(path)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const result = printResult(args, output, () => listBrokenAnchors(path), {
+    toText: brokenAnchorsReport,
+    toJson: ({ pages, links, broken }) => ({
+      pages,
+      links,
+      broken: broken.map(({ page, target, fragment }) => ({ page, target, fragment })),
+    }),
+  });
+  return result === undefined ? 1 : 0;
+}
+
+function brokenAnchorsReport({ broken, pages, links }: BrokenAnchors): string {
+  const lines = broken
+    .map(({ page, target, fragment }) => `Broken anchor: ${page} -> ${target} #${fragment}`)
+    .map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages}`,
+    `${'Links:'.padEnd(VALUE_COLUMN)}${links}`,
+    `${'Broken:'.padEnd(VALUE_COLUMN)}${broken.length}`,
+  );
+  return lines.join('\n');
 }
 
 function runFidelity(args: readonly string[], output: CliOutput): number {
@@ -445,11 +759,49 @@ function runFidelity(args: readonly string[], output: CliOutput): number {
 function fidelityJson(result: ExportFidelity): object {
   return {
     pages: result.pages,
+    sitemap: result.sitemap,
     blocks: result.blocks,
     links: result.links,
     relations: result.relations,
+    files: result.files,
     unsupported: result.unsupported,
   };
+}
+
+function runManifest(args: readonly string[], output: CliOutput): number {
+  const manifest = printExport(args, output, {
+    read: readManifest,
+    toText: manifestReport,
+    toJson: (result) => result,
+  });
+  return manifest === undefined ? 1 : 0;
+}
+
+function runContent(args: readonly string[], output: CliOutput): number {
+  const pages = printExport(args, output, {
+    read: listContent,
+    toText: contentReport,
+    toJson: (result) => ({ pages: result }),
+  });
+  return pages === undefined ? 1 : 0;
+}
+
+function runFormatting(args: readonly string[], output: CliOutput): number {
+  const result = printExport(args, output, {
+    read: listFormatting,
+    toText: formattingReport,
+    toJson: ({ pages }) => ({ pages }),
+  });
+  return result === undefined ? 1 : 0;
+}
+
+function runEquations(args: readonly string[], output: CliOutput): number {
+  const result = printExport(args, output, {
+    read: listEquations,
+    toText: equationsReport,
+    toJson: ({ pages }) => ({ pages }),
+  });
+  return result === undefined ? 1 : 0;
 }
 
 function printExport<T>(
@@ -469,7 +821,7 @@ function printResult<T>(
   args: readonly string[],
   { stdout, stderr }: CliOutput,
   read: () => T,
-  { toText, toJson }: ResultFormat<T>,
+  { toText, toJson, toJsonText }: ResultFormat<T>,
 ): T | undefined {
   let result: T;
   try {
@@ -482,7 +834,11 @@ function printResult<T>(
     return undefined;
   }
 
-  const report = args.includes(JSON_FLAG) ? jsonReport(toJson(result)) : toText(result);
+  const report = args.includes(JSON_FLAG)
+    ? toJsonText === undefined
+      ? jsonReport(toJson(result))
+      : toJsonText(result)
+    : toText(result);
   if (report !== '') {
     stdout.write(`${report}\n`);
   }
@@ -517,6 +873,83 @@ function pageLine({ title, id, folder }: ExportedPage): string {
 
 function pagesTotal(pages: number): string {
   return `${'Pages:'.padEnd(VALUE_COLUMN)}${pages} (including database rows)`;
+}
+
+function contentReport(pages: readonly ExportedContentPage[]): string {
+  const lines = pages.flatMap(contentPageLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const pieces = pages.reduce((total, { content }) => total + content.length, 0);
+  lines.push(`${'Pieces:'.padEnd(VALUE_COLUMN)}${pieces}`, pagesTotal(pages.length));
+  return lines.join('\n');
+}
+
+function contentPageLines(page: ExportedContentPage): string[] {
+  return [
+    pageLine(page),
+    ...page.content.map(([kind, value]) => `  ${CONTENT_LABELS[kind]}: ${value}`),
+  ];
+}
+
+function formattingReport({ pages, pagesRead }: ExportFormatting): string {
+  const lines = pages.flatMap(formattingPageLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Formatting:'.padEnd(VALUE_COLUMN)}${formattingTotal(pages)}`,
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages.length} of ${pagesRead}`,
+  );
+  return lines.join('\n');
+}
+
+function formattingPageLines(page: ExportedFormattingPage): string[] {
+  const { formatting } = page;
+  return [
+    pageLine(page),
+    ...FORMATTING_LABELS.filter(([key]) => formatting[key] > 0).map(
+      ([key, label]) => `  ${label}: ${formatting[key]}`,
+    ),
+    ...formatting.colors.map(({ name, count }) => `  Color ${name}: ${count}`),
+  ];
+}
+
+function formattingTotal(pages: readonly ExportedFormattingPage[]): number {
+  return pages.reduce(
+    (total, { formatting }) =>
+      total +
+      formatting.bold +
+      formatting.italic +
+      formatting.strikethrough +
+      formatting.underline +
+      formatting.code +
+      formatting.colors.reduce((sum, { count }) => sum + count, 0),
+    0,
+  );
+}
+
+function equationsReport({ pages, pagesRead }: ExportEquations): string {
+  const lines = pages.flatMap(equationsPageLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const all = pages.flatMap(({ equations }) => equations);
+  const block = all.filter(({ kind }) => kind === 'block').length;
+  lines.push(
+    `${'Equations:'.padEnd(VALUE_COLUMN)}${all.length} (block: ${block}, inline: ${all.length - block})`,
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages.length} of ${pagesRead}`,
+  );
+  return lines.join('\n');
+}
+
+function equationsPageLines({ equations, ...page }: ExportedEquationPage): string[] {
+  return [
+    pageLine(page),
+    ...equations.map(
+      ({ kind, latex }) => `  ${kind === 'block' ? 'Block' : 'Inline'} equation: ${latex}`,
+    ),
+  ];
 }
 
 function databasesReport(databases: readonly ExportedDatabase[]): string {
@@ -580,14 +1013,34 @@ function relationsReport({ databases, rowPages, relations }: ExportRelations): s
   if (lines.length > 0) {
     lines.push('');
   }
+  lines.push(...relationsTotalsLines({ databases, rowPages, relations }));
+  return lines.join('\n');
+}
+
+function relationsTotalsLines({ databases, rowPages, relations }: ExportRelations): string[] {
   const { total, missing } = countRelationLinks(relations);
-  lines.push(
+  return [
     `${'Databases:'.padEnd(VALUE_COLUMN)}${databases}`,
     `${'Row pages:'.padEnd(VALUE_COLUMN)}${rowPages}`,
     `${'Relations:'.padEnd(VALUE_COLUMN)}${relations.length}`,
     `${'Links:'.padEnd(VALUE_COLUMN)}${total}, ${missing} not in this export`,
-  );
+  ];
+}
+
+function missingRelationsReport(result: ExportMissingRelations): string {
+  const lines = result.missingRelations.flatMap(missingRelationLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(...relationsTotalsLines(result));
   return lines.join('\n');
+}
+
+function missingRelationLines({ title, id, property, targets }: MissingRelation): string[] {
+  const start = `Missing relation: ${title} ${id} -> ${property} -> `;
+  return targets.map(
+    ({ id: targetId, links }) => `${start}${NOTION_ADDRESS_START}${targetId} (links: ${links})`,
+  );
 }
 
 function relationLines(relation: ExportedRelation): string[] {
@@ -629,6 +1082,32 @@ function checksumsReport(checksums: readonly ExportedChecksum[]): string {
 function checksumLine({ path, sha256 }: ExportedChecksum): string {
   const start = path.includes('\\') ? '\\' : '';
   return `${start}${sha256}  ${path.replaceAll('\\', '\\\\')}`;
+}
+
+function checksumVerificationReport({ matched, mismatches }: ChecksumVerification): string {
+  const lines = mismatches.map(checksumMismatchLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (problem: ChecksumMismatch['problem']) =>
+    mismatches.filter((item) => item.problem === problem).length;
+  lines.push(
+    `${'Matched:'.padEnd(VALUE_COLUMN)}${matched}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Missing:'.padEnd(VALUE_COLUMN)}${total('missing')}`,
+    `${'Unlisted:'.padEnd(VALUE_COLUMN)}${total('unlisted')}`,
+  );
+  return lines.join('\n');
+}
+
+function checksumMismatchLine({ problem, path, expected, actual }: ChecksumMismatch): string {
+  if (problem === 'changed') {
+    return `Changed: ${path} (expected: ${expected}, actual: ${actual})`;
+  }
+  if (problem === 'missing') {
+    return `Missing: ${path} (expected: ${expected})`;
+  }
+  return `Unlisted: ${path} (actual: ${actual})`;
 }
 
 function embedsReport(embeds: readonly ExportedEmbed[]): string {
@@ -757,6 +1236,23 @@ function pageTreeLines(node: PageTreeNode, depth = 0): string[] {
   ];
 }
 
+function duplicateTitlesReport(groups: readonly DuplicateTitleGroup[]): string {
+  const lines = groups.flatMap(duplicateTitleLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const pages = groups.reduce((total, group) => total + group.pages.length, 0);
+  lines.push(`Duplicate titles: ${groups.length}`, pagesTotal(pages));
+  return lines.join('\n');
+}
+
+function duplicateTitleLines({ title, pages }: DuplicateTitleGroup): string[] {
+  return [
+    `Duplicate: ${title} (pages: ${pages.length})`,
+    ...pages.map(({ id, folder }) => pageLine({ title, id, folder })),
+  ];
+}
+
 function pageTreeNodeLine(node: PageTreeNode): string {
   if (node.kind === 'unknown') {
     return `Unknown: ${node.folder}`;
@@ -788,9 +1284,11 @@ function placeholderLine({ title, id, blockId, element, classes }: ExportedPlace
 
 function fidelityReport({
   pages,
+  sitemap,
   blocks,
   links,
   relations,
+  files,
   unsupported,
   unsupportedBlocks,
 }: ExportFidelity): string {
@@ -802,6 +1300,7 @@ function fidelityReport({
   }
   lines.push(
     `${'Pages:'.padEnd(VALUE_COLUMN)}${pages}`,
+    `${'Sitemap:'.padEnd(VALUE_COLUMN)}${sitemap.total}, ${sitemap.exported} exported, ${sitemap.missing} missing`,
     `${'Blocks:'.padEnd(VALUE_COLUMN)}${blocks.total}`,
     `${'Native:'.padEnd(VALUE_COLUMN)}${blocks.native} (${percent(blocks.nativeCoverage)})`,
     `${'Placeholders:'.padEnd(VALUE_COLUMN)}${blocks.placeholders} (${percent(blocks.placeholderRate)})`,
@@ -809,6 +1308,7 @@ function fidelityReport({
     `${'Expiring:'.padEnd(VALUE_COLUMN)}${links.expiring}`,
     `${'Outside:'.padEnd(VALUE_COLUMN)}${links.outside}`,
     `${'Relations:'.padEnd(VALUE_COLUMN)}${relations.total}, ${relations.resolved} resolved, ${relations.missing} missing`,
+    `${'Files:'.padEnd(VALUE_COLUMN)}${files.total}, ${files.retrieved} retrieved, ${files.missing} missing, ${files.expiring} expiring`,
     `${'Unsupported:'.padEnd(VALUE_COLUMN)}${unsupported.length}`,
   );
   return lines.join('\n');
@@ -823,11 +1323,18 @@ function fidelityCheckReport(fidelity: ExportFidelity, check: FidelityCheck): st
 function missedLines(check: FidelityCheck): string[] {
   const lines: string[] = [];
   const {
+    pageCoverage,
     nativeBlockCoverage,
     placeholderRate: placeholder,
     linkResolution,
     relationIntegrity,
+    fileRetrieval,
   } = check;
+  if (!pageCoverage.passed) {
+    lines.push(
+      `Missed: pageCoverage ${percent(pageCoverage.actual)} < ${percent(pageCoverage.target)}`,
+    );
+  }
   if (!nativeBlockCoverage.passed) {
     lines.push(
       `Missed: nativeBlockCoverage ${percent(nativeBlockCoverage.actual)} < ${percent(nativeBlockCoverage.target)}`,
@@ -848,11 +1355,39 @@ function missedLines(check: FidelityCheck): string[] {
       `Missed: relationIntegrity ${percent(relationIntegrity.actual)} < ${percent(relationIntegrity.target)}`,
     );
   }
+  if (!fileRetrieval.passed) {
+    lines.push(
+      `Missed: fileRetrieval ${percent(fileRetrieval.actual)} < ${percent(fileRetrieval.target)}`,
+    );
+  }
   return lines;
 }
 
 function percent(rate: number): string {
   return `${(rate * 100).toFixed(1)}%`;
+}
+
+function manifestReport({ pages, databases }: ExportManifest): string {
+  const lines = [
+    ...pages.map(({ title, id, sha256 }) => manifestPageLine(title, id, sha256)),
+    ...databases.map(({ title, id, sha256 }) => manifestDatabaseLine(title, id, sha256)),
+  ].map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages.length}`,
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${databases.length}`,
+  );
+  return lines.join('\n');
+}
+
+function manifestPageLine(title: string, id: string, sha256: string): string {
+  return `Page: ${title} -> ${NOTION_ADDRESS_START}${id} (sha256: ${sha256})`;
+}
+
+function manifestDatabaseLine(title: string, id: string, sha256: string): string {
+  return `Database: ${title} -> ${NOTION_ADDRESS_START}${id} (sha256: ${sha256})`;
 }
 
 function comparisonReport({ pages, unchanged }: ExportComparison): string {
@@ -874,6 +1409,185 @@ function comparisonReport({ pages, unchanged }: ExportComparison): string {
 function changeLine({ change, title, previousTitle, id }: PageChange): string {
   const was = previousTitle === null ? '' : ` (was: ${previousTitle})`;
   return `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}${was}`;
+}
+
+function contentComparisonReport({ pages, unchanged }: ContentComparison): string {
+  const lines = pages.flatMap(contentChangeLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: ContentPageChange['change']) =>
+    pages.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function contentChangeLines(page: ContentPageChange): string[] {
+  const lines = [changeLine(page)];
+  for (const [kind, value] of page.content.added) {
+    lines.push(`  ${CONTENT_LABELS[kind]} added: ${value}`);
+  }
+  for (const [kind, value] of page.content.removed) {
+    lines.push(`  ${CONTENT_LABELS[kind]} removed: ${value}`);
+  }
+  if (page.content.reordered) {
+    lines.push('  Content reordered');
+  }
+  return lines;
+}
+
+function formattingComparisonReport({ pages, unchanged }: FormattingComparison): string {
+  const lines = pages.flatMap(formattingChangeLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: FormattingPageChange['change']) =>
+    pages.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function formattingChangeLines(page: FormattingPageChange): string[] {
+  const lines = [changeLine(page)];
+  for (const { name, previous, current } of page.formatting.marks) {
+    lines.push(`  ${formattingLabel(name)}: ${previous} -> ${current}`);
+  }
+  for (const { name, previous, current } of page.formatting.colors) {
+    lines.push(`  Color ${name}: ${previous} -> ${current}`);
+  }
+  return lines;
+}
+
+function formattingLabel(name: string): string {
+  const label = FORMATTING_LABELS.find(([key]) => key === name);
+  return label === undefined ? name : label[1];
+}
+
+function blockTypeComparisonReport({ pages, unchanged }: BlockTypeComparison): string {
+  const lines = pages.map(blockTypeChangeLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: BlockTypePageChange['change']) =>
+    pages.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function blockTypeChangeLine({
+  change,
+  title,
+  id,
+  previousBlocks,
+  blocks,
+}: BlockTypePageChange): string {
+  const start = `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}`;
+  if (change === 'added') {
+    return `${start} (blocks: ${blockTypeList(blocks)})`;
+  }
+  if (change === 'removed') {
+    return `${start} (was: ${blockTypeList(previousBlocks)})`;
+  }
+  return `${start} (was: ${blockTypeList(previousBlocks)}, now: ${blockTypeList(blocks)})`;
+}
+
+function blockTypeList(types: BlockTypePageChange['blocks']): string {
+  return types.length === 0 ? 'none' : types.join(', ');
+}
+
+function equationComparisonReport({ pages, unchanged }: EquationComparison): string {
+  const lines = pages.flatMap(equationChangeLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: EquationPageChange['change']) =>
+    pages.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function equationJsonReport(value: EquationComparison): string {
+  return JSON.stringify(value, null, 2).replace(
+    /\\(?:["\\/bfnrt]|u[0-9a-f]{4})|[\u007f-\u009f]/g,
+    (token) => {
+      if (token === '\\n') return '\\u000a';
+      if (token === '\\r') return '\\u000d';
+      if (token === '\\t') return '\\u0009';
+      return token.startsWith('\\') ? token : escapeCharacter(token);
+    },
+  );
+}
+
+function equationChangeLines({
+  change,
+  title,
+  id,
+  added,
+  removed,
+  reordered,
+}: EquationPageChange): string[] {
+  const lines = [`${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}`];
+  for (const { kind, latex } of added) {
+    lines.push(`  ${kind === 'block' ? 'Block' : 'Inline'} equation added: ${latex}`);
+  }
+  for (const { kind, latex } of removed) {
+    lines.push(`  ${kind === 'block' ? 'Block' : 'Inline'} equation removed: ${latex}`);
+  }
+  if (reordered) {
+    lines.push('  Equations reordered');
+  }
+  return lines;
+}
+
+function parentComparisonReport({ pages, unchanged }: ParentsComparison): string {
+  const lines = pages.map(parentChangeLine).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: ParentChange['change']) =>
+    pages.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function parentChangeLine({ change, title, id, parents, previousParents }: ParentChange): string {
+  const start = `${CHANGE_LABELS[change]}: ${title} -> ${NOTION_ADDRESS_START}${id}`;
+  if (change === 'added') {
+    return `${start} (parents: ${parentList(parents)})`;
+  }
+  if (change === 'removed') {
+    return `${start} (was: ${parentList(previousParents)})`;
+  }
+  return `${start} (was: ${parentList(previousParents)}, now: ${parentList(parents)})`;
+}
+
+function parentList(parents: readonly PageParent[]): string {
+  return parents.map(parentText).join('; ');
 }
 
 function layoutComparisonReport({ databases, unchanged }: LayoutComparison): string {
@@ -953,6 +1667,35 @@ function checksumChangeLine({ change, path, previousSha256, sha256 }: Attachment
     return `Removed: ${path} (was: ${previousSha256})`;
   }
   return `Changed: ${path} (was: ${previousSha256}, now: ${sha256})`;
+}
+
+function manifestComparisonReport({ pages, databases, unchanged }: ManifestComparison): string {
+  const lines = [
+    ...pages.map((page) => manifestChangeLine('Page', page)),
+    ...databases.map((database) => manifestChangeLine('Database', database)),
+  ].map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  lines.push(
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${manifestChangeTotals(pages, unchanged.pages)}`,
+    `${'Databases:'.padEnd(VALUE_COLUMN)}${manifestChangeTotals(databases, unchanged.databases)}`,
+  );
+  return lines.join('\n');
+}
+
+function manifestChangeLine(
+  kind: 'Page' | 'Database',
+  { change, title, previousTitle, id }: ManifestChange,
+): string {
+  const was = previousTitle === null ? '' : ` (was: ${previousTitle})`;
+  return `${kind} ${change}: ${title} -> ${NOTION_ADDRESS_START}${id}${was}`;
+}
+
+function manifestChangeTotals(changes: readonly ManifestChange[], unchanged: number): string {
+  const total = (wanted: ManifestChange['change']) =>
+    changes.filter(({ change }) => change === wanted).length;
+  return `${total('added')} added, ${total('removed')} removed, ${total('changed')} changed, ${unchanged} unchanged`;
 }
 
 function inspectionReport({

@@ -4,7 +4,13 @@ import {
   placeholderRate,
   type NotionBlockType,
 } from '@notnote/notion-import';
-import { openHtmlExport, scanExport } from './inspect.js';
+import {
+  countSitemapPages,
+  openHtmlExport,
+  scanExport,
+  type FileTotals,
+  type SitemapTotals,
+} from './inspect.js';
 import { findFidelityBlockTypes } from './links.js';
 import { countRelationLinks, findRelations, type RelationTotals } from './relations.js';
 
@@ -31,9 +37,11 @@ export interface UnsupportedBlocks {
 
 export interface ExportFidelity {
   readonly pages: number;
+  readonly sitemap: SitemapTotals;
   readonly blocks: FidelityBlocks;
   readonly links: FidelityLinks;
   readonly relations: RelationTotals;
+  readonly files: FileTotals;
   readonly unsupported: readonly string[];
   readonly unsupportedBlocks: readonly UnsupportedBlocks[];
 }
@@ -45,10 +53,12 @@ export interface FidelityTargetCheck {
 }
 
 export interface FidelityCheck {
+  readonly pageCoverage: FidelityTargetCheck;
   readonly nativeBlockCoverage: FidelityTargetCheck;
   readonly placeholderRate: FidelityTargetCheck;
   readonly linkResolution: FidelityTargetCheck;
   readonly relationIntegrity: FidelityTargetCheck;
+  readonly fileRetrieval: FidelityTargetCheck;
 }
 
 export function readFidelity(path: string): ExportFidelity {
@@ -57,16 +67,22 @@ export function readFidelity(path: string): ExportFidelity {
   let native = 0;
   let placeholders = 0;
   const placeholderCounts = new Map<NotionBlockType, number>();
+  const sitemapLinks: (readonly string[])[] = [];
 
-  const inspection = scanExport(htmlExport, (_page, html) => {
-    for (const type of findFidelityBlockTypes(html)) {
-      if (isNativeMapping(type)) {
-        native += 1;
-      } else {
-        placeholders += 1;
-        placeholderCounts.set(type, (placeholderCounts.get(type) ?? 0) + 1);
+  const { inspection, files } = scanExport(htmlExport, {
+    page: (_page, html) => {
+      for (const type of findFidelityBlockTypes(html)) {
+        if (isNativeMapping(type)) {
+          native += 1;
+        } else {
+          placeholders += 1;
+          placeholderCounts.set(type, (placeholderCounts.get(type) ?? 0) + 1);
+        }
       }
-    }
+    },
+    sitemap: (links) => {
+      sitemapLinks.push(links);
+    },
   });
 
   const total = native + placeholders;
@@ -74,6 +90,7 @@ export function readFidelity(path: string): ExportFidelity {
   const unsupported = [...placeholderCounts.keys()].sort();
   return {
     pages: inspection.pages,
+    sitemap: countSitemapPages(htmlExport.counted, sitemapLinks.flat()),
     blocks: {
       total,
       native,
@@ -89,6 +106,7 @@ export function readFidelity(path: string): ExportFidelity {
       outside: outside.length,
     },
     relations,
+    files,
     unsupported,
     unsupportedBlocks: unsupported.map((type) => ({
       type,
@@ -98,12 +116,20 @@ export function readFidelity(path: string): ExportFidelity {
 }
 
 export function checkFidelity(fidelity: ExportFidelity): FidelityCheck {
+  const { sitemap } = fidelity;
+  const pageCoverage = sitemap.total === 0 ? 1 : sitemap.exported / sitemap.total;
   const { local, resolved } = fidelity.links;
   const linkResolution = local === 0 ? 1 : resolved / local;
-  const { relations } = fidelity;
+  const { relations, files } = fidelity;
   const relationIntegrity = relations.total === 0 ? 1 : relations.resolved / relations.total;
+  const fileRetrieval = files.total === 0 ? 1 : files.retrieved / files.total;
   const targets = DEFAULT_FIDELITY_TARGETS;
   return {
+    pageCoverage: {
+      actual: pageCoverage,
+      target: targets.pageCoverage,
+      passed: pageCoverage >= targets.pageCoverage,
+    },
     nativeBlockCoverage: {
       actual: fidelity.blocks.nativeCoverage,
       target: targets.nativeBlockCoverage,
@@ -123,6 +149,11 @@ export function checkFidelity(fidelity: ExportFidelity): FidelityCheck {
       actual: relationIntegrity,
       target: targets.relationIntegrity,
       passed: relationIntegrity >= targets.relationIntegrity,
+    },
+    fileRetrieval: {
+      actual: fileRetrieval,
+      target: targets.fileRetrieval,
+      passed: fileRetrieval >= targets.fileRetrieval,
     },
   };
 }

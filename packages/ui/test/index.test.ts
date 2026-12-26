@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { colors, fontSizes, radii, spacing, themeCss, themes } from '../src/index';
+import {
+  colors,
+  fontSizes,
+  notionColorStyle,
+  radii,
+  spacing,
+  themeCss,
+  themes,
+} from '../src/index';
 
 describe('design tokens', () => {
   it('exposes spacing and radius scales', () => {
@@ -25,6 +33,24 @@ const EXPECTED_THEMES = {
     textMuted: '#60646c',
     accent: '#0d74ce',
     danger: '#ce2c31',
+    grayText: '#646464',
+    grayBackground: '#f0f0f0',
+    brownText: '#815e46',
+    brownBackground: '#f6eee7',
+    orangeText: '#cc4e00',
+    orangeBackground: '#ffefd6',
+    yellowText: '#9e6c00',
+    yellowBackground: '#fffab8',
+    greenText: '#218358',
+    greenBackground: '#e6f6eb',
+    blueText: '#0d74ce',
+    blueBackground: '#e6f4fe',
+    purpleText: '#8145b5',
+    purpleBackground: '#f7edfe',
+    pinkText: '#c2298a',
+    pinkBackground: '#fee9f5',
+    redText: '#ce2c31',
+    redBackground: '#feebec',
   },
   dark: {
     background: '#111113',
@@ -34,6 +60,24 @@ const EXPECTED_THEMES = {
     textMuted: '#b0b4ba',
     accent: '#70b8ff',
     danger: '#ff9592',
+    grayText: '#b4b4b4',
+    grayBackground: '#222222',
+    brownText: '#dbb594',
+    brownBackground: '#28211d',
+    orangeText: '#ffa057',
+    orangeBackground: '#331e0b',
+    yellowText: '#f5e147',
+    yellowBackground: '#2d2305',
+    greenText: '#3dd68c',
+    greenBackground: '#132d21',
+    blueText: '#70b8ff',
+    blueBackground: '#0d2847',
+    purpleText: '#d19dff',
+    purpleBackground: '#301c3b',
+    pinkText: '#ff8dcc',
+    pinkBackground: '#37172f',
+    redText: '#ff9592',
+    redBackground: '#3b1219',
   },
 };
 
@@ -160,5 +204,109 @@ describe('light and dark theme', () => {
 
   it('writes no character that could end a style element', () => {
     expect(themeCss()).not.toContain('<');
+  });
+});
+
+const EXPECTED_COLORS = {
+  background: 'var(--nn-background)',
+  surface: 'var(--nn-surface)',
+  border: 'var(--nn-border)',
+  text: 'var(--nn-text)',
+  textMuted: 'var(--nn-text-muted)',
+  accent: 'var(--nn-accent)',
+  danger: 'var(--nn-danger)',
+  grayText: 'var(--nn-gray-text)',
+  grayBackground: 'var(--nn-gray-background)',
+  brownText: 'var(--nn-brown-text)',
+  brownBackground: 'var(--nn-brown-background)',
+  orangeText: 'var(--nn-orange-text)',
+  orangeBackground: 'var(--nn-orange-background)',
+  yellowText: 'var(--nn-yellow-text)',
+  yellowBackground: 'var(--nn-yellow-background)',
+  greenText: 'var(--nn-green-text)',
+  greenBackground: 'var(--nn-green-background)',
+  blueText: 'var(--nn-blue-text)',
+  blueBackground: 'var(--nn-blue-background)',
+  purpleText: 'var(--nn-purple-text)',
+  purpleBackground: 'var(--nn-purple-background)',
+  pinkText: 'var(--nn-pink-text)',
+  pinkBackground: 'var(--nn-pink-background)',
+  redText: 'var(--nn-red-text)',
+  redBackground: 'var(--nn-red-background)',
+};
+
+const NOTION_COLORS = [
+  'gray',
+  'brown',
+  'orange',
+  'yellow',
+  'green',
+  'blue',
+  'purple',
+  'pink',
+  'red',
+] as const;
+
+describe('Notion colors', () => {
+  it('has a text and a background token for each of the nine names', () => {
+    expect(Object.keys(EXPECTED_COLORS)).toHaveLength(25);
+    expect(colors).toStrictEqual(EXPECTED_COLORS);
+  });
+
+  it('defines all 25 variables in each of the three rules', () => {
+    const expected = Object.values(EXPECTED_COLORS).map(variableName).sort();
+    const rules = readRules(themeCss());
+
+    expect(rules).toHaveLength(3);
+    for (const { selector, declarations } of rules) {
+      const names = declarations
+        .map((declaration) => declaration.slice(0, declaration.indexOf(':')))
+        .filter((name) => name !== 'color-scheme');
+      expect(names.sort(), selector).toEqual(expected);
+    }
+  });
+
+  it('gives the style for each text and background color', () => {
+    for (const name of NOTION_COLORS) {
+      expect(notionColorStyle(name)).toStrictEqual({ color: `var(--nn-${name}-text)` });
+      expect(notionColorStyle(`${name}_background`)).toStrictEqual({
+        backgroundColor: `var(--nn-${name}-background)`,
+      });
+    }
+  });
+
+  it('gives no style for the default colors and for unknown names', () => {
+    for (const name of [
+      'default',
+      'default_background',
+      '',
+      'teal',
+      'Red',
+      'red_',
+      'constructor',
+      '__proto__',
+    ]) {
+      expect(notionColorStyle(name), name).toStrictEqual({});
+    }
+  });
+
+  it('keeps colored text and text on colored backgrounds readable', () => {
+    const ratios = THEME_NAMES.flatMap((theme) =>
+      NOTION_COLORS.flatMap((name) => [
+        {
+          pair: `${theme}: ${name}Text on background`,
+          ratio: contrast(themes[theme][`${name}Text`], themes[theme].background),
+        },
+        {
+          pair: `${theme}: text on ${name}Background`,
+          ratio: contrast(themes[theme].text, themes[theme][`${name}Background`]),
+        },
+      ]),
+    );
+
+    expect(ratios).toHaveLength(36);
+    for (const { pair, ratio } of ratios) {
+      expect(ratio, pair).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

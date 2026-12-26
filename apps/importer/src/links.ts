@@ -52,6 +52,9 @@ const PAGE_FILE_END = /^([\da-f]{32})\.html$/i;
 const PAGE_FILE_END_LENGTH = 37;
 
 const CLASS_SEPARATOR = /[\t\n\f\r ]+/;
+const HIGHLIGHT_PREFIX = 'highlight-';
+const DEFAULT_COLORS: ReadonlySet<string> = new Set(['default', 'default_background', '']);
+const LINK_END = /<\/link[\t\n\f\r />]/gi;
 const PAGE_BODY_CLASS = 'page-body';
 const PROPERTIES_CLASS = 'properties';
 const PROPERTY_ROW_CLASS = /^property-row-(.+)$/s;
@@ -73,6 +76,7 @@ const BLOCK_CLASSES: ReadonlyMap<string, NotionBlockType> = new Map<string, Noti
   ['column-list', 'column_list'],
   ['equation', 'equation'],
   ['simple-table', 'table'],
+  ['tab', 'tab'],
   ['table_of_contents', 'table_of_contents'],
   ['to-do-list', 'to_do'],
   ['toggle', 'toggle'],
@@ -88,6 +92,7 @@ const FIDELITY_BLOCK_CLASSES: ReadonlyMap<string, NotionBlockType> = new Map<
   ['column-list', 'column_list'],
   ['equation', 'equation'],
   ['simple-table', 'table'],
+  ['tab', 'tab'],
   ['table_of_contents', 'table_of_contents'],
   ['to-do-list', 'to_do'],
   ['toggle', 'toggle'],
@@ -215,8 +220,15 @@ export interface CountedBlock {
   readonly classes: readonly string[];
 }
 
+type FoundBlockType = NotionBlockType | PendingFigure;
+
 interface FoundBlock extends Omit<CountedBlock, 'type'> {
-  readonly type: NotionBlockType | PendingFigure;
+  readonly type: FoundBlockType;
+}
+
+interface FidelityScan {
+  readonly blocks: readonly FoundBlock[];
+  readonly types: readonly FoundBlockType[];
 }
 
 interface PendingFigure {
@@ -253,6 +265,56 @@ export interface PropertyRow {
 
 export type ContentPiece = readonly [kind: 'text' | 'address' | 'tick', value: string];
 
+export interface FormattingColor {
+  readonly name: string;
+  readonly count: number;
+}
+
+export interface FormattingCounts {
+  readonly bold: number;
+  readonly italic: number;
+  readonly strikethrough: number;
+  readonly underline: number;
+  readonly code: number;
+  readonly colors: readonly FormattingColor[];
+}
+
+export interface Equation {
+  readonly kind: 'block' | 'inline';
+  readonly latex: string;
+}
+
+type EquationKind = Equation['kind'];
+
+interface ActiveEquation {
+  readonly kind: EquationKind;
+  found: boolean;
+  latex: string;
+}
+
+interface AnnotationCollection {
+  readonly owner: ActiveEquation;
+  text: string;
+  textStart: number;
+}
+
+interface EquationElement {
+  readonly name: string;
+  readonly container: ActiveEquation | undefined;
+  readonly annotation: AnnotationCollection | undefined;
+}
+
+type FormattingMark = Exclude<keyof FormattingCounts, 'colors'>;
+
+const FORMATTING_MARKS: ReadonlyMap<string, FormattingMark> = new Map([
+  ['strong', 'bold'],
+  ['em', 'italic'],
+  ['s', 'strikethrough'],
+  ['del', 'strikethrough'],
+  ['u', 'underline'],
+  ['code', 'code'],
+]);
+
 interface Tag {
   readonly name: string;
   readonly isStartTag: boolean;
@@ -260,7 +322,15 @@ interface Tag {
   readonly href: string | undefined;
   readonly classNames: string;
   readonly id: string;
+  readonly dataColor: string | undefined;
+  readonly anchorName: string | undefined;
   readonly end: number;
+}
+
+export interface AnchorScan {
+  readonly hrefs: readonly string[];
+  readonly ids: ReadonlySet<string>;
+  readonly anchorNames: ReadonlySet<string>;
 }
 
 interface Markup {
@@ -470,12 +540,203 @@ export function findContent(html: string): ContentPiece[] {
   return pieces;
 }
 
+export function findEquations(html: string): Equation[] {
+  const equations: Equation[] = [];
+  const stack: EquationElement[] = [];
+  let active: ActiveEquation | undefined;
+  let collecting: AnnotationCollection | undefined;
+
+  for (const { tag, start, end } of markup(html)) {
+    if (collecting !== undefined && start > collecting.textStart) {
+      collecting.text += decodeEntities(html.slice(collecting.textStart, start));
+    }
+
+    if (tag === undefined) {
+      if (collecting !== undefined) {
+        collecting.textStart = end === -1 ? html.length : end;
+      }
+      continue;
+    }
+
+    if (!tag.isStartTag) {
+      const index = lastOpenIndex(stack, tag.name);
+      while (index !== -1 && stack.length > index) {
+        const frame = stack.pop();
+        if (frame === undefined) {
+          break;
+        }
+        if (collecting !== undefined && frame.annotation === collecting) {
+          collecting.owner.found = true;
+          collecting.owner.latex = collecting.text;
+          collecting = undefined;
+        }
+        if (active !== undefined && frame.container === active) {
+          if (active.found) {
+            equations.push({ kind: active.kind, latex: active.latex });
+          }
+          active = undefined;
+        }
+      }
+      if (collecting !== undefined) {
+        collecting.textStart = tag.end;
+      }
+      continue;
+    }
+
+    const selfClosing = html.charAt(tag.end - 2) === '/';
+    const isVoid = FIDELITY_VOID_ELEMENTS.has(tag.name) || selfClosing;
+    let textStart = tag.end;
+    if (TEXT_ONLY_ELEMENT_ENDS.has(tag.name)) {
+      textStart = end === -1 ? html.length : end;
+    }
+
+    let container: ActiveEquation | undefined;
+    const kind = equationKind(tag);
+    if (kind !== undefined && active === undefined && !isVoid) {
+      container = { kind, found: false, latex: '' };
+      active = container;
+    }
+
+    if (
+      tag.name === 'annotation' &&
+      active !== undefined &&
+      !active.found &&
+      collecting === undefined
+    ) {
+      if (selfClosing) {
+        active.found = true;
+        active.latex = '';
+      } else {
+        collecting = { owner: active, text: '', textStart: tag.end };
+        stack.push({ name: tag.name, container: undefined, annotation: collecting });
+      }
+    } else if (!isVoid) {
+      stack.push({ name: tag.name, container, annotation: undefined });
+    }
+
+    if (collecting !== undefined) {
+      collecting.textStart = textStart;
+    }
+  }
+
+  for (const frame of stack) {
+    const container = frame.container;
+    if (container !== undefined && container.found) {
+      equations.push({ kind: container.kind, latex: container.latex });
+    }
+  }
+  return equations;
+}
+
+function equationKind(tag: Tag): EquationKind | undefined {
+  const classes = decodeEntities(tag.classNames).split(CLASS_SEPARATOR);
+  if (tag.name === 'figure' && classes.includes('equation')) {
+    return 'block';
+  }
+  if (tag.name === 'span' && classes.includes('notion-text-equation-token')) {
+    return 'inline';
+  }
+  return undefined;
+}
+
+function lastOpenIndex(stack: readonly EquationElement[], name: string): number {
+  for (let index = stack.length - 1; index >= 0; index -= 1) {
+    if (stack[index]?.name === name) {
+      return index;
+    }
+  }
+  return -1;
+}
+
 function withoutSignature(address: string): string {
   if (!HTTP_OR_HTTPS.test(address) || !URL.canParse(address)) {
     return address;
   }
   const { host, pathname } = new URL(address);
   return isNotionFile(host, pathname) ? `https://${host}${pathname}` : address;
+}
+
+export function findFormatting(html: string): FormattingCounts {
+  const counts: Record<FormattingMark, number> = {
+    bold: 0,
+    italic: 0,
+    strikethrough: 0,
+    underline: 0,
+    code: 0,
+  };
+  const colors = new Map<string, number>();
+  let preDepth = 0;
+  let linkEnd = -1;
+  let linkCloseMissing = false;
+
+  for (const { tag, start } of markup(html)) {
+    if (linkEnd !== -1) {
+      if (start <= linkEnd) {
+        continue;
+      }
+      linkEnd = -1;
+    }
+    if (tag === undefined) {
+      continue;
+    }
+    if (tag.name === 'pre') {
+      if (tag.isStartTag) {
+        if (html.charAt(tag.end - 2) !== '/') {
+          preDepth += 1;
+        }
+      } else if (preDepth > 0) {
+        preDepth -= 1;
+      }
+      continue;
+    }
+    if (preDepth > 0) {
+      continue;
+    }
+    if (tag.name === 'link') {
+      if (tag.isStartTag && !linkCloseMissing) {
+        const close = startOfMatch(LINK_END, html, tag.end);
+        if (close === -1) {
+          linkCloseMissing = true;
+        } else {
+          linkEnd = close;
+        }
+      }
+      continue;
+    }
+    if (!tag.isStartTag) {
+      continue;
+    }
+
+    const mark = FORMATTING_MARKS.get(tag.name);
+    if (mark !== undefined) {
+      counts[mark] += 1;
+    } else if (tag.name === 'mark') {
+      const color = markColor(tag.classNames);
+      if (color !== undefined) {
+        colors.set(color, (colors.get(color) ?? 0) + 1);
+      }
+    } else if (tag.name === 'span' && tag.dataColor !== undefined) {
+      const color = decodeEntities(tag.dataColor);
+      if (!DEFAULT_COLORS.has(color)) {
+        colors.set(color, (colors.get(color) ?? 0) + 1);
+      }
+    }
+  }
+
+  const sortedColors = [...colors.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return { ...counts, colors: sortedColors };
+}
+
+function markColor(classNames: string): string | undefined {
+  for (const token of decodeEntities(classNames).split(CLASS_SEPARATOR)) {
+    if (token.startsWith(HIGHLIGHT_PREFIX)) {
+      const color = token.slice(HIGHLIGHT_PREFIX.length);
+      return DEFAULT_COLORS.has(color) ? undefined : color;
+    }
+  }
+  return undefined;
 }
 
 export function findBlockTypes(html: string): NotionBlockType[] {
@@ -500,11 +761,19 @@ function blockType(classes: readonly string[]): NotionBlockType | undefined {
 }
 
 export function findFidelityBlockTypes(html: string): NotionBlockType[] {
-  return findFidelityBlocks(html).map(({ type }) => type);
+  return scanFidelityBlocks(html).types.map(finalBlockType);
 }
 
 export function findFidelityBlocks(html: string): CountedBlock[] {
+  return scanFidelityBlocks(html).blocks.map((block) => ({
+    ...block,
+    type: finalBlockType(block.type),
+  }));
+}
+
+function scanFidelityBlocks(html: string): FidelityScan {
   const blocks: FoundBlock[] = [];
+  const types: FoundBlockType[] = [];
   const stack: OpenElement[] = [];
   const openIndexes = new Map<string, number[]>();
   const openFigures: PendingFigure[] = [];
@@ -542,6 +811,7 @@ export function findFidelityBlocks(html: string): CountedBlock[] {
       }
       if (entry.figure !== undefined) {
         openFigures.pop();
+        types.push(entry.figure);
       }
     }
   };
@@ -592,8 +862,12 @@ export function findFidelityBlocks(html: string): CountedBlock[] {
             blockDepth: countedBlocks + 1,
           };
         }
+        const foundType = type ?? pendingFigure ?? 'unsupported';
+        if (pendingFigure === undefined || isVoid) {
+          types.push(foundType);
+        }
         blocks.push({
-          type: type ?? pendingFigure ?? 'unsupported',
+          type: foundType,
           id: blockId(tag),
           element: tag.name,
           classes: classes.filter((className) => className !== ''),
@@ -649,10 +923,14 @@ export function findFidelityBlocks(html: string): CountedBlock[] {
     }
   }
 
-  return blocks.map((block) => ({
-    ...block,
-    type: typeof block.type === 'string' ? block.type : figureBlockType(block.type),
-  }));
+  for (const figure of openFigures) {
+    types.push(figure);
+  }
+  return { blocks, types };
+}
+
+function finalBlockType(type: FoundBlockType): NotionBlockType {
+  return typeof type === 'string' ? type : figureBlockType(type);
 }
 
 function fidelityBlockType(name: string, classes: readonly string[]): NotionBlockType | undefined {
@@ -813,6 +1091,31 @@ function* markup(html: string): Generator<Markup, void, undefined> {
   }
 }
 
+export function scanAnchors(html: string): AnchorScan {
+  const hrefs: string[] = [];
+  const ids = new Set<string>();
+  const anchorNames = new Set<string>();
+
+  for (const { tag } of markup(html)) {
+    if (tag === undefined || !tag.isStartTag) {
+      continue;
+    }
+    if (tag.id !== '') {
+      ids.add(decodeEntities(tag.id));
+    }
+    if (tag.name === 'a') {
+      if (tag.anchorName !== undefined) {
+        anchorNames.add(decodeEntities(tag.anchorName));
+      }
+      if (tag.href !== undefined) {
+        hrefs.push(decodeEntities(tag.href));
+      }
+    }
+  }
+
+  return { hrefs, ids, anchorNames };
+}
+
 export function findLinks(html: string): Links {
   const links: string[] = [];
   for (const tag of startTags(html)) {
@@ -868,6 +1171,8 @@ function readTag(html: string, start: number): Tag | undefined {
   const values = new Map<string, string>();
   let classNames: string | undefined;
   let id: string | undefined;
+  let dataColor: string | undefined;
+  let anchorName: string | undefined;
   let position = nameStart + name.length;
 
   for (;;) {
@@ -883,6 +1188,8 @@ function readTag(html: string, start: number): Tag | undefined {
         href: values.get('href'),
         classNames: classNames ?? '',
         id: id ?? '',
+        dataColor,
+        anchorName,
         end: position + 1,
       };
     }
@@ -916,6 +1223,10 @@ function readTag(html: string, start: number): Tag | undefined {
       classNames ??= value;
     } else if (key === 'id') {
       id ??= value;
+    } else if (key === 'data-color') {
+      dataColor ??= value;
+    } else if (key === 'name') {
+      anchorName ??= value;
     }
   }
 }

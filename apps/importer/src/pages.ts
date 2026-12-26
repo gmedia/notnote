@@ -27,7 +27,7 @@ export function copyWithoutPage(text: string): string {
   return Buffer.from(text).toString();
 }
 
-function folderOf({ name }: ExportFile): string {
+export function folderOf({ name }: ExportFile): string {
   const folders = name.split('/').slice(0, -1);
   return folders.slice(EXPORT_FOLDER.test(folders[0] ?? '') ? 1 : 0).join('/');
 }

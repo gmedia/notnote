@@ -34,6 +34,11 @@ const EXAMPLE: Files = {
 
 interface Report {
   readonly pages: number;
+  readonly sitemap: {
+    readonly total: number;
+    readonly exported: number;
+    readonly missing: number;
+  };
   readonly blocks: {
     readonly total: number;
     readonly native: number;
@@ -52,6 +57,12 @@ interface Report {
     readonly total: number;
     readonly resolved: number;
     readonly missing: number;
+  };
+  readonly files: {
+    readonly total: number;
+    readonly retrieved: number;
+    readonly missing: number;
+    readonly expiring: number;
   };
   readonly unsupported: readonly string[];
 }
@@ -131,6 +142,7 @@ const EXAMPLE_TEXT =
   'Unsupported: unsupported (blocks: 1)\n' +
   '\n' +
   'Pages:        1\n' +
+  'Sitemap:      0, 0 exported, 0 missing\n' +
   'Blocks:       3\n' +
   'Native:       2 (66.7%)\n' +
   'Placeholders: 1 (33.3%)\n' +
@@ -138,10 +150,12 @@ const EXAMPLE_TEXT =
   'Expiring:     1\n' +
   'Outside:      0\n' +
   'Relations:    0, 0 resolved, 0 missing\n' +
+  'Files:        3, 1 retrieved, 1 missing, 1 expiring\n' +
   'Unsupported:  1\n';
 
 const EXAMPLE_JSON = {
   pages: 1,
+  sitemap: { total: 0, exported: 0, missing: 0 },
   blocks: {
     total: 3,
     native: 2,
@@ -151,6 +165,7 @@ const EXAMPLE_JSON = {
   },
   links: { local: 2, resolved: 1, missing: 1, expiring: 1, outside: 0 },
   relations: { total: 0, resolved: 0, missing: 0 },
+  files: { total: 3, retrieved: 1, missing: 1, expiring: 1 },
   unsupported: ['unsupported'],
 };
 
@@ -173,6 +188,7 @@ describe('the report', () => {
       exitCode: 0,
       stdout:
         'Pages:        1\n' +
+        'Sitemap:      0, 0 exported, 0 missing\n' +
         'Blocks:       0\n' +
         'Native:       0 (0.0%)\n' +
         'Placeholders: 0 (0.0%)\n' +
@@ -180,11 +196,13 @@ describe('the report', () => {
         'Expiring:     0\n' +
         'Outside:      0\n' +
         'Relations:    0, 0 resolved, 0 missing\n' +
+        'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
         'Unsupported:  0\n',
       stderr: '',
     });
     expect(jsonReport(files)).toEqual({
       pages: 1,
+      sitemap: { total: 0, exported: 0, missing: 0 },
       blocks: {
         total: 0,
         native: 0,
@@ -194,6 +212,7 @@ describe('the report', () => {
       },
       links: { local: 0, resolved: 0, missing: 0, expiring: 0, outside: 0 },
       relations: { total: 0, resolved: 0, missing: 0 },
+      files: { total: 0, retrieved: 0, missing: 0, expiring: 0 },
       unsupported: [],
     });
   });
@@ -205,6 +224,7 @@ describe('the report', () => {
       exitCode: 0,
       stdout:
         'Pages:        1\n' +
+        'Sitemap:      0, 0 exported, 0 missing\n' +
         'Blocks:       1\n' +
         'Native:       1 (100.0%)\n' +
         'Placeholders: 0 (0.0%)\n' +
@@ -212,6 +232,7 @@ describe('the report', () => {
         'Expiring:     0\n' +
         'Outside:      0\n' +
         'Relations:    0, 0 resolved, 0 missing\n' +
+        'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
         'Unsupported:  0\n',
       stderr: '',
     });
@@ -227,6 +248,7 @@ describe('the report', () => {
         'Unsupported: unsupported (blocks: 2)\n' +
         '\n' +
         'Pages:        1\n' +
+        'Sitemap:      0, 0 exported, 0 missing\n' +
         'Blocks:       2\n' +
         'Native:       0 (0.0%)\n' +
         'Placeholders: 2 (100.0%)\n' +
@@ -234,6 +256,7 @@ describe('the report', () => {
         'Expiring:     0\n' +
         'Outside:      0\n' +
         'Relations:    0, 0 resolved, 0 missing\n' +
+        'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
         'Unsupported:  1\n',
       stderr: '',
     });
@@ -591,6 +614,80 @@ describe('blocks', () => {
   });
 });
 
+describe('a tab block', () => {
+  const TAB =
+    `<div id="${U1}" class="tab"><details id="${U2}" class="tab-page">` +
+    '<summary>a</summary></details></div>';
+
+  it('is native, and so are the blocks inside its tabs, but a tab is not a block', () => {
+    const files = page(
+      `<div id="${U1}" class="tab"><details id="${U2}" class="tab-page"><summary>a</summary>` +
+        `<details id="${U3}" class="toggle"><summary>b</summary><p id="${U4}">c</p></details>` +
+        `</details><details id="${U5}" class="tab-page"><summary>d</summary>` +
+        `<div id="${U6}" class="tab"><details id="${U7}" class="tab-page"><summary>e</summary>` +
+        `<p id="${U8}">f</p></details></div></details></div>`,
+    );
+
+    expect(counts(files)).toEqual({ total: 5, native: 5, placeholders: 0, unsupported: [] });
+  });
+
+  it.each([
+    ['the class tabs', `<div id="${U3}" class="tabs">a</div>`],
+    ['the class Tab', `<div id="${U3}" class="Tab">a</div>`],
+    ['the class tab-page', `<div id="${U3}" class="tab-page">a</div>`],
+    ['an unknown neighbour', `<div id="${U3}">a</div>`],
+  ])('is not %s, which stays a placeholder', (_case, html) => {
+    expect(counts(page(`${TAB}${html}`))).toEqual({
+      total: 2,
+      native: 1,
+      placeholders: 1,
+      unsupported: ['unsupported'],
+    });
+  });
+
+  it.each([
+    ['in a comment', `<!-- <div id="${U3}" class="tab">a</div> -->`],
+    ['in a script', `<script>'<div id="${U3}" class="tab">a</div>'</script>`],
+    ['without an id', '<div class="tab">a</div>'],
+    ['with an id without dashes', `<div id="${HOME_ID}" class="tab">a</div>`],
+  ])('is not counted %s', (_case, html) => {
+    expect(counts(page(`${html}${TAB}${html}`))).toEqual({
+      total: 1,
+      native: 1,
+      placeholders: 0,
+      unsupported: [],
+    });
+  });
+
+  it('is not counted outside the page body', () => {
+    const files = {
+      [HOME]:
+        `<title>Home</title><div id="${U3}" class="tab">before</div>` +
+        `<div class="page-body">${TAB}</div><div id="${U4}" class="tab">after</div>`,
+    };
+
+    expect(counts(files)).toEqual({ total: 1, native: 1, placeholders: 0, unsupported: [] });
+  });
+
+  it('does not print the name, icon or attributes of a tab', () => {
+    const secrets = 'title="SECRET" style="SECRET" data-id="SECRET"';
+    const files = page(
+      `<div id="${U1}" class="tab SECRET" data-notion-tab-container="SECRET" ${secrets}>` +
+        `<details id="${U2}" class="tab-page SECRET" data-notion-tab-page="SECRET" ${secrets}>` +
+        '<summary><span class="icon" data-emoji="SECRET">SECRET</span>SECRET</summary>' +
+        `<div class="indented"><p id="${U3}">SECRET</p></div></details></div>`,
+    );
+
+    expect(counts(files)).toEqual({ total: 2, native: 2, placeholders: 0, unsupported: [] });
+    for (const flags of [[], ['--json'], ['--check'], ['--check', '--json']]) {
+      const result = run('fidelity', writeFolder(files), ...flags);
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(result.stdout).not.toContain('SECRET');
+    }
+  });
+});
+
 describe('links and page selection', () => {
   const LINK_FIXTURE: Files = {
     [HOME]:
@@ -722,18 +819,24 @@ describe('usage', () => {
     expect(exitCode).toBe(0);
     expect(stdout).toBe(`${usage()}\n`);
     expect(stdout).toContain(
-      '\n  notnote-import compare <old> <new>\n' +
+      '\n  notnote-import compare <old> <new>\n  notnote-import compare-parents <old> <new>\n' +
         '  notnote-import compare-layout <old> <new>\n' +
         '  notnote-import compare-checksums <old> <new>\n' +
+        '  notnote-import compare-manifest <old> <new>\n' +
+        '  notnote-import compare-content <old> <new>\n  notnote-import compare-formatting <old> <new>\n' +
         '  notnote-import fidelity <folder>\n' +
         '  notnote-import fidelity <export.zip>\n' +
+        '  notnote-import manifest <folder>\n' +
+        '  notnote-import manifest <export.zip>\n' +
+        '  notnote-import content <folder>\n' +
+        '  notnote-import content <export.zip>\n  notnote-import formatting <folder>\n  notnote-import formatting <export.zip>\n  notnote-import compare-block-types <old> <new>\n  notnote-import compare-equations <old> <new>\n  notnote-import broken-anchors <folder>\n  notnote-import broken-anchors <export.zip>\n' +
         '  notnote-import plan ',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, compare, compare-layout, compare-checksums and fidelity work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. ',
     );
   });
 });

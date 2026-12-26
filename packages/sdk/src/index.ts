@@ -2,17 +2,30 @@ import { NotNoteError } from '@notnote/shared';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
+const RETRIED_STATUSES: readonly number[] = [429, 500, 502, 503, 504];
+const FIRST_RETRY_DELAY_MS = 500;
+const MAX_RETRY_DELAY_MS = 8_000;
 const SENDABLE_HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
 
 export interface SdkOptions {
   readonly baseUrl: string;
   readonly token?: string;
+  /** Limit for the whole request: all attempts and the waits between them. 30 seconds by default. */
   readonly timeoutMs?: number;
+  /** How often a failed GET or HEAD without a body is repeated within `timeoutMs`. 0 by default. */
+  readonly maxRetries?: number;
   readonly fetchImpl?: typeof fetch;
 }
 
+export type SdkQueryValue = string | number | boolean | null | undefined;
+export type SdkQueryParams =
+  Readonly<Record<string, SdkQueryValue | readonly SdkQueryValue[]>> | URLSearchParams;
+
 export interface SdkRequestInit extends RequestInit {
   readonly json?: unknown;
+  readonly query?: SdkQueryParams | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly maxRetries?: number | undefined;
 }
 
 export interface HealthResponse {
@@ -23,6 +36,8 @@ export interface HealthResponse {
 
 export interface HealthOptions {
   readonly signal?: AbortSignal | null;
+  readonly timeoutMs?: number | undefined;
+  readonly maxRetries?: number | undefined;
 }
 
 export interface NotNoteClient {
@@ -42,19 +57,35 @@ export class NotNoteHttpError extends NotNoteError {
   }
 }
 
+interface Answer {
+  readonly response: Response;
+  readonly body: string | undefined;
+}
+
 export function createClient(options: SdkOptions): NotNoteClient {
-  const { token, timeoutMs = DEFAULT_TIMEOUT_MS } = options;
+  const {
+    token,
+    timeoutMs: defaultTimeoutMs = DEFAULT_TIMEOUT_MS,
+    maxRetries: defaultMaxRetries = 0,
+  } = options;
   const baseUrl = options.baseUrl.replace(/\/+$/, '');
 
   assertBaseUrl(baseUrl);
   if (token && !isSendableToken(token)) {
     throw new NotNoteError('invalid_token', 'token cannot be sent as a header value');
   }
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
+  if (
+    !Number.isInteger(defaultTimeoutMs) ||
+    defaultTimeoutMs < 1 ||
+    defaultTimeoutMs > MAX_TIMEOUT_MS
+  ) {
     throw new NotNoteError(
       'invalid_timeout',
       `timeoutMs must be a whole number from 1 to ${MAX_TIMEOUT_MS}`,
     );
+  }
+  if (!Number.isInteger(defaultMaxRetries) || defaultMaxRetries < 0) {
+    throw new NotNoteError('invalid_max_retries', 'maxRetries must be a whole number from 0');
   }
 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
@@ -67,62 +98,104 @@ export function createClient(options: SdkOptions): NotNoteClient {
         throw callerSignal.reason;
       }
 
-      const { json, ...fetchInit } = { ...init };
+      const {
+        json,
+        query,
+        timeoutMs: overrideTimeoutMs,
+        maxRetries: overrideMaxRetries,
+        ...fetchInit
+      } = { ...init };
       if (json !== undefined) {
         if (fetchInit.body !== undefined && fetchInit.body !== null) {
           throw new NotNoteError('invalid_body', 'json and body cannot be used together');
         }
         fetchInit.body = encodeJson(json);
       }
+      if (
+        overrideTimeoutMs !== undefined &&
+        (!Number.isInteger(overrideTimeoutMs) ||
+          overrideTimeoutMs < 1 ||
+          overrideTimeoutMs > MAX_TIMEOUT_MS)
+      ) {
+        throw new NotNoteError(
+          'invalid_timeout',
+          `timeoutMs must be a whole number from 1 to ${MAX_TIMEOUT_MS}`,
+        );
+      }
+      if (
+        overrideMaxRetries !== undefined &&
+        (!Number.isInteger(overrideMaxRetries) || overrideMaxRetries < 0)
+      ) {
+        throw new NotNoteError('invalid_max_retries', 'maxRetries must be a whole number from 0');
+      }
 
+      const timeoutMs = overrideTimeoutMs !== undefined ? overrideTimeoutMs : defaultTimeoutMs;
+      const maxRetries = overrideMaxRetries !== undefined ? overrideMaxRetries : defaultMaxRetries;
+      const url = appendQuery(`${baseUrl}${path.startsWith('/') ? '' : '/'}${path}`, query);
       const controller = new AbortController();
       const { signal } = controller;
       const onCallerAbort = () => controller.abort(callerSignal?.reason);
-      const timer = setTimeout(() => {
+      const onTimeout = () => {
         controller.abort(
           new NotNoteError('timeout', `Request did not finish within ${timeoutMs} ms`),
         );
-      }, timeoutMs);
+      };
+      const retries = isRepeatable(init) ? maxRetries : 0;
+      const deadline = retries > 0 ? performance.now() + timeoutMs : 0;
+      const timer = setTimeout(onTimeout, timeoutMs);
 
-      let response: Response;
-      let body: string | undefined;
+      let answer: Answer;
       try {
-        callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+        let send: () => Promise<Response>;
+        try {
+          callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
 
-        const headers = new Headers(init.headers);
-        headers.set('accept', 'application/json');
-        if (token) {
-          headers.set('authorization', `Bearer ${token}`);
-        }
-        if (json !== undefined && !headers.has('content-type')) {
-          headers.set('content-type', 'application/json');
+          const headers = new Headers(init.headers);
+          headers.set('accept', 'application/json');
+          if (token) {
+            headers.set('authorization', `Bearer ${token}`);
+          }
+          if (json !== undefined && !headers.has('content-type')) {
+            headers.set('content-type', 'application/json');
+          }
+
+          send = () => fetchImpl(url, { ...fetchInit, headers: new Headers(headers), signal });
+        } catch (error) {
+          throw failureOf(error, signal);
         }
 
-        const url = `${baseUrl}${path.startsWith('/') ? '' : '/'}${path}`;
-        response = await fetchImpl(url, { ...fetchInit, headers, signal });
-        signal.throwIfAborted();
+        for (let retry = 1; ; retry += 1) {
+          try {
+            answer = await attempt(send, signal, init.method);
+            break;
+          } catch (error) {
+            if (signal.aborted) {
+              throw signal.reason;
+            }
+            if (retry > retries || !isRetried(error)) {
+              throw error;
+            }
+            const delayMs = retryDelayMs(retry, error);
+            if (performance.now() + delayMs >= deadline) {
+              throw error;
+            }
+            if (error instanceof NotNoteHttpError) {
+              void discardBody(error.cause);
+            }
 
-        if (response.ok && !isBodyless(response, init.method)) {
-          body = await response.text();
-          signal.throwIfAborted();
+            await wait(delayMs, signal);
+            if (performance.now() >= deadline) {
+              onTimeout();
+            }
+            signal.throwIfAborted();
+          }
         }
-      } catch (error) {
-        if (signal.aborted) {
-          throw signal.reason;
-        }
-        throw new NotNoteError(
-          'network_error',
-          'Request could not be sent or the connection was lost',
-          { cause: error },
-        );
       } finally {
         clearTimeout(timer);
         callerSignal?.removeEventListener('abort', onCallerAbort);
       }
 
-      if (!response.ok) {
-        throw new NotNoteHttpError(response);
-      }
+      const { response, body } = answer;
       if (body === undefined) {
         return undefined as T;
       }
@@ -190,6 +263,128 @@ function encodeJson(value: unknown): string {
   return text;
 }
 
+function appendQuery(url: string, query: SdkQueryParams | undefined): string {
+  if (query === undefined) {
+    return url;
+  }
+  const search = new URLSearchParams();
+  if (query instanceof URLSearchParams) {
+    query.forEach((value, key) => search.append(key, value));
+  } else {
+    for (const [key, value] of Object.entries(query)) {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item !== null && item !== undefined) {
+            search.append(key, String(item));
+          }
+        }
+      } else if (value !== null && value !== undefined) {
+        search.append(key, String(value));
+      }
+    }
+  }
+  const queryString = search.toString();
+  if (queryString === '') {
+    return url;
+  }
+  const hashIndex = url.indexOf('#');
+  const beforeHash = hashIndex === -1 ? url : url.slice(0, hashIndex);
+  const hash = hashIndex === -1 ? '' : url.slice(hashIndex);
+  const separator =
+    beforeHash.endsWith('?') || beforeHash.endsWith('&')
+      ? ''
+      : beforeHash.includes('?')
+        ? '&'
+        : '?';
+  return `${beforeHash}${separator}${queryString}${hash}`;
+}
+
 function isBodyless(response: Response, method = 'GET'): boolean {
   return response.status === 204 || response.status === 205 || method.toUpperCase() === 'HEAD';
+}
+
+async function attempt(
+  send: () => Promise<Response>,
+  signal: AbortSignal,
+  method: string | undefined,
+): Promise<Answer> {
+  let response: Response;
+  let body: string | undefined;
+  try {
+    response = await send();
+    signal.throwIfAborted();
+
+    if (response.ok && !isBodyless(response, method)) {
+      body = await response.text();
+      signal.throwIfAborted();
+    }
+  } catch (error) {
+    throw failureOf(error, signal);
+  }
+
+  if (!response.ok) {
+    throw new NotNoteHttpError(response);
+  }
+  return { response, body };
+}
+
+function failureOf(error: unknown, signal: AbortSignal): unknown {
+  if (signal.aborted) {
+    return signal.reason;
+  }
+  return new NotNoteError('network_error', 'Request could not be sent or the connection was lost', {
+    cause: error,
+  });
+}
+
+function isRepeatable({ method = 'GET', body, json }: SdkRequestInit): boolean {
+  const isRead = typeof method === 'string' && /^(get|head)$/i.test(method);
+  return isRead && (body === undefined || body === null) && json === undefined;
+}
+
+function isRetried(error: unknown): boolean {
+  if (error instanceof NotNoteHttpError) {
+    return RETRIED_STATUSES.includes(error.status);
+  }
+  return error instanceof NotNoteError && error.code === 'network_error';
+}
+
+function retryDelayMs(retry: number, error: unknown): number {
+  const longest = Math.min(FIRST_RETRY_DELAY_MS * 2 ** (retry - 1), MAX_RETRY_DELAY_MS);
+  const backoff = longest * (1 - Math.random() * 0.25);
+  return error instanceof NotNoteHttpError ? Math.max(backoff, retryAfterMs(error.cause)) : backoff;
+}
+
+function retryAfterMs(response: Response): number {
+  const value = response.headers.get('retry-after') ?? '';
+  if (/^\d+$/.test(value)) {
+    return Number(value) * 1_000;
+  }
+  if (!/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/.test(value)) {
+    return 0;
+  }
+  const date = Date.parse(value.endsWith('GMT') ? value : `${value} GMT`);
+  return Number.isNaN(date) ? 0 : date - Date.now();
+}
+
+async function discardBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    return;
+  }
+}
+
+function wait(delayMs: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }

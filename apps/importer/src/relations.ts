@@ -22,6 +22,20 @@ export interface ExportRelations {
   readonly relations: readonly ExportedRelation[];
 }
 
+export interface MissingRelationTarget {
+  readonly id: string;
+  readonly links: number;
+}
+
+export interface MissingRelation extends DatabaseIdentity {
+  readonly property: string;
+  readonly targets: readonly MissingRelationTarget[];
+}
+
+export interface ExportMissingRelations extends ExportRelations {
+  readonly missingRelations: readonly MissingRelation[];
+}
+
 export interface RelationTotals {
   readonly total: number;
   readonly resolved: number;
@@ -31,11 +45,24 @@ export interface RelationTotals {
 type LinksByPage = Map<string, number>;
 type RelationLinks = Pick<ExportedRelation, 'targets' | 'unknownDatabase' | 'notInExport'>;
 
+interface ClassifiedLinks extends RelationLinks {
+  readonly missing: readonly MissingRelationTarget[];
+}
+
 export function listRelations(path: string): ExportRelations {
   return findRelations(openHtmlExport(path).counted);
 }
 
+export function listMissingRelations(path: string): ExportMissingRelations {
+  return findRelationsAndMissing(openHtmlExport(path).counted);
+}
+
 export function findRelations(counted: readonly ExportFile[]): ExportRelations {
+  const { databases, rowPages, relations } = findRelationsAndMissing(counted);
+  return { databases, rowPages, relations };
+}
+
+function findRelationsAndMissing(counted: readonly ExportFile[]): ExportMissingRelations {
   const linksByProperty = new Map<string, LinksByPage>();
   const { databases, pages, rowPages } = findProperties(counted, (databaseId, rows) => {
     for (const [name, linkedIds] of linkedIdsByName(rows)) {
@@ -50,14 +77,16 @@ export function findRelations(counted: readonly ExportFile[]): ExportRelations {
   const pageIds = new Set(pages.map(({ id }) => id));
   const databaseByPage = findDatabases(rowPages);
 
-  const findTargets = (links: LinksByPage): RelationLinks => {
+  const findTargets = (links: LinksByPage): ClassifiedLinks => {
     const linksByDatabase = new Map<string, number>();
+    const missing: MissingRelationTarget[] = [];
     let unknownDatabase = 0;
     let notInExport = 0;
     for (const [pageId, count] of links) {
       const databaseId = databaseByPage.get(pageId);
       if (!pageIds.has(pageId)) {
         notInExport += count;
+        missing.push({ id: pageId, links: count });
       } else if (databaseId === undefined) {
         unknownDatabase += count;
       } else {
@@ -67,20 +96,27 @@ export function findRelations(counted: readonly ExportFile[]): ExportRelations {
     const targets = [...linksByDatabase]
       .map(([id, count]) => ({ title: titles.get(id) ?? '', id, links: count }))
       .sort(byTitleThenId);
-    return { targets, unknownDatabase, notInExport };
+    missing.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return { targets, unknownDatabase, notInExport, missing };
   };
 
-  const relations = databases.flatMap(({ title, id, properties }) =>
-    properties
-      .filter(({ type }) => type === RELATION_TYPE)
-      .map(({ name }) => ({
-        title,
-        id,
-        property: name,
-        ...findTargets(linksByProperty.get(propertyKey(id, name.trim())) ?? new Map()),
-      })),
-  );
-  return { databases: databases.length, rowPages: rowPages.length, relations };
+  const relations: ExportedRelation[] = [];
+  const missingRelations: MissingRelation[] = [];
+  for (const { title, id, properties } of databases) {
+    for (const { name, type } of properties) {
+      if (type !== RELATION_TYPE) {
+        continue;
+      }
+      const { targets, unknownDatabase, notInExport, missing } = findTargets(
+        linksByProperty.get(propertyKey(id, name.trim())) ?? new Map(),
+      );
+      relations.push({ title, id, property: name, targets, unknownDatabase, notInExport });
+      if (missing.length > 0) {
+        missingRelations.push({ title, id, property: name, targets: missing });
+      }
+    }
+  }
+  return { databases: databases.length, rowPages: rowPages.length, relations, missingRelations };
 }
 
 export function countRelationLinks(relations: readonly ExportedRelation[]): RelationTotals {

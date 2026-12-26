@@ -28,6 +28,7 @@ const EXAMPLE_REPORT =
   'Unsupported: unsupported (blocks: 1)\n' +
   '\n' +
   'Pages:        1\n' +
+  'Sitemap:      0, 0 exported, 0 missing\n' +
   'Blocks:       3\n' +
   'Native:       2 (66.7%)\n' +
   'Placeholders: 1 (33.3%)\n' +
@@ -35,16 +36,19 @@ const EXAMPLE_REPORT =
   'Expiring:     1\n' +
   'Outside:      0\n' +
   'Relations:    0, 0 resolved, 0 missing\n' +
+  'Files:        3, 1 retrieved, 1 missing, 1 expiring\n' +
   'Unsupported:  1\n';
 
 const FAILING_TEXT =
   EXAMPLE_REPORT +
   'Missed: nativeBlockCoverage 66.7% < 95.0%\n' +
   'Missed: placeholderRate 33.3% > 5.0%\n' +
-  'Missed: linkResolution 50.0% < 98.0%\n';
+  'Missed: linkResolution 50.0% < 98.0%\n' +
+  'Missed: fileRetrieval 33.3% < 99.5%\n';
 
 const FAILING_JSON = {
   pages: 1,
+  sitemap: { total: 0, exported: 0, missing: 0 },
   blocks: {
     total: 3,
     native: 2,
@@ -54,19 +58,23 @@ const FAILING_JSON = {
   },
   links: { local: 2, resolved: 1, missing: 1, expiring: 1, outside: 0 },
   relations: { total: 0, resolved: 0, missing: 0 },
+  files: { total: 3, retrieved: 1, missing: 1, expiring: 1 },
   unsupported: ['unsupported'],
   targets: {
+    pageCoverage: { actual: 1, target: 1, passed: true },
     nativeBlockCoverage: { actual: 2 / 3, target: 0.95, passed: false },
     placeholderRate: { actual: 1 / 3, target: 0.05, passed: false },
     linkResolution: { actual: 0.5, target: 0.98, passed: false },
     relationIntegrity: { actual: 1, target: 0.98, passed: true },
+    fileRetrieval: { actual: 1 / 3, target: 0.995, passed: false },
   },
 };
 
 const PASSING_TEXT =
   'Unsupported: unsupported (blocks: 1)\n' +
   '\n' +
-  'Pages:        1\n' +
+  'Pages:        50\n' +
+  'Sitemap:      0, 0 exported, 0 missing\n' +
   'Blocks:       20\n' +
   'Native:       19 (95.0%)\n' +
   'Placeholders: 1 (5.0%)\n' +
@@ -74,6 +82,7 @@ const PASSING_TEXT =
   'Expiring:     0\n' +
   'Outside:      0\n' +
   'Relations:    0, 0 resolved, 0 missing\n' +
+  'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
   'Unsupported:  1\n';
 
 const cleanups: (() => void)[] = [];
@@ -121,6 +130,10 @@ function blockId(index: number): string {
   return `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`;
 }
 
+function pageName(title: string, index: number): string {
+  return `${title} ${index.toString(16).padStart(32, '0')}.html`;
+}
+
 function fixtureWith(
   native: number,
   placeholders: number,
@@ -135,11 +148,11 @@ function fixtureWith(
     ).join('');
   const existingLinks = Array.from(
     { length: existing },
-    (_, index) => `<a href="file-${index}.pdf">file ${index}</a>`,
+    (_, index) => `<a href="${pageName('Page', index)}">page ${index}</a>`,
   ).join('');
   const missingLinks = Array.from(
     { length: missing },
-    (_, index) => `<a href="missing-${index}.pdf">missing ${index}</a>`,
+    (_, index) => `<a href="${pageName('Missing', index)}">missing ${index}</a>`,
   ).join('');
   const files: Record<string, string> = {
     [HOME]:
@@ -148,7 +161,7 @@ function fixtureWith(
       '</div>',
   };
   for (let index = 0; index < existing; index += 1) {
-    files[`file-${index}.pdf`] = 'file';
+    files[pageName('Page', index)] = '';
   }
   return files;
 }
@@ -209,17 +222,54 @@ describe('a passing export', () => {
     const parsed = JSON.parse(result.stdout) as Record<string, unknown>;
     expect(Object.keys(parsed)).toEqual([
       'pages',
+      'sitemap',
       'blocks',
       'links',
       'relations',
+      'files',
       'unsupported',
       'targets',
     ]);
     expect(parsed.targets).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0.95, target: 0.95, passed: true },
       placeholderRate: { actual: 0.05, target: 0.05, passed: true },
       linkResolution: { actual: 0.98, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
+    });
+  });
+});
+
+describe('an export with a tab block', () => {
+  const TAB_EXAMPLE: Files = {
+    [HOME]:
+      `<title>Home</title><div class="page-body"><p id="${U1}">Intro</p>` +
+      `<div id="${U2}" class="tab" data-notion-tab-container="">` +
+      `<details id="${U3}" open="" class="tab-page"><summary>Overview</summary>` +
+      '<div class="indented"><p id="44444444-4444-4444-4444-444444444444">Scope</p></div></details>' +
+      '<details id="55555555-5555-5555-5555-555555555555" open="" class="tab-page">' +
+      '<summary>Risks</summary><div class="indented">' +
+      '<p id="66666666-6666-6666-6666-666666666666">Delay</p></div></details>' +
+      '</div></div>',
+  };
+
+  it.each(SHAPES)('passes with every block native for %s', (_case, write) => {
+    expect(run('fidelity', write(TAB_EXAMPLE), '--check')).toEqual({
+      exitCode: 0,
+      stdout:
+        'Pages:        1\n' +
+        'Sitemap:      0, 0 exported, 0 missing\n' +
+        'Blocks:       4\n' +
+        'Native:       4 (100.0%)\n' +
+        'Placeholders: 0 (0.0%)\n' +
+        'Links:        0, 0 resolved, 0 missing\n' +
+        'Expiring:     0\n' +
+        'Outside:      0\n' +
+        'Relations:    0, 0 resolved, 0 missing\n' +
+        'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
+        'Unsupported:  0\n',
+      stderr: '',
     });
   });
 });
@@ -239,10 +289,12 @@ describe('just below the targets', () => {
       readonly targets: unknown;
     };
     expect(json.targets).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0.9, target: 0.95, passed: false },
       placeholderRate: { actual: 0.1, target: 0.05, passed: false },
       linkResolution: { actual: 48 / 49, target: 0.98, passed: false },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 });
@@ -255,6 +307,7 @@ describe('zero cases', () => {
       exitCode: 2,
       stdout:
         'Pages:        1\n' +
+        'Sitemap:      0, 0 exported, 0 missing\n' +
         'Blocks:       0\n' +
         'Native:       0 (0.0%)\n' +
         'Placeholders: 0 (0.0%)\n' +
@@ -262,6 +315,7 @@ describe('zero cases', () => {
         'Expiring:     0\n' +
         'Outside:      0\n' +
         'Relations:    0, 0 resolved, 0 missing\n' +
+        'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
         'Unsupported:  0\n' +
         'Missed: nativeBlockCoverage 0.0% < 95.0%\n',
       stderr: '',
@@ -271,10 +325,12 @@ describe('zero cases', () => {
       readonly targets: unknown;
     };
     expect(json.targets).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0, target: 0.95, passed: false },
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 
@@ -291,10 +347,12 @@ describe('zero cases', () => {
       readonly targets: unknown;
     };
     expect(json.targets).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 1, target: 0.95, passed: true },
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 });
@@ -307,9 +365,11 @@ function synthetic(
 ): ExportFidelity {
   return {
     pages: 1,
+    sitemap: { total: 0, exported: 0, missing: 0 },
     blocks: { total: 1, native: 1, placeholders: 0, nativeCoverage, placeholderRate },
     links: { local, resolved, missing: local - resolved, expiring: 0, outside: 0 },
     relations: { total: 0, resolved: 0, missing: 0 },
+    files: { total: 0, retrieved: 0, missing: 0, expiring: 0 },
     unsupported: [],
     unsupportedBlocks: [],
   };
@@ -318,37 +378,45 @@ function synthetic(
 describe('checkFidelity', () => {
   it('passes exactly at the targets', () => {
     expect(checkFidelity(synthetic(0.95, 0.05, 50, 49))).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0.95, target: 0.95, passed: true },
       placeholderRate: { actual: 0.05, target: 0.05, passed: true },
       linkResolution: { actual: 0.98, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 
   it('fails just below a minimum and just above the maximum', () => {
     expect(checkFidelity(synthetic(0.9499, 0.0501, 1000, 979))).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0.9499, target: 0.95, passed: false },
       placeholderRate: { actual: 0.0501, target: 0.05, passed: false },
       linkResolution: { actual: 0.979, target: 0.98, passed: false },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 
   it('passes just above a minimum and just below the maximum', () => {
     expect(checkFidelity(synthetic(0.9501, 0.0499, 1000, 981))).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0.9501, target: 0.95, passed: true },
       placeholderRate: { actual: 0.0499, target: 0.05, passed: true },
       linkResolution: { actual: 0.981, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 
   it('treats zero blocks and zero local links as specified', () => {
     expect(checkFidelity(synthetic(0, 0, 0, 0))).toEqual({
+      pageCoverage: { actual: 1, target: 1, passed: true },
       nativeBlockCoverage: { actual: 0, target: 0.95, passed: false },
       placeholderRate: { actual: 0, target: 0.05, passed: true },
       linkResolution: { actual: 1, target: 0.98, passed: true },
       relationIntegrity: { actual: 1, target: 0.98, passed: true },
+      fileRetrieval: { actual: 1, target: 0.995, passed: true },
     });
   });
 });
@@ -458,14 +526,18 @@ describe('privacy', () => {
 });
 
 describe('usage', () => {
-  it('mentions --check in one sentence after the --json sentence', () => {
+  it('mentions --check for fidelity and the seven compare commands after the --json sentence', () => {
     const help = usage();
     const jsonSentence =
-      'Add --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, compare, compare-layout, compare-checksums or fidelity to print the result as JSON.';
+      'Add --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.';
     const checkSentence =
       'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.';
+    const compareCheckSentence =
+      'Add --check to compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content and compare-block-types to print the usual report and exit 0 when there are no differences, 2 on differences and 1 on an error.';
 
-    expect(help).toContain(`${jsonSentence}\n\n${checkSentence}\n\nOnly `);
-    expect(help.match(/--check/g)).toHaveLength(1);
+    expect(help).toContain(
+      `${jsonSentence}\n\n${checkSentence}\n\n${compareCheckSentence}\n\ncompare-content is experimental: its name and output may change.\n\ncontent is experimental: its name and output may change.\n\nOnly `,
+    );
+    expect(help.match(/--check/g)).toHaveLength(2);
   });
 });

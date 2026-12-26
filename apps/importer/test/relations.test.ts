@@ -672,11 +672,15 @@ describe('usage', () => {
       '\n  notnote-import properties <export.zip>\n' +
         '  notnote-import relations <folder>\n' +
         '  notnote-import relations <export.zip>\n' +
+        '  notnote-import missing-relations <folder>\n' +
+        '  notnote-import missing-relations <export.zip>\n' +
         '  notnote-import attachments <folder>\n',
     );
     expect(usage()).toMatch(
-      /\nAdd --json to .*, properties, relations, attachments, .* as JSON\.\n/,
+      /\nAdd --json to .*, properties, relations, missing-relations, attachments, .* as JSON\.\n/,
     );
-    expect(usage()).toMatch(/\nOnly .*, properties, relations, attachments, .* work so far\. /);
+    expect(usage()).toMatch(
+      /\nOnly .*, properties, relations, missing-relations, attachments, .* work so far\. /,
+    );
   });
 });

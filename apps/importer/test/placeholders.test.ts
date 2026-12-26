@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { findFidelityBlockTypes } from '../src/links';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -150,15 +151,14 @@ describe('the example', () => {
     expect(run('placeholders', '--json', folder, '--json')).toEqual(printed(EXAMPLE_JSON));
   });
 
-  it('names a tab block, which the importer does not know yet', () => {
+  it('does not list a tab block, which the importer now maps natively', () => {
     const files = page(
       `<div id="${U1}" class="tab"><details id="${U2}" class="tab-page">` +
         `<summary>One</summary><p id="${U3}">Text</p></details></div>`,
     );
 
     expect(run('placeholders', writeFolder(files)).stdout).toBe(
-      `Placeholder: div.tab -> Home -> https://app.notion.com/p/${HOME_ID}#${'1'.repeat(32)}\n` +
-        '\nPlaceholders: 1\nPages:        1 of 1\n',
+      'Placeholders: 0\nPages:        0 of 1\n',
     );
   });
 });
@@ -224,6 +224,61 @@ describe('which blocks are listed', () => {
 
     expect(names(files)).toEqual(expected);
     expect(json(writeFolder(files), 'fidelity').blocks.placeholders).toBe(expected.length);
+  });
+
+  it('leaves the order of the types and the output of fidelity as they were', () => {
+    const html =
+      '<title>Home</title><div class="page-body">' +
+      `<figure id="${U1}"><div id="${U2}" class="bookmark"></div></figure>` +
+      `<figure id="${U3}" class="source"/>` +
+      `<figure id="${U4}"><figcaption>Text</figcaption><figure id="${U5}"><p id="${U6}">Text</p>`;
+    const files = { [HOME]: html };
+    const folder = writeFolder(files);
+
+    expect(findFidelityBlockTypes(html)).toEqual([
+      'bookmark',
+      'unsupported',
+      'file',
+      'paragraph',
+      'file',
+      'unsupported',
+    ]);
+    expect(names(files)).toEqual(['figure 1', 'figure 5']);
+    expect(run('fidelity', folder)).toEqual({
+      exitCode: 0,
+      stdout:
+        'Unsupported: unsupported (blocks: 2)\n' +
+        '\n' +
+        'Pages:        1\n' +
+        'Sitemap:      0, 0 exported, 0 missing\n' +
+        'Blocks:       6\n' +
+        'Native:       4 (66.7%)\n' +
+        'Placeholders: 2 (33.3%)\n' +
+        'Links:        0, 0 resolved, 0 missing\n' +
+        'Expiring:     0\n' +
+        'Outside:      0\n' +
+        'Relations:    0, 0 resolved, 0 missing\n' +
+        'Files:        0, 0 retrieved, 0 missing, 0 expiring\n' +
+        'Unsupported:  1\n',
+      stderr: '',
+    });
+    expect(run('fidelity', folder, '--json')).toEqual(
+      printed({
+        pages: 1,
+        sitemap: { total: 0, exported: 0, missing: 0 },
+        blocks: {
+          total: 6,
+          native: 4,
+          placeholders: 2,
+          nativeCoverage: 4 / 6,
+          placeholderRate: 2 / 6,
+        },
+        links: { local: 0, resolved: 0, missing: 0, expiring: 0, outside: 0 },
+        relations: { total: 0, resolved: 0, missing: 0 },
+        files: { total: 0, retrieved: 0, missing: 0, expiring: 0 },
+        unsupported: ['unsupported'],
+      }),
+    );
   });
 
   it.each(SHAPES)('lists the pages in the order of pages, for %s', (_case, write) => {
@@ -500,10 +555,8 @@ describe('usage', () => {
       '\n  notnote-import page-tree <folder>\n' +
         '  notnote-import page-tree <export.zip>\n' +
         '  notnote-import placeholders <folder>\n' +
-        '  notnote-import placeholders <export.zip>\n' +
-        '  notnote-import compare <old> <new>\n',
+        '  notnote-import placeholders <export.zip>\n',
     );
-    expect(stdout).toMatch(/\nAdd --json to .*, page-tree, placeholders, compare, .* as JSON\.\n/);
-    expect(stdout).toMatch(/\nOnly .*, page-tree, placeholders, compare, .* work so far\. /);
+    expect(stdout).toContain('page-tree, placeholders, duplicate-titles, compare,');
   });
 });
