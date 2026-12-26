@@ -387,16 +387,16 @@ describe('usage', () => {
     expect(exitCode).toBe(0);
     expect(stdout).toBe(`${usage()}\n`);
     expect(stdout).toContain(
-      '\n  notnote-import attachments <export.zip>\n  notnote-import checksums <folder>\n  notnote-import checksums <export.zip>\n  notnote-import embeds <folder>\n',
+      '\n  notnote-import attachments <export.zip>\n  notnote-import checksums <folder>\n  notnote-import checksums <export.zip>\n  notnote-import verify-checksums <folder> <list>\n  notnote-import verify-checksums <export.zip> <list>\n  notnote-import embeds <folder>\n',
     );
     expect(stdout).toContain(
-      ' and the older one comes first.\n\nTo check files against a saved checksums list, run sha256sum --strict -c <list> in the unzipped folder.\n\nchecksums needs --json if the path of a file is - or holds a control character.\n\nAdd --json to ',
+      ' and the older one comes first.\n\nverify-checksums checks an export against a saved checksums list (text from checksums or .json from checksums --json) and exits 0 when every attachment matches and none is unlisted, 2 on a mismatch, and 1 on an error.\n\nchecksums needs --json if the path of a file is - or holds a control character.\n\nAdd --json to ',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, missing-pages, compare, compare-layout, compare-checksums, compare-manifest, fidelity or manifest to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, missing-pages, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, attachments, checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, missing-pages, compare, compare-layout, compare-checksums, compare-manifest, fidelity and manifest work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, missing-pages, placeholders, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, compare-formatting, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. ',
     );
   });
 });

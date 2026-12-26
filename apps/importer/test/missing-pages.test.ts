@@ -523,11 +523,8 @@ describe('usage', () => {
       '\n  notnote-import page-tree <export.zip>\n' +
         '  notnote-import missing-pages <folder>\n' +
         '  notnote-import missing-pages <export.zip>\n' +
-        '  notnote-import compare <old> <new>\n',
+        '  notnote-import placeholders <folder>\n',
     );
-    expect(stdout).toMatch(/\nAdd --json to .+, page-tree, missing-pages, compare, .+ as JSON\.\n/);
-    expect(stdout).toMatch(
-      /\nOnly inspect, .+, page-tree, missing-pages, compare, .+ work so far\./,
-    );
+    expect(stdout).toContain('page-tree, missing-pages, placeholders,');
   });
 });

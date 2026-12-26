@@ -23,11 +23,30 @@ export const colors = {
   textMuted: 'var(--nn-text-muted)',
   accent: 'var(--nn-accent)',
   danger: 'var(--nn-danger)',
+  grayText: 'var(--nn-gray-text)',
+  grayBackground: 'var(--nn-gray-background)',
+  brownText: 'var(--nn-brown-text)',
+  brownBackground: 'var(--nn-brown-background)',
+  orangeText: 'var(--nn-orange-text)',
+  orangeBackground: 'var(--nn-orange-background)',
+  yellowText: 'var(--nn-yellow-text)',
+  yellowBackground: 'var(--nn-yellow-background)',
+  greenText: 'var(--nn-green-text)',
+  greenBackground: 'var(--nn-green-background)',
+  blueText: 'var(--nn-blue-text)',
+  blueBackground: 'var(--nn-blue-background)',
+  purpleText: 'var(--nn-purple-text)',
+  purpleBackground: 'var(--nn-purple-background)',
+  pinkText: 'var(--nn-pink-text)',
+  pinkBackground: 'var(--nn-pink-background)',
+  redText: 'var(--nn-red-text)',
+  redBackground: 'var(--nn-red-background)',
 } as const;
 
 /**
  * Values from Radix Colors (MIT): white and Slate 1 for the background, Slate 2, 6, 12 and 11
- * for the next four tokens, Blue 11 for the accent, Red 11 for danger.
+ * for the next four tokens, Blue 11 for the accent, Red 11 for danger. The Notion colors use
+ * the scale of the same name: step 11 for text, step 3 for backgrounds.
  */
 export const themes = {
   light: {
@@ -38,6 +57,24 @@ export const themes = {
     textMuted: '#60646c',
     accent: '#0d74ce',
     danger: '#ce2c31',
+    grayText: '#646464',
+    grayBackground: '#f0f0f0',
+    brownText: '#815e46',
+    brownBackground: '#f6eee7',
+    orangeText: '#cc4e00',
+    orangeBackground: '#ffefd6',
+    yellowText: '#9e6c00',
+    yellowBackground: '#fffab8',
+    greenText: '#218358',
+    greenBackground: '#e6f6eb',
+    blueText: '#0d74ce',
+    blueBackground: '#e6f4fe',
+    purpleText: '#8145b5',
+    purpleBackground: '#f7edfe',
+    pinkText: '#c2298a',
+    pinkBackground: '#fee9f5',
+    redText: '#ce2c31',
+    redBackground: '#feebec',
   },
   dark: {
     background: '#111113',
@@ -47,6 +84,24 @@ export const themes = {
     textMuted: '#b0b4ba',
     accent: '#70b8ff',
     danger: '#ff9592',
+    grayText: '#b4b4b4',
+    grayBackground: '#222222',
+    brownText: '#dbb594',
+    brownBackground: '#28211d',
+    orangeText: '#ffa057',
+    orangeBackground: '#331e0b',
+    yellowText: '#f5e147',
+    yellowBackground: '#2d2305',
+    greenText: '#3dd68c',
+    greenBackground: '#132d21',
+    blueText: '#70b8ff',
+    blueBackground: '#0d2847',
+    purpleText: '#d19dff',
+    purpleBackground: '#301c3b',
+    pinkText: '#ff8dcc',
+    pinkBackground: '#37172f',
+    redText: '#ff9592',
+    redBackground: '#3b1219',
   },
 } as const satisfies Record<'light' | 'dark', Record<ColorToken, string>>;
 
@@ -64,6 +119,34 @@ export function themeCss(): string {
     `@media (prefers-color-scheme: dark) {\n${systemDark.replace(/^/gm, '  ')}\n}`,
     `${themeRule(":root[data-theme='dark']", 'dark')}\n`,
   ].join('\n');
+}
+
+export interface NotionColorStyle {
+  readonly color?: string;
+  readonly backgroundColor?: string;
+}
+
+const NOTION_COLORS = [
+  'gray',
+  'brown',
+  'orange',
+  'yellow',
+  'green',
+  'blue',
+  'purple',
+  'pink',
+  'red',
+] as const;
+
+const NOTION_COLOR_STYLES: ReadonlyMap<string, NotionColorStyle> = new Map(
+  NOTION_COLORS.flatMap((name): [string, NotionColorStyle][] => [
+    [name, { color: colors[`${name}Text` as const] }],
+    [`${name}_background`, { backgroundColor: colors[`${name}Background` as const] }],
+  ]),
+);
+
+export function notionColorStyle(name: string): NotionColorStyle {
+  return NOTION_COLOR_STYLES.get(name) ?? {};
 }
 
 export const fontSizes = {
