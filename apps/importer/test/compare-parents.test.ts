@@ -703,13 +703,13 @@ describe('usage', () => {
         '  notnote-import compare-layout <old> <new>\n',
     );
     expect(stdout).toContain(
-      '\nFor compare, compare-parents, compare-layout, compare-checksums, compare-content and compare-block-types, <old> and <new> are each a folder or a ZIP file, and the older export comes first.\n',
+      '\nFor compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-block-types and compare-equations, <old> and <new> are each a folder or a ZIP file, and the older export comes first.\n',
     );
     expect(stdout).toContain(
-      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print the result as JSON.\n',
+      '\nAdd --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors or equations to print the result as JSON.\n',
     );
     expect(stdout).toContain(
-      '\nOnly inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors and equations work so far. ',
+      '\nOnly inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, compare-equations, broken-anchors and equations work so far. ',
     );
   });
 });
