@@ -416,6 +416,21 @@ describe('findTables spans, self-closing, unwinding, and EOF', () => {
     expect(oneTableText('clean<td title="unclosed')).toBe('clean');
     expect(oneTableText('clean<span')).toBe('clean');
   });
+
+  it('discards unfinished tags and unclosed quoted attributes at true EOF and keeps prior text', () => {
+    expect(findTables('<div class="page-body"><table><tr><td>clean<td title="unclosed')).toEqual([
+      { id: null, rows: [[C('clean')]] },
+    ]);
+    expect(
+      findTables('<div class="page-body"><table><tr><td>clean<td title="unclosed <b>tail</b>'),
+    ).toEqual([{ id: null, rows: [[C('clean')]] }]);
+    expect(findTables('<div class="page-body"><table><tr><td>before<td data-x=\'oops')).toEqual([
+      { id: null, rows: [[C('before')]] },
+    ]);
+    expect(findTables('<div class="page-body"><table><tr><td>before<span')).toEqual([
+      { id: null, rows: [[C('before')]] },
+    ]);
+  });
 });
 
 describe('listTables and CLI output', () => {
