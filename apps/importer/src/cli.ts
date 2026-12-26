@@ -5,6 +5,12 @@ import { listBacklinks, type ExportBacklinks, type LinkedPage } from './backlink
 import { listBlocks, type ExportedBlock } from './blocks.js';
 import { listBrokenAnchors, type BrokenAnchors } from './broken-anchors.js';
 import { listChecksums, type ExportedChecksum } from './checksums.js';
+import {
+  listCodeBlocks,
+  type CodeBlock,
+  type ExportCodeBlocks,
+  type ExportedCodePage,
+} from './code-blocks.js';
 import { compareExports, type ExportComparison, type PageChange } from './compare.js';
 import {
   compareBlockTypes,
@@ -16,6 +22,11 @@ import {
   type AttachmentChange,
   type ChecksumComparison,
 } from './compare-checksums.js';
+import {
+  compareCodeBlocks,
+  type CodeBlockPageChange,
+  type CodeBlocksComparison,
+} from './compare-code-blocks.js';
 import {
   compareContent,
   type ContentComparison,
@@ -173,11 +184,14 @@ export function usage(): string {
     '  notnote-import compare-block-types <old> <new>',
     '  notnote-import broken-anchors <folder>',
     '  notnote-import broken-anchors <export.zip>',
+    '  notnote-import code-blocks <folder>',
+    '  notnote-import code-blocks <export.zip>',
+    '  notnote-import compare-code-blocks <old> <new>',
     '  notnote-import plan   --source notion --workspace <id>',
     '  notnote-import extract --job <id>',
     '  notnote-import verify  --job <id>',
     '',
-    'For compare, compare-parents, compare-layout, compare-checksums, compare-content and compare-block-types, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
+    'For compare, compare-parents, compare-layout, compare-checksums, compare-content, compare-block-types and compare-code-blocks, <old> and <new> are each a folder or a ZIP file, and the older export comes first.',
     '',
     'For compare-manifest, <old> and <new> are each a folder, a ZIP file or a .json file saved with manifest --json, and the older one comes first.',
     '',
@@ -185,7 +199,7 @@ export function usage(): string {
     '',
     `checksums needs ${JSON_FLAG} if the path of a file is - or holds a control character.`,
     '',
-    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print the result as JSON.`,
+    `Add ${JSON_FLAG} to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors, equations, code-blocks or compare-code-blocks to print the result as JSON.`,
     '',
     'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
     '',
@@ -193,7 +207,7 @@ export function usage(): string {
     '',
     'content is experimental: its name and output may change.',
     '',
-    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
+    'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors, equations, code-blocks and compare-code-blocks work so far. The other commands follow in Phase 0/1.',
   ].join('\n');
 }
 
@@ -285,6 +299,12 @@ export function runCli(argv: readonly string[], output: CliOutput = process): nu
   }
   if (command === 'broken-anchors') {
     return runBrokenAnchors(args, output);
+  }
+  if (command === 'code-blocks') {
+    return runCodeBlocks(args, output);
+  }
+  if (command === 'compare-code-blocks') {
+    return runCompareCodeBlocks(args, output);
   }
   if (command === 'fidelity') {
     return runFidelity(args, output);
@@ -608,6 +628,110 @@ function brokenAnchorsReport({ broken, pages, links }: BrokenAnchors): string {
     `${'Broken:'.padEnd(VALUE_COLUMN)}${broken.length}`,
   );
   return lines.join('\n');
+}
+
+function runCodeBlocks(args: readonly string[], output: CliOutput): number {
+  const [path, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!path || rest.length > 0 || isOption(path)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const result = printResult(args, output, () => listCodeBlocks(path), {
+    toText: codeBlocksReport,
+    toJson: (result) => result,
+  });
+  return result === undefined ? 1 : 0;
+}
+
+function runCompareCodeBlocks(args: readonly string[], output: CliOutput): number {
+  const [oldPath, newPath, ...rest] = args.filter((arg) => arg !== JSON_FLAG);
+  if (!oldPath || !newPath || rest.length > 0 || isOption(oldPath) || isOption(newPath)) {
+    output.stderr.write(`${usage()}\n`);
+    return 1;
+  }
+
+  const result = printResult(args, output, () => compareCodeBlocks(oldPath, newPath), {
+    toText: codeBlocksComparisonReport,
+    toJson: (result) => result,
+  });
+  return result === undefined ? 1 : 0;
+}
+
+function codeBlockLabel(block: CodeBlock): string {
+  return `${block.language ?? 'unknown'}: ${block.text ?? ''}`;
+}
+
+function codeBlocksReport({ pages, pagesRead }: ExportCodeBlocks): string {
+  const lines = pages.flatMap(codeBlocksPageLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const blocks = pages.reduce((total, page) => total + page.blocks.length, 0);
+  lines.push(
+    `${'Blocks:'.padEnd(VALUE_COLUMN)}${blocks}`,
+    `${'Pages:'.padEnd(VALUE_COLUMN)}${pages.length} of ${pagesRead}`,
+  );
+  return lines.join('\n');
+}
+
+function codeBlocksPageLines(page: ExportedCodePage): string[] {
+  return [pageLine(page), ...page.blocks.map((block) => `  ${codeBlockLabel(block)}`)];
+}
+
+function codeBlocksComparisonReport({ pages, unchanged }: CodeBlocksComparison): string {
+  const lines = pages.flatMap(codeBlockChangeLines).map(escapeControlCharacters);
+  if (lines.length > 0) {
+    lines.push('');
+  }
+  const total = (wanted: CodeBlockPageChange['change']) =>
+    pages.filter(({ change }) => change === wanted).length;
+  lines.push(
+    `${'Added:'.padEnd(VALUE_COLUMN)}${total('added')}`,
+    `${'Removed:'.padEnd(VALUE_COLUMN)}${total('removed')}`,
+    `${'Changed:'.padEnd(VALUE_COLUMN)}${total('changed')}`,
+    `${'Unchanged:'.padEnd(VALUE_COLUMN)}${unchanged}`,
+  );
+  return lines.join('\n');
+}
+
+function codeBlockChangeLines(page: CodeBlockPageChange): string[] {
+  const lines = [
+    `${CHANGE_LABELS[page.change]}: ${page.title} -> ${NOTION_ADDRESS_START}${page.id}`,
+  ];
+  if (page.change === 'added') {
+    for (const block of page.blocks) {
+      lines.push(`  + ${codeBlockLabel(block)}`);
+    }
+    return lines;
+  }
+  if (page.change === 'removed') {
+    for (const block of page.previousBlocks) {
+      lines.push(`  - ${codeBlockLabel(block)}`);
+    }
+    return lines;
+  }
+  const count = Math.max(page.previousBlocks.length, page.blocks.length);
+  for (let i = 0; i < count; i += 1) {
+    const previous = page.previousBlocks[i];
+    const next = page.blocks[i];
+    if (
+      previous !== undefined &&
+      next !== undefined &&
+      previous.id === next.id &&
+      previous.language === next.language &&
+      previous.text === next.text
+    ) {
+      continue;
+    }
+    if (previous !== undefined) {
+      lines.push(`  - ${codeBlockLabel(previous)}`);
+    }
+    if (next !== undefined) {
+      lines.push(`  + ${codeBlockLabel(next)}`);
+    }
+  }
+  return lines;
 }
 
 function runFidelity(args: readonly string[], output: CliOutput): number {

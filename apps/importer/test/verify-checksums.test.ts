@@ -910,12 +910,12 @@ describe('usage and unchanged other commands (AC 10)', () => {
     expect(only).toContain('checksums, verify-checksums, embeds');
     expect(
       addJson.endsWith(
-        'compare-block-types, broken-anchors or equations to print the result as JSON.',
+        'compare-block-types, broken-anchors, equations, code-blocks or compare-code-blocks to print the result as JSON.',
       ),
     ).toBe(true);
     expect(
       only.endsWith(
-        'compare-block-types, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
+        'compare-block-types, broken-anchors, equations, code-blocks and compare-code-blocks work so far. The other commands follow in Phase 0/1.',
       ),
     ).toBe(true);
   });
