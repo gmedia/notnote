@@ -529,7 +529,7 @@ describe('usage', () => {
   it('mentions --check in one sentence after the --json sentence', () => {
     const help = usage();
     const jsonSentence =
-      'Add --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print the result as JSON.';
+      'Add --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors, equations, code-blocks or compare-code-blocks to print the result as JSON.';
     const checkSentence =
       'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.';
 

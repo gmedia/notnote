@@ -651,8 +651,12 @@ describe('usage', () => {
 
     expect(jsonSentence).toBeDefined();
     expect(onlySentence).toBeDefined();
-    expect(jsonSentence).toContain('broken-anchors or equations to print');
-    expect(onlySentence).toContain('broken-anchors and equations work so far');
+    expect(jsonSentence).toContain(
+      'broken-anchors, equations, code-blocks or compare-code-blocks to print',
+    );
+    expect(onlySentence).toContain(
+      'broken-anchors, equations, code-blocks and compare-code-blocks work so far',
+    );
     for (const name of ['plan', 'extract', 'verify  --job']) {
       expect(jsonSentence).not.toContain(name);
       expect(onlySentence).not.toContain(name);
