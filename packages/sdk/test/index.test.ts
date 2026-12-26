@@ -1303,3 +1303,391 @@ describe('sdk responses before a retry', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 });
+
+type QueryInput = NonNullable<SdkRequestInit['query']>;
+
+async function requestedQueryUrl(path: string, query?: QueryInput): Promise<string> {
+  let url = '';
+  const client = clientWith({
+    fetchImpl: async (input: string | URL | Request) => {
+      url = String(input);
+      return new Response('{}');
+    },
+  });
+  await client.request(path, { query });
+  return url;
+}
+
+describe('sdk request query parameters', () => {
+  const exRows: [string, string, QueryInput, string][] = [
+    [
+      'scalars',
+      '/v1/pages',
+      { page_size: 2, active: false, label: '' },
+      '/v1/pages?page_size=2&active=false&label=',
+    ],
+    [
+      'omit-nullish',
+      '/v1/blocks/abc/children',
+      { start_cursor: null, page_size: 10 },
+      '/v1/blocks/abc/children?page_size=10',
+    ],
+    [
+      'array-repeat',
+      '/v1/search',
+      { filter_properties: ['title', 'Status', null], page_size: 5 },
+      '/v1/search?filter_properties=title&filter_properties=Status&page_size=5',
+    ],
+    [
+      'usp-repeat',
+      '/v1/search',
+      new URLSearchParams([
+        ['tag', 'a'],
+        ['tag', 'a'],
+        ['page_size', '2'],
+      ]),
+      '/v1/search?tag=a&tag=a&page_size=2',
+    ],
+    [
+      'merge-existing',
+      '/v1/pages?tag=old&q=a%20b',
+      { tag: 'new', page_size: 5 },
+      '/v1/pages?tag=old&q=a%20b&tag=new&page_size=5',
+    ],
+    [
+      'before-hash',
+      '/v1/pages?x=1#section',
+      { q: 'a b&c=d' },
+      '/v1/pages?x=1&q=a+b%26c%3Dd#section',
+    ],
+    ['hash-question', '/v1/pages#frag?notquery=1', { a: '1' }, '/v1/pages?a=1#frag?notquery=1'],
+    [
+      'encoding',
+      '/v1/pages',
+      { cursor: 'ab+cd==', q: 'café ☕', raw: 'a%2Fb' },
+      '/v1/pages?cursor=ab%2Bcd%3D%3D&q=caf%C3%A9+%E2%98%95&raw=a%252Fb',
+    ],
+  ];
+
+  it.each(exRows)('encodes EX row %s', async (_name, path, query, suffix) => {
+    expect(await requestedQueryUrl(path, query)).toBe(BASE_URL + suffix);
+  });
+
+  it('keeps host on host-lookalike while appending query', async () => {
+    const url = await requestedQueryUrl('//evil.example/x', { a: '1' });
+    expect(url).toBe(BASE_URL + '//evil.example/x?a=1');
+    expect(new URL(url).host).toBe('notnote.example');
+  });
+
+  it('handles non-finite numbers and negative zero with String, and empty strings', async () => {
+    await expect(requestedQueryUrl('/v1/pages', { a: NaN, b: Infinity, n: -0 })).resolves.toBe(
+      BASE_URL + '/v1/pages?a=NaN&b=Infinity&n=0',
+    );
+    await expect(requestedQueryUrl('/v1/pages', { x: undefined, y: null, z: '' })).resolves.toBe(
+      BASE_URL + '/v1/pages?z=',
+    );
+  });
+
+  it('appends non-nullish array items in order and keeps URLSearchParams repeats', async () => {
+    await expect(
+      requestedQueryUrl('/v1/pages', { k: ['', 0, false, null, undefined, 'x'] }),
+    ).resolves.toBe(BASE_URL + '/v1/pages?k=&k=0&k=false&k=x');
+    await expect(
+      requestedQueryUrl(
+        '/v1/pages',
+        new URLSearchParams([
+          ['', ''],
+          ['empty', ''],
+        ]),
+      ),
+    ).resolves.toBe(BASE_URL + '/v1/pages?=&empty=');
+    await expect(
+      requestedQueryUrl(
+        '/v1/pages',
+        new URLSearchParams([
+          ['tag', 'a'],
+          ['tag', 'b'],
+        ]),
+      ),
+    ).resolves.toBe(BASE_URL + '/v1/pages?tag=a&tag=b');
+  });
+
+  it('splices with the right separator after trailing ? or & and on bare paths', async () => {
+    await expect(requestedQueryUrl('/v1/pages?', { a: '1' })).resolves.toBe(
+      BASE_URL + '/v1/pages?a=1',
+    );
+    await expect(requestedQueryUrl('/v1/pages?x=1&', { a: '1' })).resolves.toBe(
+      BASE_URL + '/v1/pages?x=1&a=1',
+    );
+    await expect(requestedQueryUrl('v1/pages#f', { a: '1' })).resolves.toBe(
+      BASE_URL + '/v1/pages?a=1#f',
+    );
+  });
+
+  it('keeps query out of fetchImpl init and builds a Request from the init', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('{}'));
+    const client = clientWith({ fetchImpl });
+    await client.request('/v1/pages', { query: { a: '1' } });
+
+    const call = fetchImpl.mock.calls[0];
+    if (!call) {
+      throw new Error('fetchImpl was not called');
+    }
+    const init = call[1];
+    expect(init).toBeDefined();
+    expect(init).not.toHaveProperty('query');
+    expect(String(call[0])).toBe(BASE_URL + '/v1/pages?a=1');
+    const req = new Request(BASE_URL + '/v1/pages', init);
+    expect(req.url).toBe(BASE_URL + '/v1/pages');
+  });
+
+  it('sends the same full URL twice on a retried GET with query', async () => {
+    vi.useFakeTimers({
+      now: RETRY_START,
+      toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'],
+    });
+    try {
+      const urls: string[] = [];
+      const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+        urls.push(String(input));
+        if (urls.length === 1) {
+          return new Response('{"retry":true}', { status: 503 });
+        }
+        return new Response('{"ok":true}', { status: 200 });
+      });
+      const client = clientWith({ fetchImpl, maxRetries: 1 });
+      const pending = client.request<{ ok: boolean }>('/v1/pages', {
+        query: { start_cursor: 'c 1', page_size: 2 },
+      });
+      const assertion = expect(pending).resolves.toEqual({ ok: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await assertion;
+
+      const expected = BASE_URL + '/v1/pages?start_cursor=c+1&page_size=2';
+      expect(urls).toEqual([expected, expected]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps 50,000-key query inputs exact and under 2,000 ms', async () => {
+    const rec: QueryInput = Object.fromEntries(
+      Array.from({ length: 50_000 }, (_, i) => [`k${i}`, 'v']),
+    );
+    const pairs: [string, string][] = Array.from({ length: 50_000 }, () => ['k', 'v']);
+    const usp = new URLSearchParams(pairs);
+    const arr: QueryInput = { k: new Array<string>(50_000).fill('v') };
+    const fixtures = [rec, usp, arr] as const;
+
+    const recUrl = await requestedQueryUrl('/v1/pages', rec);
+    expect(new URL(recUrl).searchParams.size).toBe(50_000);
+    expect(recUrl.startsWith(BASE_URL + '/v1/pages?k0=v')).toBe(true);
+    expect(
+      new URL(await requestedQueryUrl('/v1/pages', usp)).searchParams.getAll('k'),
+    ).toHaveLength(50_000);
+    expect(
+      new URL(await requestedQueryUrl('/v1/pages', arr)).searchParams.getAll('k'),
+    ).toHaveLength(50_000);
+
+    for (const q of fixtures) {
+      for (let run = 0; run < 3; run += 1) {
+        const start = performance.now();
+        const url = await requestedQueryUrl('/v1/pages', q);
+        const elapsed = performance.now() - start;
+        expect(elapsed).toBeLessThan(2_000);
+        if (q === rec) {
+          expect(new URL(url).searchParams.size).toBe(50_000);
+          expect(url.startsWith(BASE_URL + '/v1/pages?k0=v')).toBe(true);
+        } else {
+          expect(new URL(url).searchParams.getAll('k')).toHaveLength(50_000);
+        }
+      }
+    }
+  });
+
+  it('guard: EX all-nullish and empty object return the original string unchanged', async () => {
+    await expect(
+      requestedQueryUrl('/v1/pages?q=a%20b#top', { start_cursor: null, items: [] }),
+    ).resolves.toBe(BASE_URL + '/v1/pages?q=a%20b#top');
+    await expect(requestedQueryUrl('/v1/pages?x=1', {})).resolves.toBe(BASE_URL + '/v1/pages?x=1');
+    await expect(requestedQueryUrl('/v1/pages', new URLSearchParams())).resolves.toBe(
+      BASE_URL + '/v1/pages',
+    );
+  });
+
+  it('guard: omitted query and query undefined give exact URL', async () => {
+    const urls: string[] = [];
+    const client = clientWith({
+      fetchImpl: async (input: string | URL | Request) => {
+        urls.push(String(input));
+        return new Response('{}');
+      },
+    });
+    await client.request('/v1/pages');
+    await client.request('/v1/pages', { query: undefined });
+    expect(urls).toEqual(['https://notnote.example/v1/pages', 'https://notnote.example/v1/pages']);
+  });
+
+  it('guard: existing path keys are never overwritten or deleted by nullish query', async () => {
+    await expect(requestedQueryUrl('/v1/pages?tag=old', { tag: null })).resolves.toBe(
+      BASE_URL + '/v1/pages?tag=old',
+    );
+  });
+
+  it('guard: throwing query getter rejects with exact value, no fetch, zero timers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const failure = { custom: 'getter failure' };
+      const { signal } = new AbortController();
+      const init: SdkRequestInit = {
+        signal,
+        get query(): QueryInput {
+          throw failure;
+        },
+      };
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response('{}'));
+      const client = clientWith({ fetchImpl });
+      const err = await rejectionOf(client.request('/v1/pages', init));
+      expect(err).toBe(failure);
+      expect(err).not.toMatchObject({ code: 'network_error' });
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('guard: pre-aborted signal rejects with reason before reading query getter', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let read = false;
+      const reason = new Error('stop now');
+      const init: SdkRequestInit = {
+        signal: AbortSignal.abort(reason),
+        get query(): QueryInput {
+          read = true;
+          throw new Error('must not run');
+        },
+      };
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response('{}'));
+      const client = clientWith({ fetchImpl });
+      const err = await rejectionOf(client.request('/v1/pages', init));
+      expect(err).toBe(reason);
+      expect(read).toBe(false);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('guard: secret query values never appear in timeout, network_error, or 400 messages', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let eTimeout: unknown;
+    try {
+      const pending = rejectionOf(
+        clientWith({ fetchImpl: neverAnswers, timeoutMs: 1_000 }).request('/v1/pages', {
+          query: { c: 'SECRET-cursor-9f8e' },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      eTimeout = await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(eTimeout).toMatchObject({ code: 'timeout' });
+    if (eTimeout instanceof Error) {
+      expect(eTimeout.message).not.toContain('SECRET');
+    }
+
+    const eNetwork = await rejectionOf(
+      clientWith({
+        fetchImpl: () => Promise.reject(new TypeError('SECRET-cursor-9f8e')),
+      }).request('/v1/pages', { query: { c: 'SECRET-cursor-9f8e' } }),
+    );
+    expect(eNetwork).toMatchObject({ code: 'network_error' });
+    if (eNetwork instanceof Error) {
+      expect(eNetwork.message).not.toContain('SECRET');
+    }
+
+    const eHttp = await rejectionOf(
+      clientWith({
+        fetchImpl: async () => new Response('SECRET-cursor-9f8e', { status: 400 }),
+      }).request('/v1/pages', { query: { c: 'SECRET-cursor-9f8e' } }),
+    );
+    expect(eHttp).toBeInstanceOf(NotNoteHttpError);
+    expect(eHttp).toMatchObject({ code: 'http_error', status: 400 });
+    if (eHttp instanceof Error) {
+      expect(eHttp.message).not.toContain('SECRET');
+    }
+  });
+
+  it('guard: POST with json or body plus query is not retried', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const inits: SdkRequestInit[] = [
+        { method: 'POST', json: { a: 1 }, query: { q: '1' } },
+        { method: 'POST', body: 'x', query: { q: '1' } },
+      ];
+      for (const init of inits) {
+        const fetchImpl = vi.fn<typeof fetch>(async () => new Response('{}', { status: 503 }));
+        const client = clientWith({ maxRetries: 3, fetchImpl });
+        const err = await rejectionOf(client.request('/v1/pages', init));
+        expect(err).toMatchObject({ code: 'http_error', status: 503 });
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+      }
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('guard: health, invalid_body, invalid_response, and Request init URL/method guards hold', async () => {
+    const urls: string[] = [];
+    const healthFetch: typeof fetch = async (input) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify({ status: 'ok', service: 'notnote-api', version: 'v1' }));
+    };
+    const health = await clientWith({ fetchImpl: healthFetch }).health();
+    expect(health).toEqual({ status: 'ok', service: 'notnote-api', version: 'v1' });
+    expect(urls).toEqual([BASE_URL + '/v1/health']);
+
+    const bodyFetch = vi.fn<typeof fetch>(async () => new Response('{}'));
+    const invalidBody = await rejectionOf(
+      clientWith({ fetchImpl: bodyFetch }).request('/v1/pages', {
+        method: 'POST',
+        json: { a: 1 },
+        body: 'x',
+        query: { q: '1' },
+      }),
+    );
+    expect(invalidBody).toMatchObject({ code: 'invalid_body' });
+    expect(bodyFetch).not.toHaveBeenCalled();
+
+    const invalidResponse = await rejectionOf(
+      clientWith({ fetchImpl: async () => new Response('not json') }).request('/v1/pages', {
+        query: { q: '1' },
+      }),
+    );
+    expect(invalidResponse).toMatchObject({ code: 'invalid_response' });
+
+    let sentUrl = '';
+    let sentInit: RequestInit | undefined;
+    const requestInitFetch: typeof fetch = async (input, init) => {
+      sentUrl = String(input);
+      sentInit = init;
+      return new Response('{}');
+    };
+    const requestInit = new Request(BASE_URL + '/elsewhere?x=9', {
+      method: 'POST',
+      headers: { 'x-keep': '1' },
+    });
+    await clientWith({ fetchImpl: requestInitFetch }).request('/v1/pages', requestInit);
+    expect(sentUrl).toBe(BASE_URL + '/v1/pages');
+    expect(sentInit).not.toHaveProperty('method');
+    expect(new Request(BASE_URL + '/v1/pages', sentInit).method).toBe('GET');
+    expect(new Headers(sentInit?.headers).get('x-keep')).toBe('1');
+  });
+});
