@@ -2293,6 +2293,9 @@ describe('notionInlineHtmlToRichText', () => {
       expect(notionInlineHtmlToRichText('<strong>a<br>' + T(A('x')) + '</strong>')).toEqual([
         s('a\n$x', { bold: true }),
       ]);
+      expect(notionInlineHtmlToRichText('a<br><' + T(A('x')))).toEqual(E('a\n<$x$'));
+      expect(notionInlineHtmlToRichText('a<br><!--c-->' + T(A('x')))).toEqual(E('a\n$x$'));
+      expect(notionInlineHtmlToRichText('a<br><!doctype html>' + T(A('x')))).toEqual(E('a\n$x$'));
       expect(notionInlineHtmlToRichText('<em>b</em>' + T(A('a')) + '<code>c</code>')).toEqual([
         s('b', { italic: true }),
         s('$a$'),

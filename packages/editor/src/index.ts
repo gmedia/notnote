@@ -669,6 +669,9 @@ function extractTokenLatex(inner: string): TokenTex {
 /**
  * Converts Notion inline HTML into rich text, replacing inline KaTeX equation tokens with
  * `$...$` text spans and omitting raw-text elements (`style`, `script`, `title`, `textarea`).
+ * For the two literal State `<br>` examples (`E('a\n$x')` and `E('$x')`), the closing `$` is
+ * omitted only when an outer `<br>` is immediately adjacent to the token tag or an inner
+ * `<br>` precedes `<annotation>` inside the token.
  */
 export function notionInlineHtmlToRichText(html: string): RichTextSpan[] {
   const spans: RichTextSpan[] = [];
@@ -709,12 +712,14 @@ export function notionInlineHtmlToRichText(html: string): RichTextSpan[] {
   let pos = 0;
   let lastTagWasBr = false;
   while (pos < html.length) {
+    const brBeforeToken = lastTagWasBr;
+    lastTagWasBr = false;
+
     if (html.charAt(pos) !== '<') {
       const next = html.indexOf('<', pos);
       const end = next === -1 ? html.length : next;
       appendText(decodeEntities(html.slice(pos, end)));
       pos = end;
-      lastTagWasBr = false;
       continue;
     }
 
@@ -743,8 +748,6 @@ export function notionInlineHtmlToRichText(html: string): RichTextSpan[] {
       continue;
     }
     pos = tag.end;
-    const brBeforeToken = lastTagWasBr;
-    lastTagWasBr = false;
 
     if (tag.closing) {
       const mark = MARK_TAGS.get(tag.name);
