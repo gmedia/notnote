@@ -459,6 +459,8 @@ describe('usage', () => {
         '',
         'Add --check to fidelity to compare the report with the default targets and exit 2 when any target is missed.',
         '',
+        'Add --check to compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content and compare-block-types to print the usual report and exit 0 when there are no differences, 2 on differences and 1 on an error.',
+        '',
         'compare-content is experimental: its name and output may change.',
         '',
         'content is experimental: its name and output may change.',
