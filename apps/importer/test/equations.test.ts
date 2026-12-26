@@ -653,10 +653,12 @@ describe('usage', () => {
     expect(onlySentence).toBeDefined();
     expect(jsonSentence).toContain('broken-anchors or equations to print');
     expect(onlySentence).toContain('broken-anchors and equations work so far');
-    for (const name of ['plan', 'extract', 'verify  --job']) {
-      expect(jsonSentence).not.toContain(name);
-      expect(onlySentence).not.toContain(name);
-    }
+    expect(jsonSentence).toBe(
+      'Add --json to inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors or equations to print the result as JSON.',
+    );
+    expect(onlySentence).toBe(
+      'Only inspect, pages, databases, data-sources, properties, relations, missing-relations, attachments, checksums, verify-checksums, embeds, people, blocks, backlinks, row-pages, page-parents, page-tree, duplicate-titles, compare, compare-parents, compare-layout, compare-checksums, compare-manifest, compare-content, fidelity, manifest, content, formatting, compare-block-types, broken-anchors and equations work so far. The other commands follow in Phase 0/1.',
+    );
     expect(stdout).toContain('  notnote-import plan   --source notion --workspace <id>\n');
     expect(stdout).toContain('  notnote-import extract --job <id>\n');
     expect(stdout).toContain('  notnote-import verify  --job <id>\n');
