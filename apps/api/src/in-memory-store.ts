@@ -294,10 +294,10 @@ export function createInMemoryWorkspacePageStore(
       }
       const nextParent = hasParent ? normalizePageParent(patch.parentId) : page.parentId;
       const beforeMap = workspaceParentMap(page.workspaceId);
+      assertPageLevel(beforeMap, normalizedPageId, userId, 'edit');
       if (nextParent !== null && !beforeMap.has(nextParent)) {
         throw new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
       }
-      assertPageLevel(beforeMap, normalizedPageId, userId, 'edit');
       if (nextParent !== null && nextParent !== page.parentId && nextParent !== normalizedPageId) {
         const destChain = pageChainFromParents(beforeMap, nextParent);
         if (!canWriteUnderParent(grantsByPage, destChain, userId, 'manage'))

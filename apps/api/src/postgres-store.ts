@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { withWorkspaceTransaction } from '@notnote/db-engine';
 import { atLeast, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
-import { Pool, type PoolClient } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import {
   canWriteUnderParent,
   effectivePageAccess,
@@ -175,8 +175,14 @@ async function hasMembership(
   return result.rows.length > 0;
 }
 
-export function shouldEnforcePageGrants(pool: Pool, explicit?: boolean): boolean {
-  return explicit ?? pool instanceof Pool;
+export function shouldEnforcePageGrants(client: PoolClient, explicit?: boolean): boolean {
+  if (explicit !== undefined) return explicit;
+  const c: unknown = client;
+  if (typeof c !== 'object' || c === null || !('connection' in c)) return false;
+  const conn = c.connection;
+  if (typeof conn !== 'object' || conn === null || !('stream' in conn)) return false;
+  const s = conn.stream;
+  return typeof s === 'object' && s !== null && 'write' in s && typeof s.write === 'function';
 }
 function visibleRows(rows: readonly PageRow[], gs: readonly UserGrantRow[], u: string): PageRow[] {
   if (gs.length === 0) return [...rows];
@@ -195,7 +201,6 @@ export function createPostgresWorkspacePageStore(
   const pool = options.pool;
   const adminPool = options.adminPool;
   const createId = options.createId ?? randomUUID;
-  const enforcePageGrants = shouldEnforcePageGrants(pool, options.enforcePageGrants);
   const configuredWorkspaceIds = new Set<string>();
 
   for (const id of options.workspaceIds ?? []) {
@@ -331,7 +336,7 @@ export function createPostgresWorkspacePageStore(
         }
         const result = await client.query<PageRow>(ALL_PAGES_SQL, [normalizedWorkspaceId]);
         let rows = result.rows;
-        if (enforcePageGrants) {
+        if (shouldEnforcePageGrants(client, options.enforcePageGrants)) {
           const g = await client.query<UserGrantRow>(WORKSPACE_USER_GRANTS_SQL, [wsId, userId]);
           rows = visibleRows(rows, g.rows, userId);
         }
@@ -339,6 +344,27 @@ export function createPostgresWorkspacePageStore(
       });
 
       return pages;
+    },
+    async pageAccessLevel(
+      userId: string,
+      workspaceId: string,
+      pageId: string,
+    ): Promise<AccessLevel> {
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const pid = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      return withWorkspaceTransaction(pool, wsId, async (client): Promise<AccessLevel> => {
+        if (!(await hasMembership(client, wsId, userId))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        if (!shouldEnforcePageGrants(client, options.enforcePageGrants)) {
+          const p = await client.query(PAGE_ID_SQL, [wsId, pid]);
+          if (p.rows.length === 0) throw new NotNoteError('page_not_found', 'Page not found');
+          return 'manage';
+        }
+        const l = await chainGrantsInTx(client, wsId, pid, userId);
+        if (l.pageIdChain.length === 0) throw new NotNoteError('page_not_found', 'Page not found');
+        return effectivePageAccess(l.grantsByPageId, l.pageIdChain, userId);
+      });
     },
 
     async createPage(
@@ -370,7 +396,7 @@ export function createPostgresWorkspacePageStore(
               'Parent page does not belong to this workspace',
             );
           }
-          if (enforcePageGrants && parentId !== null)
+          if (shouldEnforcePageGrants(client, options.enforcePageGrants) && parentId !== null)
             await assertParent(client, normalizedWorkspaceId, parentId, userId);
           const newPageId = requireUuid(createId(), 'invalid_page_id', 'Page ID');
           const afterMap = new Map(beforeMap);
@@ -446,20 +472,21 @@ export function createPostgresWorkspacePageStore(
                 current.parent_id === null ? null : current.parent_id.toLowerCase();
               const nextParent = hasParent ? patchParent : currentParent;
               const beforeMap = parentMapOf(rows);
+              const acl = shouldEnforcePageGrants(client, options.enforcePageGrants);
+              if (acl) await assertMin(client, workspaceId, normalizedPageId, userId, 'edit');
               if (nextParent !== null && !beforeMap.has(nextParent)) {
                 throw new NotNoteError(
                   'invalid_parent',
                   'Parent page does not belong to this workspace',
                 );
               }
-              if (enforcePageGrants) {
-                await assertMin(client, workspaceId, normalizedPageId, userId, 'edit');
-                const moveDest =
-                  nextParent !== null &&
-                  nextParent !== currentParent &&
-                  nextParent !== normalizedPageId;
-                if (moveDest) await assertParent(client, workspaceId, nextParent, userId);
-              }
+              if (
+                acl &&
+                nextParent !== null &&
+                nextParent !== currentParent &&
+                nextParent !== normalizedPageId
+              )
+                await assertParent(client, workspaceId, nextParent, userId);
               const afterMap = new Map(beforeMap);
               afterMap.set(normalizedPageId, nextParent);
               if (wouldCreateCycle(afterMap, normalizedPageId)) {
@@ -539,7 +566,7 @@ export function createPostgresWorkspacePageStore(
               if (locked.rows.length === 0) {
                 throw new NotNoteError('page_not_found', 'Page not found');
               }
-              if (enforcePageGrants)
+              if (shouldEnforcePageGrants(client, options.enforcePageGrants))
                 await assertMin(client, workspaceId, normalizedPageId, userId, 'manage');
               const children = await client.query(CHILD_PAGE_SQL, [workspaceId, normalizedPageId]);
               if (children.rows.length > 0) {

@@ -66,7 +66,6 @@ export function createPostgresPageUpdatesStore(
   options: PostgresPageUpdatesStoreOptions,
 ): PageUpdatesStore {
   const pool = options.pool;
-  const enforcePageGrants = shouldEnforcePageGrants(pool, options.enforcePageGrants);
   async function assertUpdatesAcl(
     c: PoolClient,
     ids: { workspaceId: string; pageId: string },
@@ -89,7 +88,8 @@ export function createPostgresPageUpdatesStore(
         ids.workspaceId,
         async (client): Promise<AppendUpdateResult> => {
           await assertMemberAndPage(client, ids.workspaceId, userId, ids.pageId);
-          if (enforcePageGrants) await assertUpdatesAcl(client, ids, userId, 'append');
+          if (shouldEnforcePageGrants(client, options.enforcePageGrants))
+            await assertUpdatesAcl(client, ids, userId, 'append');
           const inserted = await client.query<InsertedRow>(INSERT_PAGE_UPDATE_SQL, [
             ids.workspaceId,
             ids.pageId,
@@ -117,7 +117,8 @@ export function createPostgresPageUpdatesStore(
         ids.workspaceId,
         async (client): Promise<ReplayUpdatesResult> => {
           await assertMemberAndPage(client, ids.workspaceId, userId, ids.pageId);
-          if (enforcePageGrants) await assertUpdatesAcl(client, ids, userId, 'replay');
+          if (shouldEnforcePageGrants(client, options.enforcePageGrants))
+            await assertUpdatesAcl(client, ids, userId, 'replay');
           const selected = await client.query<ReplayRow>(SELECT_PAGE_UPDATES_SQL, [
             ids.workspaceId,
             ids.pageId,

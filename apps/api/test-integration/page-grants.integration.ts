@@ -353,6 +353,83 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
     await du.append(uB, wsA, first.eg, db);
     const egUp = await du.replay(uB, wsA, first.eg, '0', 10);
     assert.equal(egUp.updates.at(-1)?.update, db.toString('base64'));
+
+    const wrapPool = {
+      connect: () => appPool.connect(),
+      query: (...a: unknown[]) => Reflect.apply(appPool.query, appPool, a),
+    } as unknown as Pool;
+    assert.ok(!(wrapPool instanceof Pool));
+    const wrapStore = createPostgresWorkspacePageStore({ pool: wrapPool, adminPool });
+    const wrapUp = createPostgresPageUpdatesStore({ pool: wrapPool });
+    const wN = await mk(mTok, wsA, 'wN');
+    const wC = await mk(mTok, wsA, 'wC', wN.id);
+    const wE = await mk(mTok, wsA, 'wE', wC.id);
+    const wR = await mk(mTok, wsA, 'wRead');
+    await grant(wN.id, uB, 'none');
+    await grant(wE.id, uB, 'edit');
+    await grant(wR.id, uB, 'read');
+    const wListed = (await wrapStore.listPages(uB, wsA)).map((p) => p.id);
+    assert.ok(
+      wListed.includes(wR.id) &&
+        !wListed.includes(wN.id) &&
+        !wListed.includes(wC.id) &&
+        !wListed.includes(wE.id),
+    );
+    await assert.rejects(wrapStore.updatePage(uB, wR.id, { title: 'no' }), isForb);
+    await assert.rejects(wrapStore.deletePage(uB, wR.id), isForb);
+    await assert.rejects(wrapStore.deletePage(uB, wE.id), isForb);
+    await assert.rejects(wrapStore.createPage(uB, wsA, { title: 'no', parentId: wR.id }), isForb);
+    assert.equal(
+      (await wrapStore.updatePage(uB, wE.id, { title: 'wrap-edit-ok' })).title,
+      'wrap-edit-ok',
+    );
+    const wPal = wrapStore.pageAccessLevel;
+    assert.ok(wPal);
+    assert.equal(await wPal(uB, wsA, wE.id), 'edit');
+    assert.equal(await wPal(uB, wsA, wN.id), 'none');
+    assert.equal(await wPal(uB, wsA, wR.id), 'read');
+    await assert.rejects(wPal(uC, wsA, wE.id), (e: unknown) => pgCode(e) === 'workspace_not_found');
+    await assert.rejects(wPal(uB, wsA, randomUUID()), isP404);
+    assert.equal(await defStore.pageAccessLevel?.(uB, wsA, wE.id), 'edit');
+    await assert.rejects(wrapUp.append(uB, wsA, wR.id, Buffer.from('no')), isForb);
+    assert.deepEqual((await wrapUp.replay(uB, wsA, wR.id, '0', 10)).updates, []);
+    await assert.rejects(wrapUp.append(uB, wsA, wN.id, Buffer.from('no')), isP404);
+    await assert.rejects(wrapUp.replay(uB, wsA, wN.id, '0', 10), isP404);
+    const wb = Buffer.from('wrap-grandchild-append');
+    await wrapUp.append(uB, wsA, wE.id, wb);
+    assert.equal(
+      (await wrapUp.replay(uB, wsA, wE.id, '0', 10)).updates.at(-1)?.update,
+      wb.toString('base64'),
+    );
+    const wSrv = createApiServer({ store: wrapStore });
+    await runCheck(await listenHttp(wSrv), wsA);
+    await closeHttp(wSrv);
+    const s2Sig = new EventEmitter();
+    const s2Out = new Out();
+    const s2Err = new Out();
+    const s2Done = runServer({
+      env: { ...env, API_HOST: '127.0.0.1', API_PORT: '0' },
+      signals: s2Sig,
+      stdout: s2Out,
+      stderr: s2Err,
+      store: defStore,
+    });
+    t.after(async () => {
+      if (s2Sig.eventNames().length > 0) {
+        s2Sig.emit('SIGTERM');
+        await bounded(s2Done, 10_000);
+      }
+    });
+    let s2Base = '';
+    for (let i = 0; i < 200 && s2Base === ''; i++) {
+      s2Base = /Listening on (http:\/\/[^\s]+)/.exec(s2Out.text)?.[1] ?? '';
+      if (s2Base === '') await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.notEqual(s2Base, '');
+    await runCheck(s2Base, wsA);
+    s2Sig.emit('SIGTERM');
+    assert.equal(await bounded(s2Done, 10_000), 0);
+    assert.equal(s2Err.text, '');
   });
   assert.deepEqual((await adminPool.query(tablesSql)).rows, tablesBefore);
   signals.emit('SIGTERM');

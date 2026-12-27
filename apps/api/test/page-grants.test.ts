@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { ACCESS_LEVELS, atLeast, resolveChainAccess, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resolveStubUserId } from '../src/auth';
 import { createInMemoryPageUpdatesStore } from '../src/in-memory-page-updates-store';
@@ -17,9 +17,26 @@ import {
   type GrantsByPageId,
 } from '../src/page-grants';
 import type { PageDto, WorkspacePageStore } from '../src/repository';
-import { shouldEnforcePageGrants as enforceGrants } from '../src/postgres-store';
-import { createApiServer } from '../src/server';
-import { createPostgresPageUpdatesStore } from '../src/postgres-page-updates-store';
+import {
+  ALL_PAGES_SQL,
+  CHAIN_GRANTS_CTE_SQL,
+  CHILD_PAGE_SQL,
+  DELETE_PAGE_SQL,
+  INSERT_PAGE_SQL,
+  MEMBERSHIP_SQL,
+  PAGE_ID_SQL,
+  UPDATE_PAGE_SQL,
+  WORKSPACE_USER_GRANTS_SQL,
+  ADMIN_PAGE_WORKSPACE_SQL,
+  createPostgresWorkspacePageStore,
+  shouldEnforcePageGrants as enforceGrants,
+} from '../src/postgres-store';
+import { createApiServer, runServer } from '../src/server';
+import {
+  INSERT_PAGE_UPDATE_SQL,
+  SELECT_PAGE_UPDATES_SQL,
+  createPostgresPageUpdatesStore,
+} from '../src/postgres-page-updates-store';
 
 const W_A = '11111111-1111-4111-8111-111111111111';
 const W_B = '22222222-2222-4222-8222-222222222222';
@@ -116,6 +133,102 @@ async function fixture() {
   const D = await store.createPage(U_M, W_A, { title: 'D', parentId: C.id });
   const L = await store.createPage(U_M, W_A, { title: 'L' });
   return { ...ctx, R, C, G, H, D, L };
+}
+function wirePool() {
+  const parents = new Map<string, string | null>();
+  const wsOf = new Map<string, string>();
+  const grants = new Map<string, Map<string, AccessLevel>>();
+  const members: Record<string, string[]> = { [W_A]: [U_M, U_B, U_B2], [W_B]: [U_C] };
+  const sqls: string[] = [];
+  const docs: { page_id: string; seq: string; update: unknown; created_at: Date }[] = [];
+  let seq = 0;
+  type Row = Record<string, unknown>;
+  const rows = (r: Row[]) => ({ rows: r, rowCount: r.length });
+  const chain = (ws: string, id: string, uid: string): Row[] => {
+    const out: Row[] = [];
+    for (
+      let cur: string | null = id;
+      cur !== null && wsOf.get(cur) === ws && !out.some((r) => r['page_id'] === cur);
+      cur = parents.get(cur) ?? null
+    )
+      out.push({ page_id: cur, depth: out.length, level: grants.get(cur)?.get(uid) ?? null });
+    return out;
+  };
+  const titles = new Map<string, string>();
+  const pageRow = (id: string) => ({
+    id,
+    title: titles.get(id) ?? id,
+    parent_id: parents.get(id) ?? null,
+    kind: 'page',
+  });
+  const upd = (p: unknown[]) => {
+    titles.set(String(p[1]), String(p[2]));
+    parents.set(String(p[1]), p[3] == null ? null : String(p[3]));
+    return [pageRow(String(p[1]))];
+  };
+  const h: Record<string, (p: unknown[]) => Row[]> = {
+    [MEMBERSHIP_SQL]: (p) => (members[String(p[0])]?.includes(String(p[1])) ? [{ one: 1 }] : []),
+    [PAGE_ID_SQL]: (p) => (wsOf.get(String(p[1])) === String(p[0]) ? [{ id: p[1] }] : []),
+    [CHAIN_GRANTS_CTE_SQL]: (p) => chain(String(p[0]), String(p[1]), String(p[2])),
+    [WORKSPACE_USER_GRANTS_SQL]: (p) =>
+      [...grants]
+        .filter(([id, m]) => wsOf.get(id) === String(p[0]) && m.has(String(p[1])))
+        .map(([id, m]) => ({ page_id: id, level: m.get(String(p[1])) ?? null })),
+    [ALL_PAGES_SQL]: (p) =>
+      [...wsOf.keys()].filter((id) => wsOf.get(id) === String(p[0])).map(pageRow),
+    [CHILD_PAGE_SQL]: (p) =>
+      [...parents].some(([id, par]) => wsOf.get(id) === String(p[0]) && par === String(p[1]))
+        ? [{ id: 'c' }]
+        : [],
+    [UPDATE_PAGE_SQL]: (p) => upd(p),
+    [INSERT_PAGE_SQL]: (p) => (wsOf.set(String(p[1]), String(p[0])), upd(p)),
+    [DELETE_PAGE_SQL]: (p) => (wsOf.delete(String(p[1])), parents.delete(String(p[1])), []),
+    [INSERT_PAGE_UPDATE_SQL]: (p) => {
+      const s = String(++seq);
+      docs.push({ page_id: String(p[1]), seq: s, update: p[2], created_at: new Date(0) });
+      return [{ seq: s, created_at: new Date(0) }];
+    },
+    [SELECT_PAGE_UPDATES_SQL]: (p) =>
+      docs
+        .filter((d) => d.page_id === String(p[1]) && Number(d.seq) > Number(p[2]))
+        .slice(0, Number(p[3])),
+  };
+  const query = async (sql: string, params: unknown[] = []) => {
+    if (
+      sql === 'BEGIN' ||
+      sql === 'COMMIT' ||
+      sql === 'ROLLBACK' ||
+      sql.startsWith('SELECT set_config')
+    )
+      return rows([]);
+    sqls.push(sql);
+    return rows((h[sql] ?? (() => []))(params));
+  };
+  const client = { connection: { stream: { write: () => true } }, query, release: () => {} };
+  const pool = {
+    connect: async () => client,
+    query: () => Promise.reject(new Error('no pool.query')),
+  } as unknown as Pool;
+  const adminPool = {
+    query: async (sql: string, params: unknown[] = []) =>
+      sql === ADMIN_PAGE_WORKSPACE_SQL
+        ? rows(wsOf.has(String(params[0])) ? [{ workspace_id: wsOf.get(String(params[0])) }] : [])
+        : rows([]),
+  } as unknown as Pool;
+  const addPage = (id: string, parentId: string | null) => {
+    parents.set(id, parentId);
+    wsOf.set(id, W_A);
+  };
+  const setGrant = (pid: string, uid: string, level: AccessLevel) =>
+    grants.set(pid, (grants.get(pid) ?? new Map<string, AccessLevel>()).set(uid, level)).get(pid);
+  return {
+    pool,
+    adminPool,
+    client,
+    sqls,
+    addPage,
+    setGrant: (pid: string, l: AccessLevel) => setGrant(pid, U_B, l),
+  };
 }
 describe('page grants', () => {
   it('pure helpers match resolveChainAccess and pin list vs single-page rules', () => {
@@ -343,15 +456,145 @@ describe('page grants', () => {
     expect(mPut.status).toBe(200);
     expect(mPut.json()).toEqual({ pageId: mid.toLowerCase(), userId: aliceId, level: 'manage' });
   });
-  it('secure default enforces on pg.Pool and isolates legacy fakes', async () => {
-    const rp = new Pool({ connectionString: 'postgresql://u:p@127.0.0.1:1/unused' });
-    const lf = { connect: async () => ({}), query: async () => ({ rows: [] }) } as unknown as Pool;
-    try {
-      expect([enforceGrants(rp), enforceGrants(rp, false)]).toEqual([true, false]);
-      expect([enforceGrants(lf), enforceGrants(lf, true)]).toEqual([false, true]);
-    } finally {
-      await rp.end();
+  it('secure default enforces on wire clients via plain pool wrappers without instanceof, with explicit opt-out', async () => {
+    const w = wirePool();
+    const wireC = w.client as unknown as PoolClient;
+    const legacyC = {
+      query: async () => ({ rows: [] }),
+      release: () => {},
+    } as unknown as PoolClient;
+    expect([enforceGrants(wireC), enforceGrants(wireC, false)]).toEqual([true, false]);
+    expect([enforceGrants(legacyC), enforceGrants(legacyC, true)]).toEqual([false, true]);
+    const [n, nc, eg, rp, cp, f] = Array.from({ length: 6 }, randomUUID);
+    const tree: Record<string, string | null> = {
+      [n]: null,
+      [nc]: n,
+      [eg]: nc,
+      [rp]: null,
+      [cp]: null,
+      [f]: null,
+    };
+    for (const [pid, p] of Object.entries(tree)) w.addPage(pid, p);
+    w.setGrant(n, 'none');
+    w.setGrant(eg, 'edit');
+    w.setGrant(rp, 'read');
+    w.setGrant(cp, 'comment');
+    const pgS = createPostgresWorkspacePageStore({ pool: w.pool, adminPool: w.adminPool });
+    const listed = (await pgS.listPages(U_B, W_A)).map((p) => p.id);
+    expect(listed.sort()).toEqual([cp, f, rp].sort());
+    expect(w.sqls).toContain(WORKSPACE_USER_GRANTS_SQL);
+    w.sqls.length = 0;
+    await rejectsCode(pgS.updatePage(U_B, rp, { title: 'no' }), 'forbidden');
+    await rejectsCode(pgS.updatePage(U_B, rp, { parentId: randomUUID() }), 'forbidden');
+    await rejectsCode(pgS.createPage(U_B, W_A, { title: 'x', parentId: rp }), 'forbidden');
+    await rejectsCode(pgS.deletePage(U_B, eg), 'forbidden');
+    await rejectsCode(pgS.updatePage(U_B, n, { title: 'no' }), 'forbidden');
+    expect(
+      w.sqls.filter((x) => [UPDATE_PAGE_SQL, INSERT_PAGE_SQL, DELETE_PAGE_SQL].includes(x)),
+    ).toEqual([]);
+    const pal = pgS.pageAccessLevel;
+    if (!pal) throw new Error('expected pageAccessLevel on Postgres store');
+    expect(await pal(U_B, W_A, eg)).toBe('edit');
+    await rejectsCode(pal(U_C, W_A, eg), 'workspace_not_found');
+    await rejectsCode(pal(U_B, W_A, randomUUID()), 'page_not_found');
+    const upS = createPostgresPageUpdatesStore({ pool: w.pool });
+    await rejectsCode(upS.append(U_B, W_A, rp, Buffer.from('x')), 'forbidden');
+    expect(w.sqls).not.toContain(INSERT_PAGE_UPDATE_SQL);
+    expect((await upS.replay(U_B, W_A, rp, '0', 10)).updates).toHaveLength(0);
+    await rejectsCode(upS.append(U_B, W_A, n, Buffer.from('x')), 'page_not_found');
+    await rejectsCode(upS.replay(U_B, W_A, n, '0', 10), 'page_not_found');
+    const optOut = createPostgresWorkspacePageStore({
+      pool: w.pool,
+      adminPool: w.adminPool,
+      enforcePageGrants: false,
+    });
+    expect((await optOut.updatePage(U_B, rp, { title: 'opt-out-ok' })).title).toBe('opt-out-ok');
+    const inMem = createInMemoryWorkspacePageStore({ workspaces: [ws(W_A, [U_M, U_B])] });
+    const rpMem = await inMem.createPage(U_M, W_A, { title: 'rp' });
+    await inMem.putPageGrant?.(U_M, W_A, rpMem.id, U_B, 'read');
+    await rejectsCode(inMem.updatePage(U_B, rpMem.id, { parentId: randomUUID() }), 'forbidden');
+  });
+  it('PG pageAccessLevel default /updates wiring enforces effective ACL on createApiServer and runServer(store)', async () => {
+    const w = wirePool();
+    const [r, n, nc, eg, rp, cp, f] = Array.from({ length: 7 }, randomUUID);
+    const tree: Record<string, string | null> = {
+      [r]: null,
+      [n]: r,
+      [nc]: n,
+      [eg]: nc,
+      [rp]: null,
+      [cp]: null,
+      [f]: null,
+    };
+    for (const [pid, p] of Object.entries(tree)) w.addPage(pid, p);
+    w.setGrant(n, 'none');
+    w.setGrant(eg, 'edit');
+    w.setGrant(rp, 'read');
+    w.setGrant(cp, 'comment');
+    const pgStore = createPostgresWorkspacePageStore({ pool: w.pool, adminPool: w.adminPool });
+    const ctx1 = await startServer({ store: pgStore });
+    const signals = new EventEmitter();
+    const out = {
+      text: '',
+      write(s: string) {
+        this.text += s;
+      },
+    };
+    const exitP = runServer({
+      env: { API_HOST: '127.0.0.1', API_PORT: '0' },
+      signals,
+      stdout: out,
+      stderr: out,
+      store: pgStore,
+    });
+    cleanups.push(async () => {
+      if (signals.eventNames().length > 0) {
+        signals.emit('SIGTERM');
+        await exitP;
+      }
+    });
+    for (let i = 0; i < 200 && !out.text.includes('Listening'); i++)
+      await new Promise((res) => setTimeout(res, 5));
+    const url2 = /Listening on (http:\/\/[^\s]+)/.exec(out.text)?.[1] ?? '';
+    expect(url2).not.toBe('');
+    const uPath = (pid: string) => `/v1/workspaces/${W_A}/pages/${pid}/updates`;
+    const seedB = Buffer.from('seed-s').toString('base64');
+    const cases: [string, number, number, number][] = [
+      [n, 404, 404, 0],
+      [nc, 404, 404, 0],
+      [eg, 201, 200, 2],
+      [rp, 403, 200, 1],
+      [cp, 403, 200, 1],
+      [f, 201, 200, 2],
+    ];
+    for (const base of [ctx1.url, url2]) {
+      for (const pid of [eg, rp, cp, f])
+        await ok(api({ url: base }, U_M, 'POST', uPath(pid), { update: seedB }), 201);
+      for (const [pid, ps, gs, len] of cases) {
+        const pr = await api({ url: base }, U_B, 'POST', uPath(pid), { update: 'bmV3' });
+        expect(pr.status, pr.text).toBe(ps);
+        if (ps === 403) expect(pr.json()).toEqual({ error: 'forbidden' });
+        if (ps === 404) expect(codeOf(pr)).toBe('page_not_found');
+        const gr = await api({ url: base }, U_B, 'GET', uPath(pid));
+        expect(gr.status).toBe(gs);
+        if (gs === 200) expect((gr.json() as { updates: unknown[] }).updates).toHaveLength(len);
+      }
+      for (const m of ['GET', 'POST'] as const) {
+        const body = m === 'POST' ? { update: 'eA==' } : undefined;
+        expect(codeOf(await api({ url: base }, U_C, m, uPath(eg), body))).toBe(
+          'workspace_not_found',
+        );
+      }
+      const lr = await api({ url: base }, U_B, 'GET', `/v1/workspaces/${W_A}/pages`);
+      expect((lr.json() as PageDto[]).map((x) => x.id).sort()).toEqual([r, rp, cp, f].sort());
+      w.sqls.length = 0;
+      expect((await api({ url: base }, U_B, 'POST', uPath(rp), { update: 'eA==' })).status).toBe(
+        403,
+      );
+      expect(w.sqls).toEqual([MEMBERSHIP_SQL, CHAIN_GRANTS_CTE_SQL]);
     }
+    signals.emit('SIGTERM');
+    expect(await exitP).toBe(0);
   });
   it('updates HTTP ACL uses effectivePageAccess without list ancestor-hidden filter', async () => {
     const ctx = await fixture();
