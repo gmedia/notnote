@@ -1,16 +1,59 @@
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { isIPv6 } from 'node:net';
 import { NotNoteError } from '@notnote/shared';
+import { Pool } from 'pg';
+import { parseStubSubject, resolveStubUserId } from './auth.js';
 import { health } from './health.js';
+import { createInMemoryWorkspacePageStore } from './in-memory-store.js';
+import { createPostgresWorkspacePageStore } from './postgres-store.js';
+import {
+  isUuid,
+  isValidTitle,
+  isValidWorkspaceField,
+  type CreatePageInput,
+  type UpdatePageInput,
+  type WorkspacePageStore,
+} from './repository.js';
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = '4000';
 const MAX_PORT = 65_535;
 const HEALTH_PATH = '/v1/health';
+const MAX_JSON_BODY_BYTES = 1_048_576;
+const DEFAULT_ADMIN_DATABASE_URL = 'postgresql://notnote:notnote@127.0.0.1:5432/notnote';
 const CORS_ORIGIN_MESSAGE =
   'API_CORS_ORIGIN must be an http or https origin with no path, query, fragment, or credentials';
+const WORKSPACE_IDS_MESSAGE = 'API_WORKSPACE_IDS must be a comma-separated list of UUIDs';
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 const STOP_LIMIT_MS = 5_000;
+const POOL_CONNECTION_TIMEOUT_MS = 5_000;
+const POOL_CLOSE_GRACE_MAX_MS = 250;
+
+const DOMAIN_STATUS: Readonly<Record<string, number>> = {
+  invalid_token: 401,
+  invalid_workspace_id: 400,
+  invalid_page_id: 400,
+  invalid_body: 400,
+  invalid_json: 400,
+  payload_too_large: 413,
+  method_not_allowed: 405,
+  workspace_not_found: 404,
+  page_not_found: 404,
+  invalid_parent: 400,
+  page_cycle: 409,
+  page_has_children: 409,
+  workspace_slug_conflict: 409,
+  user_not_provisioned: 403,
+};
+
+type RouteShape = 'workspaces' | 'workspacePages' | 'page';
+
+interface MatchedRoute {
+  readonly shape: RouteShape;
+  readonly param?: string;
+  readonly allow: string;
+  readonly methods: readonly string[];
+}
 
 export type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -24,6 +67,8 @@ export interface ServerSettings {
 
 export interface ApiServerOptions {
   readonly corsOrigin?: string;
+  readonly store?: WorkspacePageStore;
+  readonly onError?: (error: unknown) => void;
 }
 
 export interface SignalSource {
@@ -41,6 +86,11 @@ export interface RunServerOptions {
   readonly stdout: Output;
   readonly stderr: Output;
   readonly stopLimitMs?: number;
+  readonly store?: WorkspacePageStore;
+  readonly createPool?: (config: {
+    readonly connectionString: string;
+    readonly connectionTimeoutMillis: number;
+  }) => Pool;
 }
 
 export function readSettings(env: Environment): ServerSettings {
@@ -58,6 +108,22 @@ export function readSettings(env: Environment): ServerSettings {
     port,
     ...(corsOrigin === undefined ? {} : { corsOrigin }),
   };
+}
+
+export function readWorkspaceIds(env: Environment): readonly string[] {
+  const raw = env['API_WORKSPACE_IDS'];
+  if (raw === undefined || raw.trim() === '') {
+    return [];
+  }
+  const ids = new Set<string>();
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!isUuid(trimmed)) {
+      throw new NotNoteError('invalid_workspace_ids', WORKSPACE_IDS_MESSAGE);
+    }
+    ids.add(trimmed.toLowerCase());
+  }
+  return [...ids];
 }
 
 function readCorsOrigin(raw: string | undefined): string | undefined {
@@ -91,9 +157,214 @@ function readCorsOrigin(raw: string | undefined): string | undefined {
   return url.origin;
 }
 
+function matchRoute(pathname: string): MatchedRoute | null {
+  if (/^\/v1\/workspaces$/.test(pathname)) {
+    return { shape: 'workspaces', allow: 'GET, POST', methods: ['GET', 'POST'] };
+  }
+  const pagesMatch = /^\/v1\/workspaces\/([^/]+)\/pages$/.exec(pathname);
+  if (pagesMatch?.[1] !== undefined) {
+    return {
+      shape: 'workspacePages',
+      param: pagesMatch[1],
+      allow: 'GET, POST',
+      methods: ['GET', 'POST'],
+    };
+  }
+  const pageMatch = /^\/v1\/pages\/([^/]+)$/.exec(pathname);
+  if (pageMatch?.[1] !== undefined) {
+    return {
+      shape: 'page',
+      param: pageMatch[1],
+      allow: 'PATCH, DELETE',
+      methods: ['PATCH', 'DELETE'],
+    };
+  }
+  return null;
+}
+
+function decodeRouteParam(raw: string, code: string): string {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    throw new NotNoteError('invalid_body', 'Path parameter is not valid percent-encoding');
+  }
+  if (!isUuid(decoded)) {
+    throw new NotNoteError(code, 'Path parameter must be a valid UUID');
+  }
+  return decoded.toLowerCase();
+}
+
+function readJsonObject(request: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let overLimit = false;
+    let settled = false;
+
+    const contentLength = Number(request.headers['content-length'] ?? '0');
+    if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) {
+      overLimit = true;
+    }
+
+    request.on('data', (chunk: Buffer | string) => {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buffer.length;
+      if (totalBytes > MAX_JSON_BODY_BYTES) {
+        overLimit = true;
+      }
+      if (!overLimit) {
+        chunks.push(buffer);
+      }
+    });
+    request.on('end', () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (overLimit) {
+        reject(new NotNoteError('payload_too_large', 'Request body exceeds the 1 MiB JSON limit'));
+        return;
+      }
+      const text = Buffer.concat(chunks).toString('utf8');
+      if (text.trim() === '') {
+        reject(new NotNoteError('invalid_json', 'Request body must be a non-empty JSON object'));
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        reject(new NotNoteError('invalid_json', 'Request body is not valid JSON'));
+        return;
+      }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        reject(new NotNoteError('invalid_json', 'Request body must be a JSON object'));
+        return;
+      }
+      resolve(parsed as Record<string, unknown>);
+    });
+    request.on('error', (error) => {
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+    });
+    request.on('aborted', () => {
+      if (!settled) {
+        settled = true;
+        reject(new NotNoteError('invalid_json', 'Request body was aborted'));
+      }
+    });
+  });
+}
+
+function parseWorkspaceBody(body: Record<string, unknown>): { name: string; slug: string } {
+  if (!isValidWorkspaceField(body['name']) || !isValidWorkspaceField(body['slug'])) {
+    throw new NotNoteError('invalid_body', 'name and slug must be non-blank strings without NUL');
+  }
+  return { name: body['name'], slug: body['slug'] };
+}
+
+function parseCreatePageBody(body: Record<string, unknown>): CreatePageInput {
+  if (!Object.hasOwn(body, 'title') || !isValidTitle(body['title'])) {
+    throw new NotNoteError('invalid_body', 'title must be a string without NUL characters');
+  }
+  const rawParent = body['parentId'];
+  if (rawParent === undefined || rawParent === null) {
+    return { title: body['title'], parentId: null };
+  }
+  if (!isUuid(rawParent)) {
+    throw new NotNoteError('invalid_body', 'parentId must be a UUID or null');
+  }
+  return { title: body['title'], parentId: rawParent.toLowerCase() };
+}
+
+function parseUpdatePageBody(body: Record<string, unknown>): UpdatePageInput {
+  const hasTitle = Object.hasOwn(body, 'title');
+  const hasParent = Object.hasOwn(body, 'parentId');
+  if (!hasTitle && !hasParent) {
+    throw new NotNoteError('invalid_body', 'At least one of title or parentId is required');
+  }
+  if (hasTitle && !isValidTitle(body['title'])) {
+    throw new NotNoteError('invalid_body', 'title must be a string without NUL characters');
+  }
+  if (hasParent && body['parentId'] !== null && !isUuid(body['parentId'])) {
+    throw new NotNoteError('invalid_body', 'parentId must be a UUID or null');
+  }
+  return {
+    ...(hasTitle ? { title: body['title'] as string } : {}),
+    ...(hasParent
+      ? { parentId: body['parentId'] === null ? null : (body['parentId'] as string).toLowerCase() }
+      : {}),
+  };
+}
+
+function sendJson(
+  response: ServerResponse,
+  status: number,
+  value: unknown,
+  extraHeaders: Readonly<Record<string, string>> = {},
+): void {
+  const body = JSON.stringify(value);
+  response.statusCode = status;
+  response.setHeader('content-type', 'application/json');
+  response.setHeader('cache-control', 'no-store');
+  response.setHeader('content-length', Buffer.byteLength(body));
+  for (const [key, headerValue] of Object.entries(extraHeaders)) {
+    response.setHeader(key, headerValue);
+  }
+  response.end(body);
+}
+
+function sendErrorEnvelope(
+  response: ServerResponse,
+  status: number,
+  code: string,
+  message: string,
+  extraHeaders: Readonly<Record<string, string>> = {},
+): void {
+  sendJson(response, status, { error: { code, message } }, extraHeaders);
+}
+
 export function createApiServer(options: ApiServerOptions = {}): Server {
   const corsOrigin = options.corsOrigin;
+  const store = options.store ?? createInMemoryWorkspacePageStore();
+  const onError = options.onError;
+
+  const handleError = (response: ServerResponse, error: unknown): void => {
+    if (response.writableEnded || response.destroyed) {
+      return;
+    }
+    if (error instanceof NotNoteError) {
+      const status = DOMAIN_STATUS[error.code];
+      if (status !== undefined) {
+        const extraHeaders: Record<string, string> = {};
+        if (error.code === 'invalid_token') {
+          extraHeaders['www-authenticate'] = 'Bearer';
+          extraHeaders['connection'] = 'close';
+        } else if (error.code === 'payload_too_large') {
+          extraHeaders['connection'] = 'close';
+        }
+        sendErrorEnvelope(response, status, error.code, error.message, extraHeaders);
+        return;
+      }
+    }
+    try {
+      onError?.(error);
+    } catch {
+      // Never let an observer failure escape the HTTP handler.
+    }
+    sendErrorEnvelope(response, 500, 'internal_error', 'Internal server error');
+  };
+
   const server = createServer((request, response) => {
+    void handleRequest(request, response).catch((error: unknown) => {
+      handleError(response, error);
+    });
+  });
+
+  async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (!server.listening) {
       response.setHeader('connection', 'close');
     }
@@ -105,9 +376,105 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
       }
     }
 
-    if (request.url?.split('?', 1)[0] !== HEALTH_PATH) {
-      response.statusCode = 404;
-      response.end();
+    const pathname = request.url?.split('?', 1)[0] ?? '';
+    if (pathname !== HEALTH_PATH) {
+      const route = matchRoute(pathname);
+      if (route === null) {
+        response.statusCode = 404;
+        response.end();
+        return;
+      }
+
+      if (request.method === 'OPTIONS') {
+        const requestedMethod = request.headers['access-control-request-method'];
+        if (
+          corsOrigin !== undefined &&
+          request.headers.origin === corsOrigin &&
+          requestedMethod !== undefined &&
+          route.methods.includes(requestedMethod)
+        ) {
+          response.statusCode = 204;
+          response.setHeader('access-control-allow-methods', route.allow);
+          response.setHeader('access-control-allow-headers', 'authorization, content-type');
+          response.setHeader('content-length', '0');
+          response.end();
+          return;
+        }
+        response.statusCode = 405;
+        response.setHeader('allow', route.allow);
+        response.setHeader('cache-control', 'no-store');
+        response.setHeader('content-length', '0');
+        response.end();
+        return;
+      }
+
+      const distinctAuthLines = request.headersDistinct?.authorization?.length ?? 1;
+      const rawSubject = parseStubSubject(request.headers.authorization, distinctAuthLines);
+      if (rawSubject === null) {
+        request.resume();
+        sendErrorEnvelope(
+          response,
+          401,
+          'invalid_token',
+          'Missing or malformed stub bearer token',
+          {
+            'www-authenticate': 'Bearer',
+            connection: 'close',
+          },
+        );
+        return;
+      }
+
+      if (request.method === undefined || !route.methods.includes(request.method)) {
+        request.resume();
+        sendErrorEnvelope(response, 405, 'method_not_allowed', 'Method not allowed', {
+          allow: route.allow,
+        });
+        return;
+      }
+
+      const userId = resolveStubUserId(rawSubject);
+      const method = request.method;
+
+      if (route.shape === 'workspaces') {
+        if (method === 'GET') {
+          request.resume();
+          const workspaces = await store.listWorkspaces(userId);
+          sendJson(response, 200, workspaces);
+          return;
+        }
+        const body = await readJsonObject(request);
+        const created = await store.createWorkspace(userId, parseWorkspaceBody(body));
+        sendJson(response, 201, created);
+        return;
+      }
+
+      if (route.shape === 'workspacePages') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        if (method === 'GET') {
+          request.resume();
+          const pages = await store.listPages(userId, workspaceId);
+          sendJson(response, 200, pages);
+          return;
+        }
+        const body = await readJsonObject(request);
+        const created = await store.createPage(userId, workspaceId, parseCreatePageBody(body));
+        sendJson(response, 201, created);
+        return;
+      }
+
+      const pageId = decodeRouteParam(route.param ?? '', 'invalid_page_id');
+      if (method === 'DELETE') {
+        request.resume();
+        await store.deletePage(userId, pageId);
+        response.statusCode = 204;
+        response.setHeader('cache-control', 'no-store');
+        response.end();
+        return;
+      }
+      const body = await readJsonObject(request);
+      const updated = await store.updatePage(userId, pageId, parseUpdatePageBody(body));
+      sendJson(response, 200, updated);
       return;
     }
 
@@ -138,7 +505,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
     response.setHeader('cache-control', 'no-store');
     response.setHeader('content-length', Buffer.byteLength(body));
     response.end(body);
-  });
+  }
 
   return server;
 }
@@ -151,8 +518,10 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   const { env, signals, stdout, stderr, stopLimitMs = STOP_LIMIT_MS } = options;
 
   let settings: ServerSettings;
+  let workspaceIds: readonly string[];
   try {
     settings = readSettings(env);
+    workspaceIds = readWorkspaceIds(env);
   } catch (error) {
     if (!(error instanceof NotNoteError)) {
       throw error;
@@ -161,10 +530,47 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     return 1;
   }
 
-  const server = createApiServer(settings);
+  const ownedPools: Pool[] = [];
+  let store: WorkspacePageStore;
+  const databaseUrl = env['DATABASE_URL'];
+  if (options.store !== undefined) {
+    store = options.store;
+  } else if (typeof databaseUrl === 'string' && databaseUrl.trim() !== '') {
+    const adminUrlRaw = env['DATABASE_ADMIN_URL'];
+    const adminDatabaseUrl =
+      typeof adminUrlRaw === 'string' && adminUrlRaw.trim() !== ''
+        ? adminUrlRaw
+        : DEFAULT_ADMIN_DATABASE_URL;
+    const createPool =
+      options.createPool ??
+      ((config: { connectionString: string; connectionTimeoutMillis: number }) => new Pool(config));
+    const pool = createPool({
+      connectionString: databaseUrl,
+      connectionTimeoutMillis: POOL_CONNECTION_TIMEOUT_MS,
+    });
+    const adminPool = createPool({
+      connectionString: adminDatabaseUrl,
+      connectionTimeoutMillis: POOL_CONNECTION_TIMEOUT_MS,
+    });
+    for (const owned of [pool, adminPool]) {
+      owned.on('error', () => {
+        stderr.write('PostgreSQL pool error\n');
+      });
+      ownedPools.push(owned);
+    }
+    store = createPostgresWorkspacePageStore({ pool, adminPool, workspaceIds });
+  } else {
+    store = createInMemoryWorkspacePageStore();
+  }
+
+  const server = createApiServer({
+    ...(settings.corsOrigin === undefined ? {} : { corsOrigin: settings.corsOrigin }),
+    store,
+  });
   try {
     await listen(server, settings);
   } catch (error) {
+    await Promise.all(ownedPools.map((owned) => owned.end().catch(() => undefined)));
     if (!hasErrorCode(error)) {
       throw error;
     }
@@ -176,7 +582,104 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   const stopped = stopOnSignal(server, signals, stopLimitMs);
   stdout.write(`Listening on http://${boundHostAndPort(server)}\n`);
   await stopped;
+  if (ownedPools.length > 0) {
+    const outcomes = await Promise.all(
+      ownedPools.map((owned) => closePoolWithinLimit(owned, stopLimitMs)),
+    );
+    if (outcomes.includes('timed_out')) {
+      stderr.write('PostgreSQL pool close timed out\n');
+      return 1;
+    }
+    if (outcomes.includes('failed')) {
+      stderr.write('Failed to close PostgreSQL pool\n');
+      return 1;
+    }
+  }
   return 0;
+}
+
+interface PoolTeardownStream {
+  readonly closed?: boolean;
+  destroy(): void;
+  on?(event: 'error', listener: (error: unknown) => void): unknown;
+  once?(event: 'close', listener: () => void): unknown;
+}
+
+function closePoolWithinLimit(
+  pool: Pool,
+  limitMs: number,
+): Promise<'closed' | 'failed' | 'timed_out'> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    const graceMs = Math.max(25, Math.min(POOL_CLOSE_GRACE_MAX_MS, limitMs));
+    const finish = (outcome: 'closed' | 'failed' | 'timed_out') => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      if (graceTimer !== undefined) {
+        clearTimeout(graceTimer);
+      }
+      resolve(outcome);
+    };
+    let endPromise: Promise<void>;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const socketsClosed = destroyActivePoolSockets(pool);
+      graceTimer = setTimeout(() => finish('timed_out'), graceMs);
+      void Promise.allSettled([endPromise, ...socketsClosed]).then(() => {
+        if (timedOut) {
+          finish('timed_out');
+        }
+      });
+    }, limitMs);
+    endPromise = Promise.resolve()
+      .then(() => pool.end())
+      .then(
+        () => finish(timedOut ? 'timed_out' : 'closed'),
+        () => finish(timedOut ? 'timed_out' : 'failed'),
+      );
+  });
+}
+
+function destroyActivePoolSockets(pool: Pool): Promise<void>[] {
+  const internal = pool as unknown as {
+    readonly _clients?: Iterable<{
+      on?(event: 'error', listener: (error: unknown) => void): unknown;
+      readonly connection?: { readonly stream?: PoolTeardownStream };
+    }>;
+  };
+  const closedPromises: Promise<void>[] = [];
+  for (const client of internal._clients ?? []) {
+    try {
+      // Connecting and checked-out pg clients can emit transport errors while their
+      // socket is torn down; swallow them so shutdown never raises uncaught errors.
+      client.on?.('error', () => undefined);
+      const stream = client.connection?.stream;
+      if (stream === undefined) {
+        continue;
+      }
+      if (stream.closed === true) {
+        continue;
+      }
+      const once = stream.once;
+      if (typeof once === 'function') {
+        closedPromises.push(
+          new Promise<void>((resolve) => {
+            once.call(stream, 'close', () => resolve());
+          }),
+        );
+      }
+      stream.on?.('error', () => undefined);
+      stream.destroy();
+    } catch {
+      // Best-effort socket teardown during bounded shutdown.
+    }
+  }
+  return closedPromises;
 }
 
 function listen(server: Server, settings: ServerSettings): Promise<void> {
