@@ -21,13 +21,16 @@
     "dev": "tsc -b --watch --preserveWatchOutput",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run --passWithNoTests",
-    "clean": "rm -rf dist .turbo"
+    "clean": "rm -rf dist .turbo",
+    "test:integration": "pnpm --filter @notnote/db-engine... build && node --test test-integration/schema-v0.integration.ts"
   },
   "dependencies": {
-    "@notnote/shared": "workspace:*"
+    "@notnote/shared": "workspace:*",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12"
   }

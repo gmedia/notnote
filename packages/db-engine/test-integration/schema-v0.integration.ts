@@ -1,0 +1,725 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { Pool } from 'pg';
+import type { PoolClient } from 'pg';
+import {
+  applyMigrations,
+  rollbackMigrations,
+  runMigrations,
+  withWorkspaceTransaction,
+} from '../dist/index.js';
+
+const TENANT_TABLES = [
+  'memberships',
+  'groups',
+  'pages',
+  'page_ancestors',
+  'blocks',
+  'databases',
+  'data_sources',
+  'properties',
+  'rows',
+  'relations',
+  'views',
+  'grants',
+] as const;
+
+const ALL_TABLES = ['schema_migrations', 'workspaces', 'users', ...TENANT_TABLES].slice().sort();
+
+const EXPECTED_COUNTS: Record<(typeof TENANT_TABLES)[number], number> = {
+  memberships: 1,
+  groups: 1,
+  databases: 1,
+  data_sources: 1,
+  pages: 4,
+  page_ancestors: 1,
+  blocks: 1,
+  properties: 2,
+  rows: 2,
+  relations: 1,
+  views: 1,
+  grants: 2,
+};
+
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(
+      `${name} must be set in the environment (start local services with pnpm infra:up; documented variables live in .env.example and infra/docker/README.md)`,
+    );
+  }
+  return value;
+}
+
+function withDatabaseName(baseUrl: string, databaseName: string): string {
+  const url = new URL(baseUrl);
+  url.pathname = `/${databaseName}`;
+  return url.toString();
+}
+
+function isPgErrorCode(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+}
+
+async function countRows(
+  client: PoolClient | Pool,
+  sql: string,
+  params?: readonly unknown[],
+): Promise<number> {
+  const result = await client.query<{ count: number }>(sql, params ? [...params] : []);
+  return result.rows[0]?.count ?? -1;
+}
+
+async function publicTableNames(pool: Pool): Promise<string[]> {
+  const result = await pool.query<{ tablename: string }>(
+    "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+  );
+  return result.rows.map((row) => row.tablename);
+}
+
+interface WorkspaceIds {
+  readonly group: string;
+  readonly database: string;
+  readonly dataSource: string;
+  readonly parentPage: string;
+  readonly childPage: string;
+  readonly rowPage1: string;
+  readonly rowPage2: string;
+  readonly block: string;
+  readonly textProperty: string;
+  readonly relProperty: string;
+  readonly row1: string;
+  readonly row2: string;
+  readonly relation: string;
+  readonly view: string;
+  readonly userGrant: string;
+  readonly groupGrant: string;
+}
+
+function makeIds(): WorkspaceIds {
+  return {
+    group: randomUUID(),
+    database: randomUUID(),
+    dataSource: randomUUID(),
+    parentPage: randomUUID(),
+    childPage: randomUUID(),
+    rowPage1: randomUUID(),
+    rowPage2: randomUUID(),
+    block: randomUUID(),
+    textProperty: randomUUID(),
+    relProperty: randomUUID(),
+    row1: randomUUID(),
+    row2: randomUUID(),
+    relation: randomUUID(),
+    view: randomUUID(),
+    userGrant: randomUUID(),
+    groupGrant: randomUUID(),
+  };
+}
+
+function pkLookup(
+  ids: WorkspaceIds,
+  ws: string,
+  userId: string,
+): ReadonlyArray<{ table: (typeof TENANT_TABLES)[number]; where: string; params: string[] }> {
+  const byId = (
+    table: (typeof TENANT_TABLES)[number],
+    id: string,
+  ): { table: (typeof TENANT_TABLES)[number]; where: string; params: string[] } => ({
+    table,
+    where: 'workspace_id = $1 AND id = $2',
+    params: [ws, id],
+  });
+  return [
+    { table: 'memberships', where: 'workspace_id = $1 AND user_id = $2', params: [ws, userId] },
+    byId('groups', ids.group),
+    byId('pages', ids.childPage),
+    {
+      table: 'page_ancestors',
+      where: 'workspace_id = $1 AND page_id = $2 AND ancestor_id = $3',
+      params: [ws, ids.childPage, ids.parentPage],
+    },
+    byId('blocks', ids.block),
+    byId('databases', ids.database),
+    byId('data_sources', ids.dataSource),
+    byId('properties', ids.textProperty),
+    byId('rows', ids.row1),
+    byId('relations', ids.relation),
+    byId('views', ids.view),
+    byId('grants', ids.userGrant),
+  ];
+}
+
+async function seedWorkspaceDomainRows(
+  pool: Pool,
+  ws: string,
+  userId: string,
+  ids: WorkspaceIds,
+): Promise<void> {
+  await withWorkspaceTransaction(pool, ws, async (client) => {
+    await client.query('INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)', [
+      ws,
+      userId,
+    ]);
+    await client.query('INSERT INTO groups (workspace_id, id, name) VALUES ($1, $2, $3)', [
+      ws,
+      ids.group,
+      'editors',
+    ]);
+    await client.query('INSERT INTO databases (workspace_id, id, title) VALUES ($1, $2, $3)', [
+      ws,
+      ids.database,
+      'Tasks',
+    ]);
+    await client.query(
+      'INSERT INTO data_sources (workspace_id, id, database_id, title) VALUES ($1, $2, $3, $4)',
+      [ws, ids.dataSource, ids.database, 'Tasks source'],
+    );
+    await client.query(
+      "INSERT INTO pages (workspace_id, id, title, kind) VALUES ($1, $2, 'Root', 'page'), ($1, $3, 'Child', 'page'), ($1, $4, 'Row 1', 'database_row'), ($1, $5, 'Row 2', 'database_row')",
+      [ws, ids.parentPage, ids.childPage, ids.rowPage1, ids.rowPage2],
+    );
+    await client.query('UPDATE pages SET parent_id = $2 WHERE workspace_id = $1 AND id = $3', [
+      ws,
+      ids.parentPage,
+      ids.childPage,
+    ]);
+    await client.query(
+      'INSERT INTO page_ancestors (workspace_id, page_id, ancestor_id, depth) VALUES ($1, $2, $3, 1)',
+      [ws, ids.childPage, ids.parentPage],
+    );
+    await client.query(
+      'INSERT INTO blocks (workspace_id, id, page_id, type) VALUES ($1, $2, $3, $4)',
+      [ws, ids.block, ids.childPage, 'paragraph'],
+    );
+    await client.query(
+      'INSERT INTO properties (workspace_id, id, data_source_id, name, type) VALUES ($1, $2, $3, $4, $5), ($1, $6, $3, $7, $8)',
+      [
+        ws,
+        ids.textProperty,
+        ids.dataSource,
+        'title_text',
+        'text',
+        ids.relProperty,
+        'link_rel',
+        'relation',
+      ],
+    );
+    await client.query(
+      'INSERT INTO rows (workspace_id, id, data_source_id, page_id) VALUES ($1, $2, $3, $4), ($1, $5, $3, $6)',
+      [ws, ids.row1, ids.dataSource, ids.rowPage1, ids.row2, ids.rowPage2],
+    );
+    await client.query(
+      'INSERT INTO relations (workspace_id, id, property_id, source_row_id, target_row_id) VALUES ($1, $2, $3, $4, $5)',
+      [ws, ids.relation, ids.relProperty, ids.row1, ids.row2],
+    );
+    await client.query(
+      'INSERT INTO views (workspace_id, id, data_source_id, name) VALUES ($1, $2, $3, $4)',
+      [ws, ids.view, ids.dataSource, 'Default view'],
+    );
+    await client.query(
+      'INSERT INTO grants (workspace_id, id, page_id, user_id, level) VALUES ($1, $2, $3, $4, $5)',
+      [ws, ids.userGrant, ids.childPage, userId, 'none'],
+    );
+    await client.query(
+      'INSERT INTO grants (workspace_id, id, database_id, group_id, level) VALUES ($1, $2, $3, $4, $5)',
+      [ws, ids.groupGrant, ids.database, ids.group, 'edit'],
+    );
+  });
+}
+
+async function assertContextIsolation(
+  pool: Pool,
+  ownWs: string,
+  ownUser: string,
+  otherWs: string,
+  otherIds: WorkspaceIds,
+  otherUser: string,
+): Promise<void> {
+  await withWorkspaceTransaction(pool, ownWs, async (client) => {
+    for (const table of TENANT_TABLES) {
+      const total = await countRows(client, `SELECT count(*)::int AS count FROM ${table}`);
+      assert.equal(total, EXPECTED_COUNTS[table], `visible count on ${table}`);
+      const foreignCount = await countRows(
+        client,
+        `SELECT count(*)::int AS count FROM ${table} WHERE workspace_id = $1`,
+        [otherWs],
+      );
+      assert.equal(foreignCount, 0, `foreign workspace_id filter on ${table}`);
+    }
+    for (const lookup of pkLookup(otherIds, otherWs, otherUser)) {
+      const leaked = await countRows(
+        client,
+        `SELECT count(*)::int AS count FROM ${lookup.table} WHERE ${lookup.where}`,
+        lookup.params,
+      );
+      assert.equal(leaked, 0, `PK lookup leak into ${lookup.table}`);
+    }
+
+    const wsRows = await client.query<{ id: string }>('SELECT id FROM workspaces');
+    assert.deepEqual(
+      wsRows.rows.map((row) => row.id),
+      [ownWs],
+    );
+    assert.equal(
+      await countRows(client, 'SELECT count(*)::int AS count FROM workspaces WHERE id = $1', [
+        otherWs,
+      ]),
+      0,
+    );
+
+    const userRows = await client.query<{ id: string }>('SELECT id FROM users');
+    assert.deepEqual(
+      userRows.rows.map((row) => row.id),
+      [ownUser],
+    );
+    assert.equal(
+      await countRows(client, 'SELECT count(*)::int AS count FROM users WHERE id = $1', [
+        otherUser,
+      ]),
+      0,
+    );
+  });
+}
+
+const adminBaseUrl = requireEnv('DATABASE_ADMIN_URL');
+const appBaseUrl = requireEnv('DATABASE_URL');
+
+const poolErrors: Error[] = [];
+function recordPoolError(error: Error): void {
+  poolErrors.push(error);
+}
+
+const maintenancePool = new Pool({ connectionString: adminBaseUrl, max: 1 });
+maintenancePool.on('error', recordPoolError);
+const testDb = `notnote_it_${randomBytes(6).toString('hex')}`;
+assert.match(testDb, /^notnote_it_[0-9a-f]{12}$/);
+
+const adminTestUrl = withDatabaseName(adminBaseUrl, testDb);
+const appTestUrl = withDatabaseName(appBaseUrl, testDb);
+
+const openPools: Pool[] = [];
+function trackPool(config: { connectionString: string; max: number }): Pool {
+  const pool = new Pool(config);
+  pool.on('error', recordPoolError);
+  openPools.push(pool);
+  return pool;
+}
+async function closeTrackedPool(pool: Pool): Promise<void> {
+  const index = openPools.indexOf(pool);
+  if (index >= 0) openPools.splice(index, 1);
+  await pool.end();
+}
+
+async function waitForZeroBackends(pool: Pool, databaseName: string): Promise<void> {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const result = await pool.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = $1',
+      [databaseName],
+    );
+    if ((result.rows[0]?.count ?? -1) === 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`Backends still connected to temporary database ${databaseName}`);
+}
+
+test('schema v0 Postgres migration lifecycle and workspace RLS integration', async (t) => {
+  let createdDb = false;
+  try {
+    await t.test(
+      'preflights: notnote_app exists, admin can create DB, pristine DB created',
+      async () => {
+        const roles = await maintenancePool.query<{ rolname: string }>(
+          "SELECT rolname FROM pg_roles WHERE rolname = 'notnote_app'",
+        );
+        assert.equal(roles.rows.length, 1, 'notnote_app role must exist; run pnpm infra:up');
+        const adminRole = await maintenancePool.query<{
+          rolsuper: boolean;
+          rolcreatedb: boolean;
+          role_name: string;
+        }>(
+          'SELECT rolsuper, rolcreatedb, current_user AS role_name FROM pg_roles WHERE rolname = current_user',
+        );
+        const row = adminRole.rows[0];
+        assert.ok(row, 'admin role row missing');
+        assert.ok(row.rolsuper || row.rolcreatedb, 'admin role needs CREATEDB or SUPERUSER');
+        assert.notEqual(row.role_name, 'notnote_app');
+
+        await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+        createdDb = true;
+      },
+    );
+
+    const adminPoolA = trackPool({ connectionString: adminTestUrl, max: 1 });
+    const adminPoolB = trackPool({ connectionString: adminTestUrl, max: 1 });
+    const appPool = trackPool({ connectionString: appTestUrl, max: 4 });
+
+    await t.test('runtime DATABASE_URL role is non-superuser and NOBYPASSRLS', async () => {
+      const role = await appPool.query<{
+        role_name: string;
+        rolsuper: boolean;
+        rolbypassrls: boolean;
+      }>(
+        'SELECT current_user AS role_name, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
+      );
+      assert.equal(role.rows[0]?.role_name, 'notnote_app');
+      assert.equal(role.rows[0]?.rolsuper, false);
+      assert.equal(role.rows[0]?.rolbypassrls, false);
+    });
+
+    await t.test(
+      'migration lifecycle: clean down, concurrent up, idempotent up, full down, up again',
+      async () => {
+        assert.deepEqual(await publicTableNames(adminPoolA), []);
+        assert.deepEqual(await rollbackMigrations(adminPoolA), []);
+        assert.deepEqual(await publicTableNames(adminPoolA), []);
+
+        await adminPoolA.query('CREATE TABLE workspaces (id integer)');
+        await assert.rejects(
+          applyMigrations(adminPoolA),
+          (error: unknown) =>
+            error instanceof Error && 'code' in error && error.code === 'migration_failed',
+        );
+        assert.equal(
+          await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
+          0,
+        );
+        await adminPoolA.query('DROP TABLE workspaces');
+        assert.deepEqual(await publicTableNames(adminPoolA), ['schema_migrations']);
+
+        const concurrentResults = await Promise.all([
+          applyMigrations(adminPoolA),
+          applyMigrations(adminPoolB),
+        ]);
+        const sortedResults = concurrentResults
+          .map((r) => [...r])
+          .sort((a, b) => a.length - b.length);
+        assert.deepEqual(sortedResults, [[], ['0001']]);
+        assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
+        assert.equal(
+          await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
+          1,
+        );
+
+        await closeTrackedPool(adminPoolB);
+
+        assert.deepEqual(await applyMigrations(adminPoolA), []);
+        assert.equal(
+          await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
+          1,
+        );
+        assert.deepEqual(await runMigrations(adminPoolA, 'up'), []);
+
+        assert.deepEqual(await runMigrations(adminPoolA, 'down'), ['0001']);
+        assert.deepEqual(await publicTableNames(adminPoolA), []);
+        const reg = await adminPoolA.query<{ reg: string | null }>(
+          "SELECT to_regclass('public.schema_migrations') AS reg",
+        );
+        assert.equal(reg.rows[0]?.reg, null);
+        assert.equal(
+          await countRows(
+            adminPoolA,
+            "SELECT count(*)::int AS count FROM pg_indexes WHERE schemaname = 'public'",
+          ),
+          0,
+        );
+
+        assert.deepEqual(await applyMigrations(adminPoolA), ['0001']);
+        assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
+        assert.deepEqual(await applyMigrations(adminPoolA), []);
+        const ledger = await adminPoolA.query<{ version: string }>(
+          'SELECT version FROM schema_migrations',
+        );
+        assert.deepEqual(
+          ledger.rows.map((r) => r.version),
+          ['0001'],
+        );
+      },
+    );
+
+    await t.test('table ownership and privileges prevent RLS bypass on runtime pool', async () => {
+      const adminCurrent = await adminPoolA.query<{ role_name: string }>(
+        'SELECT current_user AS role_name',
+      );
+      const adminUser = adminCurrent.rows[0]?.role_name ?? '';
+      assert.notEqual(adminUser, 'notnote_app');
+
+      const tables = await appPool.query<{ tablename: string; tableowner: string }>(
+        "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = 'public'",
+      );
+      for (const row of tables.rows) {
+        if (row.tablename === 'schema_migrations') continue;
+        assert.equal(row.tableowner, adminUser, `${row.tablename} owned by migration admin`);
+        assert.notEqual(
+          row.tableowner,
+          'notnote_app',
+          `${row.tablename} not owned by runtime role`,
+        );
+      }
+      for (const table of ['workspaces', ...TENANT_TABLES, 'users']) {
+        const granted = await appPool.query<{ ok: boolean }>(
+          "SELECT has_table_privilege(current_user, $1::text, 'SELECT') AS ok",
+          [`public.${table}`],
+        );
+        assert.equal(granted.rows[0]?.ok, true, `SELECT privilege on ${table}`);
+      }
+      const ledgerGranted = await appPool.query<{ ok: boolean }>(
+        "SELECT has_table_privilege(current_user, 'public.schema_migrations', 'SELECT') AS ok",
+      );
+      assert.equal(ledgerGranted.rows[0]?.ok, false, 'no ledger SELECT privilege');
+    });
+
+    const wsA = randomUUID();
+    const wsB = randomUUID();
+    const uA = randomUUID();
+    const uB = randomUUID();
+    const idsA = makeIds();
+    const idsB = makeIds();
+
+    await t.test('seed two workspaces and global principals through expected roles', async () => {
+      await adminPoolA.query(
+        'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3), ($4, $5, $6)',
+        [
+          wsA,
+          'Workspace A',
+          `ws-a-${wsA.slice(0, 8)}`,
+          wsB,
+          'Workspace B',
+          `ws-b-${wsB.slice(0, 8)}`,
+        ],
+      );
+      await adminPoolA.query(
+        'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3), ($4, $5, $6)',
+        [uA, `sub-a-${uA}`, 'User A', uB, `sub-b-${uB}`, 'User B'],
+      );
+      await seedWorkspaceDomainRows(appPool, wsA, uA, idsA);
+      await seedWorkspaceDomainRows(appPool, wsB, uB, idsB);
+    });
+
+    await t.test('context A and context B see only their own rows across every table', async () => {
+      await assertContextIsolation(appPool, wsA, uA, wsB, idsB, uB);
+      await assertContextIsolation(appPool, wsB, uB, wsA, idsA, uA);
+    });
+
+    await t.test(
+      'transactions without workspace context return zero rows without cast errors',
+      async () => {
+        const client = await appPool.connect();
+        try {
+          await client.query('BEGIN');
+          for (const table of TENANT_TABLES) {
+            assert.equal(await countRows(client, `SELECT count(*)::int AS count FROM ${table}`), 0);
+          }
+          assert.equal(await countRows(client, 'SELECT count(*)::int AS count FROM workspaces'), 0);
+        } finally {
+          await client.query('ROLLBACK');
+          client.release();
+        }
+
+        const insertClient = await appPool.connect();
+        try {
+          await insertClient.query('BEGIN');
+          await assert.rejects(
+            insertClient.query('INSERT INTO pages (workspace_id, id, title) VALUES ($1, $2, $3)', [
+              wsA,
+              randomUUID(),
+              'no-context',
+            ]),
+            (error: unknown) => isPgErrorCode(error, '42501'),
+          );
+        } finally {
+          await insertClient.query('ROLLBACK');
+          insertClient.release();
+        }
+      },
+    );
+
+    await t.test(
+      'cross-workspace INSERT rejected with 42501 and UPDATE/DELETE affect 0 rows',
+      async () => {
+        await assert.rejects(
+          withWorkspaceTransaction(appPool, wsA, async (client) => {
+            await client.query('INSERT INTO pages (workspace_id, id, title) VALUES ($1, $2, $3)', [
+              wsB,
+              randomUUID(),
+              'cross-workspace',
+            ]);
+          }),
+          (error: unknown) => isPgErrorCode(error, '42501'),
+        );
+
+        await withWorkspaceTransaction(appPool, wsA, async (client) => {
+          const updated = await client.query('UPDATE pages SET title = $1 WHERE id = $2', [
+            'should not change',
+            idsB.childPage,
+          ]);
+          assert.equal(updated.rowCount, 0);
+          const deleted = await client.query('DELETE FROM pages WHERE id = $1', [idsB.childPage]);
+          assert.equal(deleted.rowCount, 0);
+        });
+
+        const bPage = await adminPoolA.query<{ title: string }>(
+          'SELECT title FROM pages WHERE workspace_id = $1 AND id = $2',
+          [wsB, idsB.childPage],
+        );
+        assert.equal(bPage.rows[0]?.title, 'Child');
+      },
+    );
+
+    await t.test('cross-workspace composite foreign keys reject with SQLSTATE 23503', async () => {
+      await assert.rejects(
+        withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query(
+            'INSERT INTO blocks (workspace_id, id, page_id, type) VALUES ($1, $2, $3, $4)',
+            [wsA, randomUUID(), idsB.childPage, 'paragraph'],
+          );
+        }),
+        (error: unknown) => isPgErrorCode(error, '23503'),
+      );
+
+      await assert.rejects(
+        withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query(
+            'INSERT INTO relations (workspace_id, id, property_id, source_row_id, target_row_id) VALUES ($1, $2, $3, $4, $5)',
+            [wsA, randomUUID(), idsA.relProperty, idsA.row1, idsB.row2],
+          );
+        }),
+        (error: unknown) => isPgErrorCode(error, '23503'),
+      );
+
+      await assert.rejects(
+        withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query(
+            'INSERT INTO page_ancestors (workspace_id, page_id, ancestor_id, depth) VALUES ($1, $2, $3, 1)',
+            [wsA, idsA.rowPage1, idsB.parentPage],
+          );
+        }),
+        (error: unknown) => isPgErrorCode(error, '23503'),
+      );
+
+      const healthy = await withWorkspaceTransaction(appPool, wsA, async (client) => {
+        return countRows(client, 'SELECT count(*)::int AS count FROM pages');
+      });
+      assert.equal(healthy, 4);
+    });
+
+    await t.test(
+      'session-mode pool reuse does not leak workspace GUC across transactions',
+      async () => {
+        const singlePool = trackPool({ connectionString: appTestUrl, max: 1 });
+        try {
+          const pidA = await withWorkspaceTransaction(singlePool, wsA, async (client) => {
+            const pid = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+            const rows = await client.query<{ workspace_id: string }>(
+              'SELECT workspace_id FROM pages',
+            );
+            assert.equal(rows.rows.length, 4);
+            for (const row of rows.rows) assert.equal(row.workspace_id, wsA);
+            return pid.rows[0]?.pid;
+          });
+          assert.ok(typeof pidA === 'number');
+
+          const client = await singlePool.connect();
+          try {
+            await client.query('BEGIN');
+            const pidRaw = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+            assert.equal(
+              pidRaw.rows[0]?.pid,
+              pidA,
+              'physical session must be reused from max:1 pool',
+            );
+            const setting = await client.query<{ setting: string | null }>(
+              "SELECT current_setting('app.workspace_id', true) AS setting",
+            );
+            const value = setting.rows[0]?.setting;
+            assert.ok(value === null || value === '', `expected empty GUC, got ${String(value)}`);
+            assert.equal(await countRows(client, 'SELECT count(*)::int AS count FROM pages'), 0);
+          } finally {
+            await client.query('ROLLBACK');
+            client.release();
+          }
+
+          const pidB = await withWorkspaceTransaction(singlePool, wsB, async (client) => {
+            const pid = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+            const rows = await client.query<{ workspace_id: string }>(
+              'SELECT workspace_id FROM pages',
+            );
+            assert.equal(rows.rows.length, 4);
+            for (const row of rows.rows) assert.equal(row.workspace_id, wsB);
+            return pid.rows[0]?.pid;
+          });
+          assert.equal(pidB, pidA);
+        } finally {
+          await closeTrackedPool(singlePool);
+        }
+      },
+    );
+
+    await t.test(
+      '24 concurrent context transactions on max:4 pool never cross contexts',
+      async () => {
+        const results = await Promise.all(
+          Array.from({ length: 24 }, (_, index) => {
+            const ws = index % 2 === 0 ? wsA : wsB;
+            return withWorkspaceTransaction(appPool, ws, async (client) => {
+              const rows = await client.query<{ workspace_id: string }>(
+                'SELECT workspace_id FROM pages',
+              );
+              return { expectedWs: ws, rows: rows.rows };
+            });
+          }),
+        );
+        for (const result of results) {
+          assert.equal(result.rows.length, 4);
+          for (const row of result.rows) assert.equal(row.workspace_id, result.expectedWs);
+        }
+      },
+    );
+
+    await t.test('explicit none grant and ordered ancestor closure shape', async () => {
+      await withWorkspaceTransaction(appPool, wsA, async (client) => {
+        const grants = await client.query<{ level: string }>(
+          'SELECT level FROM grants WHERE user_id = $1',
+          [uA],
+        );
+        assert.deepEqual(
+          grants.rows.map((row) => row.level),
+          ['none'],
+        );
+        const ancestors = await client.query<{ ancestor_id: string }>(
+          'SELECT ancestor_id FROM page_ancestors WHERE page_id = $1 ORDER BY depth ASC',
+          [idsA.childPage],
+        );
+        assert.deepEqual(
+          ancestors.rows.map((row) => row.ancestor_id),
+          [idsA.parentPage],
+        );
+      });
+    });
+
+    assert.deepEqual(poolErrors, [], 'unexpected idle-client/backend pool errors occurred');
+  } finally {
+    for (const pool of [...openPools]) {
+      try {
+        await pool.end();
+      } catch {
+        // best-effort close before dropping the throwaway database
+      }
+    }
+    openPools.length = 0;
+    try {
+      if (createdDb) {
+        await waitForZeroBackends(maintenancePool, testDb);
+        await maintenancePool.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+        const remaining = await maintenancePool.query<{ count: number }>(
+          'SELECT count(*)::int AS count FROM pg_database WHERE datname = $1',
+          [testDb],
+        );
+        assert.equal(remaining.rows[0]?.count, 0, 'temporary test database must be dropped');
+      }
+    } finally {
+      await maintenancePool.end();
+    }
+  }
+});

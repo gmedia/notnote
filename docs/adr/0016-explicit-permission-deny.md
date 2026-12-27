@@ -32,7 +32,7 @@ Subtree and branch rules:
 effectiveLevel(input):                         # input: { explicit?, inherited, workspaceDefault? }
   if input.explicit is defined:                # defined means !== undefined; 'none' is defined
     return input.explicit
-  if input.inherited[0] is defined:            # inherited is non-empty
+  if input.inherited[0] is defined:            # inherited may be empty (then [0] is undefined)
     return input.inherited[0]
   if input.workspaceDefault is defined:
     return input.workspaceDefault
@@ -44,7 +44,7 @@ Equivalently: return the first defined value in `[explicit, ...inherited]`, skip
 Normative construction of `inherited`:
 
 - `inherited` contains only explicit grants on ancestors of the target for the same subject, ordered nearest parent first up to root. Include explicit `'none'` and omit every ancestor that has no explicit grant.
-- Never insert placeholder entries (`'none'` or `'read'`) for grant-less ancestors. Never put computed effective levels, inherited results from another subject, or `workspaceDefault` into `inherited`. Only `inherited[0]` is used by `effectiveLevel`.
+- Never insert placeholder entries (`'none'` or `'read'`) for grant-less ancestors. Never put computed effective levels, inherited results from another subject, or `workspaceDefault` into `inherited`. `inherited` may be empty (`[]`), for example on a root with no explicit grant or when all ancestors lack explicit grants; `effectiveLevel` checks only its first entry `inherited[0]`, which is `undefined` for an empty array and therefore falls through to `workspaceDefault` and then `'none'`.
 
 Root cases (a root resource has no parent resource, so its `inherited` array is `[]`):
 

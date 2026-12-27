@@ -33,3 +33,4 @@ Remaining records are tracked in the internal build plan and will be added as im
 
 - [ADR-016](0016-explicit-permission-deny.md)
 - [ADR-018](0018-postgres-client-and-migrations.md)
+- [ADR-017](0017-web-shell-react-vite.md)
