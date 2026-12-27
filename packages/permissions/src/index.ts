@@ -73,12 +73,15 @@ export {
   ACL_VERSION_HINT_TTL_MAX_MS,
   createAclDecisionCache,
   createAclVersionHintCache,
+  getCurrentAclDecisions,
   parseAclInvalidationMessage,
 } from './acl-cache.js';
 export type {
   AclDecisionCache,
   AclDecisionCacheOptions,
+  AclDecisionEntry,
   AclDecisionKey,
+  AclDecisionLookup,
   AclDecisionStore,
   AclGrantSnapshot,
   AclInvalidationMessage,

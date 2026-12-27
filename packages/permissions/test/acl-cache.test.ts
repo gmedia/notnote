@@ -9,10 +9,12 @@ import {
   ACL_VERSION_HINT_TTL_MAX_MS,
   createAclDecisionCache,
   createAclVersionHintCache,
+  getCurrentAclDecisions,
   parseAclInvalidationMessage,
 } from '../src/index';
 import type {
   AclDecisionCache,
+  AclDecisionEntry,
   AclDecisionKey,
   AclDecisionStore,
   AclGrantSnapshot,
@@ -112,10 +114,90 @@ describe('ACL decision cache constants and TTL rules', () => {
     expect(cache.knownAclVersion('ws-1')).toBe(10);
   });
 
-  it('works with the default monotonic performance clock when now is omitted', () => {
+  it('supports default performance clock version invalidation without timing assertions', () => {
     const cache = createAclDecisionCache();
     expect(cache.set(makeKey(), 'read')).toBe(true);
-    expect(cache.get(makeKey())).toBe('read');
+    expect(cache.observeVersion('ws-1', 11)).toBe(true);
+    expect(cache.get(makeKey())).toBeUndefined();
+    expect(cache.knownAclVersion('ws-1')).toBe(11);
+  });
+
+  it('getCurrentAclDecisions(aclVersion, entries) returns only unexpired current-version decisions on a fake clock', () => {
+    const clock = makeClock(1_000);
+    const entries: readonly AclDecisionEntry[] = [
+      {
+        key: makeKey({ aclVersion: 10, subjectId: 'u1' }),
+        level: 'edit',
+        storedAt: 0,
+        expiresAt: 3_000,
+      },
+      {
+        key: makeKey({ aclVersion: 10, subjectId: 'u2' }),
+        level: 'read',
+        storedAt: 0,
+        expiresAt: 2_000,
+      },
+      {
+        key: makeKey({ aclVersion: 9, subjectId: 'u3' }),
+        level: 'manage',
+        storedAt: 0,
+        expiresAt: 3_000,
+      },
+      {
+        key: makeKey({ aclVersion: 11, subjectId: 'u4' }),
+        level: 'manage',
+        storedAt: 0,
+        expiresAt: 3_000,
+      },
+    ];
+
+    const at1k = getCurrentAclDecisions(10, entries, { now: clock.now });
+    expect(at1k.size).toBe(2);
+    expect(at1k.get(JSON.stringify(['ws-1', 10, 'u1', 'page-1']))).toBe('edit');
+    expect(at1k.get(JSON.stringify(['ws-1', 10, 'u2', 'page-1']))).toBe('read');
+    expect(getCurrentAclDecisions(11, entries, { now: clock.now }).size).toBe(1);
+
+    clock.set(2_000);
+    const at2k = getCurrentAclDecisions(10, entries, { now: clock.now });
+    expect(at2k.size).toBe(1);
+    expect(at2k.get(JSON.stringify(['ws-1', 10, 'u1', 'page-1']))).toBe('edit');
+    expect(
+      getCurrentAclDecisions(10, entries, { now: clock.now }).has(
+        JSON.stringify(['ws-1', 10, 'u3', 'page-1']),
+      ),
+    ).toBe(false);
+
+    clock.set(3_000);
+    expect(getCurrentAclDecisions(10, entries, { now: clock.now }).size).toBe(0);
+    expectSyncNotNoteCode(
+      () => getCurrentAclDecisions(-1, entries, { now: clock.now }),
+      'invalid_acl_version',
+    );
+  });
+
+  it('cache.get(workspaceId, aclVersion) overload returns only current unexpired namespace decisions on a fake clock', () => {
+    const clock = makeClock(0);
+    const cache = createAclDecisionCache({ now: clock.now });
+    cache.set(makeKey({ subjectId: 'u1' }), 'edit');
+    cache.set(makeKey({ subjectId: 'u2' }), 'read');
+
+    const current = cache.get('ws-1', 10);
+    expect(current).toBeInstanceOf(Map);
+    expect(current.size).toBe(2);
+    expect(current.get(JSON.stringify(['u1', 'page-1']))).toBe('edit');
+    expect(current.get(JSON.stringify(['u2', 'page-1']))).toBe('read');
+    expect(cache.get('ws-1', 11).size).toBe(0);
+    expect(cache.get('ws-other', 10).size).toBe(0);
+
+    cache.set(makeKey({ aclVersion: 11, subjectId: 'u3' }), 'comment');
+    expect(cache.get('ws-1', 10).size).toBe(0);
+    expect(cache.get('ws-1', 11).get(JSON.stringify(['u3', 'page-1']))).toBe('comment');
+
+    clock.set(2_000);
+    expect(cache.get('ws-1', 11).size).toBe(0);
+
+    expectSyncNotNoteCode(() => cache.get('', 10), 'invalid_workspace_id');
+    expectSyncNotNoteCode(() => cache.get('ws-1', 10.5), 'invalid_acl_version');
   });
 
   it('expires default TTL entries exactly at storedAt plus 2,000 ms and never earlier', () => {
@@ -302,6 +384,24 @@ describe('ADR-016 revocation and cache behavior tests 1-6', () => {
     expect(hints.get('ws-1')).toBeUndefined();
 
     storeVersion = 11;
+  });
+
+  it('version hint cache retains high-water mark across TTL expiry until clear()', () => {
+    const clock = makeClock(0);
+    const hints = createAclVersionHintCache({ now: clock.now });
+    hints.set('ws-1', 12);
+    clock.set(1_000);
+    expect(hints.get('ws-1')).toBeUndefined();
+
+    hints.set('ws-1', 11);
+    expect(hints.get('ws-1')).toBeUndefined();
+
+    hints.set('ws-1', 13);
+    expect(hints.get('ws-1')).toBe(13);
+
+    hints.clear();
+    hints.set('ws-1', 10);
+    expect(hints.get('ws-1')).toBe(10);
   });
 
   it('out-of-order-or-duplicate-broadcast-ignored', () => {

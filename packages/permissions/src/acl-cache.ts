@@ -49,8 +49,13 @@ export interface AclDecisionStore {
   ) => Promise<AclGrantSnapshot> | AclGrantSnapshot;
 }
 
+export interface AclDecisionLookup {
+  (key: AclDecisionKey): AccessLevel | undefined;
+  (workspaceId: string, aclVersion: number): ReadonlyMap<string, AccessLevel>;
+}
+
 export interface AclDecisionCache {
-  readonly get: (key: AclDecisionKey) => AccessLevel | undefined;
+  readonly get: AclDecisionLookup;
   readonly set: (key: AclDecisionKey, level: AccessLevel) => boolean;
   readonly applyInvalidation: (message: AclInvalidationMessage) => boolean;
   readonly observeVersion: (workspaceId: string, aclVersion: number) => boolean;
@@ -70,7 +75,7 @@ export interface AclVersionHintCache {
   readonly clear: () => void;
 }
 
-interface CacheEntry {
+export interface AclDecisionEntry {
   readonly key: AclDecisionKey;
   readonly level: AccessLevel;
   readonly storedAt: number;
@@ -168,7 +173,7 @@ export function createAclDecisionCache(options: AclDecisionCacheOptions = {}): A
     throw new NotNoteError('invalid_ttl', 'ACL decision TTL must be finite in (0, 3000] ms');
   }
   const now = options.now ?? (() => performance.now());
-  const entries = new Map<string, CacheEntry>();
+  const entries = new Map<string, AclDecisionEntry>();
   const knownByWorkspace = new Map<string, number>();
 
   function advanceKnown(workspaceId: string, version: number): boolean {
@@ -185,13 +190,43 @@ export function createAclDecisionCache(options: AclDecisionCacheOptions = {}): A
     return true;
   }
 
-  function get(key: AclDecisionKey): AccessLevel | undefined {
-    validateDecisionKey(key);
-    const known = knownByWorkspace.get(key.workspaceId);
-    if (known === undefined || key.aclVersion !== known) {
+  function get(key: AclDecisionKey): AccessLevel | undefined;
+  function get(workspaceId: string, aclVersion: number): ReadonlyMap<string, AccessLevel>;
+  function get(
+    keyOrWorkspace: AclDecisionKey | string,
+    aclVersion?: number,
+  ): AccessLevel | undefined | ReadonlyMap<string, AccessLevel> {
+    if (typeof keyOrWorkspace === 'string') {
+      assertWorkspaceId(keyOrWorkspace);
+      assertVersion(aclVersion);
+      const decisions = new Map<string, AccessLevel>();
+      const known = knownByWorkspace.get(keyOrWorkspace);
+      if (known === undefined || aclVersion !== known) {
+        return decisions;
+      }
+      const t = now();
+      if (!Number.isFinite(t)) {
+        return decisions;
+      }
+      for (const [mapKey, entry] of entries) {
+        if (entry.key.workspaceId !== keyOrWorkspace || entry.key.aclVersion !== aclVersion) {
+          continue;
+        }
+        if (t < entry.expiresAt) {
+          decisions.set(JSON.stringify([entry.key.subjectId, entry.key.resourceId]), entry.level);
+        } else {
+          entries.delete(mapKey);
+        }
+      }
+      return decisions;
+    }
+
+    validateDecisionKey(keyOrWorkspace);
+    const known = knownByWorkspace.get(keyOrWorkspace.workspaceId);
+    if (known === undefined || keyOrWorkspace.aclVersion !== known) {
       return undefined;
     }
-    const mapKey = mapKeyOf(key);
+    const mapKey = mapKeyOf(keyOrWorkspace);
     const entry = entries.get(mapKey);
     if (entry === undefined) {
       return undefined;
@@ -350,8 +385,34 @@ export function createAclDecisionCache(options: AclDecisionCacheOptions = {}): A
 }
 
 /**
+ * Returns unexpired entries for exactly `aclVersion` from a snapshot of cache entries.
+ * The returned map is keyed by the full `[workspaceId, aclVersion, subjectId, resourceId]` JSON tuple.
+ */
+export function getCurrentAclDecisions(
+  aclVersion: number,
+  entries: Iterable<AclDecisionEntry>,
+  options: Pick<AclDecisionCacheOptions, 'now'> = {},
+): Map<string, AccessLevel> {
+  assertVersion(aclVersion);
+  const result = new Map<string, AccessLevel>();
+  const now = options.now ?? (() => performance.now());
+  const t = now();
+  if (!Number.isFinite(t)) {
+    return result;
+  }
+  for (const entry of entries) {
+    validateDecisionKey(entry.key);
+    if (entry.key.aclVersion === aclVersion && t < entry.expiresAt) {
+      result.set(mapKeyOf(entry.key), entry.level);
+    }
+  }
+  return result;
+}
+
+/**
  * Optional workspace `acl_version` hint cache (ADR-016 line 96). Independent of decision caches:
  * callers that skip hints entirely (zero hint TTL on store reads) satisfy the same staleness bound.
+ * Per-workspace high-water marks survive TTL expiry; `clear()` resets both hints and high-water marks.
  */
 export function createAclVersionHintCache(
   options: AclVersionHintCacheOptions = {},
@@ -362,6 +423,7 @@ export function createAclVersionHintCache(
   }
   const now = options.now ?? (() => performance.now());
   const hints = new Map<string, HintEntry>();
+  const highWaterByWorkspace = new Map<string, number>();
 
   return {
     get: (workspaceId: string): number | undefined => {
@@ -384,14 +446,16 @@ export function createAclVersionHintCache(
       if (!Number.isFinite(t)) {
         return;
       }
-      const existing = hints.get(workspaceId);
-      if (existing !== undefined && existing.version > aclVersion) {
+      const highWater = highWaterByWorkspace.get(workspaceId);
+      if (highWater !== undefined && highWater > aclVersion) {
         return;
       }
+      highWaterByWorkspace.set(workspaceId, aclVersion);
       hints.set(workspaceId, { version: aclVersion, expiresAt: t + ttlMs });
     },
     clear: (): void => {
       hints.clear();
+      highWaterByWorkspace.clear();
     },
   };
 }
