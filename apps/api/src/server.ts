@@ -691,12 +691,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
       });
       ownedPools.push(owned);
     }
-    store = createPostgresWorkspacePageStore({
-      pool,
-      adminPool,
-      workspaceIds,
-      enforcePageGrants: true,
-    });
+    store = createPostgresWorkspacePageStore({ pool, adminPool, workspaceIds });
     pageUpdatesStore = options.pageUpdatesStore ?? createPostgresPageUpdatesStore({ pool });
   } else {
     store = createInMemoryWorkspacePageStore();

@@ -22,19 +22,14 @@ export function effectivePageAccess(
 }
 
 export function hasDeniedAncestorOnChain(
-  grantsByPageId: GrantsByPageId,
-  pageIdChain: readonly string[],
+  grants: GrantsByPageId,
+  chain: readonly string[],
   memberId: string,
   workspaceDefault: AccessLevel = 'manage',
 ): boolean {
-  for (let i = 1; i < pageIdChain.length; i++) {
-    const ancestorLevel = effectivePageAccess(
-      grantsByPageId,
-      pageIdChain.slice(i),
-      memberId,
-      workspaceDefault,
-    );
-    if (ancestorLevel === 'none') {
+  for (let i = 1; i < chain.length; i++) {
+    const level = effectivePageAccess(grants, chain.slice(i), memberId, workspaceDefault);
+    if (level === 'none') {
       return true;
     }
   }

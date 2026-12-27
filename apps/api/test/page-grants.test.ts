@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { ACCESS_LEVELS, resolveChainAccess, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
+import { Pool } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resolveStubUserId } from '../src/auth';
 import { createInMemoryWorkspacePageStore } from '../src/in-memory-store';
@@ -15,6 +16,7 @@ import {
   type GrantsByPageId,
 } from '../src/page-grants';
 import type { PageDto, WorkspacePageStore } from '../src/repository';
+import { shouldEnforcePageGrants as enforceGrants } from '../src/postgres-store';
 import { createApiServer } from '../src/server';
 
 const W_A = '11111111-1111-4111-8111-111111111111';
@@ -30,19 +32,14 @@ const cleanups: (() => Promise<unknown> | void)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-
 const makeIds = () => {
   let n = 0;
   return () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
 };
 const ws = (id: string, memberIds: string[]) => ({ id, name: 'W', slug: id, memberIds });
-
-async function startServer(options: { store?: WorkspacePageStore; corsOrigin?: string } = {}) {
-  const store = options.store ?? createInMemoryWorkspacePageStore();
-  const server = createApiServer({
-    store,
-    ...(options.corsOrigin === undefined ? {} : { corsOrigin: options.corsOrigin }),
-  });
+async function startServer(o: { store?: WorkspacePageStore; corsOrigin?: string } = {}) {
+  const store = o.store ?? createInMemoryWorkspacePageStore();
+  const server = createApiServer({ store, ...(o.corsOrigin ? { corsOrigin: o.corsOrigin } : {}) });
   cleanups.push(async () => {
     server.closeAllConnections();
     if (server.listening) await new Promise<void>((r) => server.close(() => r()));
@@ -53,7 +50,6 @@ async function startServer(options: { store?: WorkspacePageStore; corsOrigin?: s
   if (address === null || typeof address === 'string') throw new Error('Expected TCP address');
   return { url: `http://127.0.0.1:${address.port}`, store };
 }
-
 async function api(ctx: Ctx, user: string | undefined, method: string, p: string, body?: unknown) {
   const res = await fetch(`${ctx.url}${p}`, {
     method,
@@ -71,7 +67,6 @@ async function api(ctx: Ctx, user: string | undefined, method: string, p: string
     json: () => JSON.parse(text) as unknown,
   };
 }
-
 type Res = Awaited<ReturnType<typeof api>>;
 const codeOf = (r: Res) => (r.json() as { error: { code: string } }).error.code;
 const ok = async (p: Promise<Res>, status: number) => {
@@ -79,7 +74,6 @@ const ok = async (p: Promise<Res>, status: number) => {
   expect(r.status, r.text).toBe(status);
 };
 const codeIs = async (p: Promise<Res>, code: string) => expect(codeOf(await p)).toBe(code);
-
 async function forbid(p: Promise<Res>) {
   const r = await p;
   expect(r.status).toBe(403);
@@ -95,17 +89,10 @@ async function listIds(ctx: Ctx, user: string, ws = W_A) {
   for (const p of arr) expect(Object.keys(p).sort()).toEqual(['id', 'kind', 'parentId', 'title']);
   return arr.map((p) => p.id);
 }
-
 const hasAll = (list: readonly string[], ids: readonly string[]) =>
   ids.forEach((id) => expect(list).toContain(id));
-const put = (
-  ctx: Ctx,
-  user: string | undefined,
-  pid: string,
-  uid: string,
-  body: unknown,
-  ws = W_A,
-) => api(ctx, user, 'PUT', `/v1/workspaces/${ws}/pages/${pid}/grants/${uid}`, body);
+const put = (ctx: Ctx, user: string | undefined, p: string, u: string, body: unknown, ws = W_A) =>
+  api(ctx, user, 'PUT', `/v1/workspaces/${ws}/pages/${p}/grants/${u}`, body);
 const grant = async (ctx: Ctx, pid: string, uid: string, level: AccessLevel) => {
   const r = await put(ctx, U_M, pid, uid, { level });
   expect([r.status, r.json()]).toEqual([200, { pageId: pid, userId: uid, level }]);
@@ -172,7 +159,6 @@ describe('page grants', () => {
       expect(canWriteUnderParent(gmap({ r: l }), chain('r'), U_B)).toBe(true);
     }
   });
-
   it('(a) no grants keeps member CRUD, moves, cycle/parent/child codes and DTO shapes unchanged', async () => {
     const ctx = await fixture();
     expect((await listIds(ctx, U_M)).length).toBe(6);
@@ -194,7 +180,6 @@ describe('page grants', () => {
     const getOne = await api(ctx, U_B, 'GET', `/v1/pages/${np.id}`);
     expect([getOne.status, getOne.headers.get('allow')]).toEqual([405, 'PATCH, DELETE']);
   });
-
   it('(b) none on child hides subtree and denies PATCH/move/DELETE/create with 403 and zero changes', async () => {
     const ctx = await fixture();
     const before = await ctx.store.listPages(U_M, W_A);
@@ -212,7 +197,6 @@ describe('page grants', () => {
     hasAll(await listIds(ctx, U_B2), [ctx.C.id, ctx.G.id, ctx.D.id]);
     await ok(patch(ctx, U_B2, ctx.G.id, { title: 'b2-ok' }), 200);
   });
-
   it('(c) read/comment on parent keep child listed and read-only while child edit overrides PATCH', async () => {
     const ctx = await fixture();
     for (const level of ['read', 'comment'] as const) {
@@ -228,7 +212,6 @@ describe('page grants', () => {
     await forbid(del(ctx, U_B, ctx.D.id));
     await ok(postUnder(ctx, U_B), 201);
   });
-
   it('(d) grandchild edit beats ancestor none on single page while list stays ancestor-hidden', async () => {
     const ctx = await fixture();
     await grant(ctx, ctx.C.id, U_B, 'none');
@@ -247,7 +230,6 @@ describe('page grants', () => {
     hasAll(after, [ctx.G.id, ctx.H.id]);
     expect(after).not.toContain(ctx.C.id);
   });
-
   it('(e) non-manager PUT is 403 and manager PUT applies on immediate next request (no cache)', async () => {
     const ctx = await fixture();
     await grant(ctx, ctx.L.id, U_B, 'edit');
@@ -266,7 +248,6 @@ describe('page grants', () => {
       expect((await put(ctx, U_M, ctx.L.id, U_B, body)).status).toBe(400);
     }
   });
-
   it('(f) non-member cross-workspace keeps 404 on CRUD even with leftover grant rows', async () => {
     const leafId = '00000000-0000-4000-8000-000000000099';
     const grants = [{ workspaceId: W_A, pageId: leafId, userId: U_C, level: 'manage' as const }];
@@ -288,7 +269,6 @@ describe('page grants', () => {
     expect(await listIds(ctx, U_C, W_B)).not.toContain(leafId);
     expect(await listIds(ctx, U_M, W_A)).toEqual([leafId]);
   });
-
   it('validates PUT before store (0 calls on 401/400/413), 405/CORS/404 and 6-method fakes', async () => {
     const inner = createInMemoryWorkspacePageStore({ workspaces: [ws(W_A, [U_M, U_B])] });
     let calls = 0;
@@ -345,13 +325,11 @@ describe('page grants', () => {
     const sixCtx = await startServer({ store: six });
     expect((await put(sixCtx, U_M, page.id, U_B, { level: 'read' })).status).toBe(404);
   });
-
   it('self-revocation, seed/runtime guards, cascade on delete, alice and mixed case', async () => {
     const ctx = await fixture();
     await grant(ctx, ctx.L.id, U_M, 'none');
     await forbid(patch(ctx, U_M, ctx.L.id, { title: 'self-denied' }));
     await forbid(put(ctx, U_M, ctx.L.id, U_B, { level: 'edit' }));
-
     const fixed = '00000000-0000-4000-8000-000000000123';
     const cOpts = { createId: () => fixed, workspaces: [ws(W_A, [U_M, U_B])] };
     const store = createInMemoryWorkspacePageStore(cOpts);
@@ -367,22 +345,45 @@ describe('page grants', () => {
     await store.deletePage(U_M, fixed);
     await store.createPage(U_M, W_A, { title: 'recreated-same-id' });
     expect((await store.updatePage(U_B, fixed, { title: 'cascade-ok' })).title).toBe('cascade-ok');
-
     const aliceId = resolveStubUserId('alice');
-    const mixedId = 'AAAAAAAA-0000-4000-8000-000000000321';
-    const aSeed = [{ workspaceId: W_A, pageId: mixedId, userId: aliceId, level: 'read' as const }];
-    const aOpts = { createId: () => mixedId, workspaces: [ws(W_A, [U_M, aliceId])], grants: aSeed };
+    const mid = 'AAAAAAAA-0000-4000-8000-000000000321';
+    const aSeed = [{ workspaceId: W_A, pageId: mid, userId: aliceId, level: 'read' as const }];
+    const aOpts = { createId: () => mid, workspaces: [ws(W_A, [U_M, aliceId])], grants: aSeed };
     const aliceStore = createInMemoryWorkspacePageStore(aOpts);
     const aliceCtx = await startServer({ store: aliceStore });
     await aliceStore.createPage(U_M, W_A, { title: 'alice-page' });
-    await forbid(patch(aliceCtx, 'alice', mixedId, { title: 'no' }));
-    expect(await listIds(aliceCtx, 'alice')).toEqual([mixedId.toLowerCase()]);
-    const mPut = await put(aliceCtx, U_M, mixedId, aliceId, { level: 'manage' });
+    await forbid(patch(aliceCtx, 'alice', mid, { title: 'no' }));
+    expect(await listIds(aliceCtx, 'alice')).toEqual([mid.toLowerCase()]);
+    const mPut = await put(aliceCtx, U_M, mid, aliceId, { level: 'manage' });
     expect(mPut.status).toBe(200);
-    expect(mPut.json()).toEqual({
-      pageId: mixedId.toLowerCase(),
-      userId: aliceId,
-      level: 'manage',
-    });
+    expect(mPut.json()).toEqual({ pageId: mid.toLowerCase(), userId: aliceId, level: 'manage' });
+  });
+  it('secure default enforces on pg.Pool, isolates legacy fakes, and parity-checks /updates', async () => {
+    const rp = new Pool({ connectionString: 'postgresql://u:p@127.0.0.1:1/unused' });
+    const lf = { connect: async () => ({}), query: async () => ({ rows: [] }) } as unknown as Pool;
+    try {
+      expect([enforceGrants(rp), enforceGrants(rp, false)]).toEqual([true, false]);
+      expect([enforceGrants(lf), enforceGrants(lf, true)]).toEqual([false, true]);
+    } finally {
+      await rp.end();
+    }
+    const ctx = await fixture();
+    const upUrl = (id: string) => `/v1/workspaces/${W_A}/pages/${id}/updates`;
+    const b64 = Buffer.from('in-memory-secret-update').toString('base64');
+    await ok(api(ctx, U_M, 'POST', upUrl(ctx.G.id), { update: b64 }), 201);
+    await grant(ctx, ctx.C.id, U_B, 'none');
+    await grant(ctx, ctx.L.id, U_B, 'read');
+    for (const id of [ctx.C.id, ctx.G.id]) {
+      for (const method of ['GET', 'POST'] as const) {
+        const body = method === 'POST' ? { update: b64 } : undefined;
+        const r = await api(ctx, U_B, method, upUrl(id), body);
+        expect([r.status, codeOf(r), r.text.includes(b64)]).toEqual([404, 'page_not_found', false]);
+      }
+    }
+    await ok(api(ctx, U_B, 'POST', upUrl(ctx.L.id), { update: b64 }), 201);
+    const openGet = await api(ctx, U_B, 'GET', upUrl(ctx.L.id));
+    const openCount = (openGet.json() as { updates: unknown[] }).updates.length;
+    expect([openGet.status, openCount, openGet.text.includes(b64)]).toEqual([200, 1, true]);
+    await codeIs(api(ctx, U_C, 'GET', upUrl(ctx.G.id)), 'workspace_not_found');
   });
 });

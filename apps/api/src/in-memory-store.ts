@@ -361,39 +361,30 @@ export function createInMemoryWorkspacePageStore(
       targetUserId: string,
       level: AccessLevel,
     ): Promise<PageGrantDto> {
+      const wsId = workspaceId.toLowerCase();
+      const pid = pageId.toLowerCase();
+      const targetId = targetUserId.toLowerCase();
       if (!isUuid(workspaceId))
         throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
-      const normalizedWorkspaceId = workspaceId.toLowerCase();
       if (!isUuid(pageId))
         throw new NotNoteError('invalid_page_id', 'Page ID must be a valid UUID');
-      const normalizedPageId = pageId.toLowerCase();
       if (!isUuid(targetUserId))
         throw new NotNoteError('invalid_body', 'userId must be a valid UUID');
-      const normalizedTargetUserId = targetUserId.toLowerCase();
       if (!isAccessLevel(level))
-        throw new NotNoteError(
-          'invalid_body',
-          'level must be one of none, read, comment, edit, manage',
-        );
+        throw new NotNoteError('invalid_body', 'level must be none, read, comment, edit, manage');
 
-      const workspace = workspaces.get(normalizedWorkspaceId);
+      const workspace = workspaces.get(wsId);
       if (workspace === undefined || !workspace.members.has(userId))
         throw new NotNoteError('forbidden', 'Forbidden');
-      const page = pages.get(normalizedPageId);
-      if (page === undefined || page.workspaceId !== normalizedWorkspaceId)
+      const page = pages.get(pid);
+      if (page === undefined || page.workspaceId !== wsId)
         throw new NotNoteError('page_not_found', 'Page not found');
-      assertPageLevel(
-        workspaceParentMap(normalizedWorkspaceId),
-        normalizedWorkspaceId,
-        normalizedPageId,
-        userId,
-        'manage',
-      );
-      if (!workspace.members.has(normalizedTargetUserId))
+      assertPageLevel(workspaceParentMap(wsId), wsId, pid, userId, 'manage');
+      if (!workspace.members.has(targetId))
         throw new NotNoteError('invalid_body', 'Target user must be a member of this workspace');
 
-      mutablePageGrants(normalizedWorkspaceId, normalizedPageId).set(normalizedTargetUserId, level);
-      return { pageId: normalizedPageId, userId: normalizedTargetUserId, level };
+      mutablePageGrants(wsId, pid).set(targetId, level);
+      return { pageId: pid, userId: targetId, level };
     },
   };
 }

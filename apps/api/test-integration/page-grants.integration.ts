@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import type { Server as HttpServer } from 'node:http';
 import test from 'node:test';
 import { applyMigrations, withWorkspaceTransaction } from '@notnote/db-engine';
 import type { AccessLevel } from '@notnote/permissions';
 import { Pool, type PoolClient } from 'pg';
 import {
+  createApiServer,
+  createInMemoryWorkspacePageStore,
+  createPostgresPageUpdatesStore,
   createPostgresWorkspacePageStore,
   effectivePageAccess,
   isAccessLevel,
@@ -31,15 +35,10 @@ const bounded = <T>(p: Promise<T>, ms: number) =>
     p,
     new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out')), ms).unref()),
   ]);
-
 class Out {
   text = '';
-  write(s: string) {
-    this.text += s;
-    return true;
-  }
+  write = (s: string) => (this.text += s);
 }
-
 async function req(base: string, tok: string, method: string, path: string, body?: unknown) {
   const headers: Record<string, string> = { authorization: tok };
   if (body !== undefined) headers['content-type'] = 'application/json';
@@ -62,6 +61,12 @@ const st = async (p: Promise<Res>, status: number) => {
 };
 const forbid = async (p: Promise<Res>) => assert.deepEqual((await st(p, 403)).json(), FORBIDDEN);
 const pgCode = (e: unknown) => (e && typeof e === 'object' && 'code' in e ? String(e.code) : '');
+const isForb = (e: unknown) => pgCode(e) === 'forbidden';
+const isP404 = (e: unknown) => pgCode(e) === 'page_not_found';
+function closeHttp(srv: HttpServer): Promise<void> {
+  srv.closeAllConnections();
+  return new Promise<void>((r) => srv.close(() => r()));
+}
 
 test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, async (t) => {
   const baseApp = requireEnv('DATABASE_URL');
@@ -138,8 +143,15 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   const qAdmin = (sql: string, ...p: unknown[]) => adminPool.query(sql, p).then((r) => r.rows);
   const inTx = (ws: string, sql: string, params: unknown[]) =>
     withWorkspaceTransaction(appPool, ws, (c) => c.query(sql, params));
-  const mkStore = (enforce: boolean) =>
-    createPostgresWorkspacePageStore({ pool: appPool, adminPool, enforcePageGrants: enforce });
+  const defStore = createPostgresWorkspacePageStore({ pool: appPool, adminPool });
+  const listenHttp = async (srv: HttpServer) => {
+    srv.listen(0, '127.0.0.1');
+    await once(srv, 'listening');
+    t.after(() => closeHttp(srv));
+    const a = srv.address();
+    assert.ok(a !== null && typeof a !== 'string');
+    return `http://127.0.0.1:${a.port}`;
+  };
   const snapPages = (list: readonly string[]) =>
     qAdmin('SELECT id, title, parent_id FROM pages WHERE id = ANY($1::uuid[]) ORDER BY 1', list);
   const snapGrants = () => qAdmin('SELECT * FROM grants ORDER BY 1,2,3');
@@ -171,7 +183,6 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
       client.release();
     }
   });
-
   await t.test('none hides subtree and blocks writes with 403 and zero diffs', async () => {
     const R = await mk(mTok, wsA, 'R');
     const C = await mk(mTok, wsA, 'C', R.id);
@@ -195,7 +206,6 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
     await grant(C.id, uB, 'edit');
     await st(patch(bTok, G.id, { title: 'ok' }), 200);
   });
-
   await t.test('grandchild edit matches pure helper vs ancestor-hidden list', async () => {
     const R2 = await mk(mTok, wsA, 'R2');
     const C2 = await mk(mTok, wsA, 'C2', R2.id);
@@ -236,12 +246,8 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
     await forbid(patch(bTok, C3.id, { title: 'no' }));
     await forbid(del(bTok, C3.id));
 
-    const bare = mkStore(false);
-    const strict = mkStore(true);
-    assert.ok((await bare.listPages(uB, wsA)).some((p) => p.id === C2.id));
-    assert.ok(!(await strict.listPages(uB, wsA)).some((p) => p.id === C2.id));
+    assert.ok(!(await defStore.listPages(uB, wsA)).some((p) => p.id === C2.id));
   });
-
   await t.test('PUT matrix, cross-workspace RLS, and store putPageGrant', async () => {
     const P = await mk(mTok, wsA, 'secret-P');
     await grant(P.id, uB, 'edit');
@@ -264,10 +270,77 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
       inTx(wsB, UPSERT, [wsA, P.id, uC, 'edit']),
       (e: unknown) => pgCode(e) === '42501',
     );
-    const bare = mkStore(false);
-    const got = await bare.putPageGrant?.(uM, wsA, P.id, uB, 'read');
+    const got = await defStore.putPageGrant?.(uM, wsA, P.id, uB, 'read');
     assert.deepEqual(got, { pageId: P.id, userId: uB, level: 'read' });
     await forbid(patch(bTok, P.id, { title: 'now-read' }));
+  });
+  await t.test('default-on store and /updates ACL parity with in-memory', async () => {
+    const H = await mk(mTok, wsA, 'H0');
+    await grant(H.id, uB, 'none');
+    assert.ok(!(await defStore.listPages(uB, wsA)).some((p) => p.id === H.id));
+    await assert.rejects(defStore.updatePage(uB, H.id, { title: 'no' }), isForb);
+    await assert.rejects(defStore.deletePage(uB, H.id), isForb);
+    await assert.rejects(defStore.createPage(uB, wsA, { title: 'x', parentId: H.id }), isForb);
+    const du = createPostgresPageUpdatesStore({ pool: appPool });
+    await assert.rejects(du.append(uB, wsA, H.id, Buffer.from('x')), isP404);
+    await assert.rejects(du.replay(uB, wsA, H.id, '0', 10), isP404);
+    const defBase = await listenHttp(createApiServer({ store: defStore, pageUpdatesStore: du }));
+    const lDef = (await (await req(defBase, bTok, 'GET', pagesUrl(wsA))).json()) as PageShape[];
+    assert.ok(!lDef.some((p) => p.id === H.id));
+    await forbid(req(defBase, bTok, 'PATCH', pgUrl(H.id), { title: 'no' }));
+    const memWs = { id: wsB, name: 'M', slug: 'mem-' + wsB, memberIds: [uM, uB] };
+    const memStore = createInMemoryWorkspacePageStore({ workspaces: [memWs] });
+    const memBase = await listenHttp(createApiServer({ store: memStore }));
+    const matrix = async (baseUrl: string, ws: string) => {
+      const call = (tok: string, m: string, p: string, b?: unknown) => req(baseUrl, tok, m, p, b);
+      const mkP = async (title: string, parentId: string | null = null) =>
+        (await st(call(mTok, 'POST', pagesUrl(ws), { title, parentId }), 201)).json() as PageShape;
+      const upUrl = (id: string) => `/v1/workspaces/${ws}/pages/${id}/updates`;
+      const secret = Buffer.from('secret-update-payload-xyz').toString('base64');
+      const other = Buffer.from('other-open-update').toString('base64');
+      const UC = await mkP('uc');
+      const UG = await mkP('ug', UC.id);
+      const UR = await mkP('ur');
+      await st(call(mTok, 'POST', upUrl(UC.id), { update: secret }), 201);
+      await st(call(mTok, 'POST', upUrl(UR.id), { update: other }), 201);
+      await st(call(mTok, 'PUT', putUrl(ws, UC.id, uB), { level: 'none' }), 200);
+      await st(call(mTok, 'PUT', putUrl(ws, UR.id, uB), { level: 'read' }), 200);
+      const steps: [string, string, string][] = [
+        [bTok, UC.id, 'POST'],
+        [bTok, UC.id, 'GET'],
+        [bTok, UG.id, 'POST'],
+        [bTok, UG.id, 'GET'],
+        [cTok, UC.id, 'GET'],
+        [bTok, UR.id, 'POST'],
+        [bTok, UR.id, 'GET'],
+        [mTok, UC.id, 'GET'],
+      ];
+      const out: (string | number | boolean | null)[][] = [];
+      for (const [tok, id, m] of steps) {
+        const body = m === 'POST' ? { update: id === UR.id ? other : secret } : undefined;
+        const r = await call(tok, m, upUrl(id), body);
+        const j = r.json() as { error?: { code?: string }; updates?: unknown[] } | null;
+        const code = j?.error?.code ?? null;
+        out.push([r.status, code, r.text.includes(secret), j?.updates?.length ?? null]);
+      }
+      return { out, uc: UC.id };
+    };
+    const exp = Array.from({ length: 4 }, () => [404, 'page_not_found', false, null]);
+    exp.push([404, 'workspace_not_found', false, null], [201, null, false, null]);
+    exp.push([200, null, false, 2], [200, null, true, 1]);
+    const rRun = await matrix(base, wsA);
+    assert.deepEqual(rRun.out, exp);
+    const cnt = await qAdmin(
+      'SELECT count(*)::int AS c FROM doc_updates WHERE page_id=$1',
+      rRun.uc,
+    );
+    assert.deepEqual(cnt, [{ c: 1 }]);
+    const nextUp = `/v1/workspaces/${wsA}/pages/${rRun.uc}/updates`;
+    const nextBody = { update: Buffer.from('next').toString('base64') };
+    const nextR = (await st(api(mTok, 'POST', nextUp, nextBody), 201)).json() as { seq: string };
+    assert.equal(nextR.seq, '2');
+    assert.deepEqual((await matrix(defBase, wsA)).out, exp);
+    assert.deepEqual((await matrix(memBase, wsB)).out, exp);
   });
 
   assert.deepEqual((await adminPool.query(tablesSql)).rows, tablesBefore);
