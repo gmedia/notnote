@@ -49,6 +49,7 @@ export type PageAccessChecker = (
   userId: string,
   workspaceId: string,
   pageId: string,
+  action: 'append' | 'replay',
 ) => Promise<void> | void;
 
 export function assertPageUpdateIds(

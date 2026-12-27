@@ -19,6 +19,7 @@ import {
 import { createPostgresDatabaseRowsStore } from './postgres-database-rows-store.js';
 import { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
 import { createPostgresWorkspacePageStore } from './postgres-store.js';
+import { assertPageUpdateAccess, isAccessLevel } from './page-grants.js';
 import {
   isUuid,
   isValidTitle,
@@ -62,12 +63,20 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   user_not_provisioned: 403,
 };
 
-type RouteShape = 'workspaces' | 'workspacePages' | 'pageUpdates' | 'page';
+type RouteShape =
+  | 'workspaces'
+  | 'workspacePages'
+  | 'pageUpdates'
+  | 'pageGrant'
+  | 'workspaceDatabases'
+  | 'dataSourceRows'
+  | 'page';
 
 interface MatchedRoute {
-  readonly shape: RouteShape | 'workspaceDatabases' | 'dataSourceRows';
+  readonly shape: RouteShape;
   readonly param?: string;
   readonly secondParam?: string;
+  readonly thirdParam?: string;
   readonly allow: string;
   readonly methods: readonly string[];
 }
@@ -204,6 +213,19 @@ function matchRoute(pathname: string): MatchedRoute | null {
         methods: ['GET', 'POST'],
       };
     }
+  }
+  const gm = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/grants\/([^/]+)$/.exec(pathname);
+  if (gm !== null) {
+    const [, w, p, u] = gm;
+    if (w !== undefined && p !== undefined && u !== undefined)
+      return {
+        shape: 'pageGrant',
+        param: w,
+        secondParam: p,
+        thirdParam: u,
+        allow: 'PUT',
+        methods: ['PUT'],
+      };
   }
   const dbm = /^\/v1\/workspaces\/([^/]+)\/databases$/.exec(pathname);
   if (dbm?.[1] !== undefined)
@@ -355,7 +377,11 @@ function parseUpdatePageBody(body: Record<string, unknown>): UpdatePageInput {
 
 function createInMemoryUpdatesForWorkspaceStore(store: WorkspacePageStore): PageUpdatesStore {
   return createInMemoryPageUpdatesStore({
-    checkPageAccess: async (userId, workspaceId, pageId) => {
+    checkPageAccess: async (userId, workspaceId, pageId, action) => {
+      if (store.pageAccessLevel !== undefined) {
+        assertPageUpdateAccess(await store.pageAccessLevel(userId, workspaceId, pageId), action);
+        return;
+      }
       const pages = await store.listPages(userId, workspaceId);
       if (!pages.some((page) => page.id.toLowerCase() === pageId.toLowerCase())) {
         throw new NotNoteError('page_not_found', 'Page not found');
@@ -414,6 +440,10 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
       return;
     }
     if (error instanceof NotNoteError) {
+      if (error.code === 'forbidden') {
+        sendJson(response, 403, { error: 'forbidden' });
+        return;
+      }
       const status = DOMAIN_STATUS[error.code];
       if (status !== undefined) {
         const extraHeaders: Record<string, string> = {};
@@ -606,6 +636,19 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         return;
       }
 
+      if (route.shape === 'pageGrant') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
+        const targetUserId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        const body = await readJsonObject(request);
+        const level: unknown = body['level'];
+        if (!isAccessLevel(level)) throw new NotNoteError('invalid_body', 'Invalid grant level');
+        if (store.putPageGrant === undefined)
+          throw new NotNoteError('page_not_found', 'Page not found');
+        const granted = await store.putPageGrant(userId, workspaceId, pageId, targetUserId, level);
+        sendJson(response, 200, granted);
+        return;
+      }
       const pageId = decodeRouteParam(route.param ?? '', 'invalid_page_id');
       if (method === 'DELETE') {
         request.resume();

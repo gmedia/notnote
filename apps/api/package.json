@@ -24,7 +24,8 @@
     "clean": "rm -rf dist .turbo",
     "test:integration": "pnpm --filter @notnote/api... build && node --test test-integration/workspace-pages.integration.ts",
     "test:integration:updates": "pnpm --filter @notnote/api... build && node --test test-integration/page-updates.integration.ts",
-    "test:integration:database": "pnpm --filter @notnote/api... build && node --test test-integration/database-rows.integration.ts"
+    "test:integration:database": "pnpm --filter @notnote/api... build && node --test test-integration/database-rows.integration.ts",
+    "test:integration:grants": "pnpm --filter @notnote/api... build && node --test test-integration/page-grants.integration.ts"
   },
   "dependencies": {
     "@notnote/shared": "workspace:*",

@@ -2,17 +2,28 @@ export { API_VERSION, health, type HealthResponse } from './health.js';
 export { resolveStubUserId, uuidV8 } from './auth.js';
 export { createInMemoryWorkspacePageStore } from './in-memory-store.js';
 export type { InMemoryStoreOptions, InMemoryWorkspaceSeed } from './in-memory-store.js';
+export type { InMemoryPageGrantSeed } from './in-memory-store.js';
 export { createPostgresWorkspacePageStore } from './postgres-store.js';
 export type { PostgresStoreOptions } from './postgres-store.js';
 export type {
   CreatePageInput,
   CreateWorkspaceInput,
   PageDto,
+  PageGrantDto,
   PageKind,
   UpdatePageInput,
   WorkspaceDto,
   WorkspacePageStore,
 } from './repository.js';
+export {
+  canWriteUnderParent,
+  effectivePageAccess,
+  hasDeniedAncestorOnChain,
+  isAccessLevel,
+  isPageListVisible,
+  pageChainFromParents,
+  type GrantsByPageId,
+} from './page-grants.js';
 export {
   createApiServer,
   readSettings,
