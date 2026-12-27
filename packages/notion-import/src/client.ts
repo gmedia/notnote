@@ -69,11 +69,11 @@ interface ListPage {
 }
 
 export function createNotionClient(options: NotionClientOptions): NotionClient {
-  if (
-    typeof options.token !== 'string' ||
-    options.token.trim().length === 0 ||
-    !isSendableToken(options.token)
-  ) {
+  const wireToken =
+    typeof options.token === 'string' && options.token.trim().length > 0
+      ? extractTransmittedToken(options.token)
+      : null;
+  if (wireToken === null || wireToken.length === 0) {
     throw new NotNoteError(
       'invalid_token',
       'token must be a non-empty string and a valid header value',
@@ -130,7 +130,10 @@ export function createNotionClient(options: NotionClientOptions): NotionClient {
     return task;
   };
 
-  const redact = (value: string): string => value.split(token).join('[REDACTED]');
+  const redact = (value: string): string => {
+    const redactedRaw = value.split(token).join('[REDACTED]');
+    return wireToken === token ? redactedRaw : redactedRaw.split(wireToken).join('[REDACTED]');
+  };
 
   const httpError = (status: number, bodyText: string): NotNoteError => {
     let parsed: unknown;
@@ -347,12 +350,16 @@ function isUnknownArray(value: unknown): value is unknown[] {
   return Array.isArray(value);
 }
 
-function isSendableToken(token: string): boolean {
+function extractTransmittedToken(token: string): string | null {
   try {
     const headers = new Headers({ authorization: 'Bearer ' + token });
-    return SENDABLE_HEADER_VALUE.test(headers.get('authorization') ?? '');
+    const authorization = headers.get('authorization') ?? '';
+    if (!SENDABLE_HEADER_VALUE.test(authorization) || !authorization.startsWith('Bearer ')) {
+      return null;
+    }
+    return authorization.slice('Bearer '.length);
   } catch {
-    return false;
+    return null;
   }
 }
 

@@ -801,6 +801,53 @@ describe('bearer token secrecy and zero logging', () => {
     expect(err.stack ?? '').not.toContain(LEAK_TOKEN);
   });
 
+  it('redacts the exact transmitted credential when header normalization trims token whitespace', async () => {
+    const transmitted = LEAK_TOKEN;
+    for (const suffix of [' ', '\t', ' \t']) {
+      const paddedToken = transmitted + suffix;
+      const authSeen: Array<string | null> = [];
+      const { fetchImpl } = fakeFetch((_url, init) => {
+        authSeen.push(new Headers(init?.headers).get('authorization'));
+        return jsonResponse(401, {
+          code: 'unauthorized_' + transmitted,
+          request_id: 'req-' + transmitted,
+          message: 'Rejected ' + transmitted + ' (raw ' + paddedToken + ')',
+        });
+      });
+      const client = createNotionClient({
+        token: paddedToken,
+        fetchImpl,
+        sleep: async () => {},
+      });
+      const err = await catchError(client.retrievePage('p1'));
+      expect(authSeen).toEqual(['Bearer ' + transmitted]);
+      expect(err.code).toBe('http_error');
+      expect(err.message).toContain('[REDACTED]');
+      for (const surface of [
+        err.message,
+        String(err),
+        err.stack ?? '',
+        JSON.stringify(err),
+        Object.values(err).join(' '),
+      ]) {
+        expect(surface).not.toContain(transmitted);
+      }
+    }
+
+    const clock = fakeClock();
+    const paddedToken = transmitted + ' ';
+    const retrying = fakeFetch(() => textResponse(500, 'plain echo ' + transmitted));
+    const retryClient = createNotionClient({
+      token: paddedToken,
+      fetchImpl: retrying.fetchImpl,
+      sleep: clock.sleep,
+      now: clock.now,
+    });
+    const retryErr = await catchError(retryClient.retrievePage('p1'));
+    expect(retrying.calls).toHaveLength(5);
+    expect(retryErr.message).not.toContain(transmitted);
+  });
+
   it('never writes to console during success, retry or failure paths', async () => {
     const spies = [
       vi.spyOn(console, 'log').mockImplementation(() => {}),
