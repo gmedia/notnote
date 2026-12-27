@@ -180,7 +180,6 @@ test('database and row API on Postgres RLS', { timeout: 120_000 }, async (t) => 
       assert.equal(cntB, 1);
     });
 
-    assert.ok(done !== undefined);
     signals.emit('SIGTERM');
     assert.equal(await done, 0);
     done = undefined;
