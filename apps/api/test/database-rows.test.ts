@@ -27,7 +27,6 @@ const ORIGIN = 'http://localhost:5173';
 const ALICE_ID = resolveStubUserId('alice');
 const BOB_ID = resolveStubUserId('bob');
 const BOTH_ID = resolveStubUserId('both');
-const CHARLIE_ID = resolveStubUserId('charlie');
 
 interface ApiResponse {
   readonly status: number;

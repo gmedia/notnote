@@ -11,7 +11,6 @@ import {
   type DatabasePropertyDto,
   type DatabasePropertyType,
   type DatabaseRowDto,
-  type DatabaseRowsStore,
   type InMemoryDatabaseRowsSnapshot,
   type InMemoryDatabaseRowsStore,
   type InMemoryDatabaseRowsStoreOptions,
