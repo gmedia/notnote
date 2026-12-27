@@ -49,3 +49,47 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+  integration:
+    name: Postgres integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      POSTGRES_PORT: '55432'
+      DATABASE_URL: postgresql://notnote_app:notnote_app@127.0.0.1:55432/notnote
+      DATABASE_ADMIN_URL: postgresql://notnote:notnote@127.0.0.1:55432/notnote
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.18.0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Start Postgres with repository roles
+        run: docker compose -f infra/docker/compose.yml up -d --wait postgres
+
+      - name: Database and API integration suites
+        run: |
+          pnpm --filter @notnote/db-engine test:integration
+          pnpm --filter @notnote/api test:integration
+          pnpm --filter @notnote/api test:integration:updates
+          pnpm --filter @notnote/api test:integration:grants
+          pnpm --filter @notnote/api test:integration:database
+
+      - name: Web HTTP integration suite
+        run: pnpm --filter @notnote/web test:integration
+
+      - name: Stop Postgres
+        if: always()
+        run: docker compose -f infra/docker/compose.yml down -v
