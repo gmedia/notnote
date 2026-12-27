@@ -10,3 +10,41 @@ export const WEB_ROUTES = [
 ] as const;
 
 export type WebRoute = (typeof WEB_ROUTES)[number];
+
+export {
+  ApiClientError,
+  createHttpApiClient,
+  formatRequestError,
+  isValidStubSubject,
+} from './api.js';
+export type { HttpApiClientOptions, WorkspacePageApi } from './api.js';
+export {
+  collectDescendantIds,
+  flattenVisiblePages,
+  isTreeNavigationKey,
+  moveTargetPages,
+  pageDisplayTitle,
+  reduceTreeKey,
+  resolveFocusedId,
+  toggleExpanded,
+  TREE_NAVIGATION_KEYS,
+  upsertPage,
+  withExpanded,
+} from './tree-model.js';
+export type { TreeKeyResult, TreeNavigationKey, VisibleTreeNode } from './tree-model.js';
+export { createInitialShellState, transition } from './shell-state.js';
+export type { ShellEvent, ShellState } from './shell-state.js';
+export { createShellStore } from './shell-store.js';
+export type { ShellStore, ShellStoreOptions } from './shell-store.js';
+export { SHELL_CSS } from './shell-styles.js';
+export type { PageDto, PageKind, WorkspaceDto } from './types.js';
+export { App } from './app.js';
+export { focusTreeItem, PageTree } from './components/page-tree.js';
+export type { PageTreeProps } from './components/page-tree.js';
+export { WorkspaceSwitcher } from './components/workspace-switcher.js';
+export {
+  CreatePageForm,
+  MoveForm,
+  MovePageForm,
+  RenamePageForm,
+} from './components/page-actions.js';
