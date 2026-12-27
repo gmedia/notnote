@@ -1,5 +1,5 @@
 export { API_VERSION, health, type HealthResponse } from './health.js';
-export { resolveStubUserId, uuidV5 } from './auth.js';
+export { resolveStubUserId, uuidV8 } from './auth.js';
 export { createInMemoryWorkspacePageStore } from './in-memory-store.js';
 export type { InMemoryStoreOptions, InMemoryWorkspaceSeed } from './in-memory-store.js';
 export { createPostgresWorkspacePageStore } from './postgres-store.js';

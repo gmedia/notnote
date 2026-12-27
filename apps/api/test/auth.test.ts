@@ -1,8 +1,9 @@
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import type { Server } from 'node:http';
 import { connect } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { parseStubSubject, resolveStubUserId, uuidV5 } from '../src/auth';
+import { parseStubSubject, resolveStubUserId, uuidV8 } from '../src/auth';
 import { createInMemoryWorkspacePageStore } from '../src/in-memory-store';
 import type { WorkspacePageStore } from '../src/repository';
 import { createApiServer } from '../src/server';
@@ -130,25 +131,43 @@ async function startServer(store: WorkspacePageStore) {
   return { server, port: address.port, url: `http://127.0.0.1:${address.port}` };
 }
 
-describe('resolveStubUserId and uuidV5', () => {
+function uuidFromHex(hex: string): string {
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20, 32),
+  ].join('-');
+}
+
+describe('resolveStubUserId and uuidV8', () => {
   it('lowercases UUID subjects directly', () => {
     expect(resolveStubUserId('550E8400-E29B-41D4-A716-446655440000')).toBe(
       '550e8400-e29b-41d4-a716-446655440000',
     );
   });
 
-  it('maps non-UUID subjects to pinned RFC 9562 UUIDv5 values', () => {
-    expect(resolveStubUserId('alice')).toBe('3325dac9-eeca-530a-ae2a-47706b0a0118');
-    expect(resolveStubUserId('bob')).toBe('fa33abcd-01d1-59aa-b397-5b0e213736ce');
+  it('maps non-UUID subjects to pinned RFC 9562 UUIDv8 SHA-256 values', () => {
+    expect(resolveStubUserId('alice')).toBe('fb197f7b-e3bd-8f8a-a050-9efd778686b4');
+    expect(resolveStubUserId('bob')).toBe('9e777c17-80a7-8b22-adae-a4354792f031');
   });
 
-  it('matches the RFC 9562 DNS namespace primitive vector and version/variant bits', () => {
-    const value = uuidV5('6ba7b810-9dad-11d1-80b4-00c04fd430c8', 'www.example.com');
-    expect(value).toBe('2ed6657d-e927-568b-95e1-2665a8aea6a2');
+  it('pins the namespace primitive vector and checks version 8, variant, and SHA-256 derivation', () => {
+    const value = uuidV8('6ba7b810-9dad-11d1-80b4-00c04fd430c8', 'www.example.com');
+    expect(value).toBe('5c146b14-3c52-8afd-938a-375d0df1fbf6');
+    const digest = createHash('sha256')
+      .update(Buffer.from('6ba7b8109dad11d180b400c04fd430c8', 'hex'))
+      .update(Buffer.from('www.example.com', 'utf8'))
+      .digest();
+    const expected = Buffer.from(digest.subarray(0, 16));
+    expected[6] = ((expected[6] ?? 0) & 0x0f) | 0x80;
+    expected[8] = ((expected[8] ?? 0) & 0x3f) | 0x80;
+    expect(value).toBe(uuidFromHex(expected.toString('hex')));
     expect(resolveStubUserId('alice')).toBe(resolveStubUserId('alice'));
     expect(resolveStubUserId('alice')).not.toBe(resolveStubUserId('bob'));
     for (const id of [resolveStubUserId('alice'), resolveStubUserId('bob')]) {
-      expect(id[14]).toBe('5');
+      expect(id[14]).toBe('8');
       expect(id[19]).toMatch(/^[89ab]$/);
     }
   });

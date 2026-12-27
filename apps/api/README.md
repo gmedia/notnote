@@ -16,9 +16,9 @@ Tokens are supplied as `Authorization: Bearer stub:<rawSubject>`.
 - **Header grammar:** scheme `Bearer` is case-insensitive (`bearer` works), followed by one or more ASCII spaces and an exact lowercase `stub:` prefix (the `STUB:` prefix is rejected). `<rawSubject>` is a non-empty string with no whitespace, control characters, or commas. The header value must be a single header line (duplicate `Authorization` lines are rejected).
 - **Mapping to `users.id` (`resolveStubUserId(rawSubject)`):**
   1. If `<rawSubject>` is a UUID (case-insensitive), the user id is that UUID lowercased.
-  2. Otherwise the user id is a deterministic RFC 9562 UUIDv5 (SHA-1) in the URL namespace `6ba7b811-9dad-11d1-80b4-00c04fd430c8` with UTF-8 name `'notnote:stub-user:' + rawSubject`:
-     - `stub:alice` -> `3325dac9-eeca-530a-ae2a-47706b0a0118`
-     - `stub:bob` -> `fa33abcd-01d1-59aa-b397-5b0e213736ce`
+  2. Otherwise the user id is a deterministic RFC 9562 UUIDv8 (SHA-256, version nibble `8`, RFC variant bits) over the 16 namespace bytes of URL namespace `6ba7b811-9dad-11d1-80b4-00c04fd430c8` concatenated with the UTF-8 bytes of `'notnote:stub-user:' + rawSubject` (first 16 digest bytes, formatted `8-4-4-4-12` lowercase hex). UUIDv8 is the RFC 9562 custom version for name-based UUIDs using hashes other than SHA-1, so no weak hash is used:
+     - `stub:alice` -> `fb197f7b-e3bd-8f8a-a050-9efd778686b4`
+     - `stub:bob` -> `9e777c17-80a7-8b22-adae-a4354792f031`
   3. Use the exported `resolveStubUserId(rawSubject)` helper to compute the exact UUID for any subject.
 - **Postgres user provisioning:** runtime connections use the `notnote_app` role, which has `SELECT` only on `users` and `NOBYPASSRLS`. The API never inserts into `users` and never uses an admin pool. Before a token can create workspaces in Postgres mode, an operator or migration admin must seed a row in `users` with the mapped UUID and a unique `oidc_subject`, for example:
 
@@ -26,7 +26,7 @@ Tokens are supplied as `Authorization: Bearer stub:<rawSubject>`.
   INSERT INTO users (id, oidc_subject, display_name)
   VALUES ($1, $2, $3);
   -- Example parameters for stub:alice:
-  -- $1 = '3325dac9-eeca-530a-ae2a-47706b0a0118'
+  -- $1 = 'fb197f7b-e3bd-8f8a-a050-9efd778686b4'
   -- $2 = 'stub:alice'
   -- $3 = 'Alice'
   ```

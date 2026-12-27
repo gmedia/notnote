@@ -23,12 +23,12 @@ function bytesToUuid(bytes: Uint8Array): string {
   ].join('-');
 }
 
-export function uuidV5(namespaceUuid: string, name: string): string {
+export function uuidV8(namespaceUuid: string, name: string): string {
   const namespaceBytes = uuidToBytes(namespaceUuid);
   const nameBytes = Buffer.from(name, 'utf8');
-  const hash = createHash('sha1').update(namespaceBytes).update(nameBytes).digest();
+  const hash = createHash('sha256').update(namespaceBytes).update(nameBytes).digest();
   const bytes = Uint8Array.from(hash.subarray(0, 16));
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x80;
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
   return bytesToUuid(bytes);
 }
@@ -37,7 +37,7 @@ export function resolveStubUserId(rawSubject: string): string {
   if (UUID_PATTERN.test(rawSubject)) {
     return rawSubject.toLowerCase();
   }
-  return uuidV5(URL_NAMESPACE_UUID, `${SUBJECT_NAME_PREFIX}${rawSubject}`);
+  return uuidV8(URL_NAMESPACE_UUID, `${SUBJECT_NAME_PREFIX}${rawSubject}`);
 }
 
 export function parseStubSubject(

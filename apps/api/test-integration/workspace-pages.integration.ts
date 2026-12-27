@@ -15,7 +15,7 @@ import {
   type SignalSource,
 } from '../dist/index.js';
 
-const ALICE_UUID = '3325dac9-eeca-530a-ae2a-47706b0a0118';
+const ALICE_UUID = 'fb197f7b-e3bd-8f8a-a050-9efd778686b4';
 const CORS_ORIGIN = 'http://web.local.test';
 
 function requireEnv(name: string): string {
