@@ -45,8 +45,21 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION reject_multi_row_doc_update() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  row_count bigint;
+BEGIN
+  SELECT count(*) INTO row_count FROM new_rows;
+  IF row_count > 1 THEN
+    RAISE EXCEPTION 'doc_updates requires single-row INSERT statements, got % rows', row_count USING ERRCODE = '22000';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
 CREATE TRIGGER doc_updates_assign_seq BEFORE INSERT ON doc_updates FOR EACH ROW EXECUTE FUNCTION assign_doc_update_seq();
 CREATE TRIGGER doc_updates_prevent_seq_update BEFORE UPDATE ON doc_updates FOR EACH ROW EXECUTE FUNCTION prevent_doc_update_seq_update();
+CREATE TRIGGER doc_updates_reject_multi_row AFTER INSERT ON doc_updates REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION reject_multi_row_doc_update();
 
 ALTER TABLE doc_updates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE doc_updates FORCE ROW LEVEL SECURITY;

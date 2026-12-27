@@ -571,11 +571,20 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         ),
         0,
       );
-      const fnsAfterDown = await adminPoolA.query<{ alloc: boolean; guard: boolean }>(
-        "SELECT to_regprocedure('public.assign_doc_update_seq()') IS NOT NULL AS alloc, to_regprocedure('public.prevent_doc_update_seq_update()') IS NOT NULL AS guard",
+      const fnsAfterDown = await adminPoolA.query<{
+        alloc: boolean;
+        guard: boolean;
+        singleRow: boolean;
+      }>(
+        "SELECT to_regprocedure('public.assign_doc_update_seq()') IS NOT NULL AS alloc, to_regprocedure('public.prevent_doc_update_seq_update()') IS NOT NULL AS guard, to_regprocedure('public.reject_multi_row_doc_update()') IS NOT NULL AS \"singleRow\"",
       );
       assert.equal(fnsAfterDown.rows[0]?.alloc, false, '0002 down drops seq allocation function');
       assert.equal(fnsAfterDown.rows[0]?.guard, false, '0002 down drops seq update guard function');
+      assert.equal(
+        fnsAfterDown.rows[0]?.singleRow,
+        false,
+        '0002 down drops multi-row insert guard function',
+      );
 
       assert.deepEqual(await applyMigrations(adminPoolA), ['0002']);
       assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
@@ -583,11 +592,20 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
         2,
       );
-      const fnsAfterUp = await adminPoolA.query<{ alloc: boolean; guard: boolean }>(
-        "SELECT to_regprocedure('public.assign_doc_update_seq()') IS NOT NULL AS alloc, to_regprocedure('public.prevent_doc_update_seq_update()') IS NOT NULL AS guard",
+      const fnsAfterUp = await adminPoolA.query<{
+        alloc: boolean;
+        guard: boolean;
+        singleRow: boolean;
+      }>(
+        "SELECT to_regprocedure('public.assign_doc_update_seq()') IS NOT NULL AS alloc, to_regprocedure('public.prevent_doc_update_seq_update()') IS NOT NULL AS guard, to_regprocedure('public.reject_multi_row_doc_update()') IS NOT NULL AS \"singleRow\"",
       );
       assert.equal(fnsAfterUp.rows[0]?.alloc, true, '0002 up recreates seq allocation function');
       assert.equal(fnsAfterUp.rows[0]?.guard, true, '0002 up recreates seq update guard function');
+      assert.equal(
+        fnsAfterUp.rows[0]?.singleRow,
+        true,
+        '0002 up recreates multi-row insert guard function',
+      );
       const docPrivileges = await adminPoolA.query<{
         can_select: boolean;
         can_insert: boolean;
@@ -1434,9 +1452,9 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
           proname: string;
           proconfig: string[] | null;
         }>(
-          "SELECT proname, proconfig FROM pg_proc WHERE proname IN ('assign_doc_update_seq', 'prevent_doc_update_seq_update') ORDER BY proname",
+          "SELECT proname, proconfig FROM pg_proc WHERE proname IN ('assign_doc_update_seq', 'prevent_doc_update_seq_update', 'reject_multi_row_doc_update') ORDER BY proname",
         );
-        assert.equal(configResult.rows.length, 2, 'both trigger functions exist');
+        assert.equal(configResult.rows.length, 3, 'all three trigger functions exist');
         for (const row of configResult.rows) {
           const entries = row.proconfig ?? [];
           assert.equal(entries.length, 1, `${row.proname} sets exactly one function GUC`);
@@ -1453,6 +1471,130 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
             ['pg_catalog', 'public', 'pg_temp'],
             `${row.proname} search_path has pg_catalog first and pg_temp last`,
           );
+        }
+      },
+    );
+
+    await t.test(
+      'doc_updates rejects multi-row inserts atomically and continues single-row allocation',
+      async () => {
+        const multiPageId = randomUUID();
+        const otherPageId = randomUUID();
+        const insertAutoSql =
+          'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3) RETURNING seq::text AS seq';
+        try {
+          await withWorkspaceTransaction(appPool, wsA, async (client) => {
+            await client.query(
+              'INSERT INTO pages (workspace_id, id, title, kind) VALUES ($1, $2, $3, $4)',
+              [wsA, multiPageId, 'Multi-row guard page', 'page'],
+            );
+            await client.query(
+              'INSERT INTO pages (workspace_id, id, title, kind) VALUES ($1, $2, $3, $4)',
+              [wsA, otherPageId, 'Multi-row guard sibling page', 'page'],
+            );
+          });
+
+          const firstSeq = await withWorkspaceTransaction(appPool, wsA, async (client) => {
+            const r = await client.query<{ seq: string }>(insertAutoSql, [
+              wsA,
+              multiPageId,
+              Buffer.from([0x01]),
+            ]);
+            return r.rows[0]?.seq;
+          });
+          assert.equal(firstSeq, '1');
+
+          await assert.rejects(
+            withWorkspaceTransaction(appPool, wsA, async (client) => {
+              await client.query(
+                'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3), ($1, $2, $4)',
+                [wsA, multiPageId, Buffer.from([0x02]), Buffer.from([0x03])],
+              );
+            }),
+            (error: unknown) => isPgErrorCode(error, '22000'),
+          );
+
+          await assert.rejects(
+            withWorkspaceTransaction(appPool, wsA, async (client) => {
+              await client.query(
+                'INSERT INTO doc_updates (workspace_id, page_id, seq, update) VALUES ($1, $2, NULL, $3), ($1, $2, 10, $4)',
+                [wsA, multiPageId, Buffer.from([0x04]), Buffer.from([0x05])],
+              );
+            }),
+            (error: unknown) => isPgErrorCode(error, '22000'),
+          );
+
+          await assert.rejects(
+            withWorkspaceTransaction(appPool, wsA, async (client) => {
+              await client.query(
+                "INSERT INTO doc_updates (workspace_id, page_id, update) SELECT $1, $2, decode('0b', 'hex') FROM generate_series(1, 3)",
+                [wsA, multiPageId],
+              );
+            }),
+            (error: unknown) => isPgErrorCode(error, '22000'),
+          );
+
+          await assert.rejects(
+            withWorkspaceTransaction(appPool, wsA, async (client) => {
+              await client.query(
+                'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3), ($1, $4, $5)',
+                [wsA, multiPageId, Buffer.from([0x06]), otherPageId, Buffer.from([0x07])],
+              );
+            }),
+            (error: unknown) => isPgErrorCode(error, '22000'),
+          );
+
+          const afterRejected = await withWorkspaceTransaction(appPool, wsA, async (client) => {
+            const own = await client.query<{ seq: string }>(
+              'SELECT seq::text AS seq FROM doc_updates WHERE workspace_id = $1 AND page_id = $2 ORDER BY seq',
+              [wsA, multiPageId],
+            );
+            const other = await client.query<{ count: number }>(
+              'SELECT count(*)::int AS count FROM doc_updates WHERE workspace_id = $1 AND page_id = $2',
+              [wsA, otherPageId],
+            );
+            return {
+              ownSeqs: own.rows.map((r) => r.seq),
+              otherCount: other.rows[0]?.count,
+            };
+          });
+          assert.deepEqual(
+            afterRejected.ownSeqs,
+            ['1'],
+            'rejected multi-row inserts committed no rows',
+          );
+          assert.equal(
+            afterRejected.otherCount,
+            0,
+            'cross-page multi-row insert rolled back fully',
+          );
+
+          const followingSeqs = await withWorkspaceTransaction(appPool, wsA, async (client) => {
+            const s2 = await client.query<{ seq: string }>(insertAutoSql, [
+              wsA,
+              multiPageId,
+              Buffer.from([0x08]),
+            ]);
+            const s20 = await client.query<{ seq: string }>(
+              'INSERT INTO doc_updates (workspace_id, page_id, seq, update) VALUES ($1, $2, $3, $4) RETURNING seq::text AS seq',
+              [wsA, multiPageId, '20', Buffer.from([0x09])],
+            );
+            const s21 = await client.query<{ seq: string }>(insertAutoSql, [
+              wsA,
+              multiPageId,
+              Buffer.from([0x0a]),
+            ]);
+            return [s2.rows[0]?.seq, s20.rows[0]?.seq, s21.rows[0]?.seq];
+          });
+          assert.deepEqual(followingSeqs, ['2', '20', '21']);
+        } finally {
+          await withWorkspaceTransaction(appPool, wsA, async (client) => {
+            await client.query('DELETE FROM pages WHERE workspace_id = $1 AND id IN ($2, $3)', [
+              wsA,
+              multiPageId,
+              otherPageId,
+            ]);
+          });
         }
       },
     );

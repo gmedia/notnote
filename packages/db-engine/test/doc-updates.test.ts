@@ -46,6 +46,8 @@ interface ParsedTrigger {
   readonly timing: string;
   readonly event: string;
   readonly table: string;
+  readonly level: 'ROW' | 'STATEMENT';
+  readonly transitionTable: string | null;
   readonly functionName: string;
 }
 
@@ -77,6 +79,8 @@ const SEQ_FUNCTION_NAME = 'assign_doc_update_seq';
 const SEQ_TRIGGER_NAME = 'doc_updates_assign_seq';
 const SEQ_GUARD_FUNCTION_NAME = 'prevent_doc_update_seq_update';
 const SEQ_GUARD_TRIGGER_NAME = 'doc_updates_prevent_seq_update';
+const MULTI_ROW_FUNCTION_NAME = 'reject_multi_row_doc_update';
+const MULTI_ROW_TRIGGER_NAME = 'doc_updates_reject_multi_row';
 const TENANT_PREDICATE =
   "workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid";
 const FUNCTION_SEARCH_PATH = 'pg_catalog, public, pg_temp';
@@ -84,6 +88,8 @@ const SEQ_FUNCTION_BODY =
   "DECLARE high_water bigint; BEGIN PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text)); SELECT COALESCE(max(seq), 0) INTO high_water FROM public.doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id; IF NEW.seq IS NULL THEN NEW.seq := high_water + 1; ELSIF NEW.seq <= high_water THEN RAISE EXCEPTION 'doc_updates.seq % must exceed per-page high-water mark %', NEW.seq, high_water USING ERRCODE = '22000'; END IF; RETURN NEW; END;";
 const SEQ_GUARD_FUNCTION_BODY =
   "BEGIN IF NEW.seq IS DISTINCT FROM OLD.seq THEN RAISE EXCEPTION 'doc_updates.seq is immutable' USING ERRCODE = '22000'; END IF; RETURN NEW; END;";
+const MULTI_ROW_FUNCTION_BODY =
+  "DECLARE row_count bigint; BEGIN SELECT count(*) INTO row_count FROM new_rows; IF row_count > 1 THEN RAISE EXCEPTION 'doc_updates requires single-row INSERT statements, got % rows', row_count USING ERRCODE = '22000'; END IF; RETURN NULL; END;";
 const LOCK_CALL =
   'PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text));';
 const SEQ_GRANT_LINE = 'GRANT USAGE ON SEQUENCE doc_updates_seq_seq TO notnote_app;';
@@ -403,18 +409,28 @@ function parseFunctionStatement(statement: string): readonly [string, ParsedFunc
 
 function parseTriggerStatement(statement: string): ParsedTrigger {
   const match =
-    /^CREATE TRIGGER ([a-z_][a-z0-9_]*) (BEFORE|AFTER) (INSERT|UPDATE|DELETE) ON ([a-z_][a-z0-9_]*) FOR EACH ROW EXECUTE FUNCTION ([a-z_][a-z0-9_]*)\(\)$/.exec(
+    /^CREATE TRIGGER ([a-z_][a-z0-9_]*) (BEFORE|AFTER) (INSERT|UPDATE|DELETE) ON ([a-z_][a-z0-9_]*)(?: REFERENCING NEW TABLE AS ([a-z_][a-z0-9_]*))? FOR EACH (ROW|STATEMENT) EXECUTE FUNCTION ([a-z_][a-z0-9_]*)\(\)$/.exec(
       statement,
     );
-  if (!match || !match[1] || !match[2] || !match[3] || !match[4] || !match[5]) {
+  if (!match || !match[1] || !match[2] || !match[3] || !match[4] || !match[6] || !match[7]) {
     throw new Error(`Bad or unsupported CREATE TRIGGER: ${statement}`);
+  }
+  const level = match[6] as 'ROW' | 'STATEMENT';
+  const transitionTable = match[5] ?? null;
+  if (level === 'ROW' && transitionTable !== null) {
+    throw new Error(`ROW trigger cannot declare a transition table: ${statement}`);
+  }
+  if (level === 'STATEMENT' && transitionTable === null) {
+    throw new Error(`STATEMENT trigger must declare NEW TABLE transition table: ${statement}`);
   }
   return {
     name: match[1],
     timing: match[2],
     event: match[3],
     table: match[4],
-    functionName: match[5],
+    level,
+    transitionTable,
+    functionName: match[7],
   };
 }
 
@@ -544,7 +560,7 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
   if (up.tables.size !== 2 || !sameSet([...up.tables.keys()], NEW_TABLES)) {
     throw new Error('Up table set must be exactly doc_updates and page_snapshots');
   }
-  if (up.statementCount !== 14 || up.drops.length !== 0) {
+  if (up.statementCount !== 16 || up.drops.length !== 0) {
     throw new Error(
       'Up must contain only the expected table, seq trigger, RLS, policy, grant statements',
     );
@@ -578,25 +594,38 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
   validateForeignKeys(pageSnapshots);
 
   if (
-    up.functions.size !== 2 ||
+    up.functions.size !== 3 ||
     up.functions.get(SEQ_FUNCTION_NAME)?.body !== SEQ_FUNCTION_BODY ||
     up.functions.get(SEQ_GUARD_FUNCTION_NAME)?.body !== SEQ_GUARD_FUNCTION_BODY ||
+    up.functions.get(MULTI_ROW_FUNCTION_NAME)?.body !== MULTI_ROW_FUNCTION_BODY ||
     up.functions.get(SEQ_FUNCTION_NAME)?.searchPath !== FUNCTION_SEARCH_PATH ||
     up.functions.get(SEQ_GUARD_FUNCTION_NAME)?.searchPath !== FUNCTION_SEARCH_PATH ||
-    up.triggers.length !== 2 ||
+    up.functions.get(MULTI_ROW_FUNCTION_NAME)?.searchPath !== FUNCTION_SEARCH_PATH ||
+    up.triggers.length !== 3 ||
     up.triggers[0]?.name !== SEQ_TRIGGER_NAME ||
     up.triggers[0]?.timing !== 'BEFORE' ||
     up.triggers[0]?.event !== 'INSERT' ||
     up.triggers[0]?.table !== 'doc_updates' ||
+    up.triggers[0]?.level !== 'ROW' ||
+    up.triggers[0]?.transitionTable !== null ||
     up.triggers[0]?.functionName !== SEQ_FUNCTION_NAME ||
     up.triggers[1]?.name !== SEQ_GUARD_TRIGGER_NAME ||
     up.triggers[1]?.timing !== 'BEFORE' ||
     up.triggers[1]?.event !== 'UPDATE' ||
     up.triggers[1]?.table !== 'doc_updates' ||
-    up.triggers[1]?.functionName !== SEQ_GUARD_FUNCTION_NAME
+    up.triggers[1]?.level !== 'ROW' ||
+    up.triggers[1]?.transitionTable !== null ||
+    up.triggers[1]?.functionName !== SEQ_GUARD_FUNCTION_NAME ||
+    up.triggers[2]?.name !== MULTI_ROW_TRIGGER_NAME ||
+    up.triggers[2]?.timing !== 'AFTER' ||
+    up.triggers[2]?.event !== 'INSERT' ||
+    up.triggers[2]?.table !== 'doc_updates' ||
+    up.triggers[2]?.level !== 'STATEMENT' ||
+    up.triggers[2]?.transitionTable !== 'new_rows' ||
+    up.triggers[2]?.functionName !== MULTI_ROW_FUNCTION_NAME
   ) {
     throw new Error(
-      'Per-page commit-serializing seq allocation and seq-update guard triggers required',
+      'Per-page seq allocation, seq-update guard, and single-row insert guard required',
     );
   }
 
@@ -649,9 +678,13 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
   }
 
   if (
-    down.statementCount !== 4 ||
+    down.statementCount !== 5 ||
     !sameList(down.drops, ['page_snapshots', 'doc_updates']) ||
-    !sameList(down.functionDrops, [SEQ_GUARD_FUNCTION_NAME, SEQ_FUNCTION_NAME]) ||
+    !sameList(down.functionDrops, [
+      MULTI_ROW_FUNCTION_NAME,
+      SEQ_GUARD_FUNCTION_NAME,
+      SEQ_FUNCTION_NAME,
+    ]) ||
     down.tables.size !== 0 ||
     down.policies.length !== 0 ||
     down.rlsEnabled.size !== 0 ||
@@ -662,7 +695,7 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
     !sameSet(down.drops, [...up.tables.keys()])
   ) {
     throw new Error(
-      'down.sql must drop exactly the two new tables and the two seq trigger functions',
+      'down.sql must drop exactly the two new tables and the three trigger functions',
     );
   }
 }
@@ -723,12 +756,15 @@ describe('0002_doc_updates SQL invariants', () => {
     expect(parsed.functions.get(SEQ_GUARD_FUNCTION_NAME)?.body).toContain('IS DISTINCT FROM');
     expect(parsed.functions.get(SEQ_FUNCTION_NAME)?.searchPath).toBe(FUNCTION_SEARCH_PATH);
     expect(parsed.functions.get(SEQ_GUARD_FUNCTION_NAME)?.searchPath).toBe(FUNCTION_SEARCH_PATH);
+    expect(parsed.functions.get(MULTI_ROW_FUNCTION_NAME)?.searchPath).toBe(FUNCTION_SEARCH_PATH);
     expect(parsed.triggers).toEqual([
       {
         name: SEQ_TRIGGER_NAME,
         timing: 'BEFORE',
         event: 'INSERT',
         table: 'doc_updates',
+        level: 'ROW',
+        transitionTable: null,
         functionName: SEQ_FUNCTION_NAME,
       },
       {
@@ -736,7 +772,18 @@ describe('0002_doc_updates SQL invariants', () => {
         timing: 'BEFORE',
         event: 'UPDATE',
         table: 'doc_updates',
+        level: 'ROW',
+        transitionTable: null,
         functionName: SEQ_GUARD_FUNCTION_NAME,
+      },
+      {
+        name: MULTI_ROW_TRIGGER_NAME,
+        timing: 'AFTER',
+        event: 'INSERT',
+        table: 'doc_updates',
+        level: 'STATEMENT',
+        transitionTable: 'new_rows',
+        functionName: MULTI_ROW_FUNCTION_NAME,
       },
     ]);
     expect(
@@ -761,6 +808,10 @@ describe('0002_doc_updates SQL invariants', () => {
       'CREATE TRIGGER doc_updates_assign_seq BEFORE INSERT ON doc_updates FOR EACH ROW EXECUTE FUNCTION assign_doc_update_seq();';
     const guardTriggerStmt =
       'CREATE TRIGGER doc_updates_prevent_seq_update BEFORE UPDATE ON doc_updates FOR EACH ROW EXECUTE FUNCTION prevent_doc_update_seq_update();';
+    const multiRowTriggerStmt =
+      'CREATE TRIGGER doc_updates_reject_multi_row AFTER INSERT ON doc_updates REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION reject_multi_row_doc_update();';
+    const seqFnHeader = `CREATE FUNCTION assign_doc_update_seq() RETURNS trigger LANGUAGE plpgsql SET search_path = ${FUNCTION_SEARCH_PATH} AS $$\nDECLARE`;
+    const multiRowFnHeader = `CREATE FUNCTION reject_multi_row_doc_update() RETURNS trigger LANGUAGE plpgsql SET search_path = ${FUNCTION_SEARCH_PATH} AS $$\nDECLARE`;
     const lockKey = 'hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text)';
 
     const upCases: ReadonlyArray<readonly [string, string, string]> = [
@@ -850,23 +901,23 @@ describe('0002_doc_updates SQL invariants', () => {
       ],
       [
         'pg_temp listed first in seq function search_path',
-        `SET search_path = ${FUNCTION_SEARCH_PATH} AS $$\nDECLARE`,
-        'SET search_path = pg_temp, public AS $$\nDECLARE',
+        seqFnHeader,
+        `CREATE FUNCTION assign_doc_update_seq() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_temp, public AS $$\nDECLARE`,
       ],
       [
         'pg_temp omitted from seq function search_path',
-        `SET search_path = ${FUNCTION_SEARCH_PATH} AS $$\nDECLARE`,
-        'SET search_path = pg_catalog, public AS $$\nDECLARE',
+        seqFnHeader,
+        `CREATE FUNCTION assign_doc_update_seq() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$\nDECLARE`,
       ],
       [
         'search_path setting removed from seq function',
-        `LANGUAGE plpgsql SET search_path = ${FUNCTION_SEARCH_PATH} AS $$\nDECLARE`,
-        'LANGUAGE plpgsql AS $$\nDECLARE',
+        seqFnHeader,
+        'CREATE FUNCTION assign_doc_update_seq() RETURNS trigger LANGUAGE plpgsql AS $$\nDECLARE',
       ],
       [
         'search_path setting removed from seq guard function',
-        `LANGUAGE plpgsql SET search_path = ${FUNCTION_SEARCH_PATH} AS $$\nBEGIN`,
-        'LANGUAGE plpgsql AS $$\nBEGIN',
+        `CREATE FUNCTION prevent_doc_update_seq_update() RETURNS trigger LANGUAGE plpgsql SET search_path = ${FUNCTION_SEARCH_PATH} AS $$\nBEGIN`,
+        'CREATE FUNCTION prevent_doc_update_seq_update() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN',
       ],
       [
         'session lock instead of xact lock',
@@ -923,6 +974,43 @@ describe('0002_doc_updates SQL invariants', () => {
         'IF NEW.seq IS DISTINCT FROM OLD.seq THEN',
         'IF FALSE THEN',
       ],
+      ['multi-row insert guard trigger removed', `${multiRowTriggerStmt}\n`, ''],
+      [
+        'multi-row insert guard changed to BEFORE instead of AFTER',
+        multiRowTriggerStmt,
+        multiRowTriggerStmt.replace(' AFTER INSERT ', ' BEFORE INSERT '),
+      ],
+      [
+        'multi-row insert guard changed to row-level without transition table',
+        multiRowTriggerStmt,
+        'CREATE TRIGGER doc_updates_reject_multi_row AFTER INSERT ON doc_updates FOR EACH ROW EXECUTE FUNCTION reject_multi_row_doc_update();',
+      ],
+      [
+        'multi-row insert guard on wrong table',
+        multiRowTriggerStmt,
+        multiRowTriggerStmt.replace('ON doc_updates', 'ON page_snapshots'),
+      ],
+      [
+        'multi-row insert guard threshold weakened',
+        'IF row_count > 1 THEN',
+        'IF row_count > 2 THEN',
+      ],
+      ['multi-row insert guard condition disabled', 'IF row_count > 1 THEN', 'IF FALSE THEN'],
+      [
+        'multi-row insert guard count query bypassed',
+        'SELECT count(*) INTO row_count FROM new_rows;',
+        'SELECT 1 INTO row_count;',
+      ],
+      [
+        'pg_temp listed first in multi-row guard search_path',
+        multiRowFnHeader,
+        'CREATE FUNCTION reject_multi_row_doc_update() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_temp AS $$\nDECLARE',
+      ],
+      [
+        'search_path setting removed from multi-row guard function',
+        multiRowFnHeader,
+        'CREATE FUNCTION reject_multi_row_doc_update() RETURNS trigger LANGUAGE plpgsql AS $$\nDECLARE',
+      ],
       [
         'IF NOT EXISTS on table',
         'CREATE TABLE doc_updates (',
@@ -952,6 +1040,11 @@ describe('0002_doc_updates SQL invariants', () => {
       [
         'down missing seq guard function drop',
         `DROP FUNCTION IF EXISTS ${SEQ_GUARD_FUNCTION_NAME}();\n`,
+        '',
+      ],
+      [
+        'down missing multi-row guard function drop',
+        `DROP FUNCTION IF EXISTS ${MULTI_ROW_FUNCTION_NAME}();\n`,
         '',
       ],
       [
