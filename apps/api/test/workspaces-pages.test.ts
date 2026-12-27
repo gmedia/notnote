@@ -1,7 +1,8 @@
 import { EventEmitter, once } from 'node:events';
 import { Server } from 'node:http';
+import { createServer as createTcpServer, type Socket } from 'node:net';
 import { NotNoteError } from '@notnote/shared';
-import type { Pool } from 'pg';
+import { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInMemoryWorkspacePageStore } from '../src/in-memory-store';
 import type { WorkspacePageStore } from '../src/repository';
@@ -877,6 +878,154 @@ describe('runServer bounded Postgres pool shutdown', () => {
       'postgresql://rls-unused@127.0.0.1:1/rls-db',
       'postgresql://notnote:notnote@127.0.0.1:5432/notnote',
     ]);
+  });
+
+  it('passes a bounded connection timeout to both owned pools', async () => {
+    const rlsFake = fakeOwnedPool(() => Promise.resolve(undefined));
+    const adminFake = fakeOwnedPool(() => Promise.resolve(undefined));
+    const configs: { connectionString: string; connectionTimeoutMillis: number }[] = [];
+    const pools = [rlsFake.pool, adminFake.pool];
+    const signals = new EventEmitter();
+    const stdout = new TextOutput();
+    const stderr = new TextOutput();
+    let poolIndex = 0;
+    const exitPromise = runServer({
+      env: {
+        API_HOST: '127.0.0.1',
+        API_PORT: '0',
+        DATABASE_URL: 'postgresql://rls-unused@127.0.0.1:1/rls-db',
+      },
+      signals,
+      stdout,
+      stderr,
+      createPool: (config) => {
+        configs.push({
+          connectionString: config.connectionString,
+          connectionTimeoutMillis: config.connectionTimeoutMillis,
+        });
+        const next = pools[poolIndex++];
+        if (!next) throw new Error('unexpected extra pool');
+        return next;
+      },
+    });
+    await vi.waitFor(() => expect(stdout.text).toContain('Listening on'), { interval: 5 });
+    signals.emit('SIGTERM');
+    expect(await exitPromise).toBe(0);
+    expect(configs).toEqual([
+      {
+        connectionString: 'postgresql://rls-unused@127.0.0.1:1/rls-db',
+        connectionTimeoutMillis: 5_000,
+      },
+      {
+        connectionString: 'postgresql://notnote:notnote@127.0.0.1:5432/notnote',
+        connectionTimeoutMillis: 5_000,
+      },
+    ]);
+  });
+
+  it('cancels a blackholed in-progress pg connection on SIGTERM and closes its socket before returning', async () => {
+    const serverSideSockets = new Set<Socket>();
+    const blackhole = createTcpServer((socket) => {
+      serverSideSockets.add(socket);
+      socket.on('close', () => serverSideSockets.delete(socket));
+      socket.on('error', () => undefined);
+    });
+    cleanups.push(async () => {
+      for (const socket of serverSideSockets) socket.destroy();
+      if (blackhole.listening) {
+        await new Promise<void>((resolve) => blackhole.close(() => resolve()));
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      blackhole.once('error', reject);
+      blackhole.listen({ host: '127.0.0.1', port: 0 }, () => resolve());
+    });
+    const address = blackhole.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('Blackhole server did not bind a TCP port');
+    }
+    const blackholeUrl = `postgresql://user:pass@127.0.0.1:${address.port}/blackhole`;
+    const ownedPools: Pool[] = [];
+    const signals = new EventEmitter();
+    const stdout = new TextOutput();
+    const stderr = new TextOutput();
+    let baseUrl = '';
+    const exitPromise = runServer({
+      env: {
+        API_HOST: '127.0.0.1',
+        API_PORT: '0',
+        DATABASE_URL: blackholeUrl,
+        DATABASE_ADMIN_URL: blackholeUrl,
+      },
+      signals,
+      stdout,
+      stderr,
+      stopLimitMs: 80,
+      createPool: (config) => {
+        const pool = new Pool(config);
+        ownedPools.push(pool);
+        return pool;
+      },
+    });
+    cleanups.push(async () => {
+      signals.emit('SIGTERM');
+      await exitPromise.catch(() => undefined);
+    });
+    await vi.waitFor(() => expect(stdout.text).toContain('Listening on'), { interval: 5 });
+    baseUrl = stdout.text.match(/Listening on (.*)\n/)?.[1] ?? '';
+    expect(baseUrl).not.toBe('');
+
+    const requestSettled = fetch(`${baseUrl}/v1/workspaces`, {
+      headers: { authorization: 'Bearer stub:alice' },
+    }).catch(() => undefined);
+
+    interface ConnectingClient {
+      readonly _connecting?: boolean;
+      readonly connection?: { readonly stream?: Socket };
+    }
+    const poolInternals = (pool: Pool) =>
+      pool as unknown as {
+        readonly _clients: ConnectingClient[];
+        readonly ended: boolean;
+        readonly options: { readonly connectionTimeoutMillis?: number };
+      };
+
+    await vi.waitFor(
+      () => {
+        const adminClients = poolInternals(ownedPools[1] as Pool)._clients;
+        expect(adminClients.length).toBe(1);
+        expect(serverSideSockets.size).toBe(1);
+      },
+      { interval: 5, timeout: 2_000 },
+    );
+    const adminPool = poolInternals(ownedPools[1] as Pool);
+    const connectingClient = adminPool._clients[0];
+    expect(connectingClient?._connecting).toBe(true);
+    expect(adminPool.options.connectionTimeoutMillis).toBe(5_000);
+    const connectingStream = connectingClient?.connection?.stream;
+    expect(connectingStream?.destroyed).toBe(false);
+
+    const startedAt = performance.now();
+    signals.emit('SIGTERM');
+    const exitCode = await exitPromise;
+    const elapsed = performance.now() - startedAt;
+
+    expect(exitCode).toBe(1);
+    expect(elapsed).toBeLessThan(2_000);
+    expect(stderr.text).toBe('PostgreSQL pool close timed out\n');
+    expect(connectingStream?.destroyed).toBe(true);
+    expect(connectingStream?.closed).toBe(true);
+    for (const pool of ownedPools) {
+      expect(poolInternals(pool).ended).toBe(true);
+      expect(poolInternals(pool)._clients.length).toBe(0);
+    }
+    const lingeringDbSockets = process
+      ._getActiveHandles()
+      .map((handle) => handle as unknown as { readonly remotePort?: number })
+      .filter((handle) => handle.remotePort === address.port);
+    expect(lingeringDbSockets).toHaveLength(0);
+    await requestSettled;
+    expect(signals.eventNames()).toEqual([]);
   });
 });
 

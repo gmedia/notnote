@@ -26,6 +26,8 @@ const CORS_ORIGIN_MESSAGE =
 const WORKSPACE_IDS_MESSAGE = 'API_WORKSPACE_IDS must be a comma-separated list of UUIDs';
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 const STOP_LIMIT_MS = 5_000;
+const POOL_CONNECTION_TIMEOUT_MS = 5_000;
+const POOL_CLOSE_GRACE_MAX_MS = 250;
 
 const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   invalid_token: 401,
@@ -85,7 +87,10 @@ export interface RunServerOptions {
   readonly stderr: Output;
   readonly stopLimitMs?: number;
   readonly store?: WorkspacePageStore;
-  readonly createPool?: (config: { readonly connectionString: string }) => Pool;
+  readonly createPool?: (config: {
+    readonly connectionString: string;
+    readonly connectionTimeoutMillis: number;
+  }) => Pool;
 }
 
 export function readSettings(env: Environment): ServerSettings {
@@ -537,9 +542,16 @@ export async function runServer(options: RunServerOptions): Promise<number> {
         ? adminUrlRaw
         : DEFAULT_ADMIN_DATABASE_URL;
     const createPool =
-      options.createPool ?? ((config: { connectionString: string }) => new Pool(config));
-    const pool = createPool({ connectionString: databaseUrl });
-    const adminPool = createPool({ connectionString: adminDatabaseUrl });
+      options.createPool ??
+      ((config: { connectionString: string; connectionTimeoutMillis: number }) => new Pool(config));
+    const pool = createPool({
+      connectionString: databaseUrl,
+      connectionTimeoutMillis: POOL_CONNECTION_TIMEOUT_MS,
+    });
+    const adminPool = createPool({
+      connectionString: adminDatabaseUrl,
+      connectionTimeoutMillis: POOL_CONNECTION_TIMEOUT_MS,
+    });
     for (const owned of [pool, adminPool]) {
       owned.on('error', () => {
         stderr.write('PostgreSQL pool error\n');
@@ -586,50 +598,88 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   return 0;
 }
 
+interface PoolTeardownStream {
+  readonly closed?: boolean;
+  destroy(): void;
+  on?(event: 'error', listener: (error: unknown) => void): unknown;
+  once?(event: 'close', listener: () => void): unknown;
+}
+
 function closePoolWithinLimit(
   pool: Pool,
   limitMs: number,
 ): Promise<'closed' | 'failed' | 'timed_out'> {
   return new Promise((resolve) => {
     let settled = false;
+    let timedOut = false;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    const graceMs = Math.max(25, Math.min(POOL_CLOSE_GRACE_MAX_MS, limitMs));
     const finish = (outcome: 'closed' | 'failed' | 'timed_out') => {
       if (settled) {
         return;
       }
       settled = true;
       clearTimeout(timer);
+      if (graceTimer !== undefined) {
+        clearTimeout(graceTimer);
+      }
       resolve(outcome);
     };
+    let endPromise: Promise<void>;
     const timer = setTimeout(() => {
-      destroyActivePoolSockets(pool);
-      finish('timed_out');
+      timedOut = true;
+      const socketsClosed = destroyActivePoolSockets(pool);
+      graceTimer = setTimeout(() => finish('timed_out'), graceMs);
+      void Promise.allSettled([endPromise, ...socketsClosed]).then(() => {
+        if (timedOut) {
+          finish('timed_out');
+        }
+      });
     }, limitMs);
-    Promise.resolve()
+    endPromise = Promise.resolve()
       .then(() => pool.end())
       .then(
-        () => finish('closed'),
-        () => finish('failed'),
+        () => finish(timedOut ? 'timed_out' : 'closed'),
+        () => finish(timedOut ? 'timed_out' : 'failed'),
       );
   });
 }
 
-function destroyActivePoolSockets(pool: Pool): void {
+function destroyActivePoolSockets(pool: Pool): Promise<void>[] {
   const internal = pool as unknown as {
     readonly _clients?: Iterable<{
       on?(event: 'error', listener: (error: unknown) => void): unknown;
-      readonly connection?: { readonly stream?: { destroy(): void } };
+      readonly connection?: { readonly stream?: PoolTeardownStream };
     }>;
   };
+  const closedPromises: Promise<void>[] = [];
   for (const client of internal._clients ?? []) {
     try {
-      // Checked-out pg clients have no idle error listener, so swallow transport errors
-      // emitted by the client itself when its socket is torn down mid-query.
+      // Connecting and checked-out pg clients can emit transport errors while their
+      // socket is torn down; swallow them so shutdown never raises uncaught errors.
       client.on?.('error', () => undefined);
-      client.connection?.stream?.destroy();
+      const stream = client.connection?.stream;
+      if (stream === undefined) {
+        continue;
+      }
+      if (stream.closed === true) {
+        continue;
+      }
+      const once = stream.once;
+      if (typeof once === 'function') {
+        closedPromises.push(
+          new Promise<void>((resolve) => {
+            once.call(stream, 'close', () => resolve());
+          }),
+        );
+      }
+      stream.on?.('error', () => undefined);
+      stream.destroy();
     } catch {
       // Best-effort socket teardown during bounded shutdown.
     }
   }
+  return closedPromises;
 }
 
 function listen(server: Server, settings: ServerSettings): Promise<void> {
