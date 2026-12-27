@@ -1,6 +1,7 @@
 import { EventEmitter, once } from 'node:events';
 import { Server } from 'node:http';
 import { NotNoteError } from '@notnote/shared';
+import type { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInMemoryWorkspacePageStore } from '../src/in-memory-store';
 import type { WorkspacePageStore } from '../src/repository';
@@ -726,6 +727,98 @@ describe('runServer store and API_WORKSPACE_IDS wiring', () => {
     expect(listenSpy).not.toHaveBeenCalled();
     expect(process.listenerCount('SIGINT')).toBe(initialSigint);
     expect(process.listenerCount('SIGTERM')).toBe(initialSigterm);
+  });
+});
+
+describe('runServer bounded Postgres pool shutdown', () => {
+  function fakeOwnedPool(endImpl: () => Promise<void>) {
+    const emitter = new EventEmitter() as EventEmitter & {
+      end: () => Promise<void>;
+      _clients: { connection: { stream: { destroy(): void } } }[];
+    };
+    const outstandingQueries = new Set(['query-blocked-on-lock']);
+    const destroySocket = vi.fn(() => {
+      outstandingQueries.clear();
+    });
+    emitter._clients = [{ connection: { stream: { destroy: destroySocket } } }];
+    emitter.end = vi.fn(endImpl);
+    return {
+      pool: emitter as unknown as Pool,
+      outstandingQueries,
+      destroySocket,
+      end: emitter.end,
+    };
+  }
+
+  it('bounds SIGTERM pool shutdown with an outstanding query and tears down hung client sockets', async () => {
+    const fake = fakeOwnedPool(() => new Promise<void>(() => undefined));
+    const signals = new EventEmitter();
+    const stdout = new TextOutput();
+    const stderr = new TextOutput();
+    const createPool = vi.fn(() => fake.pool);
+    const exitPromise = runServer({
+      env: {
+        API_HOST: '127.0.0.1',
+        API_PORT: '0',
+        DATABASE_URL: 'postgresql://unused@127.0.0.1:1/unused',
+      },
+      signals,
+      stdout,
+      stderr,
+      stopLimitMs: 50,
+      createPool,
+    });
+    cleanups.push(() => {
+      signals.emit('SIGTERM');
+      return exitPromise;
+    });
+
+    await vi.waitFor(() => expect(stdout.text).toContain('Listening on'), { interval: 5 });
+    expect(fake.outstandingQueries.size).toBe(1);
+
+    const startedAt = performance.now();
+    signals.emit('SIGTERM');
+    expect(await exitPromise).toBe(1);
+    const elapsed = performance.now() - startedAt;
+
+    expect(elapsed).toBeLessThan(2_000);
+    expect(createPool).toHaveBeenCalledTimes(1);
+    expect(fake.end).toHaveBeenCalledTimes(1);
+    expect(fake.destroySocket).toHaveBeenCalledTimes(1);
+    expect(fake.outstandingQueries.size).toBe(0);
+    expect(stderr.text).toBe('PostgreSQL pool close timed out\n');
+    expect(signals.eventNames()).toEqual([]);
+  });
+
+  it('closes an idle owned pool cleanly within the stop limit and reports pool end errors', async () => {
+    for (const failure of [false, true]) {
+      const fake = fakeOwnedPool(() =>
+        failure
+          ? Promise.reject(new Error('pool close detail must not leak'))
+          : Promise.resolve(undefined),
+      );
+      const signals = new EventEmitter();
+      const stdout = new TextOutput();
+      const stderr = new TextOutput();
+      const exitPromise = runServer({
+        env: {
+          API_HOST: '127.0.0.1',
+          API_PORT: '0',
+          DATABASE_URL: 'postgresql://unused@127.0.0.1:1/unused',
+        },
+        signals,
+        stdout,
+        stderr,
+        stopLimitMs: 500,
+        createPool: () => fake.pool,
+      });
+      await vi.waitFor(() => expect(stdout.text).toContain('Listening on'), { interval: 5 });
+      signals.emit('SIGTERM');
+      expect(await exitPromise).toBe(failure ? 1 : 0);
+      expect(fake.end).toHaveBeenCalledTimes(1);
+      expect(fake.destroySocket).not.toHaveBeenCalled();
+      expect(stderr.text).toBe(failure ? 'Failed to close PostgreSQL pool\n' : '');
+    }
   });
 });
 

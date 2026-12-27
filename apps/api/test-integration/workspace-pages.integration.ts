@@ -202,8 +202,9 @@ test(
     let singlePool: Pool | undefined;
     const extraPools: Pool[] = [];
     const httpServers: Server[] = [];
-    const runningSignals: { signals: SignalSource; done: Promise<number> }[] = [];
+    const runningSignals: { signals: EventEmitter; done: Promise<number> }[] = [];
     let createdDb = false;
+    let bodyFailed = false;
 
     try {
       await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
@@ -1118,7 +1119,8 @@ test(
             stdout: { write: (text: string) => void (outText += text) },
             stderr: { write: (text: string) => void (errText += text) },
           });
-          runningSignals.push({ signals: runSignals as unknown as SignalSource, done: runDone });
+          void runDone.catch(() => undefined);
+          runningSignals.push({ signals: runSignals, done: runDone });
 
           let runUrl = '';
           for (let i = 0; i < 100; i += 1) {
@@ -1171,6 +1173,90 @@ test(
       );
 
       await t.test(
+        'SIGTERM bounds runServer pool shutdown with an outstanding query on a locked row',
+        async () => {
+          const lockClient = await adminPool!.connect();
+          const runSignals = new EventEmitter();
+          let outText = '';
+          let errText = '';
+          let runDone: Promise<number> | undefined;
+          try {
+            await lockClient.query('BEGIN');
+            await lockClient.query('SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [w0Id]);
+
+            runDone = runServer({
+              env: {
+                API_HOST: '127.0.0.1',
+                API_PORT: '0',
+                DATABASE_URL: appTestUrl,
+              } satisfies Environment,
+              signals: runSignals as unknown as SignalSource,
+              stdout: { write: (text: string) => void (outText += text) },
+              stderr: { write: (text: string) => void (errText += text) },
+              stopLimitMs: 300,
+            });
+            void runDone.catch(() => undefined);
+            runningSignals.push({ signals: runSignals, done: runDone });
+
+            let runUrl = '';
+            for (let i = 0; i < 100; i += 1) {
+              const match = /Listening on (http:\/\/[^\s]+)/.exec(outText);
+              if (match?.[1]) {
+                runUrl = match[1];
+                break;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            assert.ok(runUrl !== '', 'runServer for hung query test did not start');
+
+            const blockedRequest = requestJson(
+              runUrl,
+              tokenA,
+              'POST',
+              `/v1/workspaces/${w0Id}/pages`,
+              { title: 'Blocked on workspace lock' },
+            ).catch(() => undefined);
+
+            let lockWaiters = 0;
+            for (let i = 0; i < 100; i += 1) {
+              lockWaiters = await countFor(
+                maintenancePool,
+                "SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock' AND state = 'active'",
+                [testDb],
+              );
+              if (lockWaiters > 0) {
+                break;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            }
+            assert.ok(lockWaiters > 0, 'expected an outstanding query waiting on the row lock');
+
+            const startedAt = performance.now();
+            runSignals.emit('SIGTERM');
+            const code = await runDone;
+            const elapsedMs = performance.now() - startedAt;
+            await blockedRequest;
+
+            assert.equal(code, 1);
+            assert.ok(elapsedMs < 5_000, `SIGTERM took too long: ${elapsedMs} ms`);
+            assert.ok(
+              errText.includes('PostgreSQL pool close timed out\n'),
+              `unexpected stderr: ${errText}`,
+            );
+            assert.ok(!errText.includes(appTestUrl), 'stderr must not leak the connection URL');
+          } finally {
+            try {
+              await lockClient.query('ROLLBACK');
+            } catch {
+              // best effort release of the workspace row lock
+            }
+            lockClient.release();
+            runSignals.emit('SIGTERM');
+          }
+        },
+      );
+
+      await t.test(
         'directory rollback removes only routing objects and leaves RLS intact',
         async () => {
           await rollbackApiDirectorySetup(adminPool!);
@@ -1198,47 +1284,90 @@ test(
       );
 
       assert.deepEqual(poolErrors, []);
+    } catch (error) {
+      bodyFailed = true;
+      throw error;
     } finally {
+      const cleanupErrors: unknown[] = [];
       for (const item of runningSignals.splice(0)) {
         try {
-          const timeout = new Promise<number>((resolve) => setTimeout(() => resolve(0), 2000));
-          await Promise.race([item.done, timeout]);
-        } catch {
-          // best-effort shutdown before dropping the throwaway database
+          item.signals.emit('SIGTERM');
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            item.done.catch((error: unknown) => {
+              cleanupErrors.push(error);
+            }),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, 10_000);
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+          }
         }
       }
       for (const srv of httpServers.splice(0)) {
         try {
           await closeHttpServer(srv);
-        } catch {
-          // best effort
+        } catch (error) {
+          cleanupErrors.push(error);
         }
       }
       for (const pool of [singlePool, ...extraPools.splice(0), appPool, adminPool]) {
         if (pool !== undefined) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
           try {
-            await pool.end();
-          } catch {
-            // best effort close before dropping the throwaway database
+            await Promise.race([
+              pool.end().catch((error: unknown) => {
+                cleanupErrors.push(error);
+              }),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, 5_000);
+              }),
+            ]);
+          } finally {
+            if (timer !== undefined) {
+              clearTimeout(timer);
+            }
           }
         }
       }
       try {
         if (createdDb) {
-          await waitForZeroBackends(maintenancePool, testDb);
-          await maintenancePool.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
-          assert.equal(
-            await countFor(
-              maintenancePool,
-              'SELECT count(*)::int AS count FROM pg_database WHERE datname = $1',
-              [testDb],
-            ),
-            0,
-            'temporary test database must be dropped',
-          );
+          try {
+            await waitForZeroBackends(maintenancePool, testDb);
+          } catch {
+            // DROP DATABASE ... WITH (FORCE) below still terminates leftover backends.
+          }
+          try {
+            await maintenancePool.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+            assert.equal(
+              await countFor(
+                maintenancePool,
+                'SELECT count(*)::int AS count FROM pg_database WHERE datname = $1',
+                [testDb],
+              ),
+              0,
+              'temporary test database must be dropped',
+            );
+          } catch (error) {
+            cleanupErrors.push(error);
+          }
         }
       } finally {
-        await maintenancePool.end();
+        try {
+          await maintenancePool.end();
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+      }
+      if (!bodyFailed && cleanupErrors.length > 0) {
+        throw new AggregateError(cleanupErrors, 'Integration cleanup failed');
       }
     }
   },

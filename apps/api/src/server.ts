@@ -84,6 +84,7 @@ export interface RunServerOptions {
   readonly stderr: Output;
   readonly stopLimitMs?: number;
   readonly store?: WorkspacePageStore;
+  readonly createPool?: (config: { readonly connectionString: string }) => Pool;
 }
 
 export function readSettings(env: Environment): ServerSettings {
@@ -525,10 +526,13 @@ export async function runServer(options: RunServerOptions): Promise<number> {
 
   let ownedPool: Pool | undefined;
   let store: WorkspacePageStore;
+  const databaseUrl = env['DATABASE_URL'];
   if (options.store !== undefined) {
     store = options.store;
-  } else if (typeof env['DATABASE_URL'] === 'string' && env['DATABASE_URL'].trim() !== '') {
-    const pool = new Pool({ connectionString: env['DATABASE_URL'] });
+  } else if (typeof databaseUrl === 'string' && databaseUrl.trim() !== '') {
+    const pool = options.createPool
+      ? options.createPool({ connectionString: databaseUrl })
+      : new Pool({ connectionString: databaseUrl });
     pool.on('error', () => {
       stderr.write('PostgreSQL pool error\n');
     });
@@ -560,14 +564,63 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   stdout.write(`Listening on http://${boundHostAndPort(server)}\n`);
   await stopped;
   if (ownedPool !== undefined) {
-    try {
-      await ownedPool.end();
-    } catch {
+    const outcome = await closePoolWithinLimit(ownedPool, stopLimitMs);
+    if (outcome === 'timed_out') {
+      stderr.write('PostgreSQL pool close timed out\n');
+      return 1;
+    }
+    if (outcome === 'failed') {
       stderr.write('Failed to close PostgreSQL pool\n');
       return 1;
     }
   }
   return 0;
+}
+
+function closePoolWithinLimit(
+  pool: Pool,
+  limitMs: number,
+): Promise<'closed' | 'failed' | 'timed_out'> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (outcome: 'closed' | 'failed' | 'timed_out') => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => {
+      destroyActivePoolSockets(pool);
+      finish('timed_out');
+    }, limitMs);
+    Promise.resolve()
+      .then(() => pool.end())
+      .then(
+        () => finish('closed'),
+        () => finish('failed'),
+      );
+  });
+}
+
+function destroyActivePoolSockets(pool: Pool): void {
+  const internal = pool as unknown as {
+    readonly _clients?: Iterable<{
+      on?(event: 'error', listener: (error: unknown) => void): unknown;
+      readonly connection?: { readonly stream?: { destroy(): void } };
+    }>;
+  };
+  for (const client of internal._clients ?? []) {
+    try {
+      // Checked-out pg clients have no idle error listener, so swallow transport errors
+      // emitted by the client itself when its socket is torn down mid-query.
+      client.on?.('error', () => undefined);
+      client.connection?.stream?.destroy();
+    } catch {
+      // Best-effort socket teardown during bounded shutdown.
+    }
+  }
 }
 
 function listen(server: Server, settings: ServerSettings): Promise<void> {
