@@ -4,7 +4,16 @@ import { NotNoteError } from '@notnote/shared';
 import { Pool } from 'pg';
 import { parseStubSubject, resolveStubUserId } from './auth.js';
 import { health } from './health.js';
+import { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.js';
 import { createInMemoryWorkspacePageStore } from './in-memory-store.js';
+import {
+  MAX_UPDATE_JSON_BODY_BYTES,
+  decodePageUpdateBase64,
+  parsePageUpdateAfterSeq,
+  parsePageUpdateLimit,
+  type PageUpdatesStore,
+} from './page-updates.js';
+import { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
 import { createPostgresWorkspacePageStore } from './postgres-store.js';
 import {
   isUuid,
@@ -35,6 +44,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   invalid_page_id: 400,
   invalid_body: 400,
   invalid_json: 400,
+  invalid_query: 400,
   payload_too_large: 413,
   method_not_allowed: 405,
   workspace_not_found: 404,
@@ -46,11 +56,12 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   user_not_provisioned: 403,
 };
 
-type RouteShape = 'workspaces' | 'workspacePages' | 'page';
+type RouteShape = 'workspaces' | 'workspacePages' | 'pageUpdates' | 'page';
 
 interface MatchedRoute {
   readonly shape: RouteShape;
   readonly param?: string;
+  readonly secondParam?: string;
   readonly allow: string;
   readonly methods: readonly string[];
 }
@@ -68,6 +79,7 @@ export interface ServerSettings {
 export interface ApiServerOptions {
   readonly corsOrigin?: string;
   readonly store?: WorkspacePageStore;
+  readonly pageUpdatesStore?: PageUpdatesStore;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -87,6 +99,7 @@ export interface RunServerOptions {
   readonly stderr: Output;
   readonly stopLimitMs?: number;
   readonly store?: WorkspacePageStore;
+  readonly pageUpdatesStore?: PageUpdatesStore;
   readonly createPool?: (config: {
     readonly connectionString: string;
     readonly connectionTimeoutMillis: number;
@@ -170,6 +183,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
       methods: ['GET', 'POST'],
     };
   }
+  const pageUpdatesMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/updates$/.exec(pathname);
+  if (pageUpdatesMatch !== null) {
+    const workspaceParam = pageUpdatesMatch[1];
+    const pageParam = pageUpdatesMatch[2];
+    if (workspaceParam !== undefined && pageParam !== undefined) {
+      return {
+        shape: 'pageUpdates',
+        param: workspaceParam,
+        secondParam: pageParam,
+        allow: 'GET, POST',
+        methods: ['GET', 'POST'],
+      };
+    }
+  }
   const pageMatch = /^\/v1\/pages\/([^/]+)$/.exec(pathname);
   if (pageMatch?.[1] !== undefined) {
     return {
@@ -195,7 +222,12 @@ function decodeRouteParam(raw: string, code: string): string {
   return decoded.toLowerCase();
 }
 
-function readJsonObject(request: IncomingMessage): Promise<Record<string, unknown>> {
+function readJsonObject(
+  request: IncomingMessage,
+  maxBytes = MAX_JSON_BODY_BYTES,
+  oversizeCode = 'payload_too_large',
+  oversizeMessage = 'Request body exceeds the 1 MiB JSON limit',
+): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
@@ -203,14 +235,14 @@ function readJsonObject(request: IncomingMessage): Promise<Record<string, unknow
     let settled = false;
 
     const contentLength = Number(request.headers['content-length'] ?? '0');
-    if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) {
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
       overLimit = true;
     }
 
     request.on('data', (chunk: Buffer | string) => {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       totalBytes += buffer.length;
-      if (totalBytes > MAX_JSON_BODY_BYTES) {
+      if (totalBytes > maxBytes) {
         overLimit = true;
       }
       if (!overLimit) {
@@ -223,7 +255,7 @@ function readJsonObject(request: IncomingMessage): Promise<Record<string, unknow
       }
       settled = true;
       if (overLimit) {
-        reject(new NotNoteError('payload_too_large', 'Request body exceeds the 1 MiB JSON limit'));
+        reject(new NotNoteError(oversizeCode, oversizeMessage));
         return;
       }
       const text = Buffer.concat(chunks).toString('utf8');
@@ -300,6 +332,17 @@ function parseUpdatePageBody(body: Record<string, unknown>): UpdatePageInput {
   };
 }
 
+function createInMemoryUpdatesForWorkspaceStore(store: WorkspacePageStore): PageUpdatesStore {
+  return createInMemoryPageUpdatesStore({
+    checkPageAccess: async (userId, workspaceId, pageId) => {
+      const pages = await store.listPages(userId, workspaceId);
+      if (!pages.some((page) => page.id.toLowerCase() === pageId.toLowerCase())) {
+        throw new NotNoteError('page_not_found', 'Page not found');
+      }
+    },
+  });
+}
+
 function sendJson(
   response: ServerResponse,
   status: number,
@@ -330,6 +373,8 @@ function sendErrorEnvelope(
 export function createApiServer(options: ApiServerOptions = {}): Server {
   const corsOrigin = options.corsOrigin;
   const store = options.store ?? createInMemoryWorkspacePageStore();
+  const pageUpdatesStore =
+    options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
   const onError = options.onError;
 
   const handleError = (response: ServerResponse, error: unknown): void => {
@@ -463,6 +508,42 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         return;
       }
 
+      if (route.shape === 'pageUpdates') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
+        if (method === 'GET') {
+          request.resume();
+          const searchParams = new URL(request.url ?? '/', 'http://localhost').searchParams;
+          const afterSeq = parsePageUpdateAfterSeq(searchParams.get('afterSeq'));
+          const limit = parsePageUpdateLimit(searchParams.get('limit'));
+          const replayed = await pageUpdatesStore.replay(
+            userId,
+            workspaceId,
+            pageId,
+            afterSeq,
+            limit,
+          );
+          sendJson(response, 200, {
+            updates: replayed.updates,
+            nextAfterSeq: replayed.nextAfterSeq,
+          });
+          return;
+        }
+        const body = await readJsonObject(
+          request,
+          MAX_UPDATE_JSON_BODY_BYTES,
+          'invalid_body',
+          'Request body is too large for a page update',
+        );
+        const updateBuffer = decodePageUpdateBase64(body['update']);
+        const appended = await pageUpdatesStore.append(userId, workspaceId, pageId, updateBuffer);
+        sendJson(response, 201, {
+          seq: appended.seq,
+          createdAt: appended.createdAt,
+        });
+        return;
+      }
+
       const pageId = decodeRouteParam(route.param ?? '', 'invalid_page_id');
       if (method === 'DELETE') {
         request.resume();
@@ -532,9 +613,11 @@ export async function runServer(options: RunServerOptions): Promise<number> {
 
   const ownedPools: Pool[] = [];
   let store: WorkspacePageStore;
+  let pageUpdatesStore: PageUpdatesStore;
   const databaseUrl = env['DATABASE_URL'];
   if (options.store !== undefined) {
     store = options.store;
+    pageUpdatesStore = options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
   } else if (typeof databaseUrl === 'string' && databaseUrl.trim() !== '') {
     const adminUrlRaw = env['DATABASE_ADMIN_URL'];
     const adminDatabaseUrl =
@@ -559,13 +642,16 @@ export async function runServer(options: RunServerOptions): Promise<number> {
       ownedPools.push(owned);
     }
     store = createPostgresWorkspacePageStore({ pool, adminPool, workspaceIds });
+    pageUpdatesStore = options.pageUpdatesStore ?? createPostgresPageUpdatesStore({ pool });
   } else {
     store = createInMemoryWorkspacePageStore();
+    pageUpdatesStore = options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
   }
 
   const server = createApiServer({
     ...(settings.corsOrigin === undefined ? {} : { corsOrigin: settings.corsOrigin }),
     store,
+    pageUpdatesStore,
   });
   try {
     await listen(server, settings);
