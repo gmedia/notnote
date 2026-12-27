@@ -1,8 +1,9 @@
 import { withWorkspaceTransaction } from '@notnote/db-engine';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
+import { assertPageUpdateAccess, effectivePageAccess } from './page-grants.js';
 import { MEMBERSHIP_SQL, PAGE_ID_SQL } from './postgres-store.js';
-import { isListVisibleInTx, shouldEnforcePageGrants } from './postgres-store.js';
+import { chainGrantsInTx, shouldEnforcePageGrants } from './postgres-store.js';
 import {
   INSERT_UPDATE_BASE64_MESSAGE,
   MAX_PAGE_UPDATE_BYTES,
@@ -50,7 +51,6 @@ async function assertMemberAndPage(
   workspaceId: string,
   userId: string,
   pageId: string,
-  enforcePageGrants: boolean,
 ): Promise<void> {
   const membership = await client.query(MEMBERSHIP_SQL, [workspaceId, userId]);
   if (membership.rows.length === 0) {
@@ -60,9 +60,6 @@ async function assertMemberAndPage(
   if (page.rows.length === 0) {
     throw new NotNoteError('page_not_found', 'Page not found');
   }
-  if (enforcePageGrants && !(await isListVisibleInTx(client, workspaceId, pageId, userId))) {
-    throw new NotNoteError('page_not_found', 'Page not found');
-  }
 }
 
 export function createPostgresPageUpdatesStore(
@@ -70,6 +67,16 @@ export function createPostgresPageUpdatesStore(
 ): PageUpdatesStore {
   const pool = options.pool;
   const enforcePageGrants = shouldEnforcePageGrants(pool, options.enforcePageGrants);
+  async function assertUpdatesAcl(
+    c: PoolClient,
+    ids: { workspaceId: string; pageId: string },
+    uid: string,
+    act: 'append' | 'replay',
+  ) {
+    const l = await chainGrantsInTx(c, ids.workspaceId, ids.pageId, uid);
+    if (l.pageIdChain.length === 0) throw new NotNoteError('page_not_found', 'Page not found');
+    assertPageUpdateAccess(effectivePageAccess(l.grantsByPageId, l.pageIdChain, uid), act);
+  }
 
   return {
     async append(userId, workspaceId, pageId, update): Promise<AppendUpdateResult> {
@@ -81,7 +88,8 @@ export function createPostgresPageUpdatesStore(
         pool,
         ids.workspaceId,
         async (client): Promise<AppendUpdateResult> => {
-          await assertMemberAndPage(client, ids.workspaceId, userId, ids.pageId, enforcePageGrants);
+          await assertMemberAndPage(client, ids.workspaceId, userId, ids.pageId);
+          if (enforcePageGrants) await assertUpdatesAcl(client, ids, userId, 'append');
           const inserted = await client.query<InsertedRow>(INSERT_PAGE_UPDATE_SQL, [
             ids.workspaceId,
             ids.pageId,
@@ -108,7 +116,8 @@ export function createPostgresPageUpdatesStore(
         pool,
         ids.workspaceId,
         async (client): Promise<ReplayUpdatesResult> => {
-          await assertMemberAndPage(client, ids.workspaceId, userId, ids.pageId, enforcePageGrants);
+          await assertMemberAndPage(client, ids.workspaceId, userId, ids.pageId);
+          if (enforcePageGrants) await assertUpdatesAcl(client, ids, userId, 'replay');
           const selected = await client.query<ReplayRow>(SELECT_PAGE_UPDATES_SQL, [
             ids.workspaceId,
             ids.pageId,

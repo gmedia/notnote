@@ -1,5 +1,4 @@
 import type { AccessLevel } from '@notnote/permissions';
-
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type PageKind = 'page' | 'database_row';
@@ -38,7 +37,6 @@ export interface PageGrantDto {
   readonly userId: string;
   readonly level: AccessLevel;
 }
-
 export interface WorkspacePageStore {
   listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]>;
   createWorkspace(userId: string, input: CreateWorkspaceInput): Promise<WorkspaceDto>;
@@ -46,6 +44,7 @@ export interface WorkspacePageStore {
   createPage(userId: string, workspaceId: string, input: CreatePageInput): Promise<PageDto>;
   updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto>;
   deletePage(userId: string, pageId: string): Promise<void>;
+  pageAccessLevel?(userId: string, workspaceId: string, pageId: string): Promise<AccessLevel>;
   putPageGrant?(
     userId: string,
     workspaceId: string,

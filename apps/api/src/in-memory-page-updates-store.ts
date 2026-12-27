@@ -34,7 +34,7 @@ export function createInMemoryPageUpdatesStore(
       if (!Buffer.isBuffer(update) || update.length < 1 || update.length > MAX_PAGE_UPDATE_BYTES) {
         throw new NotNoteError('invalid_body', INSERT_UPDATE_BASE64_MESSAGE);
       }
-      await checkPageAccess(userId, ids.workspaceId, ids.pageId);
+      await checkPageAccess(userId, ids.workspaceId, ids.pageId, 'append');
 
       let byPage = logs.get(ids.workspaceId);
       if (byPage === undefined) {
@@ -65,7 +65,7 @@ export function createInMemoryPageUpdatesStore(
       if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_UPDATE_LIMIT) {
         throw new NotNoteError('invalid_query', 'limit must be an integer from 1 to 2000');
       }
-      await checkPageAccess(userId, ids.workspaceId, ids.pageId);
+      await checkPageAccess(userId, ids.workspaceId, ids.pageId, 'replay');
 
       const cursor = BigInt(afterSeq);
       const list = logs.get(ids.workspaceId)?.get(ids.pageId) ?? [];

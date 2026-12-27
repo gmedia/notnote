@@ -22,7 +22,6 @@ const UPSERT =
   'INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, page_id, user_id) WHERE page_id IS NOT NULL AND user_id IS NOT NULL DO UPDATE SET level = EXCLUDED.level, updated_at = now() RETURNING level';
 const FORBIDDEN = { error: 'forbidden' };
 type PageShape = { id: string; title: string; parentId: string | null };
-
 function requireEnv(name: string): string {
   const v = process.env[name];
   if (v === undefined || v.trim() === '') throw new Error(`${name} must be set`);
@@ -30,11 +29,12 @@ function requireEnv(name: string): string {
 }
 const dbUrl = (base: string, db: string) =>
   Object.assign(new URL(base), { pathname: `/${db}` }).href;
-const bounded = <T>(p: Promise<T>, ms: number) =>
-  Promise.race([
-    p,
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out')), ms).unref()),
-  ]);
+const bounded = <T>(p: Promise<T>, ms: number) => {
+  const timer = new Promise<never>((_, j) =>
+    setTimeout(() => j(new Error('timed out')), ms).unref(),
+  );
+  return Promise.race([p, timer]);
+};
 class Out {
   text = '';
   write = (s: string) => (this.text += s);
@@ -42,11 +42,9 @@ class Out {
 async function req(base: string, tok: string, method: string, path: string, body?: unknown) {
   const headers: Record<string, string> = { authorization: tok };
   if (body !== undefined) headers['content-type'] = 'application/json';
-  const r = await fetch(`${base}${path}`, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const b = body === undefined ? undefined : JSON.stringify(body);
+  const init = { method, headers, ...(b !== undefined ? { body: b } : {}) };
+  const r = await fetch(`${base}${path}`, init);
   const text = await r.text();
   return { status: r.status, text, json: () => (text === '' ? null : JSON.parse(text)) as unknown };
 }
@@ -63,11 +61,11 @@ const forbid = async (p: Promise<Res>) => assert.deepEqual((await st(p, 403)).js
 const pgCode = (e: unknown) => (e && typeof e === 'object' && 'code' in e ? String(e.code) : '');
 const isForb = (e: unknown) => pgCode(e) === 'forbidden';
 const isP404 = (e: unknown) => pgCode(e) === 'page_not_found';
+const is42501 = (e: unknown) => pgCode(e) === '42501';
 function closeHttp(srv: HttpServer): Promise<void> {
   srv.closeAllConnections();
   return new Promise<void>((r) => srv.close(() => r()));
 }
-
 test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, async (t) => {
   const baseApp = requireEnv('DATABASE_URL');
   const baseAdmin = requireEnv('DATABASE_ADMIN_URL');
@@ -89,24 +87,24 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   const srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
   t.after(async () => {
     signals.emit('SIGTERM');
-    await bounded(srvDone, 10_000).catch(() => undefined);
-    await Promise.allSettled([appPool.end(), adminPool.end()]);
-    await maint.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
-    const lc = await maint.query('SELECT 1 FROM pg_database WHERE datname=$1', [testDb]);
-    assert.deepEqual(lc.rows, []);
-    await maint.end();
+    try {
+      assert.equal(await bounded(srvDone, 10_000), 0);
+      await Promise.all([appPool.end(), adminPool.end()]);
+    } finally {
+      await maint.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+      const lc = await maint.query('SELECT 1 FROM pg_database WHERE datname=$1', [testDb]);
+      assert.deepEqual(lc.rows, []);
+      await maint.end();
+    }
   });
-
   await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
   const applied = await applyMigrations(adminPool);
   assert.ok(applied.includes('0001'));
-  const roleSql =
-    'SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname=current_user';
-  const [role] = (await appPool.query(roleSql)).rows;
+  const rs = 'SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname=current_user';
+  const [role] = (await appPool.query(rs)).rows;
   assert.deepEqual(role, { current_user: 'notnote_app', rolsuper: false, rolbypassrls: false });
   const tablesSql = "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY 1";
   const tablesBefore = (await adminPool.query(tablesSql)).rows;
-
   const [uM, uB, uB2, uC] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
   const wsA = randomUUID();
   const wsB = randomUUID();
@@ -117,7 +115,6 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   const memSql = 'INSERT INTO memberships (workspace_id, user_id) VALUES ($1,$2)';
   for (const u of [uM, uB, uB2]) await adminPool.query(memSql, [wsA, u]);
   await adminPool.query(memSql, [wsB, uC]);
-
   let base = '';
   for (let i = 0; i < 200 && base === ''; i += 1) {
     base = /Listening on (http:\/\/[^\s]+)/.exec(stdout.text)?.[1] ?? '';
@@ -128,8 +125,7 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   const bTok = `Bearer stub:${uB}`;
   const b2Tok = `Bearer stub:${uB2}`;
   const cTok = `Bearer stub:${uC}`;
-  const api = (tok: string, m: string, path: string, body?: unknown) =>
-    req(base, tok, m, path, body);
+  const api = (tok: string, m: string, p: string, body?: unknown) => req(base, tok, m, p, body);
   const mk = async (tok: string, ws: string, title: string, parentId?: string) => {
     const r = await st(api(tok, 'POST', pagesUrl(ws), { title, parentId: parentId ?? null }), 201);
     return r.json() as PageShape;
@@ -160,7 +156,6 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   const grant = (p: string, u: string, level: AccessLevel) => st(put(mTok, p, u, level), 200);
   const patch = (tok: string, id: string, body: unknown) => api(tok, 'PATCH', pgUrl(id), body);
   const del = (tok: string, id: string) => api(tok, 'DELETE', pgUrl(id));
-
   await t.test('upsert twice via RLS SQL and HTTP PUT (no 42P10)', async () => {
     const p = await mk(mTok, wsA, 'up');
     const up = (level: string) => inTx(wsA, UPSERT, [wsA, p.id, uB, level]);
@@ -245,7 +240,6 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
     assert.ok(!(await ids(bTok, wsA)).includes(G2.id));
     await forbid(patch(bTok, C3.id, { title: 'no' }));
     await forbid(del(bTok, C3.id));
-
     assert.ok(!(await defStore.listPages(uB, wsA)).some((p) => p.id === C2.id));
   });
   await t.test('PUT matrix, cross-workspace RLS, and store putPageGrant', async () => {
@@ -266,15 +260,12 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
     await st(del(cTok, P.id), 404);
     const cross = await inTx(wsB, 'SELECT 1 FROM grants WHERE workspace_id=$1', [wsA]);
     assert.equal(cross.rows.length, 0);
-    await assert.rejects(
-      inTx(wsB, UPSERT, [wsA, P.id, uC, 'edit']),
-      (e: unknown) => pgCode(e) === '42501',
-    );
+    await assert.rejects(inTx(wsB, UPSERT, [wsA, P.id, uC, 'edit']), is42501);
     const got = await defStore.putPageGrant?.(uM, wsA, P.id, uB, 'read');
     assert.deepEqual(got, { pageId: P.id, userId: uB, level: 'read' });
     await forbid(patch(bTok, P.id, { title: 'now-read' }));
   });
-  await t.test('default-on store and /updates ACL parity with in-memory', async () => {
+  await t.test('default-on stores and /updates ACL parity', async () => {
     const H = await mk(mTok, wsA, 'H0');
     await grant(H.id, uB, 'none');
     assert.ok(!(await defStore.listPages(uB, wsA)).some((p) => p.id === H.id));
@@ -291,58 +282,78 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
     const memWs = { id: wsB, name: 'M', slug: 'mem-' + wsB, memberIds: [uM, uB] };
     const memStore = createInMemoryWorkspacePageStore({ workspaces: [memWs] });
     const memBase = await listenHttp(createApiServer({ store: memStore }));
+    type Tup = (string | number | boolean | null)[];
+    const p404: Tup = [404, 'page_not_found', false, null];
+    const f403: Tup = [403, 'forbidden', false, null];
+    const w404: Tup = [404, 'workspace_not_found', false, null];
     const matrix = async (baseUrl: string, ws: string) => {
       const call = (tok: string, m: string, p: string, b?: unknown) => req(baseUrl, tok, m, p, b);
       const mkP = async (title: string, parentId: string | null = null) =>
         (await st(call(mTok, 'POST', pagesUrl(ws), { title, parentId }), 201)).json() as PageShape;
       const upUrl = (id: string) => `/v1/workspaces/${ws}/pages/${id}/updates`;
-      const secret = Buffer.from('secret-update-payload-xyz').toString('base64');
-      const other = Buffer.from('other-open-update').toString('base64');
-      const UC = await mkP('uc');
-      const UG = await mkP('ug', UC.id);
-      const UR = await mkP('ur');
-      await st(call(mTok, 'POST', upUrl(UC.id), { update: secret }), 201);
-      await st(call(mTok, 'POST', upUrl(UR.id), { update: other }), 201);
-      await st(call(mTok, 'PUT', putUrl(ws, UC.id, uB), { level: 'none' }), 200);
-      await st(call(mTok, 'PUT', putUrl(ws, UR.id, uB), { level: 'read' }), 200);
-      const steps: [string, string, string][] = [
-        [bTok, UC.id, 'POST'],
-        [bTok, UC.id, 'GET'],
-        [bTok, UG.id, 'POST'],
-        [bTok, UG.id, 'GET'],
-        [cTok, UC.id, 'GET'],
-        [bTok, UR.id, 'POST'],
-        [bTok, UR.id, 'GET'],
-        [mTok, UC.id, 'GET'],
-      ];
-      const out: (string | number | boolean | null)[][] = [];
-      for (const [tok, id, m] of steps) {
-        const body = m === 'POST' ? { update: id === UR.id ? other : secret } : undefined;
-        const r = await call(tok, m, upUrl(id), body);
-        const j = r.json() as { error?: { code?: string }; updates?: unknown[] } | null;
-        const code = j?.error?.code ?? null;
-        out.push([r.status, code, r.text.includes(secret), j?.updates?.length ?? null]);
+      const seed = Buffer.from('manager-seed-secret-xyz').toString('base64');
+      const nxt = Buffer.from('member-new-update-abc').toString('base64');
+      const N = await mkP('un');
+      const NC = await mkP('unc', N.id);
+      const EG = await mkP('ueg', NC.id);
+      const RP = await mkP('urp');
+      const CP = await mkP('ucp');
+      for (const p of [N, EG, RP, CP])
+        await st(call(mTok, 'POST', upUrl(p.id), { update: seed }), 201);
+      const grants = { [N.id]: 'none', [EG.id]: 'edit', [RP.id]: 'read', [CP.id]: 'comment' };
+      for (const [pid, level] of Object.entries(grants))
+        await st(call(mTok, 'PUT', putUrl(ws, pid, uB), { level }), 200);
+      const pl = (await st(call(bTok, 'GET', pagesUrl(ws)), 200)).json() as PageShape[];
+      const listed = pl.map((p) => p.id);
+      for (const id of [N.id, NC.id, EG.id]) assert.ok(!listed.includes(id));
+      for (const id of [RP.id, CP.id]) assert.ok(listed.includes(id));
+      const steps: [string, string, string, Tup][] = [];
+      steps.push([bTok, N.id, 'POST', p404], [bTok, N.id, 'GET', p404]);
+      steps.push([bTok, NC.id, 'POST', p404], [bTok, NC.id, 'GET', p404]);
+      steps.push([bTok, RP.id, 'POST', f403], [bTok, RP.id, 'GET', [200, null, true, 1]]);
+      steps.push([bTok, CP.id, 'POST', f403], [bTok, CP.id, 'GET', [200, null, true, 1]]);
+      steps.push([bTok, EG.id, 'POST', [201, null, false, null]]);
+      steps.push([bTok, EG.id, 'GET', [200, null, true, 2]]);
+      steps.push([cTok, RP.id, 'POST', w404], [cTok, EG.id, 'GET', w404]);
+      steps.push([bTok, randomUUID(), 'GET', p404], [bTok, randomUUID(), 'POST', p404]);
+      const out: Tup[] = [];
+      for (const [tok, id, m, e] of steps) {
+        const r = await call(tok, m, upUrl(id), m === 'POST' ? { update: nxt } : undefined);
+        if (e[0] === 403) assert.deepEqual(r.json(), FORBIDDEN);
+        const j = r.json() as { error?: { code?: string } | string; updates?: unknown[] } | null;
+        const code = typeof j?.error === 'string' ? j.error : (j?.error?.code ?? null);
+        out.push([r.status, code, r.text.includes(seed), j?.updates?.length ?? null]);
       }
-      return { out, uc: UC.id };
+      return { out, exp: steps.map((s) => s[3]), n: N.id, rp: RP.id, eg: EG.id };
     };
-    const exp = Array.from({ length: 4 }, () => [404, 'page_not_found', false, null]);
-    exp.push([404, 'workspace_not_found', false, null], [201, null, false, null]);
-    exp.push([200, null, false, 2], [200, null, true, 1]);
-    const rRun = await matrix(base, wsA);
-    assert.deepEqual(rRun.out, exp);
-    const cnt = await qAdmin(
-      'SELECT count(*)::int AS c FROM doc_updates WHERE page_id=$1',
-      rRun.uc,
-    );
-    assert.deepEqual(cnt, [{ c: 1 }]);
-    const nextUp = `/v1/workspaces/${wsA}/pages/${rRun.uc}/updates`;
-    const nextBody = { update: Buffer.from('next').toString('base64') };
-    const nextR = (await st(api(mTok, 'POST', nextUp, nextBody), 201)).json() as { seq: string };
-    assert.equal(nextR.seq, '2');
-    assert.deepEqual((await matrix(defBase, wsA)).out, exp);
-    assert.deepEqual((await matrix(memBase, wsB)).out, exp);
+    const runCheck = async (baseUrl: string, ws: string) => {
+      const run = await matrix(baseUrl, ws);
+      assert.deepEqual(run.out, run.exp);
+      return run;
+    };
+    const first = await runCheck(base, wsA);
+    await runCheck(defBase, wsA);
+    await runCheck(memBase, wsB);
+    const cSql = 'SELECT count(*)::int AS c FROM doc_updates WHERE page_id=$1';
+    assert.deepEqual(await qAdmin(cSql, first.n), [{ c: 1 }]);
+    assert.deepEqual(await qAdmin(cSql, first.rp), [{ c: 1 }]);
+    assert.deepEqual(await qAdmin(cSql, first.eg), [{ c: 2 }]);
+    const body = { update: Buffer.from('after-denial').toString('base64') };
+    for (const pid of [first.n, first.rp]) {
+      const nx = `/v1/workspaces/${wsA}/pages/${pid}/updates`;
+      const r = (await st(api(mTok, 'POST', nx, body), 201)).json() as { seq: string };
+      assert.equal(r.seq, '2');
+    }
+    await assert.rejects(du.append(uB, wsA, first.rp, Buffer.from('x')), isForb);
+    await assert.rejects(du.append(uB, wsA, first.n, Buffer.from('x')), isP404);
+    await assert.rejects(du.replay(uB, wsA, first.n, '0', 10), isP404);
+    const rpAll = await du.replay(uB, wsA, first.rp, '0', 10);
+    assert.deepEqual([rpAll.updates.length, rpAll.updates.at(-1)?.update], [2, body.update]);
+    const db = Buffer.from('direct-grandchild-edit');
+    await du.append(uB, wsA, first.eg, db);
+    const egUp = await du.replay(uB, wsA, first.eg, '0', 10);
+    assert.equal(egUp.updates.at(-1)?.update, db.toString('base64'));
   });
-
   assert.deepEqual((await adminPool.query(tablesSql)).rows, tablesBefore);
   signals.emit('SIGTERM');
   assert.equal(await bounded(srvDone, 10_000), 0);
