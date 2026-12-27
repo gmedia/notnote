@@ -456,7 +456,13 @@ function parseListPage(data: unknown): ListPage {
     }
     items.push(item);
   }
-  const hasMore = data['has_more'] === true;
+  if (typeof data['has_more'] !== 'boolean') {
+    throw new NotNoteError(
+      'invalid_response',
+      'Notion list response did not contain a boolean has_more field',
+    );
+  }
+  const hasMore = data['has_more'];
   let nextCursor: string | undefined;
   if (hasMore) {
     const rawCursor = data['next_cursor'];

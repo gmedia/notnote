@@ -311,11 +311,20 @@ describe('listBlockChildren', () => {
       { results: [], has_more: true, next_cursor: null },
       { results: [], has_more: true },
       { results: [], has_more: true, next_cursor: '' },
+      { results: [{ id: 'partial' }] },
+      { results: [{ id: 'partial' }], has_more: undefined },
+      { results: [], has_more: null },
+      { results: [], has_more: 'false' },
+      { results: [], has_more: 0 },
+      { results: [], has_more: 1 },
     ];
     for (const payload of payloads) {
-      const { fetchImpl } = fakeFetch(() => jsonResponse(200, payload));
+      const { fetchImpl, calls } = fakeFetch(() => jsonResponse(200, payload));
       const client = createNotionClient({ token: TOKEN, fetchImpl, sleep: async () => {} });
       expect((await catchError(client.listBlockChildren('b1'))).code).toBe('invalid_response');
+      expect((await catchError(client.queryDatabase('db1'))).code).toBe('invalid_response');
+      expect((await catchError(client.listUsers())).code).toBe('invalid_response');
+      expect(calls).toHaveLength(3);
     }
   });
 });
