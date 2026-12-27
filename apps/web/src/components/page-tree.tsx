@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import {
   flattenVisiblePages,
@@ -21,6 +22,25 @@ export interface PageTreeProps {
 
 interface Cursor {
   index: number;
+}
+
+interface FocusableTreeItem {
+  readonly dataset: { readonly pageId?: string | undefined };
+  focus(): void;
+}
+
+interface TreeItemContainer {
+  querySelectorAll(selectors: string): ArrayLike<FocusableTreeItem>;
+}
+
+export function focusTreeItem(container: TreeItemContainer, pageId: string): boolean {
+  for (const item of Array.from(container.querySelectorAll('[role="treeitem"]'))) {
+    if (item.dataset.pageId === pageId) {
+      item.focus();
+      return true;
+    }
+  }
+  return false;
 }
 
 function renderLevel(
@@ -81,15 +101,26 @@ export function PageTree(props: PageTreeProps) {
   const effectiveFocusedId = resolveFocusedId(visible, props.focusedId);
   const cursor: Cursor = { index: 0 };
   const items = renderLevel(0, cursor, visible, props, effectiveFocusedId);
+  const treeRef = useRef<HTMLDivElement>(null);
+  const keyboardFocusRef = useRef(false);
+
+  useEffect(() => {
+    if (!keyboardFocusRef.current) return;
+    keyboardFocusRef.current = false;
+    if (effectiveFocusedId === null) return;
+    const root = treeRef.current;
+    if (root !== null) focusTreeItem(root, effectiveFocusedId);
+  });
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (!isTreeNavigationKey(event.key)) return;
     event.preventDefault();
+    keyboardFocusRef.current = true;
     props.onKeyEvent(event.key);
   };
 
   return (
-    <div role="tree" aria-label="Pages" onKeyDown={handleKeyDown}>
+    <div ref={treeRef} role="tree" aria-label="Pages" onKeyDown={handleKeyDown}>
       {items}
     </div>
   );

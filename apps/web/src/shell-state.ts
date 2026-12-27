@@ -117,8 +117,6 @@ function resetTreeSelection(): Partial<ShellState> {
     createParentId: null,
     renameDraft: '',
     mutationError: null,
-    mutationStatus: 'idle',
-    activeMutationId: null,
   };
 }
 
@@ -289,20 +287,19 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
         mutationError: null,
       };
     case 'mutation/succeeded': {
-      if (
-        event.mutationId !== state.activeMutationId ||
-        event.workspaceId !== state.selectedWorkspaceId
-      ) {
-        return state;
-      }
-      const next: ShellState = {
+      if (event.mutationId !== state.activeMutationId) return state;
+      const settled: ShellState = {
         ...state,
-        pages: upsertPage(state.pages, event.page),
-        pagesStatus: 'ready',
-        pagesError: null,
         mutationStatus: 'idle',
         activeMutationId: null,
         mutationError: null,
+      };
+      if (event.workspaceId !== state.selectedWorkspaceId) return settled;
+      const next: ShellState = {
+        ...settled,
+        pages: upsertPage(state.pages, event.page),
+        pagesStatus: 'ready',
+        pagesError: null,
       };
       if (event.kind === 'create') {
         return {
@@ -331,19 +328,17 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
             : next.expandedIds,
       };
     }
-    case 'mutation/failed':
-      if (
-        event.mutationId !== state.activeMutationId ||
-        (event.workspaceId !== null && event.workspaceId !== state.selectedWorkspaceId)
-      ) {
-        return state;
-      }
+    case 'mutation/failed': {
+      if (event.mutationId !== state.activeMutationId) return state;
+      const showError =
+        event.workspaceId === null || event.workspaceId === state.selectedWorkspaceId;
       return {
         ...state,
         mutationStatus: 'idle',
         activeMutationId: null,
-        mutationError: event.message,
+        mutationError: showError ? event.message : null,
       };
+    }
     case 'workspace-create/succeeded':
       if (event.mutationId !== state.activeMutationId) return state;
       return {

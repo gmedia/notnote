@@ -27,6 +27,7 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
   let activeApi = options.createApi(state.subject);
   let seq = 0;
   const listeners = new Set<() => void>();
+  const pageMutationTails = new Map<string, Promise<void>>();
 
   const nextSeq = (): number => {
     seq += 1;
@@ -92,26 +93,41 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
     }
   };
 
-  const runPageMutation = async (
+  const runPageMutation = (
     kind: 'create' | 'rename' | 'move',
+    pageId: string | null,
     operation: (api: WorkspacePageApi, workspaceId: string) => Promise<PageDto>,
   ): Promise<void> => {
     const workspaceId = getState().selectedWorkspaceId;
-    if (workspaceId === null) return;
-    const mutationId = nextSeq();
-    send({ type: 'mutation/started', mutationId, workspaceId });
+    if (workspaceId === null) return Promise.resolve();
     const api = activeApi;
-    try {
-      const page = await operation(api, workspaceId);
-      send({ type: 'mutation/succeeded', mutationId, workspaceId, kind, page });
-    } catch (error) {
-      send({
-        type: 'mutation/failed',
-        mutationId,
-        workspaceId,
-        message: formatRequestError(error),
-      });
-    }
+
+    const execute = async (): Promise<void> => {
+      const mutationId = nextSeq();
+      send({ type: 'mutation/started', mutationId, workspaceId });
+      try {
+        const page = await operation(api, workspaceId);
+        send({ type: 'mutation/succeeded', mutationId, workspaceId, kind, page });
+      } catch (error) {
+        send({
+          type: 'mutation/failed',
+          mutationId,
+          workspaceId,
+          message: formatRequestError(error),
+        });
+      }
+    };
+
+    if (pageId === null) return execute();
+
+    const previous = pageMutationTails.get(pageId);
+    const queued = previous === undefined ? execute() : previous.then(execute, execute);
+    pageMutationTails.set(pageId, queued);
+    return queued.finally(() => {
+      if (pageMutationTails.get(pageId) === queued) {
+        pageMutationTails.delete(pageId);
+      }
+    });
   };
 
   return {
@@ -141,13 +157,13 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
       }
     },
     createPage: (input) =>
-      runPageMutation('create', (api, workspaceId) =>
+      runPageMutation('create', null, (api, workspaceId) =>
         api.createPage(workspaceId, { title: input.title, parentId: input.parentId }),
       ),
     renamePage: (pageId, title) =>
-      runPageMutation('rename', (api) => api.renamePage(pageId, title)),
+      runPageMutation('rename', pageId, (api) => api.renamePage(pageId, title)),
     movePage: (pageId, parentId) =>
-      runPageMutation('move', (api) => api.movePage(pageId, parentId)),
+      runPageMutation('move', pageId, (api) => api.movePage(pageId, parentId)),
     changeSubject: async (nextSubject) => {
       if (!isValidStubSubject(nextSubject)) return;
       activeApi = options.createApi(nextSubject);

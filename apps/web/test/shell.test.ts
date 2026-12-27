@@ -7,6 +7,7 @@ import {
   createInitialShellState,
   createShellStore,
   flattenVisiblePages,
+  focusTreeItem,
   PageTree,
   transition,
 } from '../src/index';
@@ -110,6 +111,69 @@ describe('shell reducer transition', () => {
 
     const unchanged = transition(selected, { type: 'tree/key', key: 'Tab' });
     expect(unchanged).toBe(selected);
+  });
+
+  it('tracks pending mutations across workspace selection and settles without cross-workspace writes', () => {
+    const base: ShellState = {
+      ...createInitialShellState('alice'),
+      selectedWorkspaceId: 'A',
+      pagesStatus: 'ready',
+      pages: [pg('p1', 'Initial')],
+    };
+    const started = transition(base, {
+      type: 'mutation/started',
+      mutationId: 7,
+      workspaceId: 'A',
+    });
+    const switchedToB = transition(started, {
+      type: 'workspace/selected',
+      workspaceId: 'B',
+      requestId: 8,
+    });
+    expect(switchedToB.mutationStatus).toBe('pending');
+    expect(switchedToB.activeMutationId).toBe(7);
+
+    const loadedB = transition(switchedToB, {
+      type: 'pages/load-succeeded',
+      workspaceId: 'B',
+      requestId: 8,
+      pages: [pg('b1', 'B page')],
+    });
+    const lateA = transition(loadedB, {
+      type: 'mutation/succeeded',
+      mutationId: 7,
+      workspaceId: 'A',
+      kind: 'rename',
+      page: pg('p1', 'Late A rename'),
+    });
+    expect(lateA.pages.map((p) => p.id)).toEqual(['b1']);
+    expect(lateA.mutationStatus).toBe('idle');
+    expect(lateA.activeMutationId).toBeNull();
+  });
+});
+
+describe('page tree DOM focus targeting', () => {
+  it('focuses only the treeitem matching the target page id through the container', () => {
+    const focused: string[] = [];
+    const makeItem = (pageId: string) => ({
+      dataset: { pageId },
+      focus: () => {
+        focused.push(pageId);
+      },
+    });
+    const items = [makeItem('p1'), makeItem('p2'), makeItem('p3')];
+    const container = {
+      querySelectorAll: (selector: string) => {
+        expect(selector).toBe('[role="treeitem"]');
+        return items;
+      },
+    };
+
+    expect(focusTreeItem(container, 'p2')).toBe(true);
+    expect(focused).toEqual(['p2']);
+
+    expect(focusTreeItem(container, 'missing')).toBe(false);
+    expect(focused).toEqual(['p2']);
   });
 });
 
@@ -408,6 +472,66 @@ describe('workspace isolation and race safety', () => {
     await creating;
     expect(store.getState().pages.map((p) => p.id)).toEqual(['A-page']);
     expect(renderApp(store)).not.toContain('B created late');
+  });
+
+  it('serializes same-page renames across A-B-A switch so database and UI end on second rename', async () => {
+    let serverTitle = 'Original';
+    const commitOrder: string[] = [];
+    const sentTitles: string[] = [];
+    const pendingRenames: Array<{ title: string; d: ReturnType<typeof deferred<PageDto>> }> = [];
+    const api = stubApi({
+      listWorkspaces: () => Promise.resolve([ws('A', 'Workspace A'), ws('B', 'Workspace B')]),
+      listPages: (workspaceId) =>
+        Promise.resolve(
+          workspaceId === 'A' ? [pg('p1', serverTitle)] : [pg('b1', 'B exclusive page')],
+        ),
+      renamePage: (_pageId, title) => {
+        sentTitles.push(title);
+        const d = deferred<PageDto>();
+        pendingRenames.push({ title, d });
+        return d.promise;
+      },
+    });
+    const store = createShellStore({ subject: 'alice', createApi: () => api });
+    await store.loadWorkspaces();
+    store.send({ type: 'node/selected', pageId: 'p1' });
+
+    const first = store.renamePage('p1', 'First rename');
+    expect(sentTitles).toEqual(['First rename']);
+    expect(store.getState().mutationStatus).toBe('pending');
+
+    await store.selectWorkspace('B');
+    expect(renderApp(store)).not.toContain('Original');
+    await store.selectWorkspace('A');
+
+    const second = store.renamePage('p1', 'Second rename');
+    await Promise.resolve();
+    expect(sentTitles).toEqual(['First rename']);
+    expect(store.getState().mutationStatus).toBe('pending');
+
+    const firstEntry = pendingRenames[0];
+    serverTitle = firstEntry?.title ?? '';
+    commitOrder.push(serverTitle);
+    firstEntry?.d.resolve(pg('p1', serverTitle));
+    await first;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sentTitles).toEqual(['First rename', 'Second rename']);
+
+    const secondEntry = pendingRenames[1];
+    serverTitle = secondEntry?.title ?? '';
+    commitOrder.push(serverTitle);
+    secondEntry?.d.resolve(pg('p1', serverTitle));
+    await second;
+
+    expect(commitOrder).toEqual(['First rename', 'Second rename']);
+    expect(serverTitle).toBe('Second rename');
+    expect(store.getState().selectedWorkspaceId).toBe('A');
+    expect(store.getState().pages.find((p) => p.id === 'p1')?.title).toBe('Second rename');
+    expect(store.getState().mutationStatus).toBe('idle');
+    expect(store.getState().activeMutationId).toBeNull();
+    expect(renderApp(store)).toContain('Second rename');
+    expect(renderApp(store)).not.toContain('B exclusive page');
   });
 
   it('changeSubject swaps API client via factory, resets state, and reloads with new subject', async () => {

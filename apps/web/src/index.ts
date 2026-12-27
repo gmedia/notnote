@@ -39,7 +39,7 @@ export type { ShellStore, ShellStoreOptions } from './shell-store.js';
 export { SHELL_CSS } from './shell-styles.js';
 export type { PageDto, PageKind, WorkspaceDto } from './types.js';
 export { App } from './app.js';
-export { PageTree } from './components/page-tree.js';
+export { focusTreeItem, PageTree } from './components/page-tree.js';
 export type { PageTreeProps } from './components/page-tree.js';
 export { WorkspaceSwitcher } from './components/workspace-switcher.js';
 export {
