@@ -745,6 +745,18 @@ function validateMigrationSchema(upSql: string, downSql: string): void {
   const up = parseSql(upSql);
   const down = parseSql(downSql);
 
+  for (const statement of splitStatements(upSql)) {
+    if (
+      statement.startsWith('CREATE TABLE IF NOT EXISTS ') &&
+      !statement.startsWith('CREATE TABLE IF NOT EXISTS schema_migrations ')
+    ) {
+      throw new Error(`IF NOT EXISTS forbidden on domain table: ${statement}`);
+    }
+    if (/^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS /.test(statement)) {
+      throw new Error(`IF NOT EXISTS forbidden on domain index: ${statement}`);
+    }
+  }
+
   if (!sortedSetEquals([...up.tables.keys()], EXPECTED_TABLES)) {
     throw new Error(`Up table set mismatch: ${[...up.tables.keys()].join(',')}`);
   }
@@ -1010,7 +1022,9 @@ describe('migration SQL parsing and schema invariants', () => {
     expect(loaded).toHaveLength(1);
     expect(loaded[0]?.version).toBe('0001');
     expect(loaded[0]?.name).toBe('0001_schema_v0');
-    expect(loaded[0]?.upSql).toContain('CREATE TABLE IF NOT EXISTS workspaces');
+    expect(loaded[0]?.upSql).toContain('CREATE TABLE workspaces');
+    expect(loaded[0]?.upSql).toContain('CREATE TABLE IF NOT EXISTS schema_migrations');
+    expect(loaded[0]?.upSql).not.toContain('INDEX IF NOT EXISTS');
     expect(loaded[0]?.downSql).toContain('DROP TABLE IF EXISTS workspaces;');
     expect(() =>
       validateMigrationSchema(loaded[0]?.upSql ?? '', loaded[0]?.downSql ?? ''),
@@ -1270,6 +1284,24 @@ describe('migration SQL parsing and schema invariants', () => {
           'DROP POLICY IF EXISTS tenant_member_visibility ON users;',
           'DROP POLICY IF EXISTS tenant_member_visibility ON pages;',
         ),
+      },
+      {
+        name: 'IF NOT EXISTS on domain table workspaces',
+        up: replaceOnceOrThrow(
+          upSql,
+          'CREATE TABLE workspaces (',
+          'CREATE TABLE IF NOT EXISTS workspaces (',
+        ),
+        down: downSql,
+      },
+      {
+        name: 'IF NOT EXISTS on domain index',
+        up: replaceOnceOrThrow(
+          upSql,
+          'CREATE INDEX pages_parent_idx ON pages',
+          'CREATE INDEX IF NOT EXISTS pages_parent_idx ON pages',
+        ),
+        down: downSql,
       },
     ];
 

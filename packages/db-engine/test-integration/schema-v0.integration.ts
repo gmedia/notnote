@@ -286,7 +286,13 @@ async function assertContextIsolation(
 const adminBaseUrl = requireEnv('DATABASE_ADMIN_URL');
 const appBaseUrl = requireEnv('DATABASE_URL');
 
+const poolErrors: Error[] = [];
+function recordPoolError(error: Error): void {
+  poolErrors.push(error);
+}
+
 const maintenancePool = new Pool({ connectionString: adminBaseUrl, max: 1 });
+maintenancePool.on('error', recordPoolError);
 const testDb = `notnote_it_${randomBytes(6).toString('hex')}`;
 assert.match(testDb, /^notnote_it_[0-9a-f]{12}$/);
 
@@ -296,7 +302,7 @@ const appTestUrl = withDatabaseName(appBaseUrl, testDb);
 const openPools: Pool[] = [];
 function trackPool(config: { connectionString: string; max: number }): Pool {
   const pool = new Pool(config);
-  pool.on('error', () => {});
+  pool.on('error', recordPoolError);
   openPools.push(pool);
   return pool;
 }
@@ -368,6 +374,19 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         assert.deepEqual(await publicTableNames(adminPoolA), []);
         assert.deepEqual(await rollbackMigrations(adminPoolA), []);
         assert.deepEqual(await publicTableNames(adminPoolA), []);
+
+        await adminPoolA.query('CREATE TABLE workspaces (id integer)');
+        await assert.rejects(
+          applyMigrations(adminPoolA),
+          (error: unknown) =>
+            error instanceof Error && 'code' in error && error.code === 'migration_failed',
+        );
+        assert.equal(
+          await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
+          0,
+        );
+        await adminPoolA.query('DROP TABLE workspaces');
+        assert.deepEqual(await publicTableNames(adminPoolA), ['schema_migrations']);
 
         const concurrentResults = await Promise.all([
           applyMigrations(adminPoolA),
@@ -678,6 +697,8 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         );
       });
     });
+
+    assert.deepEqual(poolErrors, [], 'unexpected idle-client/backend pool errors occurred');
   } finally {
     for (const pool of [...openPools]) {
       try {

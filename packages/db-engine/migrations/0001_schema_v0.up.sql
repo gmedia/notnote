@@ -2,7 +2,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY
 );
 
-CREATE TABLE IF NOT EXISTS workspaces (
+CREATE TABLE workspaces (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL,
   slug text NOT NULL UNIQUE,
@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE IF NOT EXISTS users (
+CREATE TABLE users (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   oidc_subject text NOT NULL UNIQUE,
   display_name text NOT NULL,
@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE IF NOT EXISTS memberships (
+CREATE TABLE memberships (
   workspace_id uuid NOT NULL,
   user_id uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS memberships (
   CONSTRAINT memberships_user_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS groups (
+CREATE TABLE groups (
   workspace_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   name text NOT NULL,
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS groups (
   CONSTRAINT groups_workspace_fk FOREIGN KEY (workspace_id) REFERENCES workspaces (id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS pages (
+CREATE TABLE pages (
   workspace_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   parent_id uuid,
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS pages (
   CONSTRAINT pages_parent_fk FOREIGN KEY (workspace_id, parent_id) REFERENCES pages (workspace_id, id) ON DELETE RESTRICT
 );
 
-CREATE TABLE IF NOT EXISTS page_ancestors (
+CREATE TABLE page_ancestors (
   workspace_id uuid NOT NULL,
   page_id uuid NOT NULL,
   ancestor_id uuid NOT NULL,
@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS page_ancestors (
   CONSTRAINT page_ancestors_ancestor_fk FOREIGN KEY (workspace_id, ancestor_id) REFERENCES pages (workspace_id, id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS blocks (
+CREATE TABLE blocks (
   workspace_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   page_id uuid NOT NULL,
@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS blocks (
   CONSTRAINT blocks_parent_fk FOREIGN KEY (workspace_id, parent_block_id) REFERENCES blocks (workspace_id, id) ON DELETE RESTRICT
 );
 
-CREATE TABLE IF NOT EXISTS databases (
+CREATE TABLE databases (
   workspace_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   title text NOT NULL DEFAULT '',
@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS databases (
   CONSTRAINT databases_workspace_fk FOREIGN KEY (workspace_id) REFERENCES workspaces (id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS data_sources (
+CREATE TABLE data_sources (
   workspace_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   database_id uuid NOT NULL,
@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS data_sources (
   CONSTRAINT data_sources_database_fk FOREIGN KEY (workspace_id, database_id) REFERENCES databases (workspace_id, id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS properties (
+CREATE TABLE properties (
   workspace_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   data_source_id uuid NOT NULL,
@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS properties (
   CONSTRAINT properties_data_source_fk FOREIGN KEY (workspace_id, data_source_id) REFERENCES data_sources (workspace_id, id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS rows (
+CREATE TABLE rows (
   workspace_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   data_source_id uuid NOT NULL,
@@ -143,7 +143,7 @@ CREATE TABLE IF NOT EXISTS rows (
   CONSTRAINT rows_page_fk FOREIGN KEY (workspace_id, page_id) REFERENCES pages (workspace_id, id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS relations (
+CREATE TABLE relations (
   workspace_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   property_id uuid NOT NULL,
@@ -159,7 +159,7 @@ CREATE TABLE IF NOT EXISTS relations (
   CONSTRAINT relations_target_row_fk FOREIGN KEY (workspace_id, target_row_id) REFERENCES rows (workspace_id, id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS views (
+CREATE TABLE views (
   workspace_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   data_source_id uuid NOT NULL,
@@ -175,7 +175,7 @@ CREATE TABLE IF NOT EXISTS views (
   CONSTRAINT views_data_source_fk FOREIGN KEY (workspace_id, data_source_id) REFERENCES data_sources (workspace_id, id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS grants (
+CREATE TABLE grants (
   workspace_id uuid NOT NULL,
   id uuid NOT NULL DEFAULT gen_random_uuid(),
   page_id uuid,
@@ -196,21 +196,21 @@ CREATE TABLE IF NOT EXISTS grants (
   CONSTRAINT grants_user_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS pages_parent_idx ON pages (workspace_id, parent_id);
-CREATE INDEX IF NOT EXISTS page_ancestors_ancestor_idx ON page_ancestors (workspace_id, ancestor_id);
-CREATE INDEX IF NOT EXISTS blocks_page_position_idx ON blocks (workspace_id, page_id, position);
-CREATE INDEX IF NOT EXISTS blocks_parent_idx ON blocks (workspace_id, parent_block_id) WHERE parent_block_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS data_sources_database_idx ON data_sources (workspace_id, database_id);
-CREATE INDEX IF NOT EXISTS rows_data_source_idx ON rows (workspace_id, data_source_id);
-CREATE INDEX IF NOT EXISTS relations_source_row_idx ON relations (workspace_id, source_row_id);
-CREATE INDEX IF NOT EXISTS relations_target_row_idx ON relations (workspace_id, target_row_id);
-CREATE INDEX IF NOT EXISTS views_data_source_idx ON views (workspace_id, data_source_id);
-CREATE UNIQUE INDEX IF NOT EXISTS grants_page_user_uq ON grants (workspace_id, page_id, user_id) WHERE page_id IS NOT NULL AND user_id IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS grants_database_user_uq ON grants (workspace_id, database_id, user_id) WHERE database_id IS NOT NULL AND user_id IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS grants_page_group_uq ON grants (workspace_id, page_id, group_id) WHERE page_id IS NOT NULL AND group_id IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS grants_database_group_uq ON grants (workspace_id, database_id, group_id) WHERE database_id IS NOT NULL AND group_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS grants_group_idx ON grants (workspace_id, group_id) WHERE group_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS grants_user_id_idx ON grants (user_id) WHERE user_id IS NOT NULL;
+CREATE INDEX pages_parent_idx ON pages (workspace_id, parent_id);
+CREATE INDEX page_ancestors_ancestor_idx ON page_ancestors (workspace_id, ancestor_id);
+CREATE INDEX blocks_page_position_idx ON blocks (workspace_id, page_id, position);
+CREATE INDEX blocks_parent_idx ON blocks (workspace_id, parent_block_id) WHERE parent_block_id IS NOT NULL;
+CREATE INDEX data_sources_database_idx ON data_sources (workspace_id, database_id);
+CREATE INDEX rows_data_source_idx ON rows (workspace_id, data_source_id);
+CREATE INDEX relations_source_row_idx ON relations (workspace_id, source_row_id);
+CREATE INDEX relations_target_row_idx ON relations (workspace_id, target_row_id);
+CREATE INDEX views_data_source_idx ON views (workspace_id, data_source_id);
+CREATE UNIQUE INDEX grants_page_user_uq ON grants (workspace_id, page_id, user_id) WHERE page_id IS NOT NULL AND user_id IS NOT NULL;
+CREATE UNIQUE INDEX grants_database_user_uq ON grants (workspace_id, database_id, user_id) WHERE database_id IS NOT NULL AND user_id IS NOT NULL;
+CREATE UNIQUE INDEX grants_page_group_uq ON grants (workspace_id, page_id, group_id) WHERE page_id IS NOT NULL AND group_id IS NOT NULL;
+CREATE UNIQUE INDEX grants_database_group_uq ON grants (workspace_id, database_id, group_id) WHERE database_id IS NOT NULL AND group_id IS NOT NULL;
+CREATE INDEX grants_group_idx ON grants (workspace_id, group_id) WHERE group_id IS NOT NULL;
+CREATE INDEX grants_user_id_idx ON grants (user_id) WHERE user_id IS NOT NULL;
 
 ALTER TABLE memberships ENABLE ROW LEVEL SECURITY;
 ALTER TABLE memberships FORCE ROW LEVEL SECURITY;
