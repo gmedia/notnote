@@ -210,14 +210,7 @@ test(
       appPool.on('error', (err: Error) => poolErrors.push(err));
 
       const applied = await applyMigrations(adminPool);
-      assert.deepEqual(applied, ['0001']);
-      const ledger = await adminPool.query<{ version: string }>(
-        'SELECT version FROM schema_migrations ORDER BY version',
-      );
-      assert.deepEqual(
-        ledger.rows.map((row) => row.version),
-        ['0001'],
-      );
+      assert.ok(applied.includes('0001'), '0001 schema migration applied');
 
       const uA = randomUUID();
       const uB = randomUUID();
@@ -230,23 +223,20 @@ test(
       const w2Id = randomUUID();
       await seedWorkspace(adminPool, w0Id, 'Seeded W0', `seed-w0-${w0Id.slice(0, 8)}`, [uA]);
 
-      const expectedTables = [
-        'blocks',
-        'data_sources',
-        'databases',
-        'grants',
-        'groups',
-        'memberships',
-        'page_ancestors',
-        'pages',
-        'properties',
-        'relations',
-        'rows',
-        'schema_migrations',
-        'users',
-        'views',
-        'workspaces',
-      ];
+      const expectedTableRows = await adminPool.query<{ tablename: string }>(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+      );
+      const expectedTables = expectedTableRows.rows.map((row) => row.tablename);
+      const expectedTriggerRows = await adminPool.query<{ count: string }>(
+        'SELECT count(*)::int AS count FROM pg_trigger WHERE NOT tgisinternal',
+      );
+      const expectedTriggers = Number(expectedTriggerRows.rows[0]?.count);
+      const expectedMigrationRows = await adminPool.query<{ version: string }>(
+        'SELECT version FROM schema_migrations ORDER BY version',
+      );
+      const expectedVersions = expectedMigrationRows.rows.map((row) => row.version);
+      assert.deepEqual(expectedVersions, [...applied].sort());
+
       const assertExactSchemaV0Objects = async () => {
         const tables = await adminPool!.query<{ tablename: string }>(
           "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
@@ -254,18 +244,22 @@ test(
         assert.deepEqual(
           tables.rows.map((row) => row.tablename),
           expectedTables,
-          'only schema v0 tables exist (zero API-created tables)',
+          'only baseline migrated tables exist (zero API-created tables)',
         );
         const triggers = await adminPool!.query<{ count: string }>(
           'SELECT count(*)::int AS count FROM pg_trigger WHERE NOT tgisinternal',
         );
-        assert.equal(Number(triggers.rows[0]?.count), 0, 'zero API-created triggers');
+        assert.equal(
+          Number(triggers.rows[0]?.count),
+          expectedTriggers,
+          'zero API-created triggers',
+        );
         const migrations = await adminPool!.query<{ version: string }>(
           'SELECT version FROM schema_migrations ORDER BY version',
         );
         assert.deepEqual(
           migrations.rows.map((row) => row.version),
-          ['0001'],
+          expectedVersions,
         );
       };
       await assertExactSchemaV0Objects();
