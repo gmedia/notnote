@@ -98,3 +98,19 @@ export function isSupported(type: PropertyType): boolean {
 export function compileView(_config: ViewConfig): CompiledQuery {
   throw new Error('view compiler is implemented in Phase 2');
 }
+
+export {
+  SCHEMA_MIGRATIONS_TABLE_SQL,
+  applyMigrations,
+  loadMigrations,
+  parseMigrationFileNames,
+  rollbackMigrations,
+  runMigrations,
+} from './migrations.js';
+export type {
+  MigrationDirection,
+  MigrationFilePair,
+  MigrationOptions,
+  SqlMigration,
+} from './migrations.js';
+export { withWorkspaceTransaction } from './tenant-transaction.js';

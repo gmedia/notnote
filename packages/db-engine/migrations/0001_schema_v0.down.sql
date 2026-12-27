@@ -1,0 +1,16 @@
+DROP POLICY IF EXISTS tenant_member_visibility ON users;
+DROP TABLE IF EXISTS relations;
+DROP TABLE IF EXISTS grants;
+DROP TABLE IF EXISTS views;
+DROP TABLE IF EXISTS properties;
+DROP TABLE IF EXISTS rows;
+DROP TABLE IF EXISTS blocks;
+DROP TABLE IF EXISTS page_ancestors;
+DROP TABLE IF EXISTS data_sources;
+DROP TABLE IF EXISTS databases;
+DROP TABLE IF EXISTS groups;
+DROP TABLE IF EXISTS memberships;
+DROP TABLE IF EXISTS pages;
+DROP TABLE IF EXISTS users;
+DROP TABLE IF EXISTS workspaces;
+DROP TABLE IF EXISTS schema_migrations;
