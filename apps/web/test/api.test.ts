@@ -60,6 +60,17 @@ describe('createHttpApiClient', () => {
     expect(requests[0]?.authorization).toBe('Bearer stub:alice');
   });
 
+  it('strips long runs of trailing baseUrl slashes without regex backtracking', async () => {
+    const { fetchImpl, requests } = recordingFetch([workspace]);
+    const client = createHttpApiClient({
+      baseUrl: `http://127.0.0.1:4000${'/'.repeat(100_000)}`,
+      subject: 'alice',
+      fetchImpl,
+    });
+    await client.listWorkspaces();
+    expect(requests[0]?.url).toBe('http://127.0.0.1:4000/v1/workspaces');
+  });
+
   it('strips trailing baseUrl slashes and calls every endpoint with exact methods and bodies', async () => {
     const { fetchImpl, requests } = recordingFetch(page, 200);
     const client = createHttpApiClient({

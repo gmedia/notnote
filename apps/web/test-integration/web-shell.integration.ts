@@ -121,7 +121,6 @@ test(
     const runId = randomBytes(4).toString('hex');
     const containerName = `notnote-web-it-${runId}`;
     let adminPool: Pool | undefined;
-    let poolClosed = false;
     let apiChild: ChildProcess | undefined;
     let previewServer: PreviewServer | undefined;
 
@@ -538,8 +537,7 @@ test(
         }
       }
 
-      if (adminPool !== undefined && !poolClosed) {
-        poolClosed = true;
+      if (adminPool !== undefined) {
         try {
           await adminPool.end();
         } catch (error) {
