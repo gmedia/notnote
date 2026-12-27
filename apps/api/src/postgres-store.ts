@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { withWorkspaceTransaction } from '@notnote/db-engine';
+import { atLeast, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
+import {
+  canWriteUnderParent,
+  effectivePageAccess,
+  isAccessLevel,
+  isPageListVisible,
+  pageChainFromParents,
+  type GrantsByPageId,
+} from './page-grants.js';
 import {
   isUuid,
   isValidTitle,
@@ -10,6 +19,7 @@ import {
   type CreatePageInput,
   type CreateWorkspaceInput,
   type PageDto,
+  type PageGrantDto,
   type PageKind,
   type UpdatePageInput,
   type WorkspaceDto,
@@ -44,12 +54,19 @@ export const PROVISION_USER_SQL =
 export const ADMIN_WORKSPACES_FOR_USER_SQL =
   'SELECT w.id, w.name, w.slug FROM memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = $1';
 export const ADMIN_PAGE_WORKSPACE_SQL = 'SELECT workspace_id FROM pages WHERE id = $1';
+export const CHAIN_GRANTS_CTE_SQL =
+  'WITH RECURSIVE page_chain AS (SELECT id, parent_id, 0 AS depth FROM pages WHERE workspace_id = $1 AND id = $2 UNION ALL SELECT p.id, p.parent_id, pc.depth + 1 FROM pages p INNER JOIN page_chain pc ON p.id = pc.parent_id WHERE p.workspace_id = $1) SELECT pc.id AS page_id, pc.depth, g.level FROM page_chain pc LEFT JOIN grants g ON g.workspace_id = $1 AND g.page_id = pc.id AND g.user_id = $3 AND g.page_id IS NOT NULL ORDER BY pc.depth ASC';
+export const WORKSPACE_USER_GRANTS_SQL =
+  'SELECT page_id, level FROM grants WHERE workspace_id = $1 AND user_id = $2 AND page_id IS NOT NULL';
+export const UPSERT_PAGE_GRANT_SQL =
+  'INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, page_id, user_id) WHERE page_id IS NOT NULL AND user_id IS NOT NULL DO UPDATE SET level = EXCLUDED.level, updated_at = now() RETURNING level';
 
 export interface PostgresStoreOptions {
   readonly pool: Pool;
   readonly adminPool: Pool;
   readonly workspaceIds?: readonly string[];
   readonly createId?: () => string;
+  readonly enforcePageGrants?: boolean;
 }
 
 type WorkspaceRow = {
@@ -75,6 +92,41 @@ type AdminWorkspaceRow = {
 type PageWorkspaceRow = {
   workspace_id: string;
 };
+
+type ChainGrantRow = {
+  page_id: string;
+  depth: number | string;
+  level: string | null;
+};
+
+type UserGrantRow = {
+  page_id: string;
+  level: string;
+};
+
+function parseGrantLevel(value: string): AccessLevel {
+  if (!isAccessLevel(value)) {
+    throw new Error('Unexpected grant level in database row');
+  }
+  return value;
+}
+
+function chainFromCteRows(
+  rows: readonly ChainGrantRow[],
+  userId: string,
+): { pageIdChain: string[]; grantsByPageId: GrantsByPageId } {
+  const sorted = [...rows].sort((a, b) => Number(a.depth) - Number(b.depth));
+  const pageIdChain: string[] = [];
+  const byPage = new Map<string, Map<string, AccessLevel>>();
+  for (const row of sorted) {
+    const pageId = String(row.page_id).toLowerCase();
+    pageIdChain.push(pageId);
+    if (row.level !== null) {
+      byPage.set(pageId, new Map([[userId, parseGrantLevel(row.level)]]));
+    }
+  }
+  return { pageIdChain, grantsByPageId: byPage };
+}
 
 function isPgCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
@@ -149,10 +201,25 @@ export function createPostgresWorkspacePageStore(
   const pool = options.pool;
   const adminPool = options.adminPool;
   const createId = options.createId ?? randomUUID;
+  const enforcePageGrants = options.enforcePageGrants === true;
   const configuredWorkspaceIds = new Set<string>();
 
   for (const id of options.workspaceIds ?? []) {
     configuredWorkspaceIds.add(requireUuid(id, 'invalid_workspace_id', 'Workspace ID'));
+  }
+
+  async function loadChainGrants(
+    client: PoolClient,
+    workspaceId: string,
+    pageId: string,
+    userId: string,
+  ): Promise<{ pageIdChain: string[]; grantsByPageId: GrantsByPageId }> {
+    const result = await client.query<ChainGrantRow>(CHAIN_GRANTS_CTE_SQL, [
+      workspaceId,
+      pageId,
+      userId,
+    ]);
+    return chainFromCteRows(result.rows, userId);
   }
 
   async function lockAndLoadPages(client: PoolClient, workspaceId: string): Promise<PageRow[]> {
@@ -272,7 +339,30 @@ export function createPostgresWorkspacePageStore(
           throw new NotNoteError('workspace_not_found', 'Workspace not found');
         }
         const result = await client.query<PageRow>(ALL_PAGES_SQL, [normalizedWorkspaceId]);
-        return result.rows.map(toPageDto);
+        let filteredRows = result.rows;
+        if (enforcePageGrants) {
+          const grantRes = await client.query<UserGrantRow>(WORKSPACE_USER_GRANTS_SQL, [
+            normalizedWorkspaceId,
+            userId,
+          ]);
+          if (grantRes.rows.length > 0) {
+            const byPage = new Map<string, Map<string, AccessLevel>>();
+            for (const row of grantRes.rows) {
+              const pageKey = String(row.page_id).toLowerCase();
+              byPage.set(pageKey, new Map([[userId, parseGrantLevel(row.level)]]));
+            }
+            const beforeMap = parentMapOf(result.rows);
+            filteredRows = result.rows.filter((row) =>
+              isPageListVisible(
+                byPage,
+                pageChainFromParents(beforeMap, String(row.id).toLowerCase()),
+                userId,
+                'manage',
+              ),
+            );
+          }
+        }
+        return filteredRows.map(toPageDto);
       });
 
       return pages;
@@ -306,6 +396,12 @@ export function createPostgresWorkspacePageStore(
               'invalid_parent',
               'Parent page does not belong to this workspace',
             );
+          }
+          if (enforcePageGrants && parentId !== null) {
+            const loaded = await loadChainGrants(client, normalizedWorkspaceId, parentId, userId);
+            if (!canWriteUnderParent(loaded.grantsByPageId, loaded.pageIdChain, userId, 'manage')) {
+              throw new NotNoteError('forbidden', 'Forbidden');
+            }
           }
           const newPageId = requireUuid(createId(), 'invalid_page_id', 'Page ID');
           const afterMap = new Map(beforeMap);
@@ -387,6 +483,40 @@ export function createPostgresWorkspacePageStore(
                   'Parent page does not belong to this workspace',
                 );
               }
+              if (enforcePageGrants) {
+                const targetLoaded = await loadChainGrants(
+                  client,
+                  workspaceId,
+                  normalizedPageId,
+                  userId,
+                );
+                const targetLevel = effectivePageAccess(
+                  targetLoaded.grantsByPageId,
+                  targetLoaded.pageIdChain,
+                  userId,
+                  'manage',
+                );
+                if (!atLeast(targetLevel, 'edit')) {
+                  throw new NotNoteError('forbidden', 'Forbidden');
+                }
+                if (
+                  nextParent !== null &&
+                  nextParent !== currentParent &&
+                  nextParent !== normalizedPageId
+                ) {
+                  const destLoaded = await loadChainGrants(client, workspaceId, nextParent, userId);
+                  if (
+                    !canWriteUnderParent(
+                      destLoaded.grantsByPageId,
+                      destLoaded.pageIdChain,
+                      userId,
+                      'manage',
+                    )
+                  ) {
+                    throw new NotNoteError('forbidden', 'Forbidden');
+                  }
+                }
+              }
               const afterMap = new Map(beforeMap);
               afterMap.set(normalizedPageId, nextParent);
               if (wouldCreateCycle(afterMap, normalizedPageId)) {
@@ -466,6 +596,27 @@ export function createPostgresWorkspacePageStore(
               if (locked.rows.length === 0) {
                 throw new NotNoteError('page_not_found', 'Page not found');
               }
+              if (enforcePageGrants) {
+                const targetLoaded = await loadChainGrants(
+                  client,
+                  workspaceId,
+                  normalizedPageId,
+                  userId,
+                );
+                if (
+                  !atLeast(
+                    effectivePageAccess(
+                      targetLoaded.grantsByPageId,
+                      targetLoaded.pageIdChain,
+                      userId,
+                      'manage',
+                    ),
+                    'manage',
+                  )
+                ) {
+                  throw new NotNoteError('forbidden', 'Forbidden');
+                }
+              }
               const children = await client.query(CHILD_PAGE_SQL, [workspaceId, normalizedPageId]);
               if (children.rows.length > 0) {
                 throw new NotNoteError('page_has_children', 'Page has child pages');
@@ -486,6 +637,75 @@ export function createPostgresWorkspacePageStore(
       }
 
       throw new NotNoteError('page_not_found', 'Page not found');
+    },
+
+    async putPageGrant(
+      userId: string,
+      workspaceId: string,
+      pageId: string,
+      targetUserId: string,
+      level: AccessLevel,
+    ): Promise<PageGrantDto> {
+      const normalizedCallerUserId = requireUuid(userId, 'invalid_body', 'userId');
+      const normalizedWorkspaceId = requireUuid(
+        workspaceId,
+        'invalid_workspace_id',
+        'Workspace ID',
+      );
+      const normalizedPageId = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      const normalizedTargetUserId = requireUuid(targetUserId, 'invalid_body', 'userId');
+      if (!isAccessLevel(level)) {
+        throw new NotNoteError(
+          'invalid_body',
+          'level must be one of none, read, comment, edit, manage',
+        );
+      }
+
+      return withWorkspaceTransaction(pool, normalizedWorkspaceId, async (client) => {
+        if (!(await hasMembership(client, normalizedWorkspaceId, normalizedCallerUserId))) {
+          throw new NotNoteError('forbidden', 'Forbidden');
+        }
+        const existing = await client.query(PAGE_ID_SQL, [normalizedWorkspaceId, normalizedPageId]);
+        if (existing.rows.length === 0) {
+          throw new NotNoteError('page_not_found', 'Page not found');
+        }
+        const callerChain = await loadChainGrants(
+          client,
+          normalizedWorkspaceId,
+          normalizedPageId,
+          normalizedCallerUserId,
+        );
+        const callerLevel = effectivePageAccess(
+          callerChain.grantsByPageId,
+          callerChain.pageIdChain,
+          normalizedCallerUserId,
+          'manage',
+        );
+        if (!atLeast(callerLevel, 'manage')) {
+          throw new NotNoteError('forbidden', 'Forbidden');
+        }
+        if (!(await hasMembership(client, normalizedWorkspaceId, normalizedTargetUserId))) {
+          throw new NotNoteError(
+            'invalid_body',
+            'Target user must already be a member of this workspace',
+          );
+        }
+        const upserted = await client.query<{ level: string }>(UPSERT_PAGE_GRANT_SQL, [
+          normalizedWorkspaceId,
+          normalizedPageId,
+          normalizedTargetUserId,
+          level,
+        ]);
+        const row = upserted.rows[0];
+        if (row === undefined) {
+          throw new Error('Grant upsert returned no row');
+        }
+        return {
+          pageId: normalizedPageId,
+          userId: normalizedTargetUserId,
+          level: parseGrantLevel(row.level),
+        };
+      });
     },
   };
 }

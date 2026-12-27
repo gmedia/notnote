@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { atLeast, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
+import {
+  canWriteUnderParent,
+  effectivePageAccess,
+  isAccessLevel,
+  isPageListVisible,
+  pageChainFromParents,
+  type GrantsByPageId,
+} from './page-grants.js';
 import {
   isUuid,
   isValidTitle,
@@ -8,6 +17,7 @@ import {
   type CreatePageInput,
   type CreateWorkspaceInput,
   type PageDto,
+  type PageGrantDto,
   type PageKind,
   type UpdatePageInput,
   type WorkspaceDto,
@@ -22,10 +32,18 @@ export interface InMemoryWorkspaceSeed {
   readonly memberIds: readonly string[];
 }
 
+export interface InMemoryPageGrantSeed {
+  readonly workspaceId: string;
+  readonly pageId: string;
+  readonly userId: string;
+  readonly level: AccessLevel;
+}
+
 export interface InMemoryStoreOptions {
   readonly now?: () => Date;
   readonly createId?: () => string;
   readonly workspaces?: readonly InMemoryWorkspaceSeed[];
+  readonly grants?: readonly InMemoryPageGrantSeed[];
 }
 
 interface MemoryWorkspace {
@@ -80,6 +98,8 @@ export function createInMemoryWorkspacePageStore(
   const createId = options.createId ?? randomUUID;
   const workspaces = new Map<string, MemoryWorkspace>();
   const pages = new Map<string, MemoryPage>();
+  const grantsByWorkspace = new Map<string, Map<string, Map<string, AccessLevel>>>();
+  const emptyGrants: GrantsByPageId = new Map<string, ReadonlyMap<string, AccessLevel>>();
 
   const slugsInUse = new Set<string>();
 
@@ -106,6 +126,45 @@ export function createInMemoryWorkspacePageStore(
       createdAt: now().toISOString(),
       members,
     });
+  }
+
+  for (const seed of options.grants ?? []) {
+    if (!isUuid(seed.workspaceId)) {
+      throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+    }
+    if (!isUuid(seed.pageId)) {
+      throw new NotNoteError('invalid_page_id', 'Page ID must be a valid UUID');
+    }
+    if (!isAccessLevel(seed.level)) {
+      throw new NotNoteError('invalid_body', 'Invalid grant level');
+    }
+    const wsId = seed.workspaceId.toLowerCase();
+    const pageId = seed.pageId.toLowerCase();
+    let pageMap = grantsByWorkspace.get(wsId);
+    if (pageMap === undefined) {
+      pageMap = new Map<string, Map<string, AccessLevel>>();
+      grantsByWorkspace.set(wsId, pageMap);
+    }
+    let memberMap = pageMap.get(pageId);
+    if (memberMap === undefined) {
+      memberMap = new Map<string, AccessLevel>();
+      pageMap.set(pageId, memberMap);
+    }
+    memberMap.set(seed.userId, seed.level);
+  }
+
+  function getMutablePageGrants(workspaceId: string, pageId: string): Map<string, AccessLevel> {
+    let pageMap = grantsByWorkspace.get(workspaceId);
+    if (pageMap === undefined) {
+      pageMap = new Map<string, Map<string, AccessLevel>>();
+      grantsByWorkspace.set(workspaceId, pageMap);
+    }
+    let memberMap = pageMap.get(pageId);
+    if (memberMap === undefined) {
+      memberMap = new Map<string, AccessLevel>();
+      pageMap.set(pageId, memberMap);
+    }
+    return memberMap;
   }
 
   function requireMembership(userId: string, workspaceId: string): MemoryWorkspace {
@@ -175,7 +234,12 @@ export function createInMemoryWorkspacePageStore(
           result.push(page);
         }
       }
-      return sortByCreatedThenId(result).map(toPageDto);
+      const grants = grantsByWorkspace.get(normalizedWorkspaceId) ?? emptyGrants;
+      const beforeMap = workspaceParentMap(normalizedWorkspaceId);
+      const visible = result.filter((page) =>
+        isPageListVisible(grants, pageChainFromParents(beforeMap, page.id), userId, 'manage'),
+      );
+      return sortByCreatedThenId(visible).map(toPageDto);
     },
 
     async createPage(
@@ -195,6 +259,13 @@ export function createInMemoryWorkspacePageStore(
       const beforeMap = workspaceParentMap(normalizedWorkspaceId);
       if (parentId !== null && !beforeMap.has(parentId)) {
         throw new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
+      }
+      if (parentId !== null) {
+        const grants = grantsByWorkspace.get(normalizedWorkspaceId) ?? emptyGrants;
+        const parentChain = pageChainFromParents(beforeMap, parentId);
+        if (!canWriteUnderParent(grants, parentChain, userId, 'manage')) {
+          throw new NotNoteError('forbidden', 'Forbidden');
+        }
       }
       const id = createId().toLowerCase();
       if (!isUuid(id)) {
@@ -240,6 +311,18 @@ export function createInMemoryWorkspacePageStore(
       if (nextParent !== null && !beforeMap.has(nextParent)) {
         throw new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
       }
+      const grants = grantsByWorkspace.get(page.workspaceId) ?? emptyGrants;
+      const targetChain = pageChainFromParents(beforeMap, normalizedPageId);
+      const targetLevel = effectivePageAccess(grants, targetChain, userId, 'manage');
+      if (!atLeast(targetLevel, 'edit')) {
+        throw new NotNoteError('forbidden', 'Forbidden');
+      }
+      if (nextParent !== null && nextParent !== page.parentId && nextParent !== normalizedPageId) {
+        const destChain = pageChainFromParents(beforeMap, nextParent);
+        if (!canWriteUnderParent(grants, destChain, userId, 'manage')) {
+          throw new NotNoteError('forbidden', 'Forbidden');
+        }
+      }
       const afterMap = new Map(beforeMap);
       afterMap.set(normalizedPageId, nextParent);
       if (wouldCreateCycle(afterMap, normalizedPageId)) {
@@ -260,12 +343,80 @@ export function createInMemoryWorkspacePageStore(
       if (page === undefined || !workspaces.get(page.workspaceId)?.members.has(userId)) {
         throw new NotNoteError('page_not_found', 'Page not found');
       }
+      const grants = grantsByWorkspace.get(page.workspaceId) ?? emptyGrants;
+      const targetChain = pageChainFromParents(
+        workspaceParentMap(page.workspaceId),
+        normalizedPageId,
+      );
+      if (!atLeast(effectivePageAccess(grants, targetChain, userId, 'manage'), 'manage')) {
+        throw new NotNoteError('forbidden', 'Forbidden');
+      }
       for (const candidate of pages.values()) {
         if (candidate.workspaceId === page.workspaceId && candidate.parentId === normalizedPageId) {
           throw new NotNoteError('page_has_children', 'Page has child pages');
         }
       }
       pages.delete(normalizedPageId);
+      grantsByWorkspace.get(page.workspaceId)?.delete(normalizedPageId);
+    },
+
+    async putPageGrant(
+      userId: string,
+      workspaceId: string,
+      pageId: string,
+      targetUserId: string,
+      level: AccessLevel,
+    ): Promise<PageGrantDto> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      const normalizedWorkspaceId = workspaceId.toLowerCase();
+      if (!isUuid(pageId)) {
+        throw new NotNoteError('invalid_page_id', 'Page ID must be a valid UUID');
+      }
+      const normalizedPageId = pageId.toLowerCase();
+      if (!isUuid(targetUserId)) {
+        throw new NotNoteError('invalid_body', 'userId must be a valid UUID');
+      }
+      const normalizedTargetUserId = targetUserId.toLowerCase();
+      if (!isAccessLevel(level)) {
+        throw new NotNoteError(
+          'invalid_body',
+          'level must be one of none, read, comment, edit, manage',
+        );
+      }
+
+      const workspace = workspaces.get(normalizedWorkspaceId);
+      if (workspace === undefined || !workspace.members.has(userId)) {
+        throw new NotNoteError('forbidden', 'Forbidden');
+      }
+      const page = pages.get(normalizedPageId);
+      if (page === undefined || page.workspaceId !== normalizedWorkspaceId) {
+        throw new NotNoteError('page_not_found', 'Page not found');
+      }
+      const beforeMap = workspaceParentMap(normalizedWorkspaceId);
+      const grants = grantsByWorkspace.get(normalizedWorkspaceId) ?? emptyGrants;
+      const callerLevel = effectivePageAccess(
+        grants,
+        pageChainFromParents(beforeMap, normalizedPageId),
+        userId,
+        'manage',
+      );
+      if (!atLeast(callerLevel, 'manage')) {
+        throw new NotNoteError('forbidden', 'Forbidden');
+      }
+      if (!workspace.members.has(normalizedTargetUserId)) {
+        throw new NotNoteError(
+          'invalid_body',
+          'Target user must already be a member of this workspace',
+        );
+      }
+
+      getMutablePageGrants(normalizedWorkspaceId, normalizedPageId).set(
+        normalizedTargetUserId,
+        level,
+      );
+      return { pageId: normalizedPageId, userId: normalizedTargetUserId, level };
     },
   };
 }

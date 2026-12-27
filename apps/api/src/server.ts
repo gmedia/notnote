@@ -15,6 +15,7 @@ import {
 } from './page-updates.js';
 import { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
 import { createPostgresWorkspacePageStore } from './postgres-store.js';
+import { isAccessLevel } from './page-grants.js';
 import {
   isUuid,
   isValidTitle,
@@ -56,12 +57,13 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   user_not_provisioned: 403,
 };
 
-type RouteShape = 'workspaces' | 'workspacePages' | 'pageUpdates' | 'page';
+type RouteShape = 'workspaces' | 'workspacePages' | 'pageUpdates' | 'pageGrant' | 'page';
 
 interface MatchedRoute {
   readonly shape: RouteShape;
   readonly param?: string;
   readonly secondParam?: string;
+  readonly thirdParam?: string;
   readonly allow: string;
   readonly methods: readonly string[];
 }
@@ -194,6 +196,24 @@ function matchRoute(pathname: string): MatchedRoute | null {
         secondParam: pageParam,
         allow: 'GET, POST',
         methods: ['GET', 'POST'],
+      };
+    }
+  }
+  const pageGrantMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/grants\/([^/]+)$/.exec(
+    pathname,
+  );
+  if (pageGrantMatch !== null) {
+    const workspaceParam = pageGrantMatch[1];
+    const pageParam = pageGrantMatch[2];
+    const userParam = pageGrantMatch[3];
+    if (workspaceParam !== undefined && pageParam !== undefined && userParam !== undefined) {
+      return {
+        shape: 'pageGrant',
+        param: workspaceParam,
+        secondParam: pageParam,
+        thirdParam: userParam,
+        allow: 'PUT',
+        methods: ['PUT'],
       };
     }
   }
@@ -382,6 +402,10 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
       return;
     }
     if (error instanceof NotNoteError) {
+      if (error.code === 'forbidden') {
+        sendJson(response, 403, { error: 'forbidden' });
+        return;
+      }
       const status = DOMAIN_STATUS[error.code];
       if (status !== undefined) {
         const extraHeaders: Record<string, string> = {};
@@ -544,6 +568,32 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         return;
       }
 
+      if (route.shape === 'pageGrant') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
+        const targetUserId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        const body = await readJsonObject(request);
+        const rawLevel: unknown = body['level'];
+        if (!isAccessLevel(rawLevel)) {
+          throw new NotNoteError(
+            'invalid_body',
+            'level must be one of none, read, comment, edit, manage',
+          );
+        }
+        if (store.putPageGrant === undefined) {
+          throw new NotNoteError('page_not_found', 'Page not found');
+        }
+        const granted = await store.putPageGrant(
+          userId,
+          workspaceId,
+          pageId,
+          targetUserId,
+          rawLevel,
+        );
+        sendJson(response, 200, granted);
+        return;
+      }
+
       const pageId = decodeRouteParam(route.param ?? '', 'invalid_page_id');
       if (method === 'DELETE') {
         request.resume();
@@ -641,7 +691,12 @@ export async function runServer(options: RunServerOptions): Promise<number> {
       });
       ownedPools.push(owned);
     }
-    store = createPostgresWorkspacePageStore({ pool, adminPool, workspaceIds });
+    store = createPostgresWorkspacePageStore({
+      pool,
+      adminPool,
+      workspaceIds,
+      enforcePageGrants: true,
+    });
     pageUpdatesStore = options.pageUpdatesStore ?? createPostgresPageUpdatesStore({ pool });
   } else {
     store = createInMemoryWorkspacePageStore();
