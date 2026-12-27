@@ -38,14 +38,16 @@ Tokens are supplied as `Authorization: Bearer stub:<rawSubject>`.
 
 All workspace and page endpoints require the bearer stub token above. Cross-workspace and non-member access returns `404` (anti-enumeration), never another tenant's rows.
 
-| Method | Path                                | Request JSON                                                       | Success response                   |
-| ------ | ----------------------------------- | ------------------------------------------------------------------ | ---------------------------------- |
-| GET    | `/v1/workspaces`                    | —                                                                  | `200` bare array of `WorkspaceDto` |
-| POST   | `/v1/workspaces`                    | `{ "name": string, "slug": string }`                               | `201` `WorkspaceDto`               |
-| GET    | `/v1/workspaces/:workspaceId/pages` | —                                                                  | `200` bare array of `PageDto`      |
-| POST   | `/v1/workspaces/:workspaceId/pages` | `{ "title": string, "parentId"?: string \| null }`                 | `201` `PageDto`                    |
-| PATCH  | `/v1/pages/:pageId`                 | `{ "title"?: string, "parentId"?: string \| null }` (at least one) | `200` `PageDto`                    |
-| DELETE | `/v1/pages/:pageId`                 | —                                                                  | `204` empty body                   |
+| Method | Path                                                                           | Request JSON                                                       | Success response                                               |
+| ------ | ------------------------------------------------------------------------------ | ------------------------------------------------------------------ | -------------------------------------------------------------- |
+| GET    | `/v1/workspaces`                                                               | —                                                                  | `200` bare array of `WorkspaceDto`                             |
+| POST   | `/v1/workspaces`                                                               | `{ "name": string, "slug": string }`                               | `201` `WorkspaceDto`                                           |
+| GET    | `/v1/workspaces/:workspaceId/pages`                                            | —                                                                  | `200` bare array of `PageDto`                                  |
+| POST   | `/v1/workspaces/:workspaceId/pages`                                            | `{ "title": string, "parentId"?: string \| null }`                 | `201` `PageDto`                                                |
+| PATCH  | `/v1/pages/:pageId`                                                            | `{ "title"?: string, "parentId"?: string \| null }` (at least one) | `200` `PageDto`                                                |
+| DELETE | `/v1/pages/:pageId`                                                            | —                                                                  | `204` empty body                                               |
+| POST   | `/v1/workspaces/:workspaceId/pages/:pageId/updates`                            | `{ "update": "<base64>" }`                                         | `201` `{ "seq", "createdAt" }` (string `seq`, ISO `createdAt`) |
+| GET    | `/v1/workspaces/:workspaceId/pages/:pageId/updates?afterSeq=<int>&limit=<int>` | —                                                                  | `200` `{ "updates", "nextAfterSeq" }`                          |
 
 Shapes and semantics:
 
@@ -59,23 +61,34 @@ Shapes and semantics:
 
 Errors use the envelope `{ "error": { "code": string, "message": string } }` with `content-type: application/json` and `cache-control: no-store`:
 
-| Code                      | HTTP | Meaning                                                                |
-| ------------------------- | ---- | ---------------------------------------------------------------------- |
-| `invalid_token`           | 401  | Missing/malformed bearer stub token (`www-authenticate: Bearer`)       |
-| `invalid_workspace_id`    | 400  | Path workspace id or `API_WORKSPACE_IDS` entry is not a UUID           |
-| `invalid_page_id`         | 400  | Path page id is not a UUID                                             |
-| `invalid_body`            | 400  | Bad field type, blank/NUL field, non-UUID `parentId`, empty PATCH      |
-| `invalid_json`            | 400  | Empty body, malformed JSON, or non-object JSON                         |
-| `payload_too_large`       | 413  | JSON body exceeds 1 MiB (`connection: close`)                          |
-| `method_not_allowed`      | 405  | Wrong method on a matched route (`Allow` header set)                   |
-| `workspace_not_found`     | 404  | Workspace missing or caller is not a member                            |
-| `page_not_found`          | 404  | Page missing or in a workspace the caller cannot access                |
-| `invalid_parent`          | 400  | `parentId` not found in the target workspace                           |
-| `page_cycle`              | 409  | Self or descendant move cycle                                          |
-| `page_has_children`       | 409  | Non-leaf page delete rejected                                          |
-| `workspace_slug_conflict` | 409  | Slug already exists globally                                           |
-| `user_not_provisioned`    | 403  | Membership user FK failed backstop (rolled back)                       |
-| `internal_error`          | 500  | Unexpected server or database failure (no internal details serialized) |
+| Code                      | HTTP | Meaning                                                                                                                     |
+| ------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_token`           | 401  | Missing/malformed bearer stub token (`www-authenticate: Bearer`)                                                            |
+| `invalid_workspace_id`    | 400  | Path workspace id or `API_WORKSPACE_IDS` entry is not a UUID                                                                |
+| `invalid_page_id`         | 400  | Path page id is not a UUID                                                                                                  |
+| `invalid_body`            | 400  | Bad field type, blank/NUL field, non-UUID `parentId`, empty PATCH, invalid update base64/size, or oversize update JSON body |
+| `invalid_json`            | 400  | Empty body, malformed JSON, or non-object JSON                                                                              |
+| `invalid_query`           | 400  | Invalid `afterSeq` or `limit` query parameter                                                                               |
+| `payload_too_large`       | 413  | JSON body exceeds 1 MiB (`connection: close`)                                                                               |
+| `method_not_allowed`      | 405  | Wrong method on a matched route (`Allow` header set)                                                                        |
+| `workspace_not_found`     | 404  | Workspace missing or caller is not a member                                                                                 |
+| `page_not_found`          | 404  | Page missing or in a workspace the caller cannot access                                                                     |
+| `invalid_parent`          | 400  | `parentId` not found in the target workspace                                                                                |
+| `page_cycle`              | 409  | Self or descendant move cycle                                                                                               |
+| `page_has_children`       | 409  | Non-leaf page delete rejected                                                                                               |
+| `workspace_slug_conflict` | 409  | Slug already exists globally                                                                                                |
+| `user_not_provisioned`    | 403  | Membership user FK failed backstop (rolled back)                                                                            |
+| `internal_error`          | 500  | Unexpected server or database failure (no internal details serialized)                                                      |
+
+## Page Yjs update log endpoints
+
+Append and replay opaque page update bytes from `doc_updates` (ADR-003 / migration `0002`) over HTTP. Updates are treated as opaque `Buffer` bytes — never parsed or merged in the API. Duplicate update bytes are appended as separate rows (idempotency belongs to the Yjs layer).
+
+- **Store seam and wiring:** `PageUpdatesStore` (`append(userId, workspaceId, pageId, update: Buffer)` and `replay(userId, workspaceId, pageId, afterSeq: string, limit: number)`). Both `createApiServer` and `runServer` accept optional `pageUpdatesStore`. `createApiServer` defaults to an in-memory implementation whose membership/page checks delegate to the workspace store's `listPages` (non-member -> `404 workspace_not_found`, page outside that workspace -> `404 page_not_found`). `runServer` mirrors `store` wiring: it uses `createPostgresPageUpdatesStore` on the RLS `DATABASE_URL` pool when `DATABASE_URL` is non-blank and no `store` is injected, otherwise the in-memory default backed by the selected `store`; injected `pageUpdatesStore` always wins. The updates store borrows the RLS pool and never closes it; `runServer` still owns and closes only its two pools.
+- **Postgres queries and tenant isolation:** every database call runs inside `withWorkspaceTransaction` on the RLS pool (`DATABASE_URL`, role `notnote_app`), never on `adminPool` and never via `pool.query()`. Inside each transaction the store runs `SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2` first (else `404 workspace_not_found` before any page or `doc_updates` SQL), then `SELECT id FROM pages WHERE workspace_id = $1 AND id = $2` (else `404 page_not_found` before any `doc_updates` SQL). Page-level `grants` are not checked (separate issue). Missing or malformed bearer tokens return `401` JSON before store or DB access, and non-UUID path parameters return `400` before store or DB access.
+- **Append:** `POST /v1/workspaces/:workspaceId/pages/:pageId/updates` accepts `{ "update": "<base64>" }` where `update` is canonical standard base64 (round-trip exact, no URL-safe characters, whitespace, or non-zero pad bits) decoding to `1..1,048,576` bytes; otherwise `400 invalid_body` before store/DB. `runServer` auth and UUID checks run first. The updates JSON reader allows up to 4 MiB raw JSON so an exact 1 MiB binary update (base64 `1,398,104` chars, JSON body `1,398,117` bytes) succeeds with `201`; oversize or >1 MiB-decoded update bodies return `400 invalid_body` (not `413`), while workspace/page JSON endpoints keep their 1 MiB `413 payload_too_large` limit. SQL is exactly `INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3) RETURNING seq, created_at` with a `Buffer` param and `seq` omitted so the `0002` `BEFORE INSERT` trigger assigns per-page `seq` under its advisory lock (single-row only). Returns `201 { "seq": "<decimal-string>", "createdAt": "<ISO>" }`. Unknown body keys (such as a forged `seq`) are ignored; duplicates insert new rows.
+- **Replay:** `GET /v1/workspaces/:workspaceId/pages/:pageId/updates` takes optional `afterSeq` (default `'0'`, non-negative decimal integer string `<= 9223372036854775807`, normalized via `BigInt`) and `limit` (default `500`, integer `1..2000`); invalid values (including empty `?afterSeq=` or `?limit=`) return `400 invalid_query` before store/DB. It runs `SELECT seq, update, created_at FROM doc_updates WHERE workspace_id = $1 AND page_id = $2 AND seq > $3::bigint ORDER BY seq ASC LIMIT $4` and returns `200 { "updates": [{ "seq", "update", "createdAt" }], "nextAfterSeq" }` where `seq` and `nextAfterSeq` are decimal strings, `update` is base64, `createdAt` is ISO, and `nextAfterSeq` is the last returned `seq` or the requested canonical `afterSeq` when empty (`strict seq > afterSeq`, so paging by feeding `nextAfterSeq` back as `afterSeq` never overlaps).
+- **Integration script:** `pnpm --filter @notnote/api test:integration:updates` runs `test-integration/page-updates.integration.ts` against local Postgres migrated with `0001` and `0002` (requires `DATABASE_URL` for `notnote_app` and `DATABASE_ADMIN_URL` for the admin/migration role). It is non-default and never runs in `pnpm test`.
 
 ## CORS
 
@@ -116,10 +129,11 @@ An injected `store` is never closed by the server and creates no pools. Without 
 ## Request body handling
 
 - JSON bodies are parsed regardless of the `Content-Type` header (Node `fetch` with a plain string body defaults to `text/plain;charset=UTF-8`). The parsed JSON must be a non-null, non-array object, otherwise the API responds `400 invalid_json`.
-- Maximum body size is 1 MiB (`1_048_576` bytes), checked on `Content-Length` and streamed bytes. Oversize bodies return `413 payload_too_large` with `connection: close` after draining the stream.
+- Maximum body size is 1 MiB (`1_048_576` bytes) on `/v1/workspaces` and workspace `pages` endpoints, checked on `Content-Length` and streamed bytes. Oversize bodies there return `413 payload_too_large` with `connection: close` after draining the stream. The page updates POST endpoint instead uses a 4 MiB raw JSON cap (returning `400 invalid_body` on oversize bodies after draining) so 1 MiB binary updates fit in base64 and oversized update payloads return `400` rather than `413`.
 
 ## Commands and tests
 
 - Unit checks (no Docker or database needed): from repo root `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`. Default `apps/api` tests use an injected in-memory store or a stateful fake `Pool` and never connect to Postgres.
 - Build and run: `pnpm build` then `node apps/api/dist/main.js` (set `DATABASE_URL` for Postgres mode; optionally set `DATABASE_ADMIN_URL` to override the default local bootstrap URL above). `DATABASE_URL` (`notnote_app`) runs all RLS tenant queries and `DATABASE_ADMIN_URL` runs only the three bootstrap/discovery queries above; neither role path ever runs DDL.
 - Non-default integration tests: `pnpm --filter @notnote/api test:integration`. They require `DATABASE_URL` (runtime role URL, `notnote_app`) and `DATABASE_ADMIN_URL` (migration/superuser URL) in the environment, pointing to a local Postgres whose cluster has the `notnote_app` role. See `infra/docker/README.md` for the documented public local-development placeholder connection URLs (do not commit or create `.env` files). The suite creates an isolated temporary database `notnote_api_it_<hex>`, applies `packages/db-engine` migrations via `applyMigrations` (without any API DDL or extra tables), runs real HTTP and RLS checks on the two-pool model (including automatic user bootstrap for unseeded stub tokens, strict caller-only workspace discovery, cold-restart and second-instance `PATCH`/`DELETE` on seeded pages via admin lookup plus RLS membership verification, cross-tenant 404 denial with unchanged victim rows, absence of non-#10 tables, `runServer` with `DATABASE_URL` and `DATABASE_ADMIN_URL`, and bounded `runServer` SIGTERM shutdown with an outstanding query blocked on a held row lock), always emits `SIGTERM` to and awaits every `runServer` instance during cleanup, and attempts `DROP DATABASE ... WITH (FORCE)` even if backend-drain polling fails. It does not require Valkey or S3.
+- Page update log integration tests (non-default): `pnpm --filter @notnote/api test:integration:updates`. Uses the same `DATABASE_URL` and `DATABASE_ADMIN_URL` environment variables on a cluster with the `notnote_app` role. Creates an isolated temporary database `notnote_api_upd_it_<hex>`, applies `0001` and `0002` via `applyMigrations`, and verifies real trigger sequence allocation across sequential and concurrent requests, exact binary/1 MiB round-trip, membership/cross-workspace 404 denial under `notnote_app` (`NOSUPERUSER NOBYPASSRLS`), zero writes on 400 rejections, and `runServer` `DATABASE_URL` persistence directly in `doc_updates`, then stops servers, drops the temporary database, and exits.

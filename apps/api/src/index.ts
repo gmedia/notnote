@@ -26,3 +26,13 @@ export {
   type SignalSource,
   type StopSignal,
 } from './server.js';
+export type {
+  AppendUpdateResult,
+  PageUpdateItem,
+  PageUpdatesStore,
+  ReplayUpdatesResult,
+} from './page-updates.js';
+export { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.js';
+export type { InMemoryPageUpdatesStoreOptions } from './in-memory-page-updates-store.js';
+export { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
+export type { PostgresPageUpdatesStoreOptions } from './postgres-page-updates-store.js';
