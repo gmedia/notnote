@@ -22,7 +22,7 @@
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run --passWithNoTests",
     "clean": "rm -rf dist .turbo",
-    "test:integration": "node --test test-integration/schema-v0.integration.ts"
+    "test:integration": "pnpm --filter @notnote/db-engine... build && node --test test-integration/schema-v0.integration.ts"
   },
   "dependencies": {
     "@notnote/shared": "workspace:*",
