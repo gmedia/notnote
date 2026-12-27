@@ -31,6 +31,10 @@
     "@notnote/editor": "workspace:*",
     "@notnote/shared": "workspace:*",
     "@notnote/ui": "workspace:*",
+    "@tiptap/core": "^3.35.3",
+    "@tiptap/extension-collaboration": "^3.35.3",
+    "@tiptap/starter-kit": "^3.35.3",
+    "yjs": "^13.6.33",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
