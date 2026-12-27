@@ -1,0 +1,128 @@
+import type { PageDto, WorkspaceDto } from './types.js';
+
+export interface WorkspacePageApi {
+  listWorkspaces(): Promise<readonly WorkspaceDto[]>;
+  createWorkspace(input: { readonly name: string; readonly slug: string }): Promise<WorkspaceDto>;
+  listPages(workspaceId: string): Promise<readonly PageDto[]>;
+  createPage(
+    workspaceId: string,
+    input: { readonly title: string; readonly parentId: string | null },
+  ): Promise<PageDto>;
+  renamePage(pageId: string, title: string): Promise<PageDto>;
+  movePage(pageId: string, parentId: string | null): Promise<PageDto>;
+}
+
+export interface HttpApiClientOptions {
+  readonly baseUrl?: string;
+  readonly subject: string;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+
+  constructor(message: string, status: number, code: string | null) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function isValidStubSubject(subject: string): boolean {
+  return (
+    subject.length > 0 && !subject.startsWith('stub:') && /^[^\s\x00-\x1f\x7f]+$/.test(subject)
+  );
+}
+
+export function formatRequestError(error: unknown): string {
+  return error instanceof ApiClientError ? error.message : 'Request failed';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function parseErrorMessage(res: Response): Promise<{ message: string; code: string | null }> {
+  const text = await res.text().catch(() => '');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    parsed = undefined;
+  }
+  if (isRecord(parsed) && isRecord(parsed['error'])) {
+    const errorBody = parsed['error'];
+    const message = errorBody['message'];
+    const code = errorBody['code'];
+    return {
+      message:
+        typeof message === 'string' && message.length > 0
+          ? message
+          : `Request failed with status ${res.status}`,
+      code: typeof code === 'string' ? code : null,
+    };
+  }
+  return { message: `Request failed with status ${res.status}`, code: null };
+}
+
+export function createHttpApiClient(options: HttpApiClientOptions): WorkspacePageApi {
+  const subject = options.subject;
+  if (!isValidStubSubject(subject)) {
+    throw new Error('Invalid stub subject');
+  }
+  const base = (options.baseUrl ?? '').replace(/\/+$/, '');
+  const fetchImpl: typeof fetch =
+    options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+
+  const requestJson = async <T>(
+    path: string,
+    method: 'GET' | 'POST' | 'PATCH',
+    body?: unknown,
+  ): Promise<T> => {
+    const headers: Record<string, string> = {
+      accept: 'application/json',
+      authorization: `Bearer stub:${subject}`,
+    };
+    if (body !== undefined) {
+      headers['content-type'] = 'application/json';
+    }
+    let res: Response;
+    try {
+      res = await fetchImpl(`${base}${path}`, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch {
+      throw new ApiClientError('Could not reach the API', 0, 'network_error');
+    }
+    if (!res.ok) {
+      const failure = await parseErrorMessage(res);
+      throw new ApiClientError(failure.message, res.status, failure.code);
+    }
+    const data: unknown = await res.json();
+    return data as T;
+  };
+
+  return {
+    listWorkspaces: () => requestJson<readonly WorkspaceDto[]>('/v1/workspaces', 'GET'),
+    createWorkspace: (input) =>
+      requestJson<WorkspaceDto>('/v1/workspaces', 'POST', { name: input.name, slug: input.slug }),
+    listPages: (workspaceId) =>
+      requestJson<readonly PageDto[]>(
+        `/v1/workspaces/${encodeURIComponent(workspaceId)}/pages`,
+        'GET',
+      ),
+    createPage: (workspaceId, input) =>
+      requestJson<PageDto>(`/v1/workspaces/${encodeURIComponent(workspaceId)}/pages`, 'POST', {
+        title: input.title,
+        parentId: input.parentId,
+      }),
+    renamePage: (pageId, title) =>
+      requestJson<PageDto>(`/v1/pages/${encodeURIComponent(pageId)}`, 'PATCH', { title }),
+    movePage: (pageId, parentId) =>
+      requestJson<PageDto>(`/v1/pages/${encodeURIComponent(pageId)}`, 'PATCH', { parentId }),
+  };
+}

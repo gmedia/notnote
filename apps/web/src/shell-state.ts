@@ -1,0 +1,357 @@
+import { reduceTreeKey, toggleExpanded, upsertPage, withExpanded } from './tree-model.js';
+import type { PageDto, WorkspaceDto } from './types.js';
+
+export interface ShellState {
+  readonly subject: string;
+  readonly workspacesStatus: 'loading' | 'ready' | 'error';
+  readonly workspaces: readonly WorkspaceDto[];
+  readonly workspacesError: string | null;
+  readonly selectedWorkspaceId: string | null;
+  readonly pagesStatus: 'idle' | 'loading' | 'ready' | 'error';
+  readonly pages: readonly PageDto[];
+  readonly pagesError: string | null;
+  readonly expandedIds: readonly string[];
+  readonly focusedId: string | null;
+  readonly selectedId: string | null;
+  readonly createDraftTitle: string;
+  readonly createParentId: string | null;
+  readonly renameDraft: string;
+  readonly mutationStatus: 'idle' | 'pending';
+  readonly mutationError: string | null;
+  readonly workspacesRequestId: number;
+  readonly pagesRequestId: number;
+  readonly activeMutationId: number | null;
+}
+
+export function createInitialShellState(subject: string): ShellState {
+  return {
+    subject,
+    workspacesStatus: 'loading',
+    workspaces: [],
+    workspacesError: null,
+    selectedWorkspaceId: null,
+    pagesStatus: 'idle',
+    pages: [],
+    pagesError: null,
+    expandedIds: [],
+    focusedId: null,
+    selectedId: null,
+    createDraftTitle: '',
+    createParentId: null,
+    renameDraft: '',
+    mutationStatus: 'idle',
+    mutationError: null,
+    workspacesRequestId: 0,
+    pagesRequestId: 0,
+    activeMutationId: null,
+  };
+}
+
+export type ShellEvent =
+  | { readonly type: 'workspaces/loading'; readonly requestId: number }
+  | {
+      readonly type: 'workspaces/load-succeeded';
+      readonly requestId: number;
+      readonly workspaces: readonly WorkspaceDto[];
+    }
+  | {
+      readonly type: 'workspaces/load-failed';
+      readonly requestId: number;
+      readonly message: string;
+    }
+  | {
+      readonly type: 'workspace/selected';
+      readonly workspaceId: string | null;
+      readonly requestId: number;
+    }
+  | {
+      readonly type: 'pages/load-succeeded';
+      readonly workspaceId: string;
+      readonly requestId: number;
+      readonly pages: readonly PageDto[];
+    }
+  | {
+      readonly type: 'pages/load-failed';
+      readonly workspaceId: string;
+      readonly requestId: number;
+      readonly message: string;
+    }
+  | { readonly type: 'node/toggled'; readonly pageId: string }
+  | { readonly type: 'node/focused'; readonly pageId: string }
+  | { readonly type: 'node/selected'; readonly pageId: string }
+  | { readonly type: 'tree/key'; readonly key: string }
+  | { readonly type: 'create/title-changed'; readonly title: string }
+  | { readonly type: 'create/parent-changed'; readonly parentId: string | null }
+  | { readonly type: 'rename/draft-changed'; readonly title: string }
+  | { readonly type: 'subject/changed'; readonly subject: string; readonly requestId: number }
+  | {
+      readonly type: 'mutation/started';
+      readonly mutationId: number;
+      readonly workspaceId: string | null;
+    }
+  | {
+      readonly type: 'mutation/succeeded';
+      readonly mutationId: number;
+      readonly workspaceId: string;
+      readonly kind: 'create' | 'rename' | 'move';
+      readonly page: PageDto;
+    }
+  | {
+      readonly type: 'mutation/failed';
+      readonly mutationId: number;
+      readonly workspaceId: string | null;
+      readonly message: string;
+    }
+  | {
+      readonly type: 'workspace-create/succeeded';
+      readonly mutationId: number;
+      readonly workspace: WorkspaceDto;
+    };
+
+function resetTreeSelection(): Partial<ShellState> {
+  return {
+    expandedIds: [],
+    focusedId: null,
+    selectedId: null,
+    createDraftTitle: '',
+    createParentId: null,
+    renameDraft: '',
+    mutationError: null,
+    mutationStatus: 'idle',
+    activeMutationId: null,
+  };
+}
+
+function upsertWorkspace(
+  workspaces: readonly WorkspaceDto[],
+  workspace: WorkspaceDto,
+): readonly WorkspaceDto[] {
+  const next = workspaces.some((item) => item.id === workspace.id)
+    ? workspaces.map((item) => (item.id === workspace.id ? workspace : item))
+    : [...workspaces, workspace];
+  return next
+    .slice()
+    .sort((a, b) =>
+      a.createdAt < b.createdAt
+        ? -1
+        : a.createdAt > b.createdAt
+          ? 1
+          : a.id < b.id
+            ? -1
+            : a.id > b.id
+              ? 1
+              : 0,
+    );
+}
+
+export function transition(state: ShellState, event: ShellEvent): ShellState {
+  switch (event.type) {
+    case 'workspaces/loading':
+      return {
+        ...state,
+        ...resetTreeSelection(),
+        workspacesStatus: 'loading',
+        workspaces: [],
+        workspacesError: null,
+        selectedWorkspaceId: null,
+        pages: [],
+        pagesStatus: 'idle',
+        pagesError: null,
+        workspacesRequestId: event.requestId,
+      };
+    case 'workspaces/load-succeeded':
+      if (event.requestId !== state.workspacesRequestId) return state;
+      return {
+        ...state,
+        workspaces: event.workspaces,
+        workspacesStatus: 'ready',
+        workspacesError: null,
+      };
+    case 'workspaces/load-failed':
+      if (event.requestId !== state.workspacesRequestId) return state;
+      return {
+        ...state,
+        workspacesStatus: 'error',
+        workspacesError: event.message,
+        workspaces: [],
+        selectedWorkspaceId: null,
+        pages: [],
+        pagesStatus: 'idle',
+      };
+    case 'workspace/selected':
+      return {
+        ...state,
+        ...resetTreeSelection(),
+        selectedWorkspaceId: event.workspaceId,
+        pages: [],
+        pagesStatus: event.workspaceId === null ? 'idle' : 'loading',
+        pagesError: null,
+        pagesRequestId: event.requestId,
+      };
+    case 'pages/load-succeeded':
+      if (
+        event.workspaceId !== state.selectedWorkspaceId ||
+        event.requestId !== state.pagesRequestId
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        pages: event.pages,
+        pagesStatus: 'ready',
+        pagesError: null,
+        createParentId:
+          state.createParentId !== null &&
+          event.pages.some((page) => page.id === state.createParentId)
+            ? state.createParentId
+            : null,
+      };
+    case 'pages/load-failed':
+      if (
+        event.workspaceId !== state.selectedWorkspaceId ||
+        event.requestId !== state.pagesRequestId
+      ) {
+        return state;
+      }
+      return { ...state, pages: [], pagesStatus: 'error', pagesError: event.message };
+    case 'node/toggled':
+      if (!state.pages.some((page) => page.id === event.pageId)) return state;
+      return {
+        ...state,
+        expandedIds: toggleExpanded(state.expandedIds, event.pageId),
+        focusedId: event.pageId,
+      };
+    case 'node/focused':
+      if (
+        state.focusedId === event.pageId ||
+        !state.pages.some((page) => page.id === event.pageId)
+      ) {
+        return state;
+      }
+      return { ...state, focusedId: event.pageId };
+    case 'node/selected': {
+      const page = state.pages.find((item) => item.id === event.pageId);
+      if (!page) return state;
+      return {
+        ...state,
+        selectedId: page.id,
+        focusedId: page.id,
+        renameDraft: page.title,
+        mutationError: null,
+      };
+    }
+    case 'tree/key': {
+      const result = reduceTreeKey(
+        state.pages,
+        state.expandedIds,
+        state.focusedId,
+        state.selectedId,
+        event.key,
+      );
+      if (!result.handled) return state;
+      if (
+        result.expandedIds === state.expandedIds &&
+        result.focusedId === state.focusedId &&
+        result.selectedId === state.selectedId
+      ) {
+        return state;
+      }
+      const selectedPage =
+        result.selectedId !== state.selectedId
+          ? state.pages.find((page) => page.id === result.selectedId)
+          : undefined;
+      return {
+        ...state,
+        expandedIds: result.expandedIds,
+        focusedId: result.focusedId,
+        selectedId: result.selectedId,
+        ...(selectedPage !== undefined ? { renameDraft: selectedPage.title } : {}),
+      };
+    }
+    case 'create/title-changed':
+      return { ...state, createDraftTitle: event.title };
+    case 'create/parent-changed':
+      return { ...state, createParentId: event.parentId };
+    case 'rename/draft-changed':
+      return { ...state, renameDraft: event.title };
+    case 'subject/changed':
+      return {
+        ...createInitialShellState(event.subject),
+        workspacesStatus: 'loading',
+        workspacesRequestId: event.requestId,
+        pagesRequestId: event.requestId,
+      };
+    case 'mutation/started':
+      return {
+        ...state,
+        mutationStatus: 'pending',
+        activeMutationId: event.mutationId,
+        mutationError: null,
+      };
+    case 'mutation/succeeded': {
+      if (
+        event.mutationId !== state.activeMutationId ||
+        event.workspaceId !== state.selectedWorkspaceId
+      ) {
+        return state;
+      }
+      const next: ShellState = {
+        ...state,
+        pages: upsertPage(state.pages, event.page),
+        pagesStatus: 'ready',
+        pagesError: null,
+        mutationStatus: 'idle',
+        activeMutationId: null,
+        mutationError: null,
+      };
+      if (event.kind === 'create') {
+        return {
+          ...next,
+          createDraftTitle: '',
+          expandedIds:
+            event.page.parentId !== null
+              ? withExpanded(next.expandedIds, event.page.parentId)
+              : next.expandedIds,
+          selectedId: event.page.id,
+          focusedId: event.page.id,
+          renameDraft: event.page.title,
+        };
+      }
+      if (event.kind === 'rename') {
+        return {
+          ...next,
+          renameDraft: next.selectedId === event.page.id ? event.page.title : next.renameDraft,
+        };
+      }
+      return {
+        ...next,
+        expandedIds:
+          event.page.parentId !== null
+            ? withExpanded(next.expandedIds, event.page.parentId)
+            : next.expandedIds,
+      };
+    }
+    case 'mutation/failed':
+      if (
+        event.mutationId !== state.activeMutationId ||
+        (event.workspaceId !== null && event.workspaceId !== state.selectedWorkspaceId)
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        mutationStatus: 'idle',
+        activeMutationId: null,
+        mutationError: event.message,
+      };
+    case 'workspace-create/succeeded':
+      if (event.mutationId !== state.activeMutationId) return state;
+      return {
+        ...state,
+        workspaces: upsertWorkspace(state.workspaces, event.workspace),
+        mutationStatus: 'idle',
+        activeMutationId: null,
+        mutationError: null,
+      };
+  }
+}
