@@ -1,27 +1,19 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { applyMigrations, withWorkspaceTransaction } from '@notnote/db-engine';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import {
-  applyApiDirectorySetup,
   createApiServer,
   createPostgresWorkspacePageStore,
   resolveStubUserId,
-  rollbackApiDirectorySetup,
   runServer,
   type Environment,
   type SignalSource,
 } from '../dist/index.js';
-
-const execFileAsync = promisify(execFile);
-const APP_DIR = fileURLToPath(new URL('../', import.meta.url));
 
 const ALICE_UUID = 'fb197f7b-e3bd-8f8a-a050-9efd778686b4';
 const CORS_ORIGIN = 'http://web.local.test';
@@ -238,22 +230,45 @@ test(
       const w2Id = randomUUID();
       await seedWorkspace(adminPool, w0Id, 'Seeded W0', `seed-w0-${w0Id.slice(0, 8)}`, [uA]);
 
-      await applyApiDirectorySetup(adminPool);
-      await applyApiDirectorySetup(adminPool);
-
-      const ledgerAfterDirectory = await adminPool.query<{ version: string }>(
-        'SELECT version FROM schema_migrations ORDER BY version',
-      );
-      assert.deepEqual(
-        ledgerAfterDirectory.rows.map((row) => row.version),
-        ['0001'],
-      );
-
-      const w0Backfilled = await adminPool.query<{ count: string }>(
-        'SELECT count(*)::int AS count FROM api_membership_directory WHERE workspace_id = $1',
-        [w0Id],
-      );
-      assert.equal(Number(w0Backfilled.rows[0]?.count), 1, 'backfill indexed pre-setup membership');
+      const expectedTables = [
+        'blocks',
+        'data_sources',
+        'databases',
+        'grants',
+        'groups',
+        'memberships',
+        'page_ancestors',
+        'pages',
+        'properties',
+        'relations',
+        'rows',
+        'schema_migrations',
+        'users',
+        'views',
+        'workspaces',
+      ];
+      const assertExactSchemaV0Objects = async () => {
+        const tables = await adminPool!.query<{ tablename: string }>(
+          "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+        );
+        assert.deepEqual(
+          tables.rows.map((row) => row.tablename),
+          expectedTables,
+          'only schema v0 tables exist (zero API-created tables)',
+        );
+        const triggers = await adminPool!.query<{ count: string }>(
+          'SELECT count(*)::int AS count FROM pg_trigger WHERE NOT tgisinternal',
+        );
+        assert.equal(Number(triggers.rows[0]?.count), 0, 'zero API-created triggers');
+        const migrations = await adminPool!.query<{ version: string }>(
+          'SELECT version FROM schema_migrations ORDER BY version',
+        );
+        assert.deepEqual(
+          migrations.rows.map((row) => row.version),
+          ['0001'],
+        );
+      };
+      await assertExactSchemaV0Objects();
 
       await t.test(
         'runtime role is notnote_app with NOBYPASSRLS and least privileges',
@@ -307,7 +322,7 @@ test(
 
       const mainStore = createPostgresWorkspacePageStore({
         pool: appPool,
-        workspaceIds: [w0Id],
+        adminPool,
       });
       const server = createApiServer({ store: mainStore, corsOrigin: CORS_ORIGIN });
       httpServers.push(server);
@@ -321,7 +336,7 @@ test(
       let wsBId = '';
 
       await t.test(
-        'stub auth enforcement, UUID mapping membership, and unprovisioned rollback',
+        'stub auth enforcement, UUID mapping, and automatic user bootstrap',
         async () => {
           const pagesBefore = await countFor(
             adminPool!,
@@ -373,26 +388,59 @@ test(
             1,
           );
 
-          const orphanSlug = `orphan-${randomBytes(4).toString('hex')}`;
-          const orphan = await requestJson(
+          const untouchedSubject = `never-created-${randomBytes(6).toString('hex')}`;
+          const untouchedList = await requestJson(
             baseUrl,
-            tokenFor(`unprovisioned-${randomBytes(6).toString('hex')}`),
+            tokenFor(untouchedSubject),
+            'GET',
+            '/v1/workspaces',
+          );
+          assert.equal(untouchedList.status, 200);
+          assert.deepEqual(untouchedList.json, []);
+          assert.equal(
+            await countFor(
+              adminPool!,
+              'SELECT count(*)::int AS count FROM users WHERE oidc_subject = $1',
+              [`stub:${resolveStubUserId(untouchedSubject)}`],
+            ),
+            0,
+            'GET /v1/workspaces never inserts users rows',
+          );
+
+          const bootstrapSubject = `bootstrap-${randomBytes(6).toString('hex')}`;
+          const bootstrapUserId = resolveStubUserId(bootstrapSubject);
+          const boot1 = await requestJson(
+            baseUrl,
+            tokenFor(bootstrapSubject),
             'POST',
             '/v1/workspaces',
-            { name: 'Orphan Workspace', slug: orphanSlug },
+            { name: 'Bootstrapped Space 1', slug: `boot1-${randomBytes(4).toString('hex')}` },
           );
-          assert.equal(orphan.status, 403);
+          assert.equal(boot1.status, 201);
+          const bootWs1Id = (boot1.json as WorkspaceShape).id;
+          const boot2 = await requestJson(
+            baseUrl,
+            tokenFor(bootstrapSubject),
+            'POST',
+            '/v1/workspaces',
+            { name: 'Bootstrapped Space 2', slug: `boot2-${randomBytes(4).toString('hex')}` },
+          );
+          assert.equal(boot2.status, 201, 'repeated provisioning is idempotent');
           assert.equal(
-            (orphan.json as { error: { code: string } }).error.code,
-            'user_not_provisioned',
+            await countFor(
+              adminPool!,
+              'SELECT count(*)::int AS count FROM users WHERE id = $1 AND oidc_subject = $2',
+              [bootstrapUserId, `stub:${bootstrapUserId}`],
+            ),
+            1,
           );
           assert.equal(
             await countFor(
               adminPool!,
-              'SELECT count(*)::int AS count FROM workspaces WHERE slug = $1',
-              [orphanSlug],
+              'SELECT count(*)::int AS count FROM memberships WHERE user_id = $1 AND workspace_id = ANY($2::uuid[])',
+              [bootstrapUserId, [bootWs1Id, (boot2.json as WorkspaceShape).id]],
             ),
-            0,
+            2,
           );
 
           const wsA = await requestJson(baseUrl, tokenA, 'POST', '/v1/workspaces', {
@@ -412,16 +460,16 @@ test(
       );
 
       await t.test(
-        'durable directory discovers backfilled and trigger-synced workspaces without probing',
+        'admin discovery lists all caller memberships including out-of-band seeds without probing',
         async () => {
           const initial = await requestJson(baseUrl, tokenA, 'GET', '/v1/workspaces');
           assert.equal(initial.status, 200);
           const ids = (initial.json as WorkspaceShape[]).map((w) => w.id);
           assert.ok(ids.includes(wsAId), 'contains HTTP-created workspace');
-          assert.ok(ids.includes(w0Id), 'contains pre-setup backfilled workspace');
+          assert.ok(ids.includes(w0Id), 'contains admin-seeded W0 workspace');
           assert.ok(
             ids.includes(w2Id),
-            'contains post-setup trigger-synced workspace without probing',
+            'contains admin-seeded W2 workspace without prior workspace probing',
           );
           assert.ok(!ids.includes(wsBId), 'never includes another member workspace');
 
@@ -437,9 +485,11 @@ test(
         'cold restart and second instance mutate seeded pages by id without warm-up or API_WORKSPACE_IDS',
         async () => {
           const coldPool = new Pool({ connectionString: appTestUrl, max: 3 });
-          extraPools.push(coldPool);
+          const coldAdminPool = new Pool({ connectionString: adminTestUrl, max: 2 });
+          extraPools.push(coldPool, coldAdminPool);
+          coldAdminPool.on('error', (err: Error) => poolErrors.push(err));
           const coldServer = createApiServer({
-            store: createPostgresWorkspacePageStore({ pool: coldPool }),
+            store: createPostgresWorkspacePageStore({ pool: coldPool, adminPool: coldAdminPool }),
             corsOrigin: CORS_ORIGIN,
           });
           httpServers.push(coldServer);
@@ -478,15 +528,6 @@ test(
               seededW2DeleteId,
             ]),
             0,
-          );
-          assert.equal(
-            await countFor(
-              adminPool!,
-              'SELECT count(*)::int AS count FROM api_page_directory WHERE page_id = $1',
-              [seededW2DeleteId],
-            ),
-            0,
-            'directory cascade cleaned deleted page',
           );
 
           const beforeVictim = await adminPool!.query(
@@ -527,7 +568,7 @@ test(
       );
 
       await t.test(
-        'tenant RLS and role privileges stay enforced with directory installed and CLI setup works',
+        'tenant RLS, role privileges, and schema v0 object set stay untouched at runtime',
         async () => {
           const rls = await appPool!.query<{
             tablename: string;
@@ -554,28 +595,7 @@ test(
             bareClient.release();
           }
 
-          let cliFailedWithoutAdmin = false;
-          try {
-            await execFileAsync(process.execPath, ['dist/directory-cli.js'], {
-              env: { ...process.env, DATABASE_ADMIN_URL: '' },
-              cwd: APP_DIR,
-            });
-          } catch (error) {
-            cliFailedWithoutAdmin = true;
-            assert.equal((error as { code?: number }).code, 1);
-            const stderr = String((error as { stderr?: string }).stderr ?? '');
-            assert.ok(stderr.includes('DATABASE_ADMIN_URL must be set'));
-            assert.ok(!stderr.includes('postgresql://'));
-          }
-          assert.equal(cliFailedWithoutAdmin, true, 'directory CLI exits 1 without admin URL');
-
-          const cliResult = await execFileAsync(process.execPath, ['dist/directory-cli.js'], {
-            env: { ...process.env, DATABASE_ADMIN_URL: adminTestUrl },
-            cwd: APP_DIR,
-          });
-          assert.equal(cliResult.stderr, '');
-          assert.equal(cliResult.stdout, 'API routing directory schema applied\n');
-          assert.ok(!cliResult.stdout.includes(testDb));
+          await assertExactSchemaV0Objects();
         },
       );
 
@@ -655,7 +675,10 @@ test(
           assert.equal(assertPageShape(toRoot.json).parentId, null);
 
           const secondServer = createApiServer({
-            store: createPostgresWorkspacePageStore({ pool: appPool! }),
+            store: createPostgresWorkspacePageStore({
+              pool: appPool!,
+              adminPool: adminPool!,
+            }),
           });
           const secondUrl = await listenOnLoopback(secondServer);
           try {
@@ -943,7 +966,7 @@ test(
           singlePool.on('error', (err: Error) => poolErrors.push(err));
           const store = createPostgresWorkspacePageStore({
             pool: singlePool,
-            workspaceIds: [wsAId, wsBId],
+            adminPool: adminPool!,
           });
 
           await store.listPages(uA, wsAId);
@@ -1113,6 +1136,7 @@ test(
               API_HOST: '127.0.0.1',
               API_PORT: '0',
               DATABASE_URL: appTestUrl,
+              DATABASE_ADMIN_URL: adminTestUrl,
               API_CORS_ORIGIN: CORS_ORIGIN,
             } satisfies Environment,
             signals: runSignals as unknown as SignalSource,
@@ -1189,6 +1213,7 @@ test(
                 API_HOST: '127.0.0.1',
                 API_PORT: '0',
                 DATABASE_URL: appTestUrl,
+                DATABASE_ADMIN_URL: adminTestUrl,
               } satisfies Environment,
               signals: runSignals as unknown as SignalSource,
               stdout: { write: (text: string) => void (outText += text) },
@@ -1257,25 +1282,9 @@ test(
       );
 
       await t.test(
-        'directory rollback removes only routing objects and leaves RLS intact',
+        'runtime left schema v0 ledger and object set untouched with no API DDL artifacts',
         async () => {
-          await rollbackApiDirectorySetup(adminPool!);
-          const gone = await adminPool!.query<{
-            member_dir: string | null;
-            page_dir: string | null;
-          }>(
-            "SELECT to_regclass('public.api_membership_directory')::text AS member_dir, to_regclass('public.api_page_directory')::text AS page_dir",
-          );
-          assert.deepEqual(gone.rows[0], { member_dir: null, page_dir: null });
-          const triggers = await adminPool!.query<{ count: string }>(
-            "SELECT count(*)::int AS count FROM pg_trigger WHERE tgname IN ('api_directory_memberships_sync', 'api_directory_pages_sync')",
-          );
-          assert.equal(Number(triggers.rows[0]?.count), 0);
-          const tenantCount = await adminPool!.query<{ count: string }>(
-            'SELECT count(*)::int AS count FROM workspaces WHERE id = ANY($1::uuid[])',
-            [[w0Id, w2Id, wsAId]],
-          );
-          assert.equal(Number(tenantCount.rows[0]?.count), 3);
+          await assertExactSchemaV0Objects();
           const rlsStillForced = await adminPool!.query<{ count: string }>(
             "SELECT count(*)::int AS count FROM pg_class WHERE relname IN ('workspaces', 'pages', 'memberships') AND relrowsecurity AND relforcerowsecurity",
           );

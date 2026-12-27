@@ -751,11 +751,18 @@ describe('runServer bounded Postgres pool shutdown', () => {
   }
 
   it('bounds SIGTERM pool shutdown with an outstanding query and tears down hung client sockets', async () => {
-    const fake = fakeOwnedPool(() => new Promise<void>(() => undefined));
+    const rlsFake = fakeOwnedPool(() => new Promise<void>(() => undefined));
+    const adminFake = fakeOwnedPool(() => new Promise<void>(() => undefined));
+    const pools = [rlsFake, adminFake];
     const signals = new EventEmitter();
     const stdout = new TextOutput();
     const stderr = new TextOutput();
-    const createPool = vi.fn(() => fake.pool);
+    let poolIndex = 0;
+    const createPool = vi.fn(() => {
+      const next = pools[poolIndex++];
+      if (!next) throw new Error('unexpected extra pool');
+      return next.pool;
+    });
     const exitPromise = runServer({
       env: {
         API_HOST: '127.0.0.1',
@@ -774,7 +781,7 @@ describe('runServer bounded Postgres pool shutdown', () => {
     });
 
     await vi.waitFor(() => expect(stdout.text).toContain('Listening on'), { interval: 5 });
-    expect(fake.outstandingQueries.size).toBe(1);
+    expect(rlsFake.outstandingQueries.size).toBe(1);
 
     const startedAt = performance.now();
     signals.emit('SIGTERM');
@@ -782,43 +789,94 @@ describe('runServer bounded Postgres pool shutdown', () => {
     const elapsed = performance.now() - startedAt;
 
     expect(elapsed).toBeLessThan(2_000);
-    expect(createPool).toHaveBeenCalledTimes(1);
-    expect(fake.end).toHaveBeenCalledTimes(1);
-    expect(fake.destroySocket).toHaveBeenCalledTimes(1);
-    expect(fake.outstandingQueries.size).toBe(0);
+    expect(createPool).toHaveBeenCalledTimes(2);
+    for (const fake of pools) {
+      expect(fake.end).toHaveBeenCalledTimes(1);
+      expect(fake.destroySocket).toHaveBeenCalledTimes(1);
+      expect(fake.outstandingQueries.size).toBe(0);
+    }
     expect(stderr.text).toBe('PostgreSQL pool close timed out\n');
     expect(signals.eventNames()).toEqual([]);
   });
 
-  it('closes an idle owned pool cleanly within the stop limit and reports pool end errors', async () => {
+  it('closes idle owned RLS and admin pools within the limit and reports pool end errors', async () => {
     for (const failure of [false, true]) {
-      const fake = fakeOwnedPool(() =>
+      const rlsFake = fakeOwnedPool(() =>
         failure
           ? Promise.reject(new Error('pool close detail must not leak'))
           : Promise.resolve(undefined),
       );
+      const adminFake = fakeOwnedPool(() => Promise.resolve(undefined));
+      const pools = [rlsFake, adminFake];
       const signals = new EventEmitter();
       const stdout = new TextOutput();
       const stderr = new TextOutput();
+      let poolIndex = 0;
       const exitPromise = runServer({
         env: {
           API_HOST: '127.0.0.1',
           API_PORT: '0',
           DATABASE_URL: 'postgresql://unused@127.0.0.1:1/unused',
+          DATABASE_ADMIN_URL: 'postgresql://admin-unused@127.0.0.1:1/admin-db',
         },
         signals,
         stdout,
         stderr,
         stopLimitMs: 500,
-        createPool: () => fake.pool,
+        createPool: (config) => {
+          const next = pools[poolIndex++];
+          if (!next) throw new Error('unexpected extra pool');
+          if (poolIndex === 1) {
+            expect(config.connectionString).toBe('postgresql://unused@127.0.0.1:1/unused');
+          } else {
+            expect(config.connectionString).toBe('postgresql://admin-unused@127.0.0.1:1/admin-db');
+          }
+          return next.pool;
+        },
       });
       await vi.waitFor(() => expect(stdout.text).toContain('Listening on'), { interval: 5 });
       signals.emit('SIGTERM');
       expect(await exitPromise).toBe(failure ? 1 : 0);
-      expect(fake.end).toHaveBeenCalledTimes(1);
-      expect(fake.destroySocket).not.toHaveBeenCalled();
+      for (const fake of pools) {
+        expect(fake.end).toHaveBeenCalledTimes(1);
+        expect(fake.destroySocket).not.toHaveBeenCalled();
+      }
       expect(stderr.text).toBe(failure ? 'Failed to close PostgreSQL pool\n' : '');
     }
+  });
+
+  it('defaults the admin pool connection string when DATABASE_ADMIN_URL is unset', async () => {
+    const rlsFake = fakeOwnedPool(() => Promise.resolve(undefined));
+    const adminFake = fakeOwnedPool(() => Promise.resolve(undefined));
+    const configs: string[] = [];
+    const pools = [rlsFake.pool, adminFake.pool];
+    const signals = new EventEmitter();
+    const stdout = new TextOutput();
+    const stderr = new TextOutput();
+    let poolIndex = 0;
+    const exitPromise = runServer({
+      env: {
+        API_HOST: '127.0.0.1',
+        API_PORT: '0',
+        DATABASE_URL: 'postgresql://rls-unused@127.0.0.1:1/rls-db',
+      },
+      signals,
+      stdout,
+      stderr,
+      createPool: (config) => {
+        configs.push(config.connectionString);
+        const next = pools[poolIndex++];
+        if (!next) throw new Error('unexpected extra pool');
+        return next;
+      },
+    });
+    await vi.waitFor(() => expect(stdout.text).toContain('Listening on'), { interval: 5 });
+    signals.emit('SIGTERM');
+    expect(await exitPromise).toBe(0);
+    expect(configs).toEqual([
+      'postgresql://rls-unused@127.0.0.1:1/rls-db',
+      'postgresql://notnote:notnote@127.0.0.1:5432/notnote',
+    ]);
   });
 });
 

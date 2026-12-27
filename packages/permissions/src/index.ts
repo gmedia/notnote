@@ -57,3 +57,35 @@ export function canEdit(level: AccessLevel): boolean {
 export function canManage(level: AccessLevel): boolean {
   return atLeast(level, 'manage');
 }
+
+export function canComment(level: AccessLevel): boolean {
+  return atLeast(level, 'comment');
+}
+
+export { resolveChainAccess } from './chain.js';
+export type { ChainGrants } from './chain.js';
+export {
+  ACL_DECISION_TTL_DEFAULT_MS,
+  ACL_DECISION_TTL_MAX_MS,
+  ACL_INVALIDATE_CHANNEL,
+  ACL_LOAD_MAX_RETRIES,
+  ACL_VERSION_HINT_TTL_DEFAULT_MS,
+  ACL_VERSION_HINT_TTL_MAX_MS,
+  createAclDecisionCache,
+  createAclVersionHintCache,
+  getCurrentAclDecisions,
+  parseAclInvalidationMessage,
+} from './acl-cache.js';
+export type {
+  AclDecisionCache,
+  AclDecisionCacheOptions,
+  AclDecisionEntry,
+  AclDecisionKey,
+  AclDecisionLookup,
+  AclDecisionStore,
+  AclGrantSnapshot,
+  AclInvalidationMessage,
+  AclSubjectResource,
+  AclVersionHintCache,
+  AclVersionHintCacheOptions,
+} from './acl-cache.js';

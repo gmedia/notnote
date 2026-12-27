@@ -20,6 +20,7 @@ const DEFAULT_PORT = '4000';
 const MAX_PORT = 65_535;
 const HEALTH_PATH = '/v1/health';
 const MAX_JSON_BODY_BYTES = 1_048_576;
+const DEFAULT_ADMIN_DATABASE_URL = 'postgresql://notnote:notnote@127.0.0.1:5432/notnote';
 const CORS_ORIGIN_MESSAGE =
   'API_CORS_ORIGIN must be an http or https origin with no path, query, fragment, or credentials';
 const WORKSPACE_IDS_MESSAGE = 'API_WORKSPACE_IDS must be a comma-separated list of UUIDs';
@@ -524,20 +525,28 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     return 1;
   }
 
-  let ownedPool: Pool | undefined;
+  const ownedPools: Pool[] = [];
   let store: WorkspacePageStore;
   const databaseUrl = env['DATABASE_URL'];
   if (options.store !== undefined) {
     store = options.store;
   } else if (typeof databaseUrl === 'string' && databaseUrl.trim() !== '') {
-    const pool = options.createPool
-      ? options.createPool({ connectionString: databaseUrl })
-      : new Pool({ connectionString: databaseUrl });
-    pool.on('error', () => {
-      stderr.write('PostgreSQL pool error\n');
-    });
-    ownedPool = pool;
-    store = createPostgresWorkspacePageStore({ pool, workspaceIds });
+    const adminUrlRaw = env['DATABASE_ADMIN_URL'];
+    const adminDatabaseUrl =
+      typeof adminUrlRaw === 'string' && adminUrlRaw.trim() !== ''
+        ? adminUrlRaw
+        : DEFAULT_ADMIN_DATABASE_URL;
+    const createPool =
+      options.createPool ?? ((config: { connectionString: string }) => new Pool(config));
+    const pool = createPool({ connectionString: databaseUrl });
+    const adminPool = createPool({ connectionString: adminDatabaseUrl });
+    for (const owned of [pool, adminPool]) {
+      owned.on('error', () => {
+        stderr.write('PostgreSQL pool error\n');
+      });
+      ownedPools.push(owned);
+    }
+    store = createPostgresWorkspacePageStore({ pool, adminPool, workspaceIds });
   } else {
     store = createInMemoryWorkspacePageStore();
   }
@@ -549,9 +558,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   try {
     await listen(server, settings);
   } catch (error) {
-    if (ownedPool !== undefined) {
-      await ownedPool.end().catch(() => undefined);
-    }
+    await Promise.all(ownedPools.map((owned) => owned.end().catch(() => undefined)));
     if (!hasErrorCode(error)) {
       throw error;
     }
@@ -563,13 +570,15 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   const stopped = stopOnSignal(server, signals, stopLimitMs);
   stdout.write(`Listening on http://${boundHostAndPort(server)}\n`);
   await stopped;
-  if (ownedPool !== undefined) {
-    const outcome = await closePoolWithinLimit(ownedPool, stopLimitMs);
-    if (outcome === 'timed_out') {
+  if (ownedPools.length > 0) {
+    const outcomes = await Promise.all(
+      ownedPools.map((owned) => closePoolWithinLimit(owned, stopLimitMs)),
+    );
+    if (outcomes.includes('timed_out')) {
       stderr.write('PostgreSQL pool close timed out\n');
       return 1;
     }
-    if (outcome === 'failed') {
+    if (outcomes.includes('failed')) {
       stderr.write('Failed to close PostgreSQL pool\n');
       return 1;
     }

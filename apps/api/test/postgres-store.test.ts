@@ -2,14 +2,13 @@ import { NotNoteError } from '@notnote/shared';
 import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
 import {
+  ADMIN_PAGE_WORKSPACE_SQL,
+  ADMIN_WORKSPACES_FOR_USER_SQL,
   ALL_PAGES_SQL,
   CHILD_PAGE_SQL,
   createPostgresWorkspacePageStore,
   DELETE_ANCESTORS_SQL,
   DELETE_PAGE_SQL,
-  DIRECTORY_LOOKUP_CONTEXT_ID,
-  DIRECTORY_WORKSPACES_FOR_PAGE_SQL,
-  DIRECTORY_WORKSPACES_FOR_USER_SQL,
   INSERT_ANCESTOR_SQL,
   INSERT_MEMBERSHIP_SQL,
   INSERT_PAGE_SQL,
@@ -17,6 +16,7 @@ import {
   LOCK_WORKSPACE_SQL,
   MEMBERSHIP_SQL,
   PAGE_ID_SQL,
+  PROVISION_USER_SQL,
   UPDATE_PAGE_SQL,
   WORKSPACE_BY_ID_SQL,
 } from '../src/postgres-store';
@@ -72,19 +72,12 @@ interface FakeAncestor {
   depth: number;
 }
 
-interface FakePageDirectoryRow {
-  workspace_id: string;
-  page_id: string;
-}
-
 interface FakeState {
   workspaces: FakeWorkspace[];
   memberships: FakeMembership[];
   usersIds: Set<string>;
   pages: FakePage[];
   pageAncestors: FakeAncestor[];
-  membershipDirectory: FakeMembership[];
-  pageDirectory: FakePageDirectoryRow[];
   clockTick: number;
 }
 
@@ -125,40 +118,31 @@ const DOMAIN_SQL_SET = new Set(
     DELETE_PAGE_SQL,
     INSERT_ANCESTOR_SQL,
     DELETE_ANCESTORS_SQL,
-    DIRECTORY_WORKSPACES_FOR_USER_SQL,
-    DIRECTORY_WORKSPACES_FOR_PAGE_SQL,
   ].map(normalizeSql),
 );
 
-const DIRECTORY_SQL_SET = new Set(
-  [DIRECTORY_WORKSPACES_FOR_USER_SQL, DIRECTORY_WORKSPACES_FOR_PAGE_SQL].map(normalizeSql),
+const ADMIN_SQL_SET = new Set(
+  [PROVISION_USER_SQL, ADMIN_WORKSPACES_FOR_USER_SQL, ADMIN_PAGE_WORKSPACE_SQL].map(normalizeSql),
 );
-
-function isDirectorySql(sql: string): boolean {
-  return DIRECTORY_SQL_SET.has(sql);
-}
 
 class FakePool {
   readonly state: FakeState;
   readonly checkouts: CheckoutRecord[] = [];
+  readonly adminQueries: QueryEvent[] = [];
+  readonly timeline: { source: 'admin' | 'rls'; sql: string }[] = [];
   poolQueryCalls = 0;
+  adminConnectCalls = 0;
   failNextRollback = false;
   private injections: { sql: string; times: number; makeError: () => unknown }[] = [];
   private nextCheckoutId = 1;
 
   constructor(initial?: Partial<FakeState>) {
-    const memberships = initial?.memberships ?? [];
-    const pages = initial?.pages ?? [];
     this.state = {
       workspaces: initial?.workspaces ?? [],
-      memberships,
+      memberships: initial?.memberships ?? [],
       usersIds: initial?.usersIds ?? new Set([U_A, U_B]),
-      pages,
+      pages: initial?.pages ?? [],
       pageAncestors: initial?.pageAncestors ?? [],
-      membershipDirectory: initial?.membershipDirectory ?? memberships.map((m) => ({ ...m })),
-      pageDirectory:
-        initial?.pageDirectory ??
-        pages.map((p) => ({ workspace_id: p.workspace_id, page_id: p.id })),
       clockTick: 1,
     };
   }
@@ -186,10 +170,57 @@ class FakePool {
       },
       async query() {
         self.poolQueryCalls += 1;
-        throw new Error('pool.query() must never be used');
+        throw new Error('pool.query() must never be used on RLS pool');
       },
     };
     return adapter as unknown as Pool;
+  }
+
+  asAdminPool(): Pool {
+    const self = this;
+    const adapter = {
+      async connect() {
+        self.adminConnectCalls += 1;
+        throw new Error('adminPool must only run single parameterized query calls');
+      },
+      async query(sqlInput: string, paramsInput?: unknown[]) {
+        return self.runAdminQuery(sqlInput, paramsInput ?? []);
+      },
+    };
+    return adapter as unknown as Pool;
+  }
+
+  private runAdminQuery(sqlInput: string, params: readonly unknown[]) {
+    const sql = normalizeSql(sqlInput);
+    this.adminQueries.push({ sql, params: [...params] });
+    this.timeline.push({ source: 'admin', sql });
+    if (!ADMIN_SQL_SET.has(sql)) {
+      throw new Error(`Disallowed SQL on adminPool: ${sql}`);
+    }
+    const p0 = params[0] === undefined ? '' : String(params[0]);
+    const state = this.state;
+    if (sql === normalizeSql(PROVISION_USER_SQL)) {
+      state.usersIds.add(p0);
+      return { rows: [], rowCount: 1 };
+    }
+    if (sql === normalizeSql(ADMIN_WORKSPACES_FOR_USER_SQL)) {
+      const rows = state.memberships
+        .filter((m) => m.user_id === p0)
+        .flatMap((m) => {
+          const ws = state.workspaces.find((w) => w.id === m.workspace_id);
+          return ws ? [{ id: ws.id, name: ws.name, slug: ws.slug }] : [];
+        })
+        .sort((a, b) => a.id.localeCompare(b.id));
+      return { rows, rowCount: rows.length };
+    }
+    if (sql === normalizeSql(ADMIN_PAGE_WORKSPACE_SQL)) {
+      const rows = state.pages
+        .filter((page) => page.id === p0)
+        .map((page) => ({ workspace_id: page.workspace_id }))
+        .sort((a, b) => a.workspace_id.localeCompare(b.workspace_id));
+      return { rows, rowCount: rows.length };
+    }
+    throw new Error(`Unhandled admin SQL: ${sql}`);
   }
 
   private createClient() {
@@ -212,6 +243,9 @@ class FakePool {
         const sql = normalizeSql(sqlInput);
         const params = paramsInput ?? [];
         record.queries.push({ sql, params });
+        if (DOMAIN_SQL_SET.has(sql)) {
+          self.timeline.push({ source: 'rls', sql });
+        }
 
         if (sql === 'BEGIN') {
           snapshot = cloneState(state);
@@ -242,8 +276,6 @@ class FakePool {
             state.usersIds = restored.usersIds;
             state.pages = restored.pages;
             state.pageAncestors = restored.pageAncestors;
-            state.membershipDirectory = restored.membershipDirectory;
-            state.pageDirectory = restored.pageDirectory;
             state.clockTick = restored.clockTick;
           }
           snapshot = null;
@@ -270,20 +302,6 @@ class FakePool {
         const p3 = params[3] === undefined ? null : (params[3] as string | null);
 
         switch (sql) {
-          case normalizeSql(DIRECTORY_WORKSPACES_FOR_USER_SQL): {
-            const found = state.membershipDirectory
-              .filter((row) => row.user_id === p0)
-              .map((row) => ({ workspace_id: row.workspace_id }))
-              .sort((a, b) => a.workspace_id.localeCompare(b.workspace_id));
-            return { rows: found, rowCount: found.length };
-          }
-          case normalizeSql(DIRECTORY_WORKSPACES_FOR_PAGE_SQL): {
-            const found = state.pageDirectory
-              .filter((row) => row.page_id === p0)
-              .map((row) => ({ workspace_id: row.workspace_id }))
-              .sort((a, b) => a.workspace_id.localeCompare(b.workspace_id));
-            return { rows: found, rowCount: found.length };
-          }
           case normalizeSql(MEMBERSHIP_SQL): {
             const found = state.memberships.filter(
               (m) => m.workspace_id === p0 && m.user_id === p1 && m.workspace_id === guc,
@@ -328,7 +346,6 @@ class FakePool {
               throw new FakePgError('23503', 'memberships_user_fk');
             }
             state.memberships.push({ workspace_id: p0, user_id: p1 });
-            state.membershipDirectory.push({ workspace_id: p0, user_id: p1 });
             return { rows: [], rowCount: 1 };
           }
           case normalizeSql(ALL_PAGES_SQL): {
@@ -392,7 +409,6 @@ class FakePool {
               created_at: new Date(BASE_TIME + state.clockTick++ * 1000),
             };
             state.pages.push(row);
-            state.pageDirectory.push({ workspace_id: p0, page_id: pageId });
             return {
               rows: [{ id: row.id, title: row.title, parent_id: row.parent_id, kind: row.kind }],
               rowCount: 1,
@@ -439,9 +455,6 @@ class FakePool {
             );
             state.pageAncestors = state.pageAncestors.filter(
               (anc) => !(anc.workspace_id === p0 && (anc.page_id === p1 || anc.ancestor_id === p1)),
-            );
-            state.pageDirectory = state.pageDirectory.filter(
-              (entry) => !(entry.workspace_id === p0 && entry.page_id === p1),
             );
             return { rows: [], rowCount: 1 };
           }
@@ -504,10 +517,30 @@ function assertTransactionShape(fake: FakePool): void {
   }
 }
 
+function makeStore(
+  fake: FakePool,
+  extra: { workspaceIds?: readonly string[]; createId?: () => string } = {},
+) {
+  return createPostgresWorkspacePageStore({
+    pool: fake.asPool(),
+    adminPool: fake.asAdminPool(),
+    ...extra,
+  });
+}
+
+function assertAdminAllowlist(fake: FakePool): void {
+  expect(fake.adminQueries.length).toBeGreaterThan(0);
+  for (const entry of fake.adminQueries) {
+    expect(ADMIN_SQL_SET.has(entry.sql)).toBe(true);
+    expect(entry.sql).not.toMatch(/\bCREATE\b|\bALTER\b|\bDROP\b|\bTRIGGER\b/i);
+  }
+  expect(fake.adminConnectCalls).toBe(0);
+}
+
 describe('PostgresWorkspacePageStore transaction and RLS discipline', () => {
-  it('runs BEGIN -> set_config -> domain SQL -> COMMIT/ROLLBACK on one dedicated client for every method', async () => {
+  it('runs RLS SQL only in BEGIN -> set_config transactions and only the three AC4 queries on adminPool', async () => {
     const fake = new FakePool();
-    const store = createPostgresWorkspacePageStore({ pool: fake.asPool() });
+    const store = makeStore(fake);
 
     const ws = await store.createWorkspace(U_A, { name: 'Workspace', slug: 'ws-tx-shape' });
     await store.listWorkspaces(U_A);
@@ -525,18 +558,31 @@ describe('PostgresWorkspacePageStore transaction and RLS discipline', () => {
     if (!createTx) throw new Error('missing checkout');
     expect(domainSql(createTx)[0]).toBe(normalizeSql(INSERT_WORKSPACE_SQL));
 
-    let sawDirectoryLookup = false;
     for (const record of fake.checkouts.slice(1)) {
-      const domain = domainSql(record);
-      if (domain[0] !== undefined && isDirectorySql(domain[0])) {
-        sawDirectoryLookup = true;
-        expect(domain.every(isDirectorySql)).toBe(true);
-        expect(record.queries[1]?.params[0]).toBe(DIRECTORY_LOOKUP_CONTEXT_ID);
-      } else {
-        expect(domain[0]).toBe(normalizeSql(MEMBERSHIP_SQL));
-      }
+      expect(domainSql(record)[0]).toBe(normalizeSql(MEMBERSHIP_SQL));
     }
-    expect(sawDirectoryLookup).toBe(true);
+
+    const adminSqls = fake.adminQueries.map((q) => q.sql);
+    expect(adminSqls).toEqual([
+      normalizeSql(PROVISION_USER_SQL),
+      normalizeSql(ADMIN_WORKSPACES_FOR_USER_SQL),
+      normalizeSql(ADMIN_PAGE_WORKSPACE_SQL),
+      normalizeSql(ADMIN_PAGE_WORKSPACE_SQL),
+    ]);
+    expect(fake.adminQueries[0]?.params).toEqual([U_A, `stub:${U_A}`, U_A]);
+    expect(fake.adminQueries[1]?.params).toEqual([U_A]);
+    expect(fake.adminQueries[2]?.params).toEqual([p2.id]);
+    expect(fake.adminQueries[3]?.params).toEqual([p2.id]);
+
+    const provisionIndex = fake.timeline.findIndex(
+      (event) => event.source === 'admin' && event.sql === normalizeSql(PROVISION_USER_SQL),
+    );
+    const membershipInsertIndex = fake.timeline.findIndex(
+      (event) => event.source === 'rls' && event.sql === normalizeSql(INSERT_MEMBERSHIP_SQL),
+    );
+    expect(provisionIndex).toBeGreaterThanOrEqual(0);
+    expect(membershipInsertIndex).toBeGreaterThan(provisionIndex);
+    assertAdminAllowlist(fake);
   });
 
   it('checks memberships before any data SQL and never touches victim data for non-members', async () => {
@@ -561,10 +607,7 @@ describe('PostgresWorkspacePageStore transaction and RLS discipline', () => {
         },
       ],
     });
-    const store = createPostgresWorkspacePageStore({
-      pool: fake.asPool(),
-      workspaceIds: [W_VICTIM],
-    });
+    const store = makeStore(fake, { workspaceIds: [W_VICTIM] });
 
     await expect(store.listPages(U_A, W_VICTIM)).rejects.toMatchObject({
       code: 'workspace_not_found',
@@ -594,16 +637,18 @@ describe('PostgresWorkspacePageStore transaction and RLS discipline', () => {
       normalizeSql(DELETE_ANCESTORS_SQL),
     ];
 
+    expect(fake.checkouts.length).toBeGreaterThan(0);
     for (const record of fake.checkouts) {
       const domain = domainSql(record);
-      if (domain[0] !== undefined && isDirectorySql(domain[0])) {
-        expect(domain.every(isDirectorySql)).toBe(true);
-      } else if (domain.length > 0) {
+      if (domain.length > 0) {
         expect(domain[0]).toBe(normalizeSql(MEMBERSHIP_SQL));
       }
       for (const sql of forbiddenAfterFailedMembership) {
         expect(domain).not.toContain(sql);
       }
+    }
+    for (const admin of fake.adminQueries) {
+      expect(admin.sql).not.toContain('title');
     }
 
     expect(fake.state.workspaces).toHaveLength(1);
@@ -611,9 +656,10 @@ describe('PostgresWorkspacePageStore transaction and RLS discipline', () => {
     expect(fake.state.pages[0]?.title).toBe('Victim secret page');
     expect(fake.state.memberships).toHaveLength(0);
     assertTransactionShape(fake);
+    assertAdminAllowlist(fake);
   });
 
-  it('never trusts stale page hints or cached candidate IDs as authorization after membership revocation', async () => {
+  it('re-verifies live RLS membership after revocation even when admin lookup finds the workspace', async () => {
     const fake = new FakePool({
       workspaces: [
         { id: W_MEMBER, name: 'Member', slug: 'member-ws', created_at: new Date(BASE_TIME) },
@@ -630,12 +676,12 @@ describe('PostgresWorkspacePageStore transaction and RLS discipline', () => {
         },
       ],
     });
-    const store = createPostgresWorkspacePageStore({ pool: fake.asPool() });
+    const store = makeStore(fake);
 
     await store.listPages(U_A, W_MEMBER);
     fake.state.memberships = [];
-    expect(fake.state.membershipDirectory).toHaveLength(1);
     fake.checkouts.length = 0;
+    fake.adminQueries.length = 0;
 
     await expect(store.updatePage(U_A, P_MEMBER, { title: 'should fail' })).rejects.toMatchObject({
       code: 'page_not_found',
@@ -646,17 +692,16 @@ describe('PostgresWorkspacePageStore transaction and RLS discipline', () => {
     expect(await store.listWorkspaces(U_A)).toEqual([]);
 
     expect(fake.state.pages[0]?.title).toBe('Original');
+    expect(fake.checkouts).toHaveLength(2);
     for (const record of fake.checkouts) {
-      const domain = domainSql(record);
-      if (domain[0] !== undefined && isDirectorySql(domain[0])) {
-        expect(domain.every(isDirectorySql)).toBe(true);
-      } else {
-        expect(domain).toEqual([normalizeSql(MEMBERSHIP_SQL)]);
-      }
+      expect(record.queries[1]?.params[0]).toBe(W_MEMBER);
+      expect(domainSql(record)).toEqual([normalizeSql(MEMBERSHIP_SQL)]);
     }
+    assertTransactionShape(fake);
+    assertAdminAllowlist(fake);
   });
 
-  it('learns candidates only from successful membership-verified calls, with hints ordered first', async () => {
+  it('probes only workspaces returned by the AC4 page lookup and never unrelated workspaces', async () => {
     const fake = new FakePool({
       workspaces: [
         { id: W_MEMBER, name: 'Member', slug: 'member-ws-learn', created_at: new Date(BASE_TIME) },
@@ -674,47 +719,62 @@ describe('PostgresWorkspacePageStore transaction and RLS discipline', () => {
         },
       ],
     });
-    const store = createPostgresWorkspacePageStore({ pool: fake.asPool() });
+    const store = makeStore(fake);
 
     await expect(store.listPages(U_A, W_OTHER)).rejects.toMatchObject({
       code: 'workspace_not_found',
     });
 
     fake.checkouts.length = 0;
-    await store.listWorkspaces(U_A);
-    for (const record of fake.checkouts) {
-      expect(record.queries[1]?.params[0]).not.toBe(W_OTHER);
-    }
-
-    await store.listPages(U_A, W_MEMBER);
-    fake.checkouts.length = 0;
-    const updated = await store.updatePage(U_A, P_MEMBER, { title: 'Via hint' });
-    expect(updated.title).toBe('Via hint');
-    const workspaceProbes = fake.checkouts.filter(
-      (record) => domainSql(record)[0] === normalizeSql(MEMBERSHIP_SQL),
-    );
-    expect(workspaceProbes).toHaveLength(1);
-    expect(workspaceProbes[0]?.queries[1]?.params[0]).toBe(W_MEMBER);
+    const updated = await store.updatePage(U_A, P_MEMBER, { title: 'Via bootstrap lookup' });
+    expect(updated.title).toBe('Via bootstrap lookup');
+    expect(fake.checkouts).toHaveLength(1);
+    expect(fake.checkouts[0]?.queries[1]?.params[0]).toBe(W_MEMBER);
+    expect(fake.adminQueries.at(-1)).toEqual({
+      sql: normalizeSql(ADMIN_PAGE_WORKSPACE_SQL),
+      params: [P_MEMBER],
+    });
 
     fake.checkouts.length = 0;
     const listed = await store.listWorkspaces(U_A);
     expect(listed.map((w) => w.id)).toEqual([W_MEMBER]);
-    expect(fake.checkouts.some((c) => c.queries[1]?.params[0] === W_MEMBER)).toBe(true);
+    expect(fake.checkouts.every((c) => c.queries[1]?.params[0] !== W_OTHER)).toBe(true);
   });
 });
 
-describe('PostgresWorkspacePageStore atomicity and SQLSTATE mapping', () => {
-  it('rolls back workspace insert on 23503 membership FK and does not cache the failed candidate', async () => {
+describe('PostgresWorkspacePageStore user provisioning and SQLSTATE mapping', () => {
+  it('auto-provisions the authenticated stub user on adminPool before membership insert', async () => {
+    const freshUser = '99999999-8888-4777-8666-555555555555';
+    const fake = new FakePool({ usersIds: new Set() });
+    const store = makeStore(fake, { createId: () => '66666666-6666-4666-8666-666666666666' });
+
+    const created = await store.createWorkspace(freshUser, {
+      name: 'Fresh Space',
+      slug: 'fresh-space',
+    });
+    expect(created.id).toBe('66666666-6666-4666-8666-666666666666');
+    expect(fake.state.usersIds.has(freshUser)).toBe(true);
+    expect(fake.adminQueries[0]).toEqual({
+      sql: normalizeSql(PROVISION_USER_SQL),
+      params: [freshUser, `stub:${freshUser}`, freshUser],
+    });
+    expect(fake.state.memberships).toEqual([{ workspace_id: created.id, user_id: freshUser }]);
+    assertTransactionShape(fake);
+    assertAdminAllowlist(fake);
+  });
+
+  it('rolls back workspace insert on 23503 membership FK backstop and commits no orphan workspace', async () => {
     const fake = new FakePool({ usersIds: new Set([U_A]) });
     const failedId = '66666666-6666-4666-8666-666666666666';
-    const store = createPostgresWorkspacePageStore({
-      pool: fake.asPool(),
-      createId: () => failedId,
-    });
-    const unprovisionedId = '77777777-7777-4777-8777-777777777777';
+    const store = makeStore(fake, { createId: () => failedId });
 
+    fake.injectError(
+      INSERT_MEMBERSHIP_SQL,
+      1,
+      () => new FakePgError('23503', 'memberships_user_fk'),
+    );
     await expect(
-      store.createWorkspace(unprovisionedId, { name: 'Orphan', slug: 'orphan-slug' }),
+      store.createWorkspace(U_A, { name: 'Orphan', slug: 'orphan-slug' }),
     ).rejects.toMatchObject({ code: 'user_not_provisioned' });
 
     expect(fake.state.workspaces).toHaveLength(0);
@@ -723,13 +783,9 @@ describe('PostgresWorkspacePageStore atomicity and SQLSTATE mapping', () => {
     expect(fake.checkouts[0]?.destroy).toBe(false);
     assertTransactionShape(fake);
 
-    expect(fake.state.membershipDirectory).toHaveLength(0);
     fake.checkouts.length = 0;
     await expect(store.listWorkspaces(U_A)).resolves.toEqual([]);
-    expect(fake.checkouts).toHaveLength(1);
-    const onlyCheckout = fake.checkouts[0];
-    if (!onlyCheckout) throw new Error('missing directory checkout');
-    expect(domainSql(onlyCheckout)).toEqual([normalizeSql(DIRECTORY_WORKSPACES_FOR_USER_SQL)]);
+    expect(fake.checkouts).toHaveLength(0);
 
     await expect(
       store.createWorkspace(U_A, { name: 'Good', slug: 'good-slug' }),
@@ -753,10 +809,7 @@ describe('PostgresWorkspacePageStore atomicity and SQLSTATE mapping', () => {
         },
       ],
     });
-    const store = createPostgresWorkspacePageStore({
-      pool: fake.asPool(),
-      workspaceIds: [W_MEMBER],
-    });
+    const store = makeStore(fake, { workspaceIds: [W_MEMBER] });
 
     await expect(
       store.createWorkspace(U_A, { name: 'Dup', slug: 'taken-slug' }),
@@ -796,7 +849,7 @@ describe('PostgresWorkspacePageStore atomicity and SQLSTATE mapping', () => {
       ],
       memberships: [{ workspace_id: W_MEMBER, user_id: U_A }],
     });
-    const store = createPostgresWorkspacePageStore({ pool: fake.asPool() });
+    const store = makeStore(fake);
     const boom = new Error('connection lost mid-query');
 
     fake.injectError(ALL_PAGES_SQL, 1, () => boom);
@@ -816,8 +869,7 @@ describe('PostgresWorkspacePageStore tree closure and SQL safety', () => {
   it('maintains exact page_ancestors on create and subtree move and removes stale closure rows', async () => {
     const fake = new FakePool();
     let counter = 1;
-    const store = createPostgresWorkspacePageStore({
-      pool: fake.asPool(),
+    const store = makeStore(fake, {
       createId: () => `99999999-9999-4999-8999-${String(counter++).padStart(12, '0')}`,
     });
 
@@ -874,8 +926,7 @@ describe('PostgresWorkspacePageStore tree closure and SQL safety', () => {
   it('rejects self and indirect cycles in SQL transactions and serializes concurrent moves', async () => {
     const fake = new FakePool();
     let counter = 1;
-    const store = createPostgresWorkspacePageStore({
-      pool: fake.asPool(),
+    const store = makeStore(fake, {
       createId: () => `88888888-8888-4888-8888-${String(counter++).padStart(12, '0')}`,
     });
     const ws = await store.createWorkspace(U_A, { name: 'Cycles', slug: 'sql-cycles' });
@@ -909,17 +960,14 @@ describe('PostgresWorkspacePageStore tree closure and SQL safety', () => {
     }
   });
 
-  it('never emits RLS-bypassing SQL, SET ROLE, session set_config, or pool.query', async () => {
+  it('never emits RLS-bypassing SQL, SET ROLE, session set_config, or RLS pool.query', async () => {
     const fake = new FakePool({
       memberships: [{ workspace_id: W_MEMBER, user_id: U_A }],
       workspaces: [
         { id: W_MEMBER, name: 'Audit', slug: 'audit-ws', created_at: new Date(BASE_TIME) },
       ],
     });
-    const store = createPostgresWorkspacePageStore({
-      pool: fake.asPool(),
-      workspaceIds: [W_MEMBER],
-    });
+    const store = makeStore(fake, { workspaceIds: [W_MEMBER] });
     await store.createWorkspace(U_A, { name: 'Audit2', slug: 'audit-ws-2' });
     await store.listWorkspaces(U_A);
     await store.listPages(U_A, W_MEMBER);
@@ -938,11 +986,12 @@ describe('PostgresWorkspacePageStore tree closure and SQL safety', () => {
       }
     }
     expect(fake.poolQueryCalls).toBe(0);
+    assertAdminAllowlist(fake);
     expect(new NotNoteError('x', 'y').code).toBe('x');
   });
 });
 
-describe('PostgresWorkspacePageStore durable directory and cold-start routing', () => {
+describe('PostgresWorkspacePageStore cold-start bootstrap discovery and page routing', () => {
   const W_OTHER_PAGE = '77777777-7777-4777-8777-777777777777';
   const P_CHILD_MEMBER = '55555555-5555-4555-8555-555555555556';
 
@@ -995,30 +1044,37 @@ describe('PostgresWorkspacePageStore durable directory and cold-start routing', 
     });
   }
 
-  it('lists all durable memberships on a cold store with zero workspaceIds or prior probes', async () => {
+  it('lists all memberships on a cold store without workspaceIds and strictly by caller user_id', async () => {
     const fake = seededPool();
-    const coldStore = createPostgresWorkspacePageStore({ pool: fake.asPool() });
+    const coldStore = makeStore(fake);
 
     const listed = await coldStore.listWorkspaces(U_A);
     expect(listed.map((w) => w.id)).toEqual([W_MEMBER, W_VICTIM]);
+    expect(fake.adminQueries[0]).toEqual({
+      sql: normalizeSql(ADMIN_WORKSPACES_FOR_USER_SQL),
+      params: [U_A],
+    });
 
     fake.checkouts.length = 0;
-    const coldOtherInstance = createPostgresWorkspacePageStore({ pool: fake.asPool() });
+    const coldOtherInstance = makeStore(fake);
     const bobList = await coldOtherInstance.listWorkspaces(U_B);
     expect(bobList.map((w) => w.id)).toEqual([W_OTHER]);
     expect(bobList.map((w) => w.name).join(' ')).not.toContain('Alpha');
+    expect(fake.adminQueries.at(-1)?.params).toEqual([U_B]);
+    assertAdminAllowlist(fake);
   });
 
-  it('mutates and deletes cold pages on a brand-new instance without hints or warm-up and only probes matching workspace', async () => {
+  it('mutates and deletes cold pages on a brand-new instance with one matching RLS checkout only', async () => {
     const fake = seededPool();
-    const firstInstance = createPostgresWorkspacePageStore({ pool: fake.asPool() });
+    const firstInstance = makeStore(fake);
     await firstInstance.listPages(U_A, W_VICTIM);
     const seededByFirst = await firstInstance.createPage(U_A, W_VICTIM, {
       title: 'Via instance 1',
     });
 
     fake.checkouts.length = 0;
-    const coldSecondInstance = createPostgresWorkspacePageStore({ pool: fake.asPool() });
+    fake.adminQueries.length = 0;
+    const coldSecondInstance = makeStore(fake);
 
     const patched = await coldSecondInstance.updatePage(U_A, seededByFirst.id, {
       title: 'Cold patch from instance 2',
@@ -1027,29 +1083,31 @@ describe('PostgresWorkspacePageStore durable directory and cold-start routing', 
     expect(fake.state.pages.find((p) => p.id === seededByFirst.id)?.title).toBe(
       'Cold patch from instance 2',
     );
+    expect(fake.adminQueries).toEqual([
+      { sql: normalizeSql(ADMIN_PAGE_WORKSPACE_SQL), params: [seededByFirst.id] },
+    ]);
     let gucs = fake.checkouts.map((record) => record.queries[1]?.params[0]);
-    expect(gucs).toEqual([DIRECTORY_LOOKUP_CONTEXT_ID, W_VICTIM]);
-    expect(gucs).not.toContain(W_OTHER);
-    expect(gucs).not.toContain(W_MEMBER);
+    expect(gucs).toEqual([W_VICTIM]);
 
     fake.checkouts.length = 0;
+    fake.adminQueries.length = 0;
     await coldSecondInstance.deletePage(U_A, seededByFirst.id);
     gucs = fake.checkouts.map((record) => record.queries[1]?.params[0]);
-    expect(gucs).toEqual([DIRECTORY_LOOKUP_CONTEXT_ID, W_VICTIM]);
+    expect(gucs).toEqual([W_VICTIM]);
     expect(fake.state.pages.some((p) => p.id === seededByFirst.id)).toBe(false);
-    expect(fake.state.pageDirectory.some((row) => row.page_id === seededByFirst.id)).toBe(false);
 
     fake.checkouts.length = 0;
-    const coldThirdInstance = createPostgresWorkspacePageStore({ pool: fake.asPool() });
+    const coldThirdInstance = makeStore(fake);
     await expect(
       coldThirdInstance.updatePage(U_A, seededByFirst.id, { title: 'after delete' }),
     ).rejects.toMatchObject({ code: 'page_not_found' });
-    expect(fake.checkouts).toHaveLength(1);
+    expect(fake.checkouts).toHaveLength(0);
+    assertAdminAllowlist(fake);
   });
 
-  it('never lets page directory candidates bypass membership SQL for another user page', async () => {
+  it('runs only MEMBERSHIP_SQL in RLS pool when admin page lookup finds another user page', async () => {
     const fake = seededPool();
-    const coldStore = createPostgresWorkspacePageStore({ pool: fake.asPool() });
+    const coldStore = makeStore(fake);
     const before = structuredClone(fake.state.pages);
 
     await expect(
@@ -1060,33 +1118,28 @@ describe('PostgresWorkspacePageStore durable directory and cold-start routing', 
     });
 
     expect(fake.state.pages).toEqual(before);
-    const workspaceTxs = fake.checkouts.filter(
-      (record) => domainSql(record)[0] !== undefined && !isDirectorySql(domainSql(record)[0] ?? ''),
-    );
-    expect(workspaceTxs).toHaveLength(2);
-    for (const record of workspaceTxs) {
+    expect(fake.adminQueries).toEqual([
+      { sql: normalizeSql(ADMIN_PAGE_WORKSPACE_SQL), params: [W_OTHER_PAGE] },
+      { sql: normalizeSql(ADMIN_PAGE_WORKSPACE_SQL), params: [W_OTHER_PAGE] },
+    ]);
+    expect(fake.checkouts).toHaveLength(2);
+    for (const record of fake.checkouts) {
+      expect(record.queries[1]?.params[0]).toBe(W_OTHER);
       expect(domainSql(record)).toEqual([normalizeSql(MEMBERSHIP_SQL)]);
     }
     assertTransactionShape(fake);
+    assertAdminAllowlist(fake);
   });
 
-  it('keeps non-RLS directory SELECTs inside workspace transactions and leaves stale directory rows harmless', async () => {
+  it('re-verifies optional workspaceIds fallback on RLS pool and filters non-memberships', async () => {
     const fake = seededPool();
-    fake.state.membershipDirectory.push({ workspace_id: W_OTHER, user_id: U_A });
-
-    const store = createPostgresWorkspacePageStore({ pool: fake.asPool() });
+    const store = makeStore(fake, { workspaceIds: [W_OTHER, W_MEMBER] });
     const listed = await store.listWorkspaces(U_A);
     expect(listed.map((w) => w.id)).toEqual([W_MEMBER, W_VICTIM]);
-
-    for (const record of fake.checkouts) {
-      const domain = domainSql(record);
-      if (domain.some(isDirectorySql)) {
-        expect(record.queries[0]?.sql).toBe('BEGIN');
-        expect(record.queries[1]?.sql).toBe(SET_WORKSPACE_SQL);
-        expect(record.queries[1]?.params[0]).toBe(DIRECTORY_LOOKUP_CONTEXT_ID);
-        expect(domain.every(isDirectorySql)).toBe(true);
-      }
-    }
-    expect(fake.poolQueryCalls).toBe(0);
+    const otherCheckout = fake.checkouts.find((record) => record.queries[1]?.params[0] === W_OTHER);
+    if (!otherCheckout) throw new Error('missing configured candidate checkout');
+    expect(domainSql(otherCheckout)).toEqual([normalizeSql(MEMBERSHIP_SQL)]);
+    assertTransactionShape(fake);
+    assertAdminAllowlist(fake);
   });
 });

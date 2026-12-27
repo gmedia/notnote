@@ -39,14 +39,15 @@ export const INSERT_ANCESTOR_SQL =
   'INSERT INTO page_ancestors (workspace_id, page_id, ancestor_id, depth) VALUES ($1, $2, $3, $4)';
 export const DELETE_ANCESTORS_SQL =
   'DELETE FROM page_ancestors WHERE workspace_id = $1 AND page_id = $2';
-export const DIRECTORY_WORKSPACES_FOR_USER_SQL =
-  'SELECT workspace_id FROM api_membership_directory WHERE user_id = $1 ORDER BY workspace_id ASC';
-export const DIRECTORY_WORKSPACES_FOR_PAGE_SQL =
-  'SELECT workspace_id FROM api_page_directory WHERE page_id = $1 ORDER BY workspace_id ASC';
-export const DIRECTORY_LOOKUP_CONTEXT_ID = '00000000-0000-0000-0000-000000000000';
+export const PROVISION_USER_SQL =
+  'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING';
+export const ADMIN_WORKSPACES_FOR_USER_SQL =
+  'SELECT w.id, w.name, w.slug FROM memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = $1';
+export const ADMIN_PAGE_WORKSPACE_SQL = 'SELECT workspace_id FROM pages WHERE id = $1';
 
 export interface PostgresStoreOptions {
   readonly pool: Pool;
+  readonly adminPool: Pool;
   readonly workspaceIds?: readonly string[];
   readonly createId?: () => string;
 }
@@ -65,7 +66,13 @@ type PageRow = {
   kind: string;
 };
 
-type WorkspaceDirectoryRow = {
+type AdminWorkspaceRow = {
+  id: string;
+  name: string;
+  slug: string;
+};
+
+type PageWorkspaceRow = {
   workspace_id: string;
 };
 
@@ -140,24 +147,12 @@ export function createPostgresWorkspacePageStore(
   options: PostgresStoreOptions,
 ): WorkspacePageStore {
   const pool = options.pool;
+  const adminPool = options.adminPool;
   const createId = options.createId ?? randomUUID;
-  const candidateWorkspaceIds = new Set<string>();
-  const pageWorkspaceHints = new Map<string, string>();
+  const configuredWorkspaceIds = new Set<string>();
 
   for (const id of options.workspaceIds ?? []) {
-    candidateWorkspaceIds.add(requireUuid(id, 'invalid_workspace_id', 'Workspace ID'));
-  }
-
-  function orderedCandidates(pageId?: string): string[] {
-    const sorted = [...candidateWorkspaceIds].sort();
-    if (pageId === undefined) {
-      return sorted;
-    }
-    const hint = pageWorkspaceHints.get(pageId);
-    if (hint === undefined) {
-      return sorted;
-    }
-    return [hint, ...sorted.filter((id) => id !== hint)];
+    configuredWorkspaceIds.add(requireUuid(id, 'invalid_workspace_id', 'Workspace ID'));
   }
 
   async function lockAndLoadPages(client: PoolClient, workspaceId: string): Promise<PageRow[]> {
@@ -178,24 +173,33 @@ export function createPostgresWorkspacePageStore(
     }
   }
 
-  async function lookupDirectory(sql: string, parameter: string): Promise<readonly string[]> {
-    return withWorkspaceTransaction(pool, DIRECTORY_LOOKUP_CONTEXT_ID, async (client) => {
-      const result = await client.query<WorkspaceDirectoryRow>(sql, [parameter]);
-      return result.rows.map((row) => String(row.workspace_id).toLowerCase());
-    });
+  async function findPageWorkspaceCandidates(pageId: string): Promise<readonly string[]> {
+    const result = await adminPool.query<PageWorkspaceRow>(ADMIN_PAGE_WORKSPACE_SQL, [pageId]);
+    const candidates = new Set<string>();
+    for (const row of result.rows) {
+      if (isUuid(row.workspace_id)) {
+        candidates.add(String(row.workspace_id).toLowerCase());
+      }
+    }
+    return [...candidates].sort();
   }
 
   return {
     async listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]> {
-      const fromDirectory = await lookupDirectory(
-        DIRECTORY_WORKSPACES_FOR_USER_SQL,
-        userId.toLowerCase(),
-      );
-      const candidates = [...new Set([...fromDirectory, ...orderedCandidates()])].sort();
+      const normalizedUserId = requireUuid(userId, 'invalid_body', 'userId');
+      const discovered = await adminPool.query<AdminWorkspaceRow>(ADMIN_WORKSPACES_FOR_USER_SQL, [
+        normalizedUserId,
+      ]);
+      const candidates = new Set<string>(configuredWorkspaceIds);
+      for (const row of discovered.rows) {
+        if (isUuid(row.id)) {
+          candidates.add(String(row.id).toLowerCase());
+        }
+      }
       const workspaces: WorkspaceDto[] = [];
-      for (const workspaceId of candidates) {
+      for (const workspaceId of [...candidates].sort()) {
         const found = await withWorkspaceTransaction(pool, workspaceId, async (client) => {
-          if (!(await hasMembership(client, workspaceId, userId))) {
+          if (!(await hasMembership(client, workspaceId, normalizedUserId))) {
             return null;
           }
           const result = await client.query<WorkspaceRow>(WORKSPACE_BY_ID_SQL, [workspaceId]);
@@ -215,6 +219,12 @@ export function createPostgresWorkspacePageStore(
         throw new NotNoteError('invalid_body', 'Workspace name and slug must be non-blank strings');
       }
       const newId = requireUuid(createId(), 'invalid_workspace_id', 'Workspace ID');
+
+      await adminPool.query(PROVISION_USER_SQL, [
+        normalizedUserId,
+        `stub:${normalizedUserId}`,
+        normalizedUserId,
+      ]);
 
       let created: WorkspaceDto;
       try {
@@ -248,7 +258,6 @@ export function createPostgresWorkspacePageStore(
         throw error;
       }
 
-      candidateWorkspaceIds.add(newId);
       return created;
     },
 
@@ -266,10 +275,6 @@ export function createPostgresWorkspacePageStore(
         return result.rows.map(toPageDto);
       });
 
-      candidateWorkspaceIds.add(normalizedWorkspaceId);
-      for (const page of pages) {
-        pageWorkspaceHints.set(page.id, normalizedWorkspaceId);
-      }
       return pages;
     },
 
@@ -329,8 +334,6 @@ export function createPostgresWorkspacePageStore(
         throw error;
       }
 
-      candidateWorkspaceIds.add(normalizedWorkspaceId);
-      pageWorkspaceHints.set(created.id, normalizedWorkspaceId);
       return created;
     },
 
@@ -347,18 +350,7 @@ export function createPostgresWorkspacePageStore(
       const patchParent = hasParent ? normalizeParentId(patch.parentId) : null;
 
       try {
-        const fromDirectory = await lookupDirectory(
-          DIRECTORY_WORKSPACES_FOR_PAGE_SQL,
-          normalizedPageId,
-        );
-        const hint = pageWorkspaceHints.get(normalizedPageId);
-        const candidates = [
-          ...new Set([
-            ...(hint === undefined ? [] : [hint]),
-            ...fromDirectory,
-            ...orderedCandidates(),
-          ]),
-        ];
+        const candidates = await findPageWorkspaceCandidates(normalizedPageId);
         for (const workspaceId of candidates) {
           const outcome = await withWorkspaceTransaction(
             pool,
@@ -436,7 +428,6 @@ export function createPostgresWorkspacePageStore(
             },
           );
           if (outcome.found) {
-            pageWorkspaceHints.set(normalizedPageId, workspaceId);
             return outcome.value;
           }
         }
@@ -455,18 +446,7 @@ export function createPostgresWorkspacePageStore(
 
     async deletePage(userId: string, pageId: string): Promise<void> {
       const normalizedPageId = requireUuid(pageId, 'invalid_page_id', 'Page ID');
-      const fromDirectory = await lookupDirectory(
-        DIRECTORY_WORKSPACES_FOR_PAGE_SQL,
-        normalizedPageId,
-      );
-      const hint = pageWorkspaceHints.get(normalizedPageId);
-      const candidates = [
-        ...new Set([
-          ...(hint === undefined ? [] : [hint]),
-          ...fromDirectory,
-          ...orderedCandidates(),
-        ]),
-      ];
+      const candidates = await findPageWorkspaceCandidates(normalizedPageId);
       try {
         for (const workspaceId of candidates) {
           const outcome = await withWorkspaceTransaction(
@@ -495,7 +475,6 @@ export function createPostgresWorkspacePageStore(
             },
           );
           if (outcome.found) {
-            pageWorkspaceHints.delete(normalizedPageId);
             return;
           }
         }

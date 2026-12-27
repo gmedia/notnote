@@ -1012,16 +1012,22 @@ async function readRealPair(): Promise<{ upSql: string; downSql: string }> {
 }
 
 describe('migration SQL parsing and schema invariants', () => {
-  it('pairs and loads the real 0001 migration files', async () => {
+  it('pairs and loads the real migration files and keeps 0001 schema v0 invariants', async () => {
     const sqlFiles = (await readdir(migrationsDir)).filter((file) => file.endsWith('.sql'));
-    expect(sqlFiles.sort()).toEqual(['0001_schema_v0.down.sql', '0001_schema_v0.up.sql']);
+    expect(sqlFiles.sort()).toEqual([
+      '0001_schema_v0.down.sql',
+      '0001_schema_v0.up.sql',
+      '0002_doc_updates.down.sql',
+      '0002_doc_updates.up.sql',
+    ]);
     expect(parseMigrationFileNames(sqlFiles)).toEqual([
       { version: '0001', name: '0001_schema_v0' },
+      { version: '0002', name: '0002_doc_updates' },
     ]);
     const loaded = await loadMigrations();
-    expect(loaded).toHaveLength(1);
-    expect(loaded[0]?.version).toBe('0001');
+    expect(loaded.map((migration) => migration.version)).toEqual(['0001', '0002']);
     expect(loaded[0]?.name).toBe('0001_schema_v0');
+    expect(loaded[1]?.name).toBe('0002_doc_updates');
     expect(loaded[0]?.upSql).toContain('CREATE TABLE workspaces');
     expect(loaded[0]?.upSql).toContain('CREATE TABLE IF NOT EXISTS schema_migrations');
     expect(loaded[0]?.upSql).not.toContain('INDEX IF NOT EXISTS');

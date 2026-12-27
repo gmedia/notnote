@@ -123,3 +123,16 @@ export function placeholderRate(blocksTotal: number, placeholders: number): numb
   }
   return placeholders / blocksTotal;
 }
+
+export { createNotionClient, DEFAULT_MAX_PAGES } from './client.js';
+export type {
+  NotionBlock,
+  NotionClient,
+  NotionClientOptions,
+  NotionDatabase,
+  NotionListOptions,
+  NotionObject,
+  NotionPage,
+  NotionQueryBody,
+  NotionUser,
+} from './client.js';
