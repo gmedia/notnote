@@ -23,18 +23,30 @@ CREATE TABLE page_snapshots (
 
 CREATE FUNCTION assign_doc_update_seq() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
-  next_seq bigint;
+  high_water bigint;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text));
+  SELECT COALESCE(max(seq), 0) INTO high_water FROM doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id;
   IF NEW.seq IS NULL THEN
-    SELECT COALESCE(max(seq), 0) + 1 INTO next_seq FROM doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id;
-    NEW.seq := next_seq;
+    NEW.seq := high_water + 1;
+  ELSIF NEW.seq <= high_water THEN
+    RAISE EXCEPTION 'doc_updates.seq % must exceed per-page high-water mark %', NEW.seq, high_water USING ERRCODE = '22000';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION prevent_doc_update_seq_update() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.seq IS DISTINCT FROM OLD.seq THEN
+    RAISE EXCEPTION 'doc_updates.seq is immutable' USING ERRCODE = '22000';
   END IF;
   RETURN NEW;
 END;
 $$;
 
 CREATE TRIGGER doc_updates_assign_seq BEFORE INSERT ON doc_updates FOR EACH ROW EXECUTE FUNCTION assign_doc_update_seq();
+CREATE TRIGGER doc_updates_prevent_seq_update BEFORE UPDATE ON doc_updates FOR EACH ROW EXECUTE FUNCTION prevent_doc_update_seq_update();
 
 ALTER TABLE doc_updates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE doc_updates FORCE ROW LEVEL SECURITY;
@@ -44,5 +56,5 @@ ALTER TABLE page_snapshots ENABLE ROW LEVEL SECURITY;
 ALTER TABLE page_snapshots FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON page_snapshots FOR ALL USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON doc_updates TO notnote_app;
+GRANT SELECT, INSERT ON doc_updates TO notnote_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON page_snapshots TO notnote_app;

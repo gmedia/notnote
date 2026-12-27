@@ -66,13 +66,18 @@ const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 const ALLOWED_TYPES = new Set(['uuid', 'bytea', 'timestamptz', 'text', 'bigint']);
 const ALLOWED_PRIVILEGES = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'USAGE']);
 const CRUD_PRIVILEGES = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
+const APPEND_PRIVILEGES = ['INSERT', 'SELECT'];
 const NEW_TABLES = ['doc_updates', 'page_snapshots'];
 const SEQ_FUNCTION_NAME = 'assign_doc_update_seq';
 const SEQ_TRIGGER_NAME = 'doc_updates_assign_seq';
+const SEQ_GUARD_FUNCTION_NAME = 'prevent_doc_update_seq_update';
+const SEQ_GUARD_TRIGGER_NAME = 'doc_updates_prevent_seq_update';
 const TENANT_PREDICATE =
   "workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid";
 const SEQ_FUNCTION_BODY =
-  'DECLARE next_seq bigint; BEGIN PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text)); IF NEW.seq IS NULL THEN SELECT COALESCE(max(seq), 0) + 1 INTO next_seq FROM doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id; NEW.seq := next_seq; END IF; RETURN NEW; END;';
+  "DECLARE high_water bigint; BEGIN PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text)); SELECT COALESCE(max(seq), 0) INTO high_water FROM doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id; IF NEW.seq IS NULL THEN NEW.seq := high_water + 1; ELSIF NEW.seq <= high_water THEN RAISE EXCEPTION 'doc_updates.seq % must exceed per-page high-water mark %', NEW.seq, high_water USING ERRCODE = '22000'; END IF; RETURN NEW; END;";
+const SEQ_GUARD_FUNCTION_BODY =
+  "BEGIN IF NEW.seq IS DISTINCT FROM OLD.seq THEN RAISE EXCEPTION 'doc_updates.seq is immutable' USING ERRCODE = '22000'; END IF; RETURN NEW; END;";
 const LOCK_CALL =
   'PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text));';
 const SEQ_GRANT_LINE = 'GRANT USAGE ON SEQUENCE doc_updates_seq_seq TO notnote_app;';
@@ -527,7 +532,7 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
   if (up.tables.size !== 2 || !sameSet([...up.tables.keys()], NEW_TABLES)) {
     throw new Error('Up table set must be exactly doc_updates and page_snapshots');
   }
-  if (up.statementCount !== 12 || up.drops.length !== 0) {
+  if (up.statementCount !== 14 || up.drops.length !== 0) {
     throw new Error(
       'Up must contain only the expected table, seq trigger, RLS, policy, grant statements',
     );
@@ -561,17 +566,23 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
   validateForeignKeys(pageSnapshots);
 
   if (
-    up.functions.size !== 1 ||
+    up.functions.size !== 2 ||
     up.functions.get(SEQ_FUNCTION_NAME) !== SEQ_FUNCTION_BODY ||
-    up.triggers.length !== 1 ||
+    up.functions.get(SEQ_GUARD_FUNCTION_NAME) !== SEQ_GUARD_FUNCTION_BODY ||
+    up.triggers.length !== 2 ||
     up.triggers[0]?.name !== SEQ_TRIGGER_NAME ||
     up.triggers[0]?.timing !== 'BEFORE' ||
     up.triggers[0]?.event !== 'INSERT' ||
     up.triggers[0]?.table !== 'doc_updates' ||
-    up.triggers[0]?.functionName !== SEQ_FUNCTION_NAME
+    up.triggers[0]?.functionName !== SEQ_FUNCTION_NAME ||
+    up.triggers[1]?.name !== SEQ_GUARD_TRIGGER_NAME ||
+    up.triggers[1]?.timing !== 'BEFORE' ||
+    up.triggers[1]?.event !== 'UPDATE' ||
+    up.triggers[1]?.table !== 'doc_updates' ||
+    up.triggers[1]?.functionName !== SEQ_GUARD_FUNCTION_NAME
   ) {
     throw new Error(
-      'Per-page commit-serializing seq allocation function and BEFORE INSERT trigger required',
+      'Per-page commit-serializing seq allocation and seq-update guard triggers required',
     );
   }
 
@@ -604,23 +615,29 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
   }
 
   if (up.grants.length !== 2 || up.grants.some((g) => g.kind !== 'table')) {
-    throw new Error('Only two table CRUD grants expected; no sequence or extra grants');
+    throw new Error('Only two table grants expected; no sequence or extra grants');
   }
+  const expectedGrants: Record<string, readonly string[]> = {
+    doc_updates: APPEND_PRIVILEGES,
+    page_snapshots: CRUD_PRIVILEGES,
+  };
   for (const tableName of NEW_TABLES) {
-    const grant = up.grants.find((g) => g.target === tableName);
+    const matches = up.grants.filter((g) => g.target === tableName);
+    const grant = matches[0];
     if (
+      matches.length !== 1 ||
       !grant ||
       grant.role !== 'notnote_app' ||
-      !sameList(sortedValues(grant.privileges), CRUD_PRIVILEGES)
+      !sameList(sortedValues(grant.privileges), expectedGrants[tableName] ?? [])
     ) {
       throw new Error(`Table grant invariant failed on ${tableName}`);
     }
   }
 
   if (
-    down.statementCount !== 3 ||
+    down.statementCount !== 4 ||
     !sameList(down.drops, ['page_snapshots', 'doc_updates']) ||
-    !sameList(down.functionDrops, [SEQ_FUNCTION_NAME]) ||
+    !sameList(down.functionDrops, [SEQ_GUARD_FUNCTION_NAME, SEQ_FUNCTION_NAME]) ||
     down.tables.size !== 0 ||
     down.policies.length !== 0 ||
     down.rlsEnabled.size !== 0 ||
@@ -631,7 +648,7 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
     !sameSet(down.drops, [...up.tables.keys()])
   ) {
     throw new Error(
-      'down.sql must drop exactly the two new tables and the seq allocation function',
+      'down.sql must drop exactly the two new tables and the two seq trigger functions',
     );
   }
 }
@@ -687,6 +704,8 @@ describe('0002_doc_updates SQL invariants', () => {
     );
     expect(parsed.functions.get(SEQ_FUNCTION_NAME)).toContain('pg_advisory_xact_lock');
     expect(parsed.functions.get(SEQ_FUNCTION_NAME)).not.toContain('pg_advisory_lock(');
+    expect(parsed.functions.get(SEQ_FUNCTION_NAME)).toContain('NEW.seq <= high_water');
+    expect(parsed.functions.get(SEQ_GUARD_FUNCTION_NAME)).toContain('IS DISTINCT FROM');
     expect(parsed.triggers).toEqual([
       {
         name: SEQ_TRIGGER_NAME,
@@ -695,7 +714,20 @@ describe('0002_doc_updates SQL invariants', () => {
         table: 'doc_updates',
         functionName: SEQ_FUNCTION_NAME,
       },
+      {
+        name: SEQ_GUARD_TRIGGER_NAME,
+        timing: 'BEFORE',
+        event: 'UPDATE',
+        table: 'doc_updates',
+        functionName: SEQ_GUARD_FUNCTION_NAME,
+      },
     ]);
+    expect(
+      sortedValues(parsed.grants.find((g) => g.target === 'doc_updates')?.privileges ?? []),
+    ).toEqual(APPEND_PRIVILEGES);
+    expect(
+      sortedValues(parsed.grants.find((g) => g.target === 'page_snapshots')?.privileges ?? []),
+    ).toEqual(CRUD_PRIVILEGES);
   });
 
   it('rejects weakened 0002 fixtures across RLS, policies, FKs, seq lock, grants, and down', async () => {
@@ -706,10 +738,12 @@ describe('0002_doc_updates SQL invariants', () => {
     const policySnap = `CREATE POLICY tenant_isolation ON page_snapshots FOR ALL ${pred};`;
     const fkPageSnap =
       'CONSTRAINT page_snapshots_page_fk FOREIGN KEY (workspace_id, page_id) REFERENCES pages (workspace_id, id) ON DELETE CASCADE';
-    const grantDoc = 'GRANT SELECT, INSERT, UPDATE, DELETE ON doc_updates TO notnote_app;';
+    const grantDoc = 'GRANT SELECT, INSERT ON doc_updates TO notnote_app;';
     const grantSnap = 'GRANT SELECT, INSERT, UPDATE, DELETE ON page_snapshots TO notnote_app;';
     const triggerStmt =
       'CREATE TRIGGER doc_updates_assign_seq BEFORE INSERT ON doc_updates FOR EACH ROW EXECUTE FUNCTION assign_doc_update_seq();';
+    const guardTriggerStmt =
+      'CREATE TRIGGER doc_updates_prevent_seq_update BEFORE UPDATE ON doc_updates FOR EACH ROW EXECUTE FUNCTION prevent_doc_update_seq_update();';
     const lockKey = 'hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text)';
 
     const upCases: ReadonlyArray<readonly [string, string, string]> = [
@@ -775,10 +809,11 @@ describe('0002_doc_updates SQL invariants', () => {
         '  updated_at timestamptz NOT NULL,',
       ],
       ['reintroduces sequence USAGE grant', grantSnap, `${grantSnap}\n${SEQ_GRANT_LINE}`],
+      ['grant missing INSERT', grantDoc, 'GRANT SELECT ON doc_updates TO notnote_app;'],
       [
-        'grant missing INSERT',
+        'doc_updates regains UPDATE and DELETE grants',
         grantDoc,
-        'GRANT SELECT, UPDATE, DELETE ON doc_updates TO notnote_app;',
+        'GRANT SELECT, INSERT, UPDATE, DELETE ON doc_updates TO notnote_app;',
       ],
       [
         'grant to postgres',
@@ -807,8 +842,19 @@ describe('0002_doc_updates SQL invariants', () => {
         'WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id;',
         'WHERE workspace_id = NEW.workspace_id;',
       ],
-      ['counter max default off by one', 'COALESCE(max(seq), 0) + 1', 'COALESCE(max(seq), 1) + 1'],
-      ['seq trigger removed', `${triggerStmt}\n\n`, ''],
+      ['counter max default off by one', 'COALESCE(max(seq), 0)', 'COALESCE(max(seq), 1)'],
+      [
+        'explicit seq below high-water allowed',
+        'ELSIF NEW.seq <= high_water THEN',
+        'ELSIF FALSE THEN',
+      ],
+      ['explicit seq equal to high-water allowed', 'NEW.seq <= high_water', 'NEW.seq < high_water'],
+      [
+        'explicit seq error code changed',
+        "NEW.seq, high_water USING ERRCODE = '22000';",
+        "NEW.seq, high_water USING ERRCODE = '22001';",
+      ],
+      ['seq trigger removed', `${triggerStmt}\n`, ''],
       [
         'trigger AFTER instead of BEFORE',
         'BEFORE INSERT ON doc_updates FOR EACH ROW',
@@ -823,6 +869,17 @@ describe('0002_doc_updates SQL invariants', () => {
         'trigger calls different function',
         'EXECUTE FUNCTION assign_doc_update_seq()',
         'EXECUTE FUNCTION other_fn()',
+      ],
+      ['seq update guard trigger removed', `${guardTriggerStmt}\n`, ''],
+      [
+        'seq update guard AFTER instead of BEFORE',
+        'BEFORE UPDATE ON doc_updates FOR EACH ROW',
+        'AFTER UPDATE ON doc_updates FOR EACH ROW',
+      ],
+      [
+        'seq update guard body weakened',
+        'IF NEW.seq IS DISTINCT FROM OLD.seq THEN',
+        'IF FALSE THEN',
       ],
       [
         'IF NOT EXISTS on table',
@@ -850,6 +907,11 @@ describe('0002_doc_updates SQL invariants', () => {
         'DROP TABLE IF EXISTS doc_updates CASCADE;',
       ],
       ['down missing function drop', `DROP FUNCTION IF EXISTS ${SEQ_FUNCTION_NAME}();\n`, ''],
+      [
+        'down missing seq guard function drop',
+        `DROP FUNCTION IF EXISTS ${SEQ_GUARD_FUNCTION_NAME}();\n`,
+        '',
+      ],
       [
         'down function drop CASCADE',
         `DROP FUNCTION IF EXISTS ${SEQ_FUNCTION_NAME}();`,

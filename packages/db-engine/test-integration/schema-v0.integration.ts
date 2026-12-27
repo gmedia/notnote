@@ -571,10 +571,11 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         ),
         0,
       );
-      const fnAfterDown = await adminPoolA.query<{ ok: boolean }>(
-        "SELECT to_regprocedure('public.assign_doc_update_seq()') IS NOT NULL AS ok",
+      const fnsAfterDown = await adminPoolA.query<{ alloc: boolean; guard: boolean }>(
+        "SELECT to_regprocedure('public.assign_doc_update_seq()') IS NOT NULL AS alloc, to_regprocedure('public.prevent_doc_update_seq_update()') IS NOT NULL AS guard",
       );
-      assert.equal(fnAfterDown.rows[0]?.ok, false, '0002 down drops seq allocation function');
+      assert.equal(fnsAfterDown.rows[0]?.alloc, false, '0002 down drops seq allocation function');
+      assert.equal(fnsAfterDown.rows[0]?.guard, false, '0002 down drops seq update guard function');
 
       assert.deepEqual(await applyMigrations(adminPoolA), ['0002']);
       assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
@@ -582,10 +583,25 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
         2,
       );
-      const fnAfterUp = await adminPoolA.query<{ ok: boolean }>(
-        "SELECT to_regprocedure('public.assign_doc_update_seq()') IS NOT NULL AS ok",
+      const fnsAfterUp = await adminPoolA.query<{ alloc: boolean; guard: boolean }>(
+        "SELECT to_regprocedure('public.assign_doc_update_seq()') IS NOT NULL AS alloc, to_regprocedure('public.prevent_doc_update_seq_update()') IS NOT NULL AS guard",
       );
-      assert.equal(fnAfterUp.rows[0]?.ok, true, '0002 up recreates seq allocation function');
+      assert.equal(fnsAfterUp.rows[0]?.alloc, true, '0002 up recreates seq allocation function');
+      assert.equal(fnsAfterUp.rows[0]?.guard, true, '0002 up recreates seq update guard function');
+      const docPrivileges = await adminPoolA.query<{
+        can_select: boolean;
+        can_insert: boolean;
+        can_update: boolean;
+        can_delete: boolean;
+      }>(
+        "SELECT has_table_privilege('notnote_app', 'doc_updates', 'SELECT') AS can_select, has_table_privilege('notnote_app', 'doc_updates', 'INSERT') AS can_insert, has_table_privilege('notnote_app', 'doc_updates', 'UPDATE') AS can_update, has_table_privilege('notnote_app', 'doc_updates', 'DELETE') AS can_delete",
+      );
+      assert.deepEqual(docPrivileges.rows[0], {
+        can_select: true,
+        can_insert: true,
+        can_update: false,
+        can_delete: false,
+      });
     });
 
     const wsA = randomUUID();
@@ -803,17 +819,21 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         (error: unknown) => isPgErrorCode(error, '23503'),
       );
 
-      await withWorkspaceTransaction(appPool, wsA, async (client) => {
-        const updated = await client.query(
-          'UPDATE doc_updates SET update = $1 WHERE workspace_id = $2',
-          [Buffer.from([0xff]), wsB],
-        );
-        assert.equal(updated.rowCount, 0);
-        const deleted = await client.query('DELETE FROM doc_updates WHERE workspace_id = $1', [
-          wsB,
-        ]);
-        assert.equal(deleted.rowCount, 0);
-      });
+      await assert.rejects(
+        withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query('UPDATE doc_updates SET update = $1 WHERE workspace_id = $2', [
+            Buffer.from([0xff]),
+            wsB,
+          ]);
+        }),
+        (error: unknown) => isPgErrorCode(error, '42501'),
+      );
+      await assert.rejects(
+        withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query('DELETE FROM doc_updates WHERE workspace_id = $1', [wsB]);
+        }),
+        (error: unknown) => isPgErrorCode(error, '42501'),
+      );
 
       const bUpdates = await adminPoolA.query<{ update: Buffer }>(
         'SELECT update FROM doc_updates WHERE workspace_id = $1 ORDER BY seq',
@@ -936,7 +956,7 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
     });
 
     await t.test(
-      'doc_updates per-page seq advances, bytea round-trips, duplicate PK rejects',
+      'doc_updates per-page seq advances, bytea round-trips, explicit seq high-water guard',
       async () => {
         const first = await withWorkspaceTransaction(appPool, wsA, async (client) => {
           const r = await client.query<{ seq: string; update: Buffer; created_at: Date | null }>(
@@ -969,15 +989,17 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
             [wsA, idsA.childPage, '9000001', Buffer.from([0x11])],
           );
         });
-        await assert.rejects(
-          withWorkspaceTransaction(appPool, wsA, async (client) => {
-            await client.query(
-              'INSERT INTO doc_updates (workspace_id, page_id, seq, update) VALUES ($1, $2, $3, $4)',
-              [wsA, idsA.childPage, '9000001', Buffer.from([0x12])],
-            );
-          }),
-          (error: unknown) => isPgErrorCode(error, '23505'),
-        );
+        for (const staleSeq of ['9000001', '2']) {
+          await assert.rejects(
+            withWorkspaceTransaction(appPool, wsA, async (client) => {
+              await client.query(
+                'INSERT INTO doc_updates (workspace_id, page_id, seq, update) VALUES ($1, $2, $3, $4)',
+                [wsA, idsA.childPage, staleSeq, Buffer.from([0x12])],
+              );
+            }),
+            (error: unknown) => isPgErrorCode(error, '22000'),
+          );
+        }
         await withWorkspaceTransaction(appPool, wsA, async (client) => {
           await client.query(
             'INSERT INTO doc_updates (workspace_id, page_id, seq, update) VALUES ($1, $2, $3, $4)',
@@ -1139,6 +1161,168 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
             await client.query('DELETE FROM pages WHERE workspace_id = $1 AND id = $2', [
               wsA,
               burstPageId,
+            ]);
+          });
+        }
+      },
+    );
+
+    await t.test(
+      'doc_updates rejects lower explicit seq under concurrency and blocks runtime delete and seq update',
+      async () => {
+        const guardPageId = randomUUID();
+        let releaseWriterA: () => void = () => {};
+        let txA: Promise<void> | null = null;
+        try {
+          await withWorkspaceTransaction(appPool, wsA, async (client) => {
+            await client.query(
+              'INSERT INTO pages (workspace_id, id, title, kind) VALUES ($1, $2, $3, $4)',
+              [wsA, guardPageId, 'Seq guard page', 'page'],
+            );
+          });
+          const insertAutoSql =
+            'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3) RETURNING seq::text AS seq';
+          const insertExplicitSql =
+            'INSERT INTO doc_updates (workspace_id, page_id, seq, update) VALUES ($1, $2, $3, $4)';
+
+          const initialSeqs = await withWorkspaceTransaction(appPool, wsA, async (client) => {
+            const out: string[] = [];
+            for (let i = 1; i <= 3; i++) {
+              const r = await client.query<{ seq: string }>(insertAutoSql, [
+                wsA,
+                guardPageId,
+                Buffer.from([i]),
+              ]);
+              out.push(r.rows[0]?.seq ?? '');
+            }
+            return out;
+          });
+          assert.deepEqual(initialSeqs, ['1', '2', '3']);
+
+          await assert.rejects(
+            withWorkspaceTransaction(appPool, wsA, async (client) => {
+              await client.query(insertExplicitSql, [wsA, guardPageId, '1', Buffer.from([0x91])]);
+            }),
+            (error: unknown) => isPgErrorCode(error, '22000'),
+          );
+
+          const holdWriterA = new Promise<void>((resolve) => {
+            releaseWriterA = resolve;
+          });
+          let markInsertedA: () => void = () => {};
+          const insertedA = new Promise<void>((resolve) => {
+            markInsertedA = resolve;
+          });
+          let committedSeqA = '';
+          let bSettled = false;
+
+          txA = withWorkspaceTransaction(appPool, wsA, async (client) => {
+            const r = await client.query<{ seq: string }>(insertAutoSql, [
+              wsA,
+              guardPageId,
+              Buffer.from([0x41]),
+            ]);
+            committedSeqA = r.rows[0]?.seq ?? '';
+            markInsertedA();
+            await holdWriterA;
+          });
+          void txA.catch(() => {});
+          await withDeadline(insertedA, 15000, 'auto-seq writer insert on guard page');
+
+          const txBOutcome = withWorkspaceTransaction(appPool, wsA, async (client) => {
+            await client.query(insertExplicitSql, [wsA, guardPageId, '4', Buffer.from([0x42])]);
+          }).then(
+            () => ({ rejected: false, code: '' }),
+            (error: unknown) => ({
+              rejected: true,
+              code:
+                typeof error === 'object' && error !== null && 'code' in error
+                  ? String(error.code)
+                  : '',
+            }),
+          );
+          void txBOutcome.then(() => {
+            bSettled = true;
+          });
+
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          assert.equal(
+            bSettled,
+            false,
+            'explicit seq insert waits on per-page lock while earlier writer is uncommitted',
+          );
+          releaseWriterA();
+          await withDeadline(txA, 15000, 'auto-seq writer commit');
+          assert.equal(committedSeqA, '4');
+          const bOutcome = await withDeadline(txBOutcome, 15000, 'explicit seq outcome');
+          assert.deepEqual(bOutcome, { rejected: true, code: '22000' });
+
+          await assert.rejects(
+            withWorkspaceTransaction(appPool, wsA, async (client) => {
+              await client.query(
+                'DELETE FROM doc_updates WHERE workspace_id = $1 AND page_id = $2 AND seq = $3',
+                [wsA, guardPageId, '4'],
+              );
+            }),
+            (error: unknown) => isPgErrorCode(error, '42501'),
+          );
+          await assert.rejects(
+            withWorkspaceTransaction(appPool, wsA, async (client) => {
+              await client.query(
+                'UPDATE doc_updates SET seq = $1 WHERE workspace_id = $2 AND page_id = $3 AND seq = $4',
+                ['1', wsA, guardPageId, '4'],
+              );
+            }),
+            (error: unknown) => isPgErrorCode(error, '42501'),
+          );
+          await assert.rejects(
+            withWorkspaceTransaction(appPool, wsA, async (client) => {
+              await client.query(
+                'UPDATE doc_updates SET update = $1 WHERE workspace_id = $2 AND page_id = $3',
+                [Buffer.from([0xff]), wsA, guardPageId],
+              );
+            }),
+            (error: unknown) => isPgErrorCode(error, '42501'),
+          );
+
+          await assert.rejects(
+            adminPoolA.query(
+              'UPDATE doc_updates SET seq = $1 WHERE workspace_id = $2 AND page_id = $3 AND seq = $4',
+              ['100', wsA, guardPageId, '4'],
+            ),
+            (error: unknown) => isPgErrorCode(error, '22000'),
+          );
+
+          const nextSeq = await withWorkspaceTransaction(appPool, wsA, async (client) => {
+            const r = await client.query<{ seq: string }>(insertAutoSql, [
+              wsA,
+              guardPageId,
+              Buffer.from([5]),
+            ]);
+            return r.rows[0]?.seq ?? '';
+          });
+          assert.equal(nextSeq, '5', 'failed delete/reinsert and explicit writes never reuse seq');
+
+          const rows = await withWorkspaceTransaction(appPool, wsA, async (client) => {
+            const r = await client.query<{ seq: string; update: Buffer }>(
+              'SELECT seq::text AS seq, update FROM doc_updates WHERE workspace_id = $1 AND page_id = $2 ORDER BY seq',
+              [wsA, guardPageId],
+            );
+            return r.rows;
+          });
+          assert.deepEqual(
+            rows.map((row) => row.seq),
+            ['1', '2', '3', '4', '5'],
+          );
+          assert.ok(rows[0]?.update.equals(Buffer.from([1])));
+          assert.ok(rows[3]?.update.equals(Buffer.from([0x41])));
+        } finally {
+          releaseWriterA();
+          if (txA) await Promise.allSettled([txA]);
+          await withWorkspaceTransaction(appPool, wsA, async (client) => {
+            await client.query('DELETE FROM pages WHERE workspace_id = $1 AND id = $2', [
+              wsA,
+              guardPageId,
             ]);
           });
         }
