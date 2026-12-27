@@ -22,7 +22,8 @@
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run --passWithNoTests",
     "clean": "rm -rf dist .turbo",
-    "test:integration": "pnpm --filter @notnote/api... build && node --test test-integration/workspace-pages.integration.ts"
+    "test:integration": "pnpm --filter @notnote/api... build && node --test test-integration/workspace-pages.integration.ts",
+    "migrate:directory": "pnpm --filter @notnote/api... build && node dist/directory-cli.js"
   },
   "dependencies": {
     "@notnote/shared": "workspace:*",

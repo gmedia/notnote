@@ -39,6 +39,11 @@ export const INSERT_ANCESTOR_SQL =
   'INSERT INTO page_ancestors (workspace_id, page_id, ancestor_id, depth) VALUES ($1, $2, $3, $4)';
 export const DELETE_ANCESTORS_SQL =
   'DELETE FROM page_ancestors WHERE workspace_id = $1 AND page_id = $2';
+export const DIRECTORY_WORKSPACES_FOR_USER_SQL =
+  'SELECT workspace_id FROM api_membership_directory WHERE user_id = $1 ORDER BY workspace_id ASC';
+export const DIRECTORY_WORKSPACES_FOR_PAGE_SQL =
+  'SELECT workspace_id FROM api_page_directory WHERE page_id = $1 ORDER BY workspace_id ASC';
+export const DIRECTORY_LOOKUP_CONTEXT_ID = '00000000-0000-0000-0000-000000000000';
 
 export interface PostgresStoreOptions {
   readonly pool: Pool;
@@ -58,6 +63,10 @@ type PageRow = {
   title: string;
   parent_id: string | null;
   kind: string;
+};
+
+type WorkspaceDirectoryRow = {
+  workspace_id: string;
 };
 
 function isPgCode(error: unknown, code: string): boolean {
@@ -169,10 +178,22 @@ export function createPostgresWorkspacePageStore(
     }
   }
 
+  async function lookupDirectory(sql: string, parameter: string): Promise<readonly string[]> {
+    return withWorkspaceTransaction(pool, DIRECTORY_LOOKUP_CONTEXT_ID, async (client) => {
+      const result = await client.query<WorkspaceDirectoryRow>(sql, [parameter]);
+      return result.rows.map((row) => String(row.workspace_id).toLowerCase());
+    });
+  }
+
   return {
     async listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]> {
+      const fromDirectory = await lookupDirectory(
+        DIRECTORY_WORKSPACES_FOR_USER_SQL,
+        userId.toLowerCase(),
+      );
+      const candidates = [...new Set([...fromDirectory, ...orderedCandidates()])].sort();
       const workspaces: WorkspaceDto[] = [];
-      for (const workspaceId of orderedCandidates()) {
+      for (const workspaceId of candidates) {
         const found = await withWorkspaceTransaction(pool, workspaceId, async (client) => {
           if (!(await hasMembership(client, workspaceId, userId))) {
             return null;
@@ -326,7 +347,19 @@ export function createPostgresWorkspacePageStore(
       const patchParent = hasParent ? normalizeParentId(patch.parentId) : null;
 
       try {
-        for (const workspaceId of orderedCandidates(normalizedPageId)) {
+        const fromDirectory = await lookupDirectory(
+          DIRECTORY_WORKSPACES_FOR_PAGE_SQL,
+          normalizedPageId,
+        );
+        const hint = pageWorkspaceHints.get(normalizedPageId);
+        const candidates = [
+          ...new Set([
+            ...(hint === undefined ? [] : [hint]),
+            ...fromDirectory,
+            ...orderedCandidates(),
+          ]),
+        ];
+        for (const workspaceId of candidates) {
           const outcome = await withWorkspaceTransaction(
             pool,
             workspaceId,
@@ -422,8 +455,20 @@ export function createPostgresWorkspacePageStore(
 
     async deletePage(userId: string, pageId: string): Promise<void> {
       const normalizedPageId = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      const fromDirectory = await lookupDirectory(
+        DIRECTORY_WORKSPACES_FOR_PAGE_SQL,
+        normalizedPageId,
+      );
+      const hint = pageWorkspaceHints.get(normalizedPageId);
+      const candidates = [
+        ...new Set([
+          ...(hint === undefined ? [] : [hint]),
+          ...fromDirectory,
+          ...orderedCandidates(),
+        ]),
+      ];
       try {
-        for (const workspaceId of orderedCandidates(normalizedPageId)) {
+        for (const workspaceId of candidates) {
           const outcome = await withWorkspaceTransaction(
             pool,
             workspaceId,

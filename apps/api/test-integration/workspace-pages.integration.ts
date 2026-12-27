@@ -1,19 +1,27 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { applyMigrations, withWorkspaceTransaction } from '@notnote/db-engine';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import {
+  applyApiDirectorySetup,
   createApiServer,
   createPostgresWorkspacePageStore,
   resolveStubUserId,
+  rollbackApiDirectorySetup,
   runServer,
   type Environment,
   type SignalSource,
 } from '../dist/index.js';
+
+const execFileAsync = promisify(execFile);
+const APP_DIR = fileURLToPath(new URL('../', import.meta.url));
 
 const ALICE_UUID = 'fb197f7b-e3bd-8f8a-a050-9efd778686b4';
 const CORS_ORIGIN = 'http://web.local.test';
@@ -192,6 +200,7 @@ test(
     let adminPool: Pool | undefined;
     let appPool: Pool | undefined;
     let singlePool: Pool | undefined;
+    const extraPools: Pool[] = [];
     const httpServers: Server[] = [];
     const runningSignals: { signals: SignalSource; done: Promise<number> }[] = [];
     let createdDb = false;
@@ -216,6 +225,34 @@ test(
         ledger.rows.map((row) => row.version),
         ['0001'],
       );
+
+      const uA = randomUUID();
+      const uB = randomUUID();
+      await insertUser(adminPool, uA, `stub:${uA}`, 'User A');
+      await insertUser(adminPool, uB, `stub:${uB}`, 'User B');
+      await insertUser(adminPool, ALICE_UUID, 'stub:alice', 'Alice Mapped');
+      assert.equal(resolveStubUserId('alice'), ALICE_UUID);
+
+      const w0Id = randomUUID();
+      const w2Id = randomUUID();
+      await seedWorkspace(adminPool, w0Id, 'Seeded W0', `seed-w0-${w0Id.slice(0, 8)}`, [uA]);
+
+      await applyApiDirectorySetup(adminPool);
+      await applyApiDirectorySetup(adminPool);
+
+      const ledgerAfterDirectory = await adminPool.query<{ version: string }>(
+        'SELECT version FROM schema_migrations ORDER BY version',
+      );
+      assert.deepEqual(
+        ledgerAfterDirectory.rows.map((row) => row.version),
+        ['0001'],
+      );
+
+      const w0Backfilled = await adminPool.query<{ count: string }>(
+        'SELECT count(*)::int AS count FROM api_membership_directory WHERE workspace_id = $1',
+        [w0Id],
+      );
+      assert.equal(Number(w0Backfilled.rows[0]?.count), 1, 'backfill indexed pre-setup membership');
 
       await t.test(
         'runtime role is notnote_app with NOBYPASSRLS and least privileges',
@@ -258,17 +295,14 @@ test(
         },
       );
 
-      const uA = randomUUID();
-      const uB = randomUUID();
-      await insertUser(adminPool, uA, `stub:${uA}`, 'User A');
-      await insertUser(adminPool, uB, `stub:${uB}`, 'User B');
-      await insertUser(adminPool, ALICE_UUID, 'stub:alice', 'Alice Mapped');
-      assert.equal(resolveStubUserId('alice'), ALICE_UUID);
-
-      const w0Id = randomUUID();
-      const w2Id = randomUUID();
-      await seedWorkspace(adminPool, w0Id, 'Seeded W0', `seed-w0-${w0Id.slice(0, 8)}`, [uA]);
       await seedWorkspace(adminPool, w2Id, 'Seeded W2', `seed-w2-${w2Id.slice(0, 8)}`, [uA]);
+
+      const seededW2PageId = randomUUID();
+      const seededW2DeleteId = randomUUID();
+      await adminPool.query(
+        "INSERT INTO pages (workspace_id, id, title, parent_id, kind) VALUES ($1, $2, 'W2-trigger-root', NULL, 'page'), ($1, $3, 'W2-trigger-leaf', NULL, 'page')",
+        [w2Id, seededW2PageId, seededW2DeleteId],
+      );
 
       const mainStore = createPostgresWorkspacePageStore({
         pool: appPool,
@@ -377,25 +411,170 @@ test(
       );
 
       await t.test(
-        'workspace listing bootstraps via API_WORKSPACE_IDS and learns verified workspaces',
+        'durable directory discovers backfilled and trigger-synced workspaces without probing',
         async () => {
           const initial = await requestJson(baseUrl, tokenA, 'GET', '/v1/workspaces');
           assert.equal(initial.status, 200);
           const ids = (initial.json as WorkspaceShape[]).map((w) => w.id);
           assert.ok(ids.includes(wsAId), 'contains HTTP-created workspace');
-          assert.ok(ids.includes(w0Id), 'contains API_WORKSPACE_IDS workspace');
+          assert.ok(ids.includes(w0Id), 'contains pre-setup backfilled workspace');
           assert.ok(
-            !ids.includes(w2Id),
-            'excludes unprobed pre-existing workspace before learning',
+            ids.includes(w2Id),
+            'contains post-setup trigger-synced workspace without probing',
           );
           assert.ok(!ids.includes(wsBId), 'never includes another member workspace');
 
-          const w2Pages = await requestJson(baseUrl, tokenA, 'GET', `/v1/workspaces/${w2Id}/pages`);
-          assert.equal(w2Pages.status, 200);
-          assert.deepEqual(w2Pages.json, []);
+          const bList = await requestJson(baseUrl, tokenB, 'GET', '/v1/workspaces');
+          assert.deepEqual(
+            (bList.json as WorkspaceShape[]).map((w) => w.id),
+            [wsBId],
+          );
+        },
+      );
 
-          const learned = await requestJson(baseUrl, tokenA, 'GET', '/v1/workspaces');
-          assert.ok((learned.json as WorkspaceShape[]).map((w) => w.id).includes(w2Id));
+      await t.test(
+        'cold restart and second instance mutate seeded pages by id without warm-up or API_WORKSPACE_IDS',
+        async () => {
+          const coldPool = new Pool({ connectionString: appTestUrl, max: 3 });
+          extraPools.push(coldPool);
+          const coldServer = createApiServer({
+            store: createPostgresWorkspacePageStore({ pool: coldPool }),
+            corsOrigin: CORS_ORIGIN,
+          });
+          httpServers.push(coldServer);
+          const coldUrl = await listenOnLoopback(coldServer);
+
+          const listed = await requestJson(coldUrl, tokenA, 'GET', '/v1/workspaces');
+          assert.equal(listed.status, 200);
+          const coldIds = (listed.json as WorkspaceShape[]).map((w) => w.id);
+          for (const expected of [w0Id, w2Id, wsAId]) {
+            assert.ok(coldIds.includes(expected), `cold server lists ${expected}`);
+          }
+          assert.ok(!coldIds.includes(wsBId));
+
+          const patched = await requestJson(
+            coldUrl,
+            tokenA,
+            'PATCH',
+            `/v1/pages/${seededW2PageId}`,
+            {
+              title: 'Cold-patched-on-instance-2',
+            },
+          );
+          assert.equal(patched.status, 200);
+          assert.equal(assertPageShape(patched.json).title, 'Cold-patched-on-instance-2');
+          assert.equal(assertPageShape(patched.json).parentId, null);
+
+          const coldDelete = await requestJson(
+            coldUrl,
+            tokenA,
+            'DELETE',
+            `/v1/pages/${seededW2DeleteId}`,
+          );
+          assert.equal(coldDelete.status, 204);
+          assert.equal(
+            await countFor(adminPool!, 'SELECT count(*)::int AS count FROM pages WHERE id = $1', [
+              seededW2DeleteId,
+            ]),
+            0,
+          );
+          assert.equal(
+            await countFor(
+              adminPool!,
+              'SELECT count(*)::int AS count FROM api_page_directory WHERE page_id = $1',
+              [seededW2DeleteId],
+            ),
+            0,
+            'directory cascade cleaned deleted page',
+          );
+
+          const beforeVictim = await adminPool!.query(
+            'SELECT id, title, parent_id FROM pages WHERE id = $1',
+            [seededW2PageId],
+          );
+          assert.equal(
+            (
+              await requestJson(coldUrl, tokenB, 'PATCH', `/v1/pages/${seededW2PageId}`, {
+                title: 'attacker-overwrite',
+              })
+            ).status,
+            404,
+          );
+          assert.equal(
+            (await requestJson(coldUrl, tokenB, 'DELETE', `/v1/pages/${seededW2PageId}`)).status,
+            404,
+          );
+          const afterVictim = await adminPool!.query(
+            'SELECT id, title, parent_id FROM pages WHERE id = $1',
+            [seededW2PageId],
+          );
+          assert.deepEqual(afterVictim.rows, beforeVictim.rows);
+
+          const createdOnCold = await requestJson(coldUrl, tokenA, 'POST', '/v1/workspaces', {
+            name: 'Created on cold instance',
+            slug: `cold-${randomBytes(4).toString('hex')}`,
+          });
+          assert.equal(createdOnCold.status, 201);
+          const mainInstanceSees = await requestJson(baseUrl, tokenA, 'GET', '/v1/workspaces');
+          assert.ok(
+            (mainInstanceSees.json as WorkspaceShape[])
+              .map((w) => w.id)
+              .includes((createdOnCold.json as WorkspaceShape).id),
+            'instance 1 immediately sees workspace created by instance 2',
+          );
+        },
+      );
+
+      await t.test(
+        'tenant RLS and role privileges stay enforced with directory installed and CLI setup works',
+        async () => {
+          const rls = await appPool!.query<{
+            tablename: string;
+            relrowsecurity: boolean;
+            relforcerowsecurity: boolean;
+          }>(
+            "SELECT c.relname AS tablename, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname IN ('workspaces', 'pages', 'memberships') ORDER BY c.relname",
+          );
+          assert.equal(rls.rows.length, 3);
+          for (const row of rls.rows) {
+            assert.equal(row.relrowsecurity, true);
+            assert.equal(row.relforcerowsecurity, true);
+          }
+
+          const bareClient = await appPool!.connect();
+          try {
+            await bareClient.query('BEGIN');
+            const hidden = await bareClient.query<{ count: string }>(
+              'SELECT count(*)::int AS count FROM pages',
+            );
+            assert.equal(Number(hidden.rows[0]?.count), 0);
+          } finally {
+            await bareClient.query('ROLLBACK');
+            bareClient.release();
+          }
+
+          let cliFailedWithoutAdmin = false;
+          try {
+            await execFileAsync(process.execPath, ['dist/directory-cli.js'], {
+              env: { ...process.env, DATABASE_ADMIN_URL: '' },
+              cwd: APP_DIR,
+            });
+          } catch (error) {
+            cliFailedWithoutAdmin = true;
+            assert.equal((error as { code?: number }).code, 1);
+            const stderr = String((error as { stderr?: string }).stderr ?? '');
+            assert.ok(stderr.includes('DATABASE_ADMIN_URL must be set'));
+            assert.ok(!stderr.includes('postgresql://'));
+          }
+          assert.equal(cliFailedWithoutAdmin, true, 'directory CLI exits 1 without admin URL');
+
+          const cliResult = await execFileAsync(process.execPath, ['dist/directory-cli.js'], {
+            env: { ...process.env, DATABASE_ADMIN_URL: adminTestUrl },
+            cwd: APP_DIR,
+          });
+          assert.equal(cliResult.stderr, '');
+          assert.equal(cliResult.stdout, 'API routing directory schema applied\n');
+          assert.ok(!cliResult.stdout.includes(testDb));
         },
       );
 
@@ -475,7 +654,7 @@ test(
           assert.equal(assertPageShape(toRoot.json).parentId, null);
 
           const secondServer = createApiServer({
-            store: createPostgresWorkspacePageStore({ pool: appPool!, workspaceIds: [wsAId] }),
+            store: createPostgresWorkspacePageStore({ pool: appPool! }),
           });
           const secondUrl = await listenOnLoopback(secondServer);
           try {
@@ -933,7 +1112,6 @@ test(
               API_HOST: '127.0.0.1',
               API_PORT: '0',
               DATABASE_URL: appTestUrl,
-              API_WORKSPACE_IDS: w0Id,
               API_CORS_ORIGIN: CORS_ORIGIN,
             } satisfies Environment,
             signals: runSignals as unknown as SignalSource,
@@ -964,6 +1142,9 @@ test(
           const listIds = (list.json as WorkspaceShape[]).map((w) => w.id);
           assert.ok(listIds.includes(envWsId));
           assert.ok(listIds.includes(w0Id));
+          assert.ok(listIds.includes(w2Id));
+          assert.ok(listIds.includes(wsAId));
+          assert.ok(!listIds.includes(wsBId));
 
           const page = await requestJson(
             runUrl,
@@ -989,6 +1170,33 @@ test(
         },
       );
 
+      await t.test(
+        'directory rollback removes only routing objects and leaves RLS intact',
+        async () => {
+          await rollbackApiDirectorySetup(adminPool!);
+          const gone = await adminPool!.query<{
+            member_dir: string | null;
+            page_dir: string | null;
+          }>(
+            "SELECT to_regclass('public.api_membership_directory')::text AS member_dir, to_regclass('public.api_page_directory')::text AS page_dir",
+          );
+          assert.deepEqual(gone.rows[0], { member_dir: null, page_dir: null });
+          const triggers = await adminPool!.query<{ count: string }>(
+            "SELECT count(*)::int AS count FROM pg_trigger WHERE tgname IN ('api_directory_memberships_sync', 'api_directory_pages_sync')",
+          );
+          assert.equal(Number(triggers.rows[0]?.count), 0);
+          const tenantCount = await adminPool!.query<{ count: string }>(
+            'SELECT count(*)::int AS count FROM workspaces WHERE id = ANY($1::uuid[])',
+            [[w0Id, w2Id, wsAId]],
+          );
+          assert.equal(Number(tenantCount.rows[0]?.count), 3);
+          const rlsStillForced = await adminPool!.query<{ count: string }>(
+            "SELECT count(*)::int AS count FROM pg_class WHERE relname IN ('workspaces', 'pages', 'memberships') AND relrowsecurity AND relforcerowsecurity",
+          );
+          assert.equal(Number(rlsStillForced.rows[0]?.count), 3);
+        },
+      );
+
       assert.deepEqual(poolErrors, []);
     } finally {
       for (const item of runningSignals.splice(0)) {
@@ -1006,7 +1214,7 @@ test(
           // best effort
         }
       }
-      for (const pool of [singlePool, appPool, adminPool]) {
+      for (const pool of [singlePool, ...extraPools.splice(0), appPool, adminPool]) {
         if (pool !== undefined) {
           try {
             await pool.end();
