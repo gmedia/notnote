@@ -5,12 +5,13 @@ import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import {
   applyMigrations,
+  loadMigrations,
   rollbackMigrations,
   runMigrations,
   withWorkspaceTransaction,
 } from '../dist/index.js';
 
-const TENANT_TABLES = [
+const V0_TENANT_TABLES = [
   'memberships',
   'groups',
   'pages',
@@ -25,6 +26,11 @@ const TENANT_TABLES = [
   'grants',
 ] as const;
 
+const TENANT_TABLES = [...V0_TENANT_TABLES, 'doc_updates', 'page_snapshots'] as const;
+
+const V0_ALL_TABLES = ['schema_migrations', 'workspaces', 'users', ...V0_TENANT_TABLES]
+  .slice()
+  .sort();
 const ALL_TABLES = ['schema_migrations', 'workspaces', 'users', ...TENANT_TABLES].slice().sort();
 
 const EXPECTED_COUNTS: Record<(typeof TENANT_TABLES)[number], number> = {
@@ -40,6 +46,8 @@ const EXPECTED_COUNTS: Record<(typeof TENANT_TABLES)[number], number> = {
   relations: 1,
   views: 1,
   grants: 2,
+  doc_updates: 2,
+  page_snapshots: 1,
 };
 
 function requireEnv(name: string): string {
@@ -122,9 +130,10 @@ function pkLookup(
   ids: WorkspaceIds,
   ws: string,
   userId: string,
+  firstUpdateSeq: string,
 ): ReadonlyArray<{ table: (typeof TENANT_TABLES)[number]; where: string; params: string[] }> {
   const byId = (
-    table: (typeof TENANT_TABLES)[number],
+    table: (typeof V0_TENANT_TABLES)[number],
     id: string,
   ): { table: (typeof TENANT_TABLES)[number]; where: string; params: string[] } => ({
     table,
@@ -148,6 +157,16 @@ function pkLookup(
     byId('relations', ids.relation),
     byId('views', ids.view),
     byId('grants', ids.userGrant),
+    {
+      table: 'doc_updates',
+      where: 'workspace_id = $1 AND page_id = $2 AND seq = $3',
+      params: [ws, ids.childPage, firstUpdateSeq],
+    },
+    {
+      table: 'page_snapshots',
+      where: 'workspace_id = $1 AND page_id = $2',
+      params: [ws, ids.childPage],
+    },
   ];
 }
 
@@ -156,8 +175,8 @@ async function seedWorkspaceDomainRows(
   ws: string,
   userId: string,
   ids: WorkspaceIds,
-): Promise<void> {
-  await withWorkspaceTransaction(pool, ws, async (client) => {
+): Promise<string> {
+  return withWorkspaceTransaction(pool, ws, async (client) => {
     await client.query('INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)', [
       ws,
       userId,
@@ -226,6 +245,31 @@ async function seedWorkspaceDomainRows(
       'INSERT INTO grants (workspace_id, id, database_id, group_id, level) VALUES ($1, $2, $3, $4, $5)',
       [ws, ids.groupGrant, ids.database, ids.group, 'edit'],
     );
+    await client.query(
+      'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3)',
+      [ws, ids.childPage, Buffer.from([0x01, 0x02])],
+    );
+    await client.query(
+      'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3)',
+      [ws, ids.childPage, Buffer.from([0x03, 0x04])],
+    );
+    await client.query(
+      'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4, $5)',
+      [
+        ws,
+        ids.childPage,
+        'snapshots/' + ws + '/' + ids.childPage + '/1',
+        1,
+        '0123456789abcdef'.repeat(4),
+      ],
+    );
+    const seqResult = await client.query<{ seq: string | null }>(
+      'SELECT min(seq)::text AS seq FROM doc_updates WHERE workspace_id = $1 AND page_id = $2',
+      [ws, ids.childPage],
+    );
+    const seqValue = seqResult.rows[0]?.seq;
+    assert.ok(seqValue, 'seeded doc_updates seq must be present');
+    return seqValue;
   });
 }
 
@@ -236,6 +280,7 @@ async function assertContextIsolation(
   otherWs: string,
   otherIds: WorkspaceIds,
   otherUser: string,
+  otherFirstUpdateSeq: string,
 ): Promise<void> {
   await withWorkspaceTransaction(pool, ownWs, async (client) => {
     for (const table of TENANT_TABLES) {
@@ -248,7 +293,7 @@ async function assertContextIsolation(
       );
       assert.equal(foreignCount, 0, `foreign workspace_id filter on ${table}`);
     }
-    for (const lookup of pkLookup(otherIds, otherWs, otherUser)) {
+    for (const lookup of pkLookup(otherIds, otherWs, otherUser, otherFirstUpdateSeq)) {
       const leaked = await countRows(
         client,
         `SELECT count(*)::int AS count FROM ${lookup.table} WHERE ${lookup.where}`,
@@ -395,11 +440,11 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         const sortedResults = concurrentResults
           .map((r) => [...r])
           .sort((a, b) => a.length - b.length);
-        assert.deepEqual(sortedResults, [[], ['0001']]);
+        assert.deepEqual(sortedResults, [[], ['0001', '0002']]);
         assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
         assert.equal(
           await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
-          1,
+          2,
         );
 
         await closeTrackedPool(adminPoolB);
@@ -407,11 +452,11 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         assert.deepEqual(await applyMigrations(adminPoolA), []);
         assert.equal(
           await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
-          1,
+          2,
         );
         assert.deepEqual(await runMigrations(adminPoolA, 'up'), []);
 
-        assert.deepEqual(await runMigrations(adminPoolA, 'down'), ['0001']);
+        assert.deepEqual(await runMigrations(adminPoolA, 'down'), ['0002', '0001']);
         assert.deepEqual(await publicTableNames(adminPoolA), []);
         const reg = await adminPoolA.query<{ reg: string | null }>(
           "SELECT to_regclass('public.schema_migrations') AS reg",
@@ -424,16 +469,23 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
           ),
           0,
         );
+        assert.equal(
+          await countRows(
+            adminPoolA,
+            "SELECT count(*)::int AS count FROM pg_sequences WHERE schemaname = 'public'",
+          ),
+          0,
+        );
 
-        assert.deepEqual(await applyMigrations(adminPoolA), ['0001']);
+        assert.deepEqual(await applyMigrations(adminPoolA), ['0001', '0002']);
         assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
         assert.deepEqual(await applyMigrations(adminPoolA), []);
         const ledger = await adminPoolA.query<{ version: string }>(
-          'SELECT version FROM schema_migrations',
+          'SELECT version FROM schema_migrations ORDER BY version',
         );
         assert.deepEqual(
           ledger.rows.map((r) => r.version),
-          ['0001'],
+          ['0001', '0002'],
         );
       },
     );
@@ -468,6 +520,49 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         "SELECT has_table_privilege(current_user, 'public.schema_migrations', 'SELECT') AS ok",
       );
       assert.equal(ledgerGranted.rows[0]?.ok, false, 'no ledger SELECT privilege');
+      const seqUsage = await appPool.query<{ ok: boolean }>(
+        "SELECT has_sequence_privilege(current_user, 'public.doc_updates_seq_seq', 'USAGE') AS ok",
+      );
+      assert.equal(seqUsage.rows[0]?.ok, true, 'USAGE privilege on doc_updates_seq_seq');
+    });
+
+    await t.test('0002-only down leaves 0001 intact and 0002 up reapplies cleanly', async () => {
+      const migrations = await loadMigrations();
+      const m2 = migrations.find((m) => m.version === '0002');
+      assert.ok(m2, '0002 migration pair must load');
+
+      await adminPoolA.query('BEGIN');
+      try {
+        await adminPoolA.query("DELETE FROM schema_migrations WHERE version = '0002'");
+        await adminPoolA.query(m2.downSql);
+        await adminPoolA.query('COMMIT');
+      } catch (error) {
+        await adminPoolA.query('ROLLBACK');
+        throw error;
+      }
+
+      assert.deepEqual(await publicTableNames(adminPoolA), V0_ALL_TABLES);
+      const ledger = await adminPoolA.query<{ version: string }>(
+        'SELECT version FROM schema_migrations ORDER BY version',
+      );
+      assert.deepEqual(
+        ledger.rows.map((r) => r.version),
+        ['0001'],
+      );
+      assert.equal(
+        await countRows(
+          adminPoolA,
+          "SELECT count(*)::int AS count FROM pg_sequences WHERE schemaname = 'public'",
+        ),
+        0,
+      );
+
+      assert.deepEqual(await applyMigrations(adminPoolA), ['0002']);
+      assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
+      assert.equal(
+        await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
+        2,
+      );
     });
 
     const wsA = randomUUID();
@@ -476,6 +571,8 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
     const uB = randomUUID();
     const idsA = makeIds();
     const idsB = makeIds();
+    let firstSeqA = '';
+    let firstSeqB = '';
 
     await t.test('seed two workspaces and global principals through expected roles', async () => {
       await adminPoolA.query(
@@ -493,13 +590,13 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3), ($4, $5, $6)',
         [uA, `sub-a-${uA}`, 'User A', uB, `sub-b-${uB}`, 'User B'],
       );
-      await seedWorkspaceDomainRows(appPool, wsA, uA, idsA);
-      await seedWorkspaceDomainRows(appPool, wsB, uB, idsB);
+      firstSeqA = await seedWorkspaceDomainRows(appPool, wsA, uA, idsA);
+      firstSeqB = await seedWorkspaceDomainRows(appPool, wsB, uB, idsB);
     });
 
     await t.test('context A and context B see only their own rows across every table', async () => {
-      await assertContextIsolation(appPool, wsA, uA, wsB, idsB, uB);
-      await assertContextIsolation(appPool, wsB, uB, wsA, idsA, uA);
+      await assertContextIsolation(appPool, wsA, uA, wsB, idsB, uB, firstSeqB);
+      await assertContextIsolation(appPool, wsB, uB, wsA, idsA, uA, firstSeqA);
     });
 
     await t.test(
@@ -604,6 +701,123 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
       assert.equal(healthy, 4);
     });
 
+    await t.test('doc_updates cross-workspace reads and IDOR lookups are isolated', async () => {
+      for (const view of [
+        { ownWs: wsA, otherWs: wsB, otherPage: idsB.childPage, otherSeq: firstSeqB },
+        { ownWs: wsB, otherWs: wsA, otherPage: idsA.childPage, otherSeq: firstSeqA },
+      ]) {
+        await withWorkspaceTransaction(appPool, view.ownWs, async (client) => {
+          assert.equal(
+            await countRows(client, 'SELECT count(*)::int AS count FROM doc_updates'),
+            2,
+          );
+          assert.equal(
+            await countRows(
+              client,
+              'SELECT count(*)::int AS count FROM doc_updates WHERE workspace_id = $1',
+              [view.otherWs],
+            ),
+            0,
+          );
+          assert.equal(
+            await countRows(
+              client,
+              'SELECT count(*)::int AS count FROM doc_updates WHERE workspace_id = $1 AND page_id = $2 AND seq = $3',
+              [view.otherWs, view.otherPage, view.otherSeq],
+            ),
+            0,
+          );
+          const own = await client.query<{ workspace_id: string; created_at: Date | null }>(
+            'SELECT workspace_id, created_at FROM doc_updates ORDER BY seq',
+          );
+          assert.equal(own.rows.length, 2);
+          for (const row of own.rows) {
+            assert.equal(row.workspace_id, view.ownWs);
+            assert.ok(row.created_at !== null);
+          }
+        });
+      }
+    });
+
+    await t.test('doc_updates and page_snapshots cross-workspace writes fail closed', async () => {
+      await assert.rejects(
+        withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query(
+            'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3)',
+            [wsB, idsB.childPage, Buffer.from([0x0a])],
+          );
+        }),
+        (error: unknown) => isPgErrorCode(error, '42501'),
+      );
+
+      await assert.rejects(
+        withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query(
+            'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3)',
+            [wsA, idsB.childPage, Buffer.from([0x0a])],
+          );
+        }),
+        (error: unknown) => isPgErrorCode(error, '23503'),
+      );
+
+      await assert.rejects(
+        withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query(
+            'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4, $5)',
+            [wsB, idsB.childPage, 'cross/ws/b', 1, 'aabbccdd'],
+          );
+        }),
+        (error: unknown) => isPgErrorCode(error, '42501'),
+      );
+
+      await assert.rejects(
+        withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query(
+            'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4, $5)',
+            [wsA, idsB.childPage, 'cross/ws/a', 1, 'aabbccdd'],
+          );
+        }),
+        (error: unknown) => isPgErrorCode(error, '23503'),
+      );
+
+      await withWorkspaceTransaction(appPool, wsA, async (client) => {
+        const updated = await client.query(
+          'UPDATE doc_updates SET update = $1 WHERE workspace_id = $2',
+          [Buffer.from([0xff]), wsB],
+        );
+        assert.equal(updated.rowCount, 0);
+        const deleted = await client.query('DELETE FROM doc_updates WHERE workspace_id = $1', [
+          wsB,
+        ]);
+        assert.equal(deleted.rowCount, 0);
+      });
+
+      const bUpdates = await adminPoolA.query<{ update: Buffer }>(
+        'SELECT update FROM doc_updates WHERE workspace_id = $1 ORDER BY seq',
+        [wsB],
+      );
+      assert.equal(bUpdates.rows.length, 2);
+      const bFirst = bUpdates.rows[0]?.update;
+      const bSecond = bUpdates.rows[1]?.update;
+      assert.ok(bFirst && Buffer.isBuffer(bFirst) && bFirst.equals(Buffer.from([0x01, 0x02])));
+      assert.ok(bSecond && Buffer.isBuffer(bSecond) && bSecond.equals(Buffer.from([0x03, 0x04])));
+
+      const bareClient = await appPool.connect();
+      try {
+        await bareClient.query('BEGIN');
+        await assert.rejects(
+          bareClient.query(
+            'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3)',
+            [wsA, idsA.childPage, Buffer.from([0x0b])],
+          ),
+          (error: unknown) => isPgErrorCode(error, '42501'),
+        );
+      } finally {
+        await bareClient.query('ROLLBACK');
+        bareClient.release();
+      }
+    });
+
     await t.test(
       'session-mode pool reuse does not leak workspace GUC across transactions',
       async () => {
@@ -697,6 +911,141 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         );
       });
     });
+
+    await t.test(
+      'doc_updates per-page seq advances, bytea round-trips, duplicate PK rejects',
+      async () => {
+        const first = await withWorkspaceTransaction(appPool, wsA, async (client) => {
+          const r = await client.query<{ seq: string; update: Buffer; created_at: Date | null }>(
+            'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3) RETURNING seq::text AS seq, update, created_at',
+            [wsA, idsA.childPage, Buffer.from([0xaa, 0xbb])],
+          );
+          const row = r.rows[0];
+          assert.ok(row);
+          return row;
+        });
+        const second = await withWorkspaceTransaction(appPool, wsA, async (client) => {
+          const r = await client.query<{ seq: string; update: Buffer; created_at: Date | null }>(
+            'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3) RETURNING seq::text AS seq, update, created_at',
+            [wsA, idsA.childPage, Buffer.from([0xcc, 0xdd])],
+          );
+          const row = r.rows[0];
+          assert.ok(row);
+          return row;
+        });
+        assert.ok(BigInt(second.seq) > BigInt(first.seq), 'later seq must exceed earlier seq');
+        assert.ok(Buffer.isBuffer(first.update) && first.update.equals(Buffer.from([0xaa, 0xbb])));
+        assert.ok(
+          Buffer.isBuffer(second.update) && second.update.equals(Buffer.from([0xcc, 0xdd])),
+        );
+        assert.ok(first.created_at !== null && second.created_at !== null);
+
+        await withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query(
+            'INSERT INTO doc_updates (workspace_id, page_id, seq, update) VALUES ($1, $2, $3, $4)',
+            [wsA, idsA.childPage, '9000001', Buffer.from([0x11])],
+          );
+        });
+        await assert.rejects(
+          withWorkspaceTransaction(appPool, wsA, async (client) => {
+            await client.query(
+              'INSERT INTO doc_updates (workspace_id, page_id, seq, update) VALUES ($1, $2, $3, $4)',
+              [wsA, idsA.childPage, '9000001', Buffer.from([0x12])],
+            );
+          }),
+          (error: unknown) => isPgErrorCode(error, '23505'),
+        );
+        await withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query(
+            'INSERT INTO doc_updates (workspace_id, page_id, seq, update) VALUES ($1, $2, $3, $4)',
+            [wsA, idsA.parentPage, '9000001', Buffer.from([0x13])],
+          );
+        });
+      },
+    );
+
+    await t.test(
+      'page_snapshots two-phase pointer advance ignores stale versions atomically',
+      async () => {
+        const upsertSql =
+          'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (workspace_id, page_id) DO UPDATE SET object_key = EXCLUDED.object_key, version = EXCLUDED.version, sha256 = EXCLUDED.sha256, updated_at = now() WHERE page_snapshots.version < EXCLUDED.version';
+        const keyV2 = 'snapshots/' + wsA + '/' + idsA.childPage + '/2';
+        const shaV2 = 'abcdef0123456789'.repeat(4);
+
+        await withWorkspaceTransaction(appPool, wsA, async (client) => {
+          const advanced = await client.query(upsertSql, [wsA, idsA.childPage, keyV2, 2, shaV2]);
+          assert.equal(advanced.rowCount, 1);
+          const stale = await client.query(upsertSql, [
+            wsA,
+            idsA.childPage,
+            'snapshots/stale/bogus',
+            1,
+            '0000000000000000',
+          ]);
+          assert.equal(stale.rowCount, 0);
+        });
+
+        await withWorkspaceTransaction(appPool, wsA, async (client) => {
+          const current = await client.query<{
+            object_key: string;
+            version: string;
+            sha256: string;
+            updated_at: Date | null;
+          }>(
+            'SELECT object_key, version::text AS version, sha256, updated_at FROM page_snapshots WHERE workspace_id = $1 AND page_id = $2',
+            [wsA, idsA.childPage],
+          );
+          const row = current.rows[0];
+          assert.ok(row);
+          assert.equal(row.version, '2');
+          assert.equal(row.object_key, keyV2);
+          assert.equal(row.sha256, shaV2);
+          assert.ok(row.updated_at !== null);
+        });
+      },
+    );
+
+    await t.test(
+      'deleting a page cascades to its doc_updates and page_snapshots rows',
+      async () => {
+        const tempPageId = randomUUID();
+        await withWorkspaceTransaction(appPool, wsA, async (client) => {
+          await client.query(
+            'INSERT INTO pages (workspace_id, id, title, kind) VALUES ($1, $2, $3, $4)',
+            [wsA, tempPageId, 'Temp cascade page', 'page'],
+          );
+          await client.query(
+            'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3)',
+            [wsA, tempPageId, Buffer.from([0x77])],
+          );
+          await client.query(
+            'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4, $5)',
+            [wsA, tempPageId, 'snapshots/temp/cascade/1', 1, 'fedcba9876543210'],
+          );
+          await client.query('DELETE FROM pages WHERE workspace_id = $1 AND id = $2', [
+            wsA,
+            tempPageId,
+          ]);
+        });
+
+        assert.equal(
+          await countRows(
+            adminPoolA,
+            'SELECT count(*)::int AS count FROM doc_updates WHERE page_id = $1',
+            [tempPageId],
+          ),
+          0,
+        );
+        assert.equal(
+          await countRows(
+            adminPoolA,
+            'SELECT count(*)::int AS count FROM page_snapshots WHERE page_id = $1',
+            [tempPageId],
+          ),
+          0,
+        );
+      },
+    );
 
     assert.deepEqual(poolErrors, [], 'unexpected idle-client/backend pool errors occurred');
   } finally {
