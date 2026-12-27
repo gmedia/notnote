@@ -49,13 +49,18 @@ interface ParsedTrigger {
   readonly functionName: string;
 }
 
+interface ParsedFunction {
+  readonly body: string;
+  readonly searchPath: string;
+}
+
 interface ParsedDocSchema {
   readonly tables: Map<string, ParsedTable>;
   readonly policies: readonly ParsedPolicy[];
   readonly rlsEnabled: Map<string, number>;
   readonly rlsForced: Map<string, number>;
   readonly grants: readonly ParsedGrant[];
-  readonly functions: Map<string, string>;
+  readonly functions: Map<string, ParsedFunction>;
   readonly triggers: readonly ParsedTrigger[];
   readonly drops: readonly string[];
   readonly functionDrops: readonly string[];
@@ -74,8 +79,9 @@ const SEQ_GUARD_FUNCTION_NAME = 'prevent_doc_update_seq_update';
 const SEQ_GUARD_TRIGGER_NAME = 'doc_updates_prevent_seq_update';
 const TENANT_PREDICATE =
   "workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid";
+const FUNCTION_SEARCH_PATH = 'pg_catalog, public, pg_temp';
 const SEQ_FUNCTION_BODY =
-  "DECLARE high_water bigint; BEGIN PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text)); SELECT COALESCE(max(seq), 0) INTO high_water FROM doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id; IF NEW.seq IS NULL THEN NEW.seq := high_water + 1; ELSIF NEW.seq <= high_water THEN RAISE EXCEPTION 'doc_updates.seq % must exceed per-page high-water mark %', NEW.seq, high_water USING ERRCODE = '22000'; END IF; RETURN NEW; END;";
+  "DECLARE high_water bigint; BEGIN PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text)); SELECT COALESCE(max(seq), 0) INTO high_water FROM public.doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id; IF NEW.seq IS NULL THEN NEW.seq := high_water + 1; ELSIF NEW.seq <= high_water THEN RAISE EXCEPTION 'doc_updates.seq % must exceed per-page high-water mark %', NEW.seq, high_water USING ERRCODE = '22000'; END IF; RETURN NEW; END;";
 const SEQ_GUARD_FUNCTION_BODY =
   "BEGIN IF NEW.seq IS DISTINCT FROM OLD.seq THEN RAISE EXCEPTION 'doc_updates.seq is immutable' USING ERRCODE = '22000'; END IF; RETURN NEW; END;";
 const LOCK_CALL =
@@ -374,19 +380,25 @@ function parseGrantStatement(statement: string): ParsedGrant {
   return { kind: 'table', target: tableMatch[2], privileges, role: tableMatch[3] };
 }
 
-function parseFunctionStatement(statement: string): readonly [string, string] {
+function parseFunctionStatement(statement: string): readonly [string, ParsedFunction] {
   const match =
-    /^CREATE FUNCTION ([a-z_][a-z0-9_]*)\(\) RETURNS trigger LANGUAGE plpgsql AS \$\$([\s\S]*)\$\$$/.exec(
+    /^CREATE FUNCTION ([a-z_][a-z0-9_]*)\(\) RETURNS trigger LANGUAGE plpgsql(?: SET search_path = ([a-z0-9_, ]+))? AS \$\$([\s\S]*)\$\$$/.exec(
       statement,
     );
-  if (!match || !match[1] || match[2] === undefined) {
+  if (!match || !match[1] || match[3] === undefined) {
     throw new Error(`Bad or unsupported CREATE FUNCTION: ${statement}`);
   }
-  const body = normalizeSqlExpression(match[2]);
+  const body = normalizeSqlExpression(match[3]);
   if (/\b(COMMIT|ROLLBACK|SECURITY DEFINER)\b/i.test(body)) {
     throw new Error('Trigger function must be transaction-scoped SECURITY INVOKER without COMMIT');
   }
-  return [match[1], body];
+  return [
+    match[1],
+    {
+      body,
+      searchPath: match[2] ? normalizeSqlExpression(match[2]) : '',
+    },
+  ];
 }
 
 function parseTriggerStatement(statement: string): ParsedTrigger {
@@ -412,7 +424,7 @@ function parseDocSql(sql: string): ParsedDocSchema {
   const rlsEnabled = new Map<string, number>();
   const rlsForced = new Map<string, number>();
   const grants: ParsedGrant[] = [];
-  const functions = new Map<string, string>();
+  const functions = new Map<string, ParsedFunction>();
   const triggers: ParsedTrigger[] = [];
   const drops: string[] = [];
   const functionDrops: string[] = [];
@@ -435,9 +447,9 @@ function parseDocSql(sql: string): ParsedDocSchema {
     } else if (statement.startsWith('GRANT ')) {
       grants.push(parseGrantStatement(statement));
     } else if (statement.startsWith('CREATE FUNCTION ')) {
-      const [name, body] = parseFunctionStatement(statement);
+      const [name, fn] = parseFunctionStatement(statement);
       if (functions.has(name)) throw new Error(`Duplicate function ${name}`);
-      functions.set(name, body);
+      functions.set(name, fn);
     } else if (statement.startsWith('CREATE TRIGGER ')) {
       triggers.push(parseTriggerStatement(statement));
     } else if (statement.startsWith('DROP TABLE ')) {
@@ -567,8 +579,10 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
 
   if (
     up.functions.size !== 2 ||
-    up.functions.get(SEQ_FUNCTION_NAME) !== SEQ_FUNCTION_BODY ||
-    up.functions.get(SEQ_GUARD_FUNCTION_NAME) !== SEQ_GUARD_FUNCTION_BODY ||
+    up.functions.get(SEQ_FUNCTION_NAME)?.body !== SEQ_FUNCTION_BODY ||
+    up.functions.get(SEQ_GUARD_FUNCTION_NAME)?.body !== SEQ_GUARD_FUNCTION_BODY ||
+    up.functions.get(SEQ_FUNCTION_NAME)?.searchPath !== FUNCTION_SEARCH_PATH ||
+    up.functions.get(SEQ_GUARD_FUNCTION_NAME)?.searchPath !== FUNCTION_SEARCH_PATH ||
     up.triggers.length !== 2 ||
     up.triggers[0]?.name !== SEQ_TRIGGER_NAME ||
     up.triggers[0]?.timing !== 'BEFORE' ||
@@ -702,10 +716,13 @@ describe('0002_doc_updates SQL invariants', () => {
     expect(parsed.tables.get('page_snapshots')?.columns.get('updated_at')?.defaultExpr).toBe(
       'now()',
     );
-    expect(parsed.functions.get(SEQ_FUNCTION_NAME)).toContain('pg_advisory_xact_lock');
-    expect(parsed.functions.get(SEQ_FUNCTION_NAME)).not.toContain('pg_advisory_lock(');
-    expect(parsed.functions.get(SEQ_FUNCTION_NAME)).toContain('NEW.seq <= high_water');
-    expect(parsed.functions.get(SEQ_GUARD_FUNCTION_NAME)).toContain('IS DISTINCT FROM');
+    expect(parsed.functions.get(SEQ_FUNCTION_NAME)?.body).toContain('pg_advisory_xact_lock');
+    expect(parsed.functions.get(SEQ_FUNCTION_NAME)?.body).not.toContain('pg_advisory_lock(');
+    expect(parsed.functions.get(SEQ_FUNCTION_NAME)?.body).toContain('NEW.seq <= high_water');
+    expect(parsed.functions.get(SEQ_FUNCTION_NAME)?.body).toContain('FROM public.doc_updates');
+    expect(parsed.functions.get(SEQ_GUARD_FUNCTION_NAME)?.body).toContain('IS DISTINCT FROM');
+    expect(parsed.functions.get(SEQ_FUNCTION_NAME)?.searchPath).toBe(FUNCTION_SEARCH_PATH);
+    expect(parsed.functions.get(SEQ_GUARD_FUNCTION_NAME)?.searchPath).toBe(FUNCTION_SEARCH_PATH);
     expect(parsed.triggers).toEqual([
       {
         name: SEQ_TRIGGER_NAME,
@@ -826,6 +843,31 @@ describe('0002_doc_updates SQL invariants', () => {
         'CONSTRAINT doc_updates_pkey PRIMARY KEY (page_id, seq)',
       ],
       ['xact lock removed from function', `  ${LOCK_CALL}\n`, ''],
+      [
+        'seq lookup table unqualified (pg_temp shadowable)',
+        'FROM public.doc_updates',
+        'FROM doc_updates',
+      ],
+      [
+        'pg_temp listed first in seq function search_path',
+        `SET search_path = ${FUNCTION_SEARCH_PATH} AS $$\nDECLARE`,
+        'SET search_path = pg_temp, public AS $$\nDECLARE',
+      ],
+      [
+        'pg_temp omitted from seq function search_path',
+        `SET search_path = ${FUNCTION_SEARCH_PATH} AS $$\nDECLARE`,
+        'SET search_path = pg_catalog, public AS $$\nDECLARE',
+      ],
+      [
+        'search_path setting removed from seq function',
+        `LANGUAGE plpgsql SET search_path = ${FUNCTION_SEARCH_PATH} AS $$\nDECLARE`,
+        'LANGUAGE plpgsql AS $$\nDECLARE',
+      ],
+      [
+        'search_path setting removed from seq guard function',
+        `LANGUAGE plpgsql SET search_path = ${FUNCTION_SEARCH_PATH} AS $$\nBEGIN`,
+        'LANGUAGE plpgsql AS $$\nBEGIN',
+      ],
       [
         'session lock instead of xact lock',
         `pg_advisory_xact_lock(${lockKey})`,

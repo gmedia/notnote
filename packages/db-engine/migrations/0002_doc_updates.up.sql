@@ -21,12 +21,12 @@ CREATE TABLE page_snapshots (
   CONSTRAINT page_snapshots_page_fk FOREIGN KEY (workspace_id, page_id) REFERENCES pages (workspace_id, id) ON DELETE CASCADE
 );
 
-CREATE FUNCTION assign_doc_update_seq() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION assign_doc_update_seq() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   high_water bigint;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text));
-  SELECT COALESCE(max(seq), 0) INTO high_water FROM doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id;
+  SELECT COALESCE(max(seq), 0) INTO high_water FROM public.doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id;
   IF NEW.seq IS NULL THEN
     NEW.seq := high_water + 1;
   ELSIF NEW.seq <= high_water THEN
@@ -36,7 +36,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION prevent_doc_update_seq_update() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION prevent_doc_update_seq_update() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
   IF NEW.seq IS DISTINCT FROM OLD.seq THEN
     RAISE EXCEPTION 'doc_updates.seq is immutable' USING ERRCODE = '22000';

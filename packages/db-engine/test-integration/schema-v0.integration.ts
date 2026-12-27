@@ -1330,6 +1330,134 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
     );
 
     await t.test(
+      'doc_updates seq allocator ignores pg_temp shadow tables and pins safe search_path',
+      async () => {
+        const shadowPageId = randomUUID();
+        const client = await appPool.connect();
+        try {
+          await withWorkspaceTransaction(appPool, wsA, async (tx) => {
+            await tx.query(
+              'INSERT INTO pages (workspace_id, id, title, kind) VALUES ($1, $2, $3, $4)',
+              [wsA, shadowPageId, 'Temp shadow page', 'page'],
+            );
+            const out: string[] = [];
+            for (let i = 1; i <= 3; i++) {
+              const r = await tx.query<{ seq: string }>(
+                'INSERT INTO public.doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3) RETURNING seq::text AS seq',
+                [wsA, shadowPageId, Buffer.from([i])],
+              );
+              out.push(r.rows[0]?.seq ?? '');
+            }
+            await tx.query(
+              'INSERT INTO public.doc_updates (workspace_id, page_id, seq, update) VALUES ($1, $2, 10, $3)',
+              [wsA, shadowPageId, Buffer.from([0x0a])],
+            );
+            assert.deepEqual(out, ['1', '2', '3']);
+          });
+
+          const tempPriv = await client.query<{ ok: boolean }>(
+            "SELECT has_database_privilege(current_user, current_database(), 'TEMP') AS ok",
+          );
+          assert.equal(
+            tempPriv.rows[0]?.ok,
+            true,
+            'runtime role has default TEMP privilege so attack is realistic',
+          );
+
+          await client.query(
+            'CREATE TEMP TABLE doc_updates (seq bigint, workspace_id uuid, page_id uuid)',
+          );
+          await client.query(
+            'INSERT INTO pg_temp.doc_updates (seq, workspace_id, page_id) VALUES (2, $1, $2)',
+            [wsA, shadowPageId],
+          );
+
+          await client.query('BEGIN');
+          try {
+            await client.query("SELECT set_config('app.workspace_id', $1, true)", [wsA]);
+            await assert.rejects(
+              client.query(
+                'INSERT INTO public.doc_updates (workspace_id, page_id, seq, update) VALUES ($1, $2, $3, $4)',
+                [wsA, shadowPageId, '4', Buffer.from([0x44])],
+              ),
+              (error: unknown) => isPgErrorCode(error, '22000'),
+            );
+            await client.query('ROLLBACK');
+          } catch (error) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw error;
+          }
+
+          await client.query('BEGIN');
+          try {
+            await client.query("SELECT set_config('app.workspace_id', $1, true)", [wsA]);
+            const autoRes = await client.query<{ seq: string }>(
+              'INSERT INTO public.doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3) RETURNING seq::text AS seq',
+              [wsA, shadowPageId, Buffer.from([0x55])],
+            );
+            assert.equal(
+              autoRes.rows[0]?.seq,
+              '11',
+              'auto seq uses real public.doc_updates high-water 10 rather than temp max 2',
+            );
+            await client.query('COMMIT');
+          } catch (error) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw error;
+          }
+
+          const tempRows = await client.query<{ count: number }>(
+            'SELECT count(*)::int AS count FROM pg_temp.doc_updates',
+          );
+          assert.equal(tempRows.rows[0]?.count, 1, 'temp shadow table received no new rows');
+          const realRows = await adminPoolA.query<{ seq: string }>(
+            'SELECT seq::text AS seq FROM public.doc_updates WHERE workspace_id = $1 AND page_id = $2 ORDER BY public.doc_updates.seq',
+            [wsA, shadowPageId],
+          );
+          assert.deepEqual(
+            realRows.rows.map((r) => r.seq),
+            ['1', '2', '3', '10', '11'],
+          );
+        } finally {
+          await client.query('ROLLBACK').catch(() => {});
+          await client.query('DROP TABLE IF EXISTS pg_temp.doc_updates').catch(() => {});
+          client.release();
+          await withWorkspaceTransaction(appPool, wsA, async (tx) => {
+            await tx.query('DELETE FROM pages WHERE workspace_id = $1 AND id = $2', [
+              wsA,
+              shadowPageId,
+            ]);
+          });
+        }
+
+        const configResult = await adminPoolA.query<{
+          proname: string;
+          proconfig: string[] | null;
+        }>(
+          "SELECT proname, proconfig FROM pg_proc WHERE proname IN ('assign_doc_update_seq', 'prevent_doc_update_seq_update') ORDER BY proname",
+        );
+        assert.equal(configResult.rows.length, 2, 'both trigger functions exist');
+        for (const row of configResult.rows) {
+          const entries = row.proconfig ?? [];
+          assert.equal(entries.length, 1, `${row.proname} sets exactly one function GUC`);
+          const setting = entries[0] ?? '';
+          assert.ok(
+            setting.startsWith('search_path='),
+            `${row.proname} pins search_path (${setting})`,
+          );
+          assert.deepEqual(
+            setting
+              .slice('search_path='.length)
+              .split(',')
+              .map((part) => part.trim()),
+            ['pg_catalog', 'public', 'pg_temp'],
+            `${row.proname} search_path has pg_catalog first and pg_temp last`,
+          );
+        }
+      },
+    );
+
+    await t.test(
       'page_snapshots two-phase pointer advance ignores stale versions atomically',
       async () => {
         const upsertSql =
