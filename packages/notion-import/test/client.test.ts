@@ -508,6 +508,59 @@ describe('rate limiting (3 per 1-second sliding window)', () => {
     expectSlidingWindow(times);
   });
 
+  it('re-reads the clock after oversleeping and reserves at the actual dispatch time', async () => {
+    let clock = 0;
+    let overslept = false;
+    const sleeps: number[] = [];
+    const times: number[] = [];
+    const { fetchImpl } = fakeFetch(() => {
+      times.push(clock);
+      return jsonResponse(200, { id: 'p', object: 'page' });
+    });
+    const client = createNotionClient({
+      token: TOKEN,
+      fetchImpl,
+      now: () => clock,
+      sleep: (ms: number) => {
+        sleeps.push(ms);
+        if (!overslept) {
+          overslept = true;
+          clock += ms + 1500;
+        } else {
+          clock += ms;
+        }
+        return Promise.resolve();
+      },
+    });
+
+    await Promise.all(Array.from({ length: 10 }, () => client.retrievePage('p')));
+    expect(times).toEqual([0, 0, 0, 2500, 2500, 2500, 3500, 3500, 3500, 4500]);
+    expect(sleeps).toEqual([1000, 1000, 1000]);
+    expectSlidingWindow(times);
+  });
+
+  it('waits again and re-checks now when the timer wakes early', async () => {
+    let clock = 0;
+    const times: number[] = [];
+    const { fetchImpl } = fakeFetch(() => {
+      times.push(clock);
+      return jsonResponse(200, { id: 'p', object: 'page' });
+    });
+    const client = createNotionClient({
+      token: TOKEN,
+      fetchImpl,
+      now: () => clock,
+      sleep: (ms: number) => {
+        clock += Math.min(ms, 400);
+        return Promise.resolve();
+      },
+    });
+
+    await Promise.all(Array.from({ length: 7 }, () => client.retrievePage('p')));
+    expect(times).toEqual([0, 0, 0, 1000, 1000, 1000, 2000]);
+    expectSlidingWindow(times);
+  });
+
   it('shares the limiter across different methods, pages and retries', async () => {
     let clock = 10000;
     const times: number[] = [];

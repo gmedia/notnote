@@ -94,20 +94,22 @@ export function createNotionClient(options: NotionClientOptions): NotionClient {
   let tail: Promise<void> = Promise.resolve();
 
   const runReservation = async (): Promise<void> => {
-    const current = now();
-    pruneWindow(current - WINDOW_MS);
-    let delay = 0;
-    if (window.length >= MAX_REQUESTS_PER_WINDOW) {
-      const oldest = window[0];
-      if (oldest !== undefined) {
-        delay = Math.max(0, oldest + WINDOW_MS - current);
+    for (;;) {
+      const current = now();
+      pruneWindow(current - WINDOW_MS);
+      let delay = 0;
+      if (window.length >= MAX_REQUESTS_PER_WINDOW) {
+        const oldest = window[0];
+        if (oldest !== undefined) {
+          delay = Math.max(0, oldest + WINDOW_MS - current);
+        }
       }
-    }
-    const dispatchAt = current + delay;
-    pruneWindow(dispatchAt - WINDOW_MS);
-    window.push(dispatchAt);
-    if (delay > 0) {
-      await sleep(delay);
+      if (delay > 0) {
+        await sleep(delay);
+        continue;
+      }
+      window.push(current);
+      return;
     }
   };
 
