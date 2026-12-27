@@ -2,7 +2,7 @@
 
 Collaborative workspace with pages and relational databases, designed for **high-fidelity migration from Notion**.
 
-> **Status:** Phase 0 (foundation). Not production-ready. The repository currently contains the monorepo skeleton, shared domain types, and the import-mapping contract. Application runtimes are added per phase.
+> **Status:** Phase 0 (foundation). Not production-ready. Phase 0 foundation is implemented: Postgres schema with workspace RLS and SQL migrations via `pg`, explicit-deny permission evaluation and versioned ACL cache in `packages/permissions`, rate-limited Notion API read client in `packages/notion-import`, workspace/page REST API with local OIDC bearer stub in `apps/api`, React + Vite web shell with workspace switcher and page tree in `apps/web`, `doc_updates`/`page_snapshots` tables, and a Playwright e2e smoke test in `apps/web/e2e`. Higher-layer features are still being built in Phase 1.
 >
 > **License:** source-available, not open source. Public readability does not grant commercial use. See [`LICENSE`](LICENSE).
 
@@ -19,7 +19,7 @@ Teams leaving Notion lose data because most importers consume Markdown/CSV expor
 
 ```
 apps/
-  web/          Next.js web client
+  web/          React + Vite web client
   api/          REST API and application services
   collab/       Real-time collaboration server (Yjs)
   worker/       Background jobs: projection, search, export
