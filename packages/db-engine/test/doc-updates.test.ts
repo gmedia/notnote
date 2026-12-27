@@ -41,51 +41,96 @@ interface ParsedGrant {
   readonly role: string;
 }
 
+interface ParsedTrigger {
+  readonly name: string;
+  readonly timing: string;
+  readonly event: string;
+  readonly table: string;
+  readonly functionName: string;
+}
+
 interface ParsedDocSchema {
   readonly tables: Map<string, ParsedTable>;
   readonly policies: readonly ParsedPolicy[];
   readonly rlsEnabled: Map<string, number>;
   readonly rlsForced: Map<string, number>;
   readonly grants: readonly ParsedGrant[];
+  readonly functions: Map<string, string>;
+  readonly triggers: readonly ParsedTrigger[];
   readonly drops: readonly string[];
+  readonly functionDrops: readonly string[];
   readonly statementCount: number;
 }
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
-const ALLOWED_TYPES = new Set(['uuid', 'bigserial', 'bytea', 'timestamptz', 'text', 'bigint']);
+const ALLOWED_TYPES = new Set(['uuid', 'bytea', 'timestamptz', 'text', 'bigint']);
 const ALLOWED_PRIVILEGES = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'USAGE']);
 const CRUD_PRIVILEGES = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
 const NEW_TABLES = ['doc_updates', 'page_snapshots'];
+const SEQ_FUNCTION_NAME = 'assign_doc_update_seq';
+const SEQ_TRIGGER_NAME = 'doc_updates_assign_seq';
 const TENANT_PREDICATE =
   "workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid";
+const SEQ_FUNCTION_BODY =
+  'DECLARE next_seq bigint; BEGIN PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text)); IF NEW.seq IS NULL THEN SELECT COALESCE(max(seq), 0) + 1 INTO next_seq FROM doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id; NEW.seq := next_seq; END IF; RETURN NEW; END;';
+const LOCK_CALL =
+  'PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text));';
+const SEQ_GRANT_LINE = 'GRANT USAGE ON SEQUENCE doc_updates_seq_seq TO notnote_app;';
 
 function splitStatements(sql: string): string[] {
-  if (sql.includes('/*') || sql.includes('*/') || sql.includes('--') || sql.includes('$')) {
-    throw new Error('Comments and dollar quoting are not allowed in 0002 migrations');
+  if (sql.includes('/*') || sql.includes('*/') || sql.includes('--')) {
+    throw new Error('Comments are not allowed in 0002 migrations');
   }
   const parts: string[] = [];
   let current = '';
   let inQuote = false;
+  let inDollar = false;
   for (let i = 0; i < sql.length; i++) {
     const ch = sql[i] ?? '';
-    if (ch === "'") {
-      if (inQuote && sql[i + 1] === "'") {
-        current += "''";
+    if (inDollar) {
+      if (ch === '$' && sql[i + 1] === '$') {
+        current += '$$';
         i++;
-        continue;
+        inDollar = false;
+      } else {
+        current += ch;
       }
-      inQuote = !inQuote;
+      continue;
+    }
+    if (inQuote) {
+      if (ch === "'") {
+        if (sql[i + 1] === "'") {
+          current += "''";
+          i++;
+        } else {
+          inQuote = false;
+          current += ch;
+        }
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inQuote = true;
       current += ch;
       continue;
     }
-    if (ch === ';' && !inQuote) {
+    if (ch === '$') {
+      if (sql[i + 1] !== '$') throw new Error('Only $$ dollar quoting is supported');
+      inDollar = true;
+      current += '$$';
+      i++;
+      continue;
+    }
+    if (ch === ';') {
       if (current.trim() !== '') parts.push(current.trim());
       current = '';
       continue;
     }
     current += ch;
   }
-  if (inQuote) throw new Error('Unterminated quote while splitting statements');
+  if (inQuote || inDollar) throw new Error('Unterminated quote while splitting statements');
   if (current.trim() !== '') parts.push(current.trim());
   return parts;
 }
@@ -324,13 +369,48 @@ function parseGrantStatement(statement: string): ParsedGrant {
   return { kind: 'table', target: tableMatch[2], privileges, role: tableMatch[3] };
 }
 
+function parseFunctionStatement(statement: string): readonly [string, string] {
+  const match =
+    /^CREATE FUNCTION ([a-z_][a-z0-9_]*)\(\) RETURNS trigger LANGUAGE plpgsql AS \$\$([\s\S]*)\$\$$/.exec(
+      statement,
+    );
+  if (!match || !match[1] || match[2] === undefined) {
+    throw new Error(`Bad or unsupported CREATE FUNCTION: ${statement}`);
+  }
+  const body = normalizeSqlExpression(match[2]);
+  if (/\b(COMMIT|ROLLBACK|SECURITY DEFINER)\b/i.test(body)) {
+    throw new Error('Trigger function must be transaction-scoped SECURITY INVOKER without COMMIT');
+  }
+  return [match[1], body];
+}
+
+function parseTriggerStatement(statement: string): ParsedTrigger {
+  const match =
+    /^CREATE TRIGGER ([a-z_][a-z0-9_]*) (BEFORE|AFTER) (INSERT|UPDATE|DELETE) ON ([a-z_][a-z0-9_]*) FOR EACH ROW EXECUTE FUNCTION ([a-z_][a-z0-9_]*)\(\)$/.exec(
+      statement,
+    );
+  if (!match || !match[1] || !match[2] || !match[3] || !match[4] || !match[5]) {
+    throw new Error(`Bad or unsupported CREATE TRIGGER: ${statement}`);
+  }
+  return {
+    name: match[1],
+    timing: match[2],
+    event: match[3],
+    table: match[4],
+    functionName: match[5],
+  };
+}
+
 function parseDocSql(sql: string): ParsedDocSchema {
   const tables = new Map<string, ParsedTable>();
   const policies: ParsedPolicy[] = [];
   const rlsEnabled = new Map<string, number>();
   const rlsForced = new Map<string, number>();
   const grants: ParsedGrant[] = [];
+  const functions = new Map<string, string>();
+  const triggers: ParsedTrigger[] = [];
   const drops: string[] = [];
+  const functionDrops: string[] = [];
   const statements = splitStatements(sql);
 
   for (const statement of statements) {
@@ -349,10 +429,20 @@ function parseDocSql(sql: string): ParsedDocSchema {
       targetMap.set(match[1], (targetMap.get(match[1]) ?? 0) + 1);
     } else if (statement.startsWith('GRANT ')) {
       grants.push(parseGrantStatement(statement));
+    } else if (statement.startsWith('CREATE FUNCTION ')) {
+      const [name, body] = parseFunctionStatement(statement);
+      if (functions.has(name)) throw new Error(`Duplicate function ${name}`);
+      functions.set(name, body);
+    } else if (statement.startsWith('CREATE TRIGGER ')) {
+      triggers.push(parseTriggerStatement(statement));
     } else if (statement.startsWith('DROP TABLE ')) {
       const match = /^DROP TABLE IF EXISTS ([a-z_][a-z0-9_]*)$/.exec(statement);
       if (!match || !match[1]) throw new Error(`Bad DROP TABLE: ${statement}`);
       drops.push(match[1]);
+    } else if (statement.startsWith('DROP FUNCTION ')) {
+      const match = /^DROP FUNCTION IF EXISTS ([a-z_][a-z0-9_]*)\(\)$/.exec(statement);
+      if (!match || !match[1]) throw new Error(`Bad DROP FUNCTION: ${statement}`);
+      functionDrops.push(match[1]);
     } else {
       throw new Error(`Unsupported statement kind: ${statement}`);
     }
@@ -363,7 +453,10 @@ function parseDocSql(sql: string): ParsedDocSchema {
     rlsEnabled,
     rlsForced,
     grants,
+    functions,
+    triggers,
     drops,
+    functionDrops,
     statementCount: statements.length,
   };
 }
@@ -434,8 +527,10 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
   if (up.tables.size !== 2 || !sameSet([...up.tables.keys()], NEW_TABLES)) {
     throw new Error('Up table set must be exactly doc_updates and page_snapshots');
   }
-  if (up.statementCount !== 11 || up.drops.length !== 0) {
-    throw new Error('Up must contain only the expected table, RLS, policy, and grant statements');
+  if (up.statementCount !== 12 || up.drops.length !== 0) {
+    throw new Error(
+      'Up must contain only the expected table, seq trigger, RLS, policy, grant statements',
+    );
   }
 
   const docUpdates = up.tables.get('doc_updates');
@@ -444,7 +539,7 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
   assertExactColumns(docUpdates, [
     ['workspace_id', 'uuid', null],
     ['page_id', 'uuid', null],
-    ['seq', 'bigserial', null],
+    ['seq', 'bigint', null],
     ['update', 'bytea', null],
     ['created_at', 'timestamptz', 'now()'],
   ]);
@@ -464,6 +559,21 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
   }
   validateForeignKeys(docUpdates);
   validateForeignKeys(pageSnapshots);
+
+  if (
+    up.functions.size !== 1 ||
+    up.functions.get(SEQ_FUNCTION_NAME) !== SEQ_FUNCTION_BODY ||
+    up.triggers.length !== 1 ||
+    up.triggers[0]?.name !== SEQ_TRIGGER_NAME ||
+    up.triggers[0]?.timing !== 'BEFORE' ||
+    up.triggers[0]?.event !== 'INSERT' ||
+    up.triggers[0]?.table !== 'doc_updates' ||
+    up.triggers[0]?.functionName !== SEQ_FUNCTION_NAME
+  ) {
+    throw new Error(
+      'Per-page commit-serializing seq allocation function and BEFORE INSERT trigger required',
+    );
+  }
 
   if (
     up.rlsEnabled.size !== 2 ||
@@ -493,14 +603,12 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
     }
   }
 
-  const tableGrants = up.grants.filter((g) => g.kind === 'table');
-  const seqGrants = up.grants.filter((g) => g.kind === 'sequence');
-  if (tableGrants.length !== 2 || seqGrants.length !== 1) throw new Error('Grant count mismatch');
+  if (up.grants.length !== 2 || up.grants.some((g) => g.kind !== 'table')) {
+    throw new Error('Only two table CRUD grants expected; no sequence or extra grants');
+  }
   for (const tableName of NEW_TABLES) {
-    const grants = tableGrants.filter((g) => g.target === tableName);
-    const grant = grants[0];
+    const grant = up.grants.find((g) => g.target === tableName);
     if (
-      grants.length !== 1 ||
       !grant ||
       grant.role !== 'notnote_app' ||
       !sameList(sortedValues(grant.privileges), CRUD_PRIVILEGES)
@@ -508,27 +616,23 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
       throw new Error(`Table grant invariant failed on ${tableName}`);
     }
   }
-  const seqGrant = seqGrants[0];
-  if (
-    !seqGrant ||
-    seqGrant.target !== 'doc_updates_seq_seq' ||
-    seqGrant.role !== 'notnote_app' ||
-    !sameList(sortedValues(seqGrant.privileges), ['USAGE'])
-  ) {
-    throw new Error('Sequence USAGE grant invariant failed');
-  }
 
   if (
-    down.statementCount !== 2 ||
+    down.statementCount !== 3 ||
     !sameList(down.drops, ['page_snapshots', 'doc_updates']) ||
+    !sameList(down.functionDrops, [SEQ_FUNCTION_NAME]) ||
     down.tables.size !== 0 ||
     down.policies.length !== 0 ||
     down.rlsEnabled.size !== 0 ||
     down.rlsForced.size !== 0 ||
     down.grants.length !== 0 ||
+    down.functions.size !== 0 ||
+    down.triggers.length !== 0 ||
     !sameSet(down.drops, [...up.tables.keys()])
   ) {
-    throw new Error('down.sql must drop exactly the two new tables and nothing else');
+    throw new Error(
+      'down.sql must drop exactly the two new tables and the seq allocation function',
+    );
   }
 }
 
@@ -567,22 +671,34 @@ describe('0002_doc_updates SQL invariants', () => {
     expect(downSql.length).toBeGreaterThan(0);
   });
 
-  it('passes validateDocUpdatesMigration on the real 0002 pair with concrete column shapes', async () => {
+  it('passes validateDocUpdatesMigration on the real 0002 pair with concrete invariants', async () => {
     const { upSql, downSql } = await read0002Pair();
     expect(() => validateDocUpdatesMigration(upSql, downSql)).not.toThrow();
 
     const parsed = parseDocSql(upSql);
     expect(parsed.tables.get('doc_updates')?.columns.get('update')?.type).toBe('bytea');
-    expect(parsed.tables.get('doc_updates')?.columns.get('seq')?.type).toBe('bigserial');
+    expect(parsed.tables.get('doc_updates')?.columns.get('seq')?.type).toBe('bigint');
+    expect(parsed.tables.get('doc_updates')?.columns.get('seq')?.defaultExpr).toBeNull();
     expect(parsed.tables.get('doc_updates')?.columns.get('created_at')?.defaultExpr).toBe('now()');
     expect(parsed.tables.get('page_snapshots')?.columns.get('version')?.type).toBe('bigint');
     expect(parsed.tables.get('page_snapshots')?.columns.get('sha256')?.type).toBe('text');
     expect(parsed.tables.get('page_snapshots')?.columns.get('updated_at')?.defaultExpr).toBe(
       'now()',
     );
+    expect(parsed.functions.get(SEQ_FUNCTION_NAME)).toContain('pg_advisory_xact_lock');
+    expect(parsed.functions.get(SEQ_FUNCTION_NAME)).not.toContain('pg_advisory_lock(');
+    expect(parsed.triggers).toEqual([
+      {
+        name: SEQ_TRIGGER_NAME,
+        timing: 'BEFORE',
+        event: 'INSERT',
+        table: 'doc_updates',
+        functionName: SEQ_FUNCTION_NAME,
+      },
+    ]);
   });
 
-  it('rejects weakened 0002 fixtures across RLS, policies, FKs, columns, grants, and down drops', async () => {
+  it('rejects weakened 0002 fixtures across RLS, policies, FKs, seq lock, grants, and down', async () => {
     const { upSql, downSql } = await read0002Pair();
     const pred = `USING (${TENANT_PREDICATE}) WITH CHECK (${TENANT_PREDICATE})`;
     const rawPred = `USING (workspace_id = current_setting('app.workspace_id', true)::uuid) WITH CHECK (workspace_id = current_setting('app.workspace_id', true)::uuid)`;
@@ -591,126 +707,171 @@ describe('0002_doc_updates SQL invariants', () => {
     const fkPageSnap =
       'CONSTRAINT page_snapshots_page_fk FOREIGN KEY (workspace_id, page_id) REFERENCES pages (workspace_id, id) ON DELETE CASCADE';
     const grantDoc = 'GRANT SELECT, INSERT, UPDATE, DELETE ON doc_updates TO notnote_app;';
+    const grantSnap = 'GRANT SELECT, INSERT, UPDATE, DELETE ON page_snapshots TO notnote_app;';
+    const triggerStmt =
+      'CREATE TRIGGER doc_updates_assign_seq BEFORE INSERT ON doc_updates FOR EACH ROW EXECUTE FUNCTION assign_doc_update_seq();';
+    const lockKey = 'hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text)';
 
-    const mutateUp = (name: string, needle: string, replacement: string) => ({
-      name,
-      up: replaceOnceOrThrow(upSql, needle, replacement),
-      down: downSql,
-    });
-    const mutateDown = (name: string, needle: string, replacement: string) => ({
-      name,
-      up: upSql,
-      down: replaceOnceOrThrow(downSql, needle, replacement),
-    });
-
-    const mutations = [
-      mutateUp(
-        'doc_updates force RLS removed',
-        'ALTER TABLE doc_updates FORCE ROW LEVEL SECURITY;\n',
-        '',
-      ),
-      mutateUp(
+    const upCases: ReadonlyArray<readonly [string, string, string]> = [
+      ['doc_updates force RLS removed', 'ALTER TABLE doc_updates FORCE ROW LEVEL SECURITY;\n', ''],
+      [
         'page_snapshots force RLS removed',
-        'ALTER TABLE page_snapshots FORCE ROW LEVEL SECURITY;',
+        'ALTER TABLE page_snapshots FORCE ROW LEVEL SECURITY;\n',
         '',
-      ),
-      mutateUp(
+      ],
+      [
         'page_snapshots force to enable',
         'ALTER TABLE page_snapshots FORCE ROW LEVEL SECURITY;',
         'ALTER TABLE page_snapshots ENABLE ROW LEVEL SECURITY;',
-      ),
-      mutateUp(
+      ],
+      [
         'page_snapshots enable removed',
         'ALTER TABLE page_snapshots ENABLE ROW LEVEL SECURITY;\n',
         '',
-      ),
-      mutateUp(
+      ],
+      [
         'doc_updates policy true',
         policyDoc,
         'CREATE POLICY tenant_isolation ON doc_updates FOR ALL USING (true) WITH CHECK (true);',
-      ),
-      mutateUp(
+      ],
+      [
         'page_snapshots policy no NULLIF',
         policySnap,
         `CREATE POLICY tenant_isolation ON page_snapshots FOR ALL ${rawPred};`,
-      ),
-      mutateUp(
+      ],
+      [
         'doc_updates no WITH CHECK',
         policyDoc,
         `CREATE POLICY tenant_isolation ON doc_updates FOR ALL USING (${TENANT_PREDICATE});`,
-      ),
-      mutateUp(
+      ],
+      [
         'doc_updates FK non-composite',
         'CONSTRAINT doc_updates_page_fk FOREIGN KEY (workspace_id, page_id) REFERENCES pages (workspace_id, id)',
         'CONSTRAINT doc_updates_page_fk FOREIGN KEY (page_id) REFERENCES pages (id)',
-      ),
-      mutateUp('page_snapshots FK removed', `,\n  ${fkPageSnap}`, ''),
-      mutateUp(
+      ],
+      ['page_snapshots FK removed', `,\n  ${fkPageSnap}`, ''],
+      [
         'page FK no CASCADE',
         fkPageSnap,
         fkPageSnap.replace('ON DELETE CASCADE', 'ON DELETE RESTRICT'),
-      ),
-      mutateUp(
+      ],
+      [
         'workspace FK wrong target',
         'CONSTRAINT page_snapshots_workspace_fk FOREIGN KEY (workspace_id) REFERENCES workspaces (id)',
         'CONSTRAINT page_snapshots_workspace_fk FOREIGN KEY (workspace_id, page_id) REFERENCES pages (workspace_id, id)',
-      ),
-      mutateUp('update nullable', '  update bytea NOT NULL,', '  update bytea,'),
-      mutateUp('update type text', '  update bytea NOT NULL,', '  update text NOT NULL,'),
-      mutateUp('seq type uuid', '  seq bigserial NOT NULL,', '  seq uuid NOT NULL,'),
-      mutateUp('seq type bigint', '  seq bigserial NOT NULL,', '  seq bigint NOT NULL,'),
-      mutateUp(
+      ],
+      ['update nullable', '  update bytea NOT NULL,', '  update bytea,'],
+      ['update type text', '  update bytea NOT NULL,', '  update text NOT NULL,'],
+      ['seq type uuid', '  seq bigint NOT NULL,', '  seq uuid NOT NULL,'],
+      ['seq regresses to bigserial', '  seq bigint NOT NULL,', '  seq bigserial NOT NULL,'],
+      [
         'created_at no default',
         '  created_at timestamptz NOT NULL DEFAULT now(),',
         '  created_at timestamptz NOT NULL,',
-      ),
-      mutateUp(
+      ],
+      [
         'updated_at no default',
         '  updated_at timestamptz NOT NULL DEFAULT now(),',
         '  updated_at timestamptz NOT NULL,',
-      ),
-      mutateUp('no seq grant', 'GRANT USAGE ON SEQUENCE doc_updates_seq_seq TO notnote_app;\n', ''),
-      mutateUp(
+      ],
+      ['reintroduces sequence USAGE grant', grantSnap, `${grantSnap}\n${SEQ_GRANT_LINE}`],
+      [
         'grant missing INSERT',
         grantDoc,
         'GRANT SELECT, UPDATE, DELETE ON doc_updates TO notnote_app;',
-      ),
-      mutateUp(
+      ],
+      [
         'grant to postgres',
-        'GRANT SELECT, INSERT, UPDATE, DELETE ON page_snapshots TO notnote_app;',
+        grantSnap,
         'GRANT SELECT, INSERT, UPDATE, DELETE ON page_snapshots TO postgres;',
-      ),
-      mutateUp(
+      ],
+      [
         'PK without workspace',
         'CONSTRAINT doc_updates_pkey PRIMARY KEY (workspace_id, page_id, seq)',
         'CONSTRAINT doc_updates_pkey PRIMARY KEY (page_id, seq)',
-      ),
-      mutateDown('down missing drop', 'DROP TABLE IF EXISTS page_snapshots;\n', ''),
-      mutateDown(
+      ],
+      ['xact lock removed from function', `  ${LOCK_CALL}\n`, ''],
+      [
+        'session lock instead of xact lock',
+        `pg_advisory_xact_lock(${lockKey})`,
+        `pg_advisory_lock(${lockKey})`,
+      ],
+      [
+        'global lock key drops page key',
+        `pg_advisory_xact_lock(${lockKey})`,
+        "pg_advisory_xact_lock(hashtext('doc_updates'))",
+      ],
+      ['counter IF guard removed', '  IF NEW.seq IS NULL THEN\n', ''],
+      [
+        'counter ignores page_id in max',
+        'WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id;',
+        'WHERE workspace_id = NEW.workspace_id;',
+      ],
+      ['counter max default off by one', 'COALESCE(max(seq), 0) + 1', 'COALESCE(max(seq), 1) + 1'],
+      ['seq trigger removed', `${triggerStmt}\n\n`, ''],
+      [
+        'trigger AFTER instead of BEFORE',
+        'BEFORE INSERT ON doc_updates FOR EACH ROW',
+        'AFTER INSERT ON doc_updates FOR EACH ROW',
+      ],
+      [
+        'trigger on wrong table',
+        'BEFORE INSERT ON doc_updates FOR EACH ROW',
+        'BEFORE INSERT ON page_snapshots FOR EACH ROW',
+      ],
+      [
+        'trigger calls different function',
+        'EXECUTE FUNCTION assign_doc_update_seq()',
+        'EXECUTE FUNCTION other_fn()',
+      ],
+      [
+        'IF NOT EXISTS on table',
+        'CREATE TABLE doc_updates (',
+        'CREATE TABLE IF NOT EXISTS doc_updates (',
+      ],
+      ['up BEGIN', 'CREATE TABLE doc_updates (', 'BEGIN;\nCREATE TABLE doc_updates ('],
+    ];
+
+    const downCases: ReadonlyArray<readonly [string, string, string]> = [
+      ['down missing drop', 'DROP TABLE IF EXISTS page_snapshots;\n', ''],
+      [
         'down drops ledger',
         'DROP TABLE IF EXISTS doc_updates;',
         'DROP TABLE IF EXISTS doc_updates;\nDROP TABLE IF EXISTS schema_migrations;',
-      ),
-      mutateDown(
+      ],
+      [
         'down drops pages',
         'DROP TABLE IF EXISTS doc_updates;',
         'DROP TABLE IF EXISTS doc_updates;\nDROP TABLE IF EXISTS pages;',
-      ),
-      mutateDown(
+      ],
+      [
         'down CASCADE',
         'DROP TABLE IF EXISTS doc_updates;',
         'DROP TABLE IF EXISTS doc_updates CASCADE;',
-      ),
-      mutateUp(
-        'IF NOT EXISTS',
-        'CREATE TABLE doc_updates (',
-        'CREATE TABLE IF NOT EXISTS doc_updates (',
-      ),
-      mutateUp('up BEGIN', 'CREATE TABLE doc_updates (', 'BEGIN;\nCREATE TABLE doc_updates ('),
+      ],
+      ['down missing function drop', `DROP FUNCTION IF EXISTS ${SEQ_FUNCTION_NAME}();\n`, ''],
+      [
+        'down function drop CASCADE',
+        `DROP FUNCTION IF EXISTS ${SEQ_FUNCTION_NAME}();`,
+        `DROP FUNCTION IF EXISTS ${SEQ_FUNCTION_NAME}() CASCADE;`,
+      ],
+    ];
+
+    const mutations = [
+      ...upCases.map(([name, needle, replacement]) => ({
+        name,
+        up: replaceOnceOrThrow(upSql, needle, replacement),
+        down: downSql,
+      })),
+      ...downCases.map(([name, needle, replacement]) => ({
+        name,
+        up: upSql,
+        down: replaceOnceOrThrow(downSql, needle, replacement),
+      })),
       { name: 'up COMMIT', up: `${upSql}\nCOMMIT;\n`, down: downSql },
     ];
 
-    expect(mutations.length).toBeGreaterThanOrEqual(18);
+    expect(mutations.length).toBeGreaterThanOrEqual(30);
     for (const mutation of mutations) {
       expect(
         () => validateDocUpdatesMigration(mutation.up, mutation.down),

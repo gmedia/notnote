@@ -1,7 +1,7 @@
 CREATE TABLE doc_updates (
   workspace_id uuid NOT NULL,
   page_id uuid NOT NULL,
-  seq bigserial NOT NULL,
+  seq bigint NOT NULL,
   update bytea NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT doc_updates_pkey PRIMARY KEY (workspace_id, page_id, seq),
@@ -21,6 +21,21 @@ CREATE TABLE page_snapshots (
   CONSTRAINT page_snapshots_page_fk FOREIGN KEY (workspace_id, page_id) REFERENCES pages (workspace_id, id) ON DELETE CASCADE
 );
 
+CREATE FUNCTION assign_doc_update_seq() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  next_seq bigint;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext(NEW.workspace_id::text), hashtext(NEW.page_id::text));
+  IF NEW.seq IS NULL THEN
+    SELECT COALESCE(max(seq), 0) + 1 INTO next_seq FROM doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id;
+    NEW.seq := next_seq;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER doc_updates_assign_seq BEFORE INSERT ON doc_updates FOR EACH ROW EXECUTE FUNCTION assign_doc_update_seq();
+
 ALTER TABLE doc_updates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE doc_updates FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON doc_updates FOR ALL USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
@@ -31,4 +46,3 @@ CREATE POLICY tenant_isolation ON page_snapshots FOR ALL USING (workspace_id = N
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON doc_updates TO notnote_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON page_snapshots TO notnote_app;
-GRANT USAGE ON SEQUENCE doc_updates_seq_seq TO notnote_app;
