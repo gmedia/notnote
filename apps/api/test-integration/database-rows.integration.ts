@@ -180,6 +180,29 @@ test('database and row API on Postgres RLS', { timeout: 120_000 }, async (t) => 
       assert.equal(cntB, 1);
     });
 
+    const rowsBeforeSur = await cA(CNT + 'rows WHERE workspace_id = $1');
+    const dbsBeforeSur = await cA(CNT + 'databases WHERE workspace_id = $1');
+    for (const s of ['\ud800', '\udc00', 'x\ud800y']) {
+      assert.equal((await postP(rpAOf(), 'alice', { values: { T: s } })).status, 400);
+      const badT = { title: s, properties: [p('T', 'title')] };
+      const badP = { title: 'ok', properties: [p(s, 'title')] };
+      assert.equal((await postP(dbP(wsA), 'alice', badT)).status, 400);
+      assert.equal((await postP(dbP(wsA), 'alice', badP)).status, 400);
+      assert.equal((await postP(rpAOf(), 'alice', { values: { B: s } })).status, 400);
+    }
+    assert.equal(await cA(CNT + 'rows WHERE workspace_id = $1'), rowsBeforeSur);
+    assert.equal(await cA(CNT + 'databases WHERE workspace_id = $1'), dbsBeforeSur);
+    const emoji = '\u{1F600}\u{1F680}';
+    const emRes = await postP(rpAOf(), 'alice', mkVal(emoji, emoji, 7, true));
+    assert.equal(emRes.status, 201);
+    const emId = (emRes.json as RowDto).id;
+    const savedEm = (await aq('SELECT values FROM rows WHERE id = $1', [emId])).rows[0]?.values;
+    assert.deepEqual(savedEm, { T: emoji, B: emoji, N: 7, C: true });
+    const savedPage = await aq('SELECT title FROM pages WHERE id = $1', [
+      (emRes.json as RowDto).pageId,
+    ]);
+    assert.equal(savedPage.rows[0]?.title, emoji);
+
     signals.emit('SIGTERM');
     assert.equal(await done, 0);
     done = undefined;

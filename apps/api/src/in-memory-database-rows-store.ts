@@ -174,7 +174,10 @@ export function createInMemoryDatabaseRowsStore(
       requireDs(ws, ds);
       const { filter, sort } = validateListRowsQuery(typeMap(ws, ds), query);
       const matched = [...rows.values()].filter(
-        (r) => r.dataSourceId === ds && (!filter || matchesFilter(r.values, filter)),
+        (r) =>
+          r.workspaceId === ws &&
+          r.dataSourceId === ds &&
+          (!filter || matchesFilter(r.values, filter)),
       );
       matched.sort((a, b) => compareRows(a, b, sort));
       return { rows: matched.slice(0, 200).map(toRowDto) };

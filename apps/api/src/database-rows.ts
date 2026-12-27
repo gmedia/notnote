@@ -64,8 +64,28 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return proto === Object.prototype || proto === null;
 }
 
+function hasUnpairedSurrogate(s: string): boolean {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = s.charCodeAt(i + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      i += 1;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isCleanLength(v: unknown, min: number, max: number): v is string {
-  return typeof v === 'string' && v.length >= min && v.length <= max && !v.includes(NUL);
+  return (
+    typeof v === 'string' &&
+    v.length >= min &&
+    v.length <= max &&
+    !v.includes(NUL) &&
+    !hasUnpairedSurrogate(v)
+  );
 }
 
 export function validateCreateDatabaseInput(input: unknown): CreateDatabaseInput {

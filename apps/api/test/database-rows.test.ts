@@ -2,12 +2,21 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { Server } from 'node:http';
 import { PROPERTY_TYPES } from '@notnote/db-engine';
+import type { Pool } from 'pg';
 import { afterEach, expect, it, vi } from 'vitest';
 import { buildListRowsSql } from '../src/database-rows';
 import type { CreateDatabaseInput, CreatedDatabaseDto } from '../src/database-rows';
 import type { DatabasePropertyType, DatabaseRowDto } from '../src/database-rows';
 import type { ListRowsResult } from '../src/database-rows';
 import { createInMemoryDatabaseRowsStore } from '../src/in-memory-database-rows-store';
+import {
+  DATA_SOURCE_ID_SQL,
+  DATA_SOURCE_PROPERTIES_SQL,
+  INSERT_DATABASE_ROW_SQL,
+  INSERT_ROW_PAGE_SQL,
+  createPostgresDatabaseRowsStore,
+} from '../src/postgres-database-rows-store';
+import { MEMBERSHIP_SQL } from '../src/postgres-store';
 import { createApiServer } from '../src/server';
 
 type Res = { status: number; headers: Headers; text: string; json: unknown };
@@ -327,4 +336,139 @@ it('buildListRowsSql param binding and createApiServer in-memory default', async
   expect(out.params).toEqual(['ws', 'ds', 'x" OR 1=1', '2']);
   expect(out.sql).not.toContain('OR 1=1');
   expect(out.sql.endsWith(' LIMIT 200')).toBe(true);
+});
+
+const LONE = ['\ud800', '\udc00', 'a\ud800b', 'a\udfffb', '\ud800\ud800', '\udc00\udc00', '\ud83d'];
+
+it('unpaired surrogates in db title, prop name, row values -> 400 zero writes; emoji ok', async () => {
+  const e = await http();
+  e.cs.cSpy.mockClear();
+  e.cs.aSpy.mockClear();
+  const before = e.cs.inner.snapshot();
+  const badDb: unknown[] = [];
+  for (const s of LONE) {
+    badDb.push(body([p('T', 'title')], s), body([p('T', 'title')], 'ok' + s));
+    badDb.push(body([p('x' + s, 'text'), p('T', 'title')], 'D'));
+    await rej(e.cs.inner.addRow('u', e.ws, e.ds, { T: s }), 'invalid_body');
+    await rej(e.cs.inner.addRow('u', e.ws, e.ds, { B: s }), 'invalid_body');
+    await err(post(e.url, e.rp, ALICE, { values: v('T', s) }), 400, 'invalid_body');
+    await err(post(e.url, e.rp, ALICE, { values: v('B', 'x' + s) }), 400, 'invalid_body');
+  }
+  for (const b of badDb) {
+    await err(post(e.url, e.dp, ALICE, b), 400, 'invalid_body');
+    await rej(e.cs.inner.createDatabase('u', e.ws, b as CreateDatabaseInput), 'invalid_body');
+  }
+  expect(e.cs.cSpy).not.toHaveBeenCalled();
+  expect(e.cs.inner.snapshot()).toEqual(before);
+  expect(e.cs.inner.snapshot().rows).toHaveLength(0);
+  const emoji = '\u{1F600}\u{1F680}';
+  const okDb = await makeDb(e.url, e.ws, ALICE, body([p('P' + emoji, 'title')], emoji));
+  const okRow = await post(e.url, rowsPath(e.ws, okDb.dataSourceId), ALICE, {
+    values: { ['P' + emoji]: emoji },
+  });
+  expect(okRow.status).toBe(201);
+  expect((okRow.json as DatabaseRowDto).values).toEqual({ ['P' + emoji]: emoji });
+});
+
+it('in-memory listRows isolates workspaces sharing data-source and row ids from createId', async () => {
+  const wsA = randomUUID();
+  const wsB = randomUUID();
+  const sharedDs = randomUUID();
+  const sharedRow = randomUUID();
+  const queue = [
+    randomUUID(),
+    sharedDs,
+    randomUUID(),
+    sharedDs,
+    randomUUID(),
+    sharedRow,
+    randomUUID(),
+    sharedRow,
+  ];
+  const store = createInMemoryDatabaseRowsStore({
+    workspaces: [seed(wsA, 'u'), seed(wsB, 'u')],
+    createId: () => queue.shift() ?? randomUUID(),
+  });
+  const props = [p('T', 'title')];
+  const dbA = await store.createDatabase('u', wsA, { title: 'A', properties: props });
+  const dbB = await store.createDatabase('u', wsB, { title: 'B', properties: props });
+  expect(dbB.dataSourceId).toBe(dbA.dataSourceId);
+  const marker = 'WS_B_ONLY_SECRET';
+  const rB = await store.addRow('u', wsB, dbB.dataSourceId, { T: marker });
+  const rA = await store.addRow('u', wsA, dbA.dataSourceId, { T: 'ws-a-row' });
+  expect(rA.id).toBe(rB.id);
+  expect(await store.listRows('u', wsA, dbA.dataSourceId, {})).toEqual({ rows: [rA] });
+  expect(await store.listRows('u', wsB, dbB.dataSourceId, {})).toEqual({ rows: [rB] });
+  const leakQ = { filter: { prop: 'T', op: 'contains', value: 'SECRET' } };
+  expect(await store.listRows('u', wsA, dbA.dataSourceId, leakQ)).toEqual({ rows: [] });
+  expect(await store.listRows('u', wsB, dbB.dataSourceId, leakQ)).toEqual({ rows: [rB] });
+});
+
+function fakeRowsPool(types: { name: string; type: string }[]) {
+  const queries: { sql: string; params: unknown[] }[] = [];
+  const releases: boolean[] = [];
+  const pageId = randomUUID();
+  const rowId = randomUUID();
+  const client = {
+    query: async (sql: string, params: unknown[] = []) => {
+      queries.push({ sql, params });
+      if (sql === MEMBERSHIP_SQL) return { rows: [{ id: randomUUID() }] };
+      if (sql === DATA_SOURCE_ID_SQL) return { rows: [{ id: params[1] }] };
+      if (sql === DATA_SOURCE_PROPERTIES_SQL) return { rows: types };
+      if (sql === INSERT_ROW_PAGE_SQL) return { rows: [{ id: pageId }] };
+      if (sql === INSERT_DATABASE_ROW_SQL) {
+        const values: unknown = JSON.parse(String(params[3]));
+        return { rows: [{ id: rowId, page_id: pageId, values }] };
+      }
+      if (sql.startsWith('INSERT INTO databases')) return { rows: [{ id: randomUUID() }] };
+      if (sql.startsWith('INSERT INTO data_sources')) return { rows: [{ id: randomUUID() }] };
+      return { rows: [] };
+    },
+    release: (destroy?: boolean) => releases.push(Boolean(destroy)),
+  };
+  const connect = vi.fn(async () => client);
+  return { pool: { connect } as unknown as Pool, connect, queries, releases, pageId, rowId };
+}
+
+it('postgres store serializes validated snapshot once and rejects surrogates before writes', async () => {
+  const ws = randomUUID();
+  const ds = randomUUID();
+  const types = [p('T', 'title'), p('B', 'text')];
+  const f = fakeRowsPool(types);
+  const store = createPostgresDatabaseRowsStore({ pool: f.pool });
+  let reads = 0;
+  const input = {
+    get T() {
+      reads += 1;
+      return reads === 1 ? 'first' : 'second';
+    },
+    B: 'body',
+  };
+  const row = await store.addRow('u', ws, ds, input);
+  expect(reads).toBe(1);
+  expect(row.values).toEqual({ T: 'first', B: 'body' });
+  const insertSqls = f.queries.map((q) => q.sql).filter((s) => s.startsWith('INSERT'));
+  expect(insertSqls).toEqual([INSERT_ROW_PAGE_SQL, INSERT_DATABASE_ROW_SQL]);
+  expect(f.queries.find((q) => q.sql === INSERT_ROW_PAGE_SQL)?.params).toEqual([ws, 'first']);
+  expect(f.queries.find((q) => q.sql === INSERT_DATABASE_ROW_SQL)?.params).toEqual([
+    ws,
+    ds,
+    f.pageId,
+    JSON.stringify({ T: 'first', B: 'body' }),
+  ]);
+  expect(f.releases).toEqual([false]);
+
+  f.queries.length = 0;
+  const inserts = () => f.queries.filter((q) => q.sql.startsWith('INSERT'));
+  const commits = () => f.queries.filter((q) => q.sql === 'COMMIT');
+  for (const s of LONE) {
+    await rej(store.addRow('u', ws, ds, { T: s }), 'invalid_body');
+    await rej(store.addRow('u', ws, ds, { B: 'pre' + s }), 'invalid_body');
+    await rej(store.createDatabase('u', ws, body([p('T', 'title')], s)), 'invalid_body');
+    await rej(store.createDatabase('u', ws, body([p(s, 'title')], 'D')), 'invalid_body');
+  }
+  expect(inserts()).toEqual([]);
+  expect(commits()).toEqual([]);
+  const good = await store.addRow('u', ws, ds, { T: '\u{1F600}', B: 'ok\u{1D11E}' });
+  expect(good.values).toEqual({ T: '\u{1F600}', B: 'ok\u{1D11E}' });
 });

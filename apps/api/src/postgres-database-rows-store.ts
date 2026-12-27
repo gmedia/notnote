@@ -89,7 +89,7 @@ export function createPostgresDatabaseRowsStore(
         const valid = validateRowValues(values, await dsProps(client, ws, ds));
         const pgRes = await client.query<DbRow>(INSERT_ROW_PAGE_SQL, [ws, valid.pageTitle]);
         const pageId = oneId(pgRes.rows);
-        const json = JSON.stringify(values);
+        const json = JSON.stringify(valid.values);
         const ins = await client.query<DbRow>(INSERT_DATABASE_ROW_SQL, [ws, ds, pageId, json]);
         return toRowDto(ins.rows[0]);
       });
