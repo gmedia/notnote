@@ -24,7 +24,8 @@
     "clean": "rm -rf dist .turbo",
     "dev:vite": "vite",
     "build:vite": "vite build",
-    "test:integration": "pnpm --filter @notnote/api... build && pnpm --filter @notnote/web... build && node --test test-integration/web-shell.integration.ts"
+    "test:integration": "pnpm --filter @notnote/api... build && pnpm --filter @notnote/web... build && node --test test-integration/web-shell.integration.ts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@notnote/editor": "workspace:*",
@@ -35,6 +36,7 @@
   },
   "devDependencies": {
     "@notnote/db-engine": "workspace:*",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
