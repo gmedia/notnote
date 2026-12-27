@@ -3,7 +3,10 @@ import { isIPv6 } from 'node:net';
 import { NotNoteError } from '@notnote/shared';
 import { Pool } from 'pg';
 import { parseStubSubject, resolveStubUserId } from './auth.js';
+import { parseListRowsQueryParams, validateCreateDatabaseInput } from './database-rows.js';
+import { isPlainObject, type DatabaseRowsStore } from './database-rows.js';
 import { health } from './health.js';
+import { createInMemoryDatabaseRowsStore } from './in-memory-database-rows-store.js';
 import { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.js';
 import { createInMemoryWorkspacePageStore } from './in-memory-store.js';
 import {
@@ -13,6 +16,7 @@ import {
   parsePageUpdateLimit,
   type PageUpdatesStore,
 } from './page-updates.js';
+import { createPostgresDatabaseRowsStore } from './postgres-database-rows-store.js';
 import { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
 import { createPostgresWorkspacePageStore } from './postgres-store.js';
 import { assertPageUpdateAccess, isAccessLevel } from './page-grants.js';
@@ -43,6 +47,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   invalid_token: 401,
   invalid_workspace_id: 400,
   invalid_page_id: 400,
+  invalid_data_source_id: 400,
   invalid_body: 400,
   invalid_json: 400,
   invalid_query: 400,
@@ -50,6 +55,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   method_not_allowed: 405,
   workspace_not_found: 404,
   page_not_found: 404,
+  data_source_not_found: 404,
   invalid_parent: 400,
   page_cycle: 409,
   page_has_children: 409,
@@ -57,7 +63,14 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   user_not_provisioned: 403,
 };
 
-type RouteShape = 'workspaces' | 'workspacePages' | 'pageUpdates' | 'pageGrant' | 'page';
+type RouteShape =
+  | 'workspaces'
+  | 'workspacePages'
+  | 'pageUpdates'
+  | 'pageGrant'
+  | 'workspaceDatabases'
+  | 'dataSourceRows'
+  | 'page';
 
 interface MatchedRoute {
   readonly shape: RouteShape;
@@ -82,6 +95,7 @@ export interface ApiServerOptions {
   readonly corsOrigin?: string;
   readonly store?: WorkspacePageStore;
   readonly pageUpdatesStore?: PageUpdatesStore;
+  readonly databaseRowsStore?: DatabaseRowsStore;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -102,6 +116,7 @@ export interface RunServerOptions {
   readonly stopLimitMs?: number;
   readonly store?: WorkspacePageStore;
   readonly pageUpdatesStore?: PageUpdatesStore;
+  readonly databaseRowsStore?: DatabaseRowsStore;
   readonly createPool?: (config: {
     readonly connectionString: string;
     readonly connectionTimeoutMillis: number;
@@ -211,6 +226,19 @@ function matchRoute(pathname: string): MatchedRoute | null {
         allow: 'PUT',
         methods: ['PUT'],
       };
+  }
+  const dbm = /^\/v1\/workspaces\/([^/]+)\/databases$/.exec(pathname);
+  if (dbm?.[1] !== undefined)
+    return { shape: 'workspaceDatabases', param: dbm[1], allow: 'POST', methods: ['POST'] };
+  const rsm = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows$/.exec(pathname);
+  if (rsm?.[1] !== undefined && rsm[2] !== undefined) {
+    return {
+      shape: 'dataSourceRows',
+      param: rsm[1],
+      secondParam: rsm[2],
+      allow: 'GET, POST',
+      methods: ['GET', 'POST'],
+    };
   }
   const pageMatch = /^\/v1\/pages\/([^/]+)$/.exec(pathname);
   if (pageMatch?.[1] !== undefined) {
@@ -362,6 +390,16 @@ function createInMemoryUpdatesForWorkspaceStore(store: WorkspacePageStore): Page
   });
 }
 
+function inMemoryRowsFor(store: WorkspacePageStore): DatabaseRowsStore {
+  return createInMemoryDatabaseRowsStore({
+    checkMembership: async (userId, workspaceId) => {
+      const list = await store.listWorkspaces(userId);
+      if (!list.some((w) => w.id.toLowerCase() === workspaceId))
+        throw new NotNoteError('workspace_not_found', 'Workspace not found');
+    },
+  });
+}
+
 function sendJson(
   response: ServerResponse,
   status: number,
@@ -394,6 +432,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
   const store = options.store ?? createInMemoryWorkspacePageStore();
   const pageUpdatesStore =
     options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
+  const databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
   const onError = options.onError;
 
   const handleError = (response: ServerResponse, error: unknown): void => {
@@ -567,6 +606,36 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         return;
       }
 
+      if (route.shape === 'workspaceDatabases') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const body = await readJsonObject(request);
+        const input = validateCreateDatabaseInput(body);
+        const created = await databaseRowsStore.createDatabase(userId, workspaceId, input);
+        sendJson(response, 201, created);
+        return;
+      }
+
+      if (route.shape === 'dataSourceRows') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        if (method === 'GET') {
+          request.resume();
+          const searchParams = new URL(request.url ?? '/', 'http://localhost').searchParams;
+          const query = parseListRowsQueryParams(searchParams);
+          const result = await databaseRowsStore.listRows(userId, workspaceId, dataSourceId, query);
+          sendJson(response, 200, result);
+          return;
+        }
+        const body = await readJsonObject(request);
+        const values: unknown = body['values'];
+        if (!isPlainObject(values)) {
+          throw new NotNoteError('invalid_body', 'values must be a plain object');
+        }
+        const created = await databaseRowsStore.addRow(userId, workspaceId, dataSourceId, values);
+        sendJson(response, 201, created);
+        return;
+      }
+
       if (route.shape === 'pageGrant') {
         const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
         const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
@@ -650,10 +719,12 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   const ownedPools: Pool[] = [];
   let store: WorkspacePageStore;
   let pageUpdatesStore: PageUpdatesStore;
+  let databaseRowsStore: DatabaseRowsStore;
   const databaseUrl = env['DATABASE_URL'];
   if (options.store !== undefined) {
     store = options.store;
     pageUpdatesStore = options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
+    databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
   } else if (typeof databaseUrl === 'string' && databaseUrl.trim() !== '') {
     const adminUrlRaw = env['DATABASE_ADMIN_URL'];
     const adminDatabaseUrl =
@@ -679,15 +750,18 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     }
     store = createPostgresWorkspacePageStore({ pool, adminPool, workspaceIds });
     pageUpdatesStore = options.pageUpdatesStore ?? createPostgresPageUpdatesStore({ pool });
+    databaseRowsStore = options.databaseRowsStore ?? createPostgresDatabaseRowsStore({ pool });
   } else {
     store = createInMemoryWorkspacePageStore();
     pageUpdatesStore = options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
+    databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
   }
 
   const server = createApiServer({
     ...(settings.corsOrigin === undefined ? {} : { corsOrigin: settings.corsOrigin }),
     store,
     pageUpdatesStore,
+    databaseRowsStore,
   });
   try {
     await listen(server, settings);
