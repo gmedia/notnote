@@ -69,5 +69,7 @@ ALTER TABLE page_snapshots ENABLE ROW LEVEL SECURITY;
 ALTER TABLE page_snapshots FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON page_snapshots FOR ALL USING (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid) WITH CHECK (workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid);
 
-GRANT SELECT, INSERT ON doc_updates TO notnote_app;
+GRANT SELECT ON doc_updates TO notnote_app;
+REVOKE INSERT ON public.doc_updates FROM notnote_app;
+GRANT INSERT (workspace_id, page_id, update, created_at) ON public.doc_updates TO notnote_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON page_snapshots TO notnote_app;

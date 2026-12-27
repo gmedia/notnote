@@ -35,9 +35,11 @@ interface ParsedPolicy {
 }
 
 interface ParsedGrant {
+  readonly action: 'GRANT' | 'REVOKE';
   readonly kind: 'table' | 'sequence';
   readonly target: string;
   readonly privileges: readonly string[];
+  readonly columns: readonly string[] | null;
   readonly role: string;
 }
 
@@ -61,7 +63,7 @@ interface ParsedDocSchema {
   readonly policies: readonly ParsedPolicy[];
   readonly rlsEnabled: Map<string, number>;
   readonly rlsForced: Map<string, number>;
-  readonly grants: readonly ParsedGrant[];
+  readonly acl: readonly ParsedGrant[];
   readonly functions: Map<string, ParsedFunction>;
   readonly triggers: readonly ParsedTrigger[];
   readonly drops: readonly string[];
@@ -73,7 +75,6 @@ const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 const ALLOWED_TYPES = new Set(['uuid', 'bytea', 'timestamptz', 'text', 'bigint']);
 const ALLOWED_PRIVILEGES = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'USAGE']);
 const CRUD_PRIVILEGES = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
-const APPEND_PRIVILEGES = ['INSERT', 'SELECT'];
 const NEW_TABLES = ['doc_updates', 'page_snapshots'];
 const SEQ_FUNCTION_NAME = 'assign_doc_update_seq';
 const SEQ_TRIGGER_NAME = 'doc_updates_assign_seq';
@@ -363,27 +364,77 @@ function parsePolicyStatement(statement: string): ParsedPolicy {
   };
 }
 
-function parseGrantStatement(statement: string): ParsedGrant {
-  const sequenceMatch =
-    /^GRANT ([A-Z, ]+) ON SEQUENCE ([a-z_][a-z0-9_]*) TO ([a-z_][a-z0-9_]*)$/.exec(statement);
-  if (sequenceMatch && sequenceMatch[1] && sequenceMatch[2] && sequenceMatch[3]) {
-    const privileges = sequenceMatch[1].split(',').map((p) => p.trim());
-    for (const privilege of privileges) {
-      if (!ALLOWED_PRIVILEGES.has(privilege)) throw new Error(`Unknown privilege ${privilege}`);
-    }
-    return { kind: 'sequence', target: sequenceMatch[2], privileges, role: sequenceMatch[3] };
-  }
-  const tableMatch = /^GRANT ([A-Z, ]+) ON ([a-z_][a-z0-9_]*) TO ([a-z_][a-z0-9_]*)$/.exec(
-    statement,
-  );
-  if (!tableMatch || !tableMatch[1] || !tableMatch[2] || !tableMatch[3]) {
-    throw new Error(`Bad or unsupported GRANT: ${statement}`);
-  }
-  const privileges = tableMatch[1].split(',').map((p) => p.trim());
+function parsePrivileges(raw: string): string[] {
+  const privileges = raw.split(',').map((p) => p.trim());
   for (const privilege of privileges) {
     if (!ALLOWED_PRIVILEGES.has(privilege)) throw new Error(`Unknown privilege ${privilege}`);
   }
-  return { kind: 'table', target: tableMatch[2], privileges, role: tableMatch[3] };
+  return privileges;
+}
+
+function parseAclStatement(statement: string): ParsedGrant {
+  const sequenceMatch =
+    /^GRANT ([A-Z, ]+) ON SEQUENCE ([a-z_][a-z0-9_]*) TO ([a-z_][a-z0-9_]*)$/.exec(statement);
+  if (sequenceMatch && sequenceMatch[1] && sequenceMatch[2] && sequenceMatch[3]) {
+    return {
+      action: 'GRANT',
+      kind: 'sequence',
+      target: sequenceMatch[2],
+      privileges: parsePrivileges(sequenceMatch[1]),
+      columns: null,
+      role: sequenceMatch[3],
+    };
+  }
+  const columnMatch =
+    /^GRANT ([A-Z, ]+) \(([^()]+)\) ON (?:public\.)?([a-z_][a-z0-9_]*) TO ([a-z_][a-z0-9_]*)$/.exec(
+      statement,
+    );
+  if (columnMatch && columnMatch[1] && columnMatch[2] && columnMatch[3] && columnMatch[4]) {
+    const privileges = parsePrivileges(columnMatch[1]);
+    const columns = parseIdentifierList(columnMatch[2]);
+    if (
+      !sameList(privileges, ['INSERT']) ||
+      columns.length === 0 ||
+      new Set(columns).size !== columns.length
+    ) {
+      throw new Error(`Unsupported column grant: ${statement}`);
+    }
+    return {
+      action: 'GRANT',
+      kind: 'table',
+      target: columnMatch[3],
+      privileges,
+      columns,
+      role: columnMatch[4],
+    };
+  }
+  const tableMatch =
+    /^GRANT ([A-Z, ]+) ON (?:public\.)?([a-z_][a-z0-9_]*) TO ([a-z_][a-z0-9_]*)$/.exec(statement);
+  if (tableMatch && tableMatch[1] && tableMatch[2] && tableMatch[3]) {
+    return {
+      action: 'GRANT',
+      kind: 'table',
+      target: tableMatch[2],
+      privileges: parsePrivileges(tableMatch[1]),
+      columns: null,
+      role: tableMatch[3],
+    };
+  }
+  const revokeMatch =
+    /^REVOKE ([A-Z, ]+) ON (?:public\.)?([a-z_][a-z0-9_]*) FROM ([a-z_][a-z0-9_]*)$/.exec(
+      statement,
+    );
+  if (revokeMatch && revokeMatch[1] && revokeMatch[2] && revokeMatch[3]) {
+    return {
+      action: 'REVOKE',
+      kind: 'table',
+      target: revokeMatch[2],
+      privileges: parsePrivileges(revokeMatch[1]),
+      columns: null,
+      role: revokeMatch[3],
+    };
+  }
+  throw new Error(`Bad or unsupported ACL statement: ${statement}`);
 }
 
 function parseFunctionStatement(statement: string): readonly [string, ParsedFunction] {
@@ -439,7 +490,7 @@ function parseDocSql(sql: string): ParsedDocSchema {
   const policies: ParsedPolicy[] = [];
   const rlsEnabled = new Map<string, number>();
   const rlsForced = new Map<string, number>();
-  const grants: ParsedGrant[] = [];
+  const acl: ParsedGrant[] = [];
   const functions = new Map<string, ParsedFunction>();
   const triggers: ParsedTrigger[] = [];
   const drops: string[] = [];
@@ -460,8 +511,8 @@ function parseDocSql(sql: string): ParsedDocSchema {
       if (!match || !match[1] || !match[2]) throw new Error(`Bad ALTER TABLE: ${statement}`);
       const targetMap = match[2] === 'ENABLE' ? rlsEnabled : rlsForced;
       targetMap.set(match[1], (targetMap.get(match[1]) ?? 0) + 1);
-    } else if (statement.startsWith('GRANT ')) {
-      grants.push(parseGrantStatement(statement));
+    } else if (statement.startsWith('GRANT ') || statement.startsWith('REVOKE ')) {
+      acl.push(parseAclStatement(statement));
     } else if (statement.startsWith('CREATE FUNCTION ')) {
       const [name, fn] = parseFunctionStatement(statement);
       if (functions.has(name)) throw new Error(`Duplicate function ${name}`);
@@ -485,7 +536,7 @@ function parseDocSql(sql: string): ParsedDocSchema {
     policies,
     rlsEnabled,
     rlsForced,
-    grants,
+    acl,
     functions,
     triggers,
     drops,
@@ -550,6 +601,47 @@ function validateForeignKeys(table: ParsedTable): void {
   }
 }
 
+function simulateTablePrivileges(
+  acl: readonly ParsedGrant[],
+  table: ParsedTable,
+  role: string,
+): {
+  readonly tableWide: Set<string>;
+  readonly columnNames: string[];
+  readonly hasColumnPrivilege: (column: string, privilege: string) => boolean;
+} {
+  const tableWide = new Set<string>();
+  const columnPrivs = new Map<string, Set<string>>();
+  for (const column of table.columns.keys()) columnPrivs.set(column, new Set<string>());
+
+  for (const entry of acl) {
+    if (entry.kind !== 'table' || entry.target !== table.name || entry.role !== role) continue;
+    if (entry.action === 'GRANT') {
+      if (entry.columns === null) {
+        for (const privilege of entry.privileges) tableWide.add(privilege);
+      } else {
+        for (const column of entry.columns) {
+          const columnSet = columnPrivs.get(column);
+          if (!columnSet) throw new Error(`Grant on unknown column ${table.name}.${column}`);
+          for (const privilege of entry.privileges) columnSet.add(privilege);
+        }
+      }
+    } else if (entry.columns === null) {
+      for (const privilege of entry.privileges) {
+        tableWide.delete(privilege);
+        for (const columnSet of columnPrivs.values()) columnSet.delete(privilege);
+      }
+    }
+  }
+
+  return {
+    tableWide,
+    columnNames: [...columnPrivs.keys()],
+    hasColumnPrivilege: (column, privilege) =>
+      tableWide.has(privilege) || (columnPrivs.get(column)?.has(privilege) ?? false),
+  };
+}
+
 function validateDocUpdatesMigration(upSql: string, downSql: string): void {
   if (/\bCONCURRENTLY\b/.test(upSql) || /\b(CASCADE|CONCURRENTLY)\b/.test(downSql)) {
     throw new Error('Forbidden keyword in migration');
@@ -560,9 +652,9 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
   if (up.tables.size !== 2 || !sameSet([...up.tables.keys()], NEW_TABLES)) {
     throw new Error('Up table set must be exactly doc_updates and page_snapshots');
   }
-  if (up.statementCount !== 16 || up.drops.length !== 0) {
+  if (up.statementCount !== 18 || up.drops.length !== 0) {
     throw new Error(
-      'Up must contain only the expected table, seq trigger, RLS, policy, grant statements',
+      'Up must contain only the expected table, seq trigger, RLS, policy, grant/revoke statements',
     );
   }
 
@@ -657,24 +749,55 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
     }
   }
 
-  if (up.grants.length !== 2 || up.grants.some((g) => g.kind !== 'table')) {
-    throw new Error('Only two table grants expected; no sequence or extra grants');
+  const grants = up.acl.filter((a) => a.action === 'GRANT');
+  const revokes = up.acl.filter((a) => a.action === 'REVOKE');
+  const revokeDoc = revokes[0];
+  if (
+    grants.length !== 3 ||
+    revokes.length !== 1 ||
+    up.acl.length !== 4 ||
+    grants.length + revokes.length !== up.acl.length ||
+    !up.acl.every(
+      (a) =>
+        a.kind === 'table' &&
+        a.role === 'notnote_app' &&
+        (a.target === 'doc_updates' || a.target === 'page_snapshots'),
+    ) ||
+    !revokeDoc ||
+    revokeDoc.target !== 'doc_updates' ||
+    revokeDoc.columns !== null ||
+    !sameList(sortedValues(revokeDoc.privileges), ['INSERT'])
+  ) {
+    throw new Error('Expected only notnote_app table grants plus one doc_updates INSERT revoke');
   }
-  const expectedGrants: Record<string, readonly string[]> = {
-    doc_updates: APPEND_PRIVILEGES,
-    page_snapshots: CRUD_PRIVILEGES,
-  };
-  for (const tableName of NEW_TABLES) {
-    const matches = up.grants.filter((g) => g.target === tableName);
-    const grant = matches[0];
-    if (
-      matches.length !== 1 ||
-      !grant ||
-      grant.role !== 'notnote_app' ||
-      !sameList(sortedValues(grant.privileges), expectedGrants[tableName] ?? [])
-    ) {
-      throw new Error(`Table grant invariant failed on ${tableName}`);
-    }
+
+  const docSimulation = simulateTablePrivileges(up.acl, docUpdates, 'notnote_app');
+  const docInsertColumns = docSimulation.columnNames
+    .filter((column) => docSimulation.hasColumnPrivilege(column, 'INSERT'))
+    .sort();
+  if (
+    !sameList([...docSimulation.tableWide].sort(), ['SELECT']) ||
+    !sameList(docInsertColumns, ['created_at', 'page_id', 'update', 'workspace_id']) ||
+    !docSimulation.columnNames.every(
+      (column) =>
+        docSimulation.hasColumnPrivilege(column, 'SELECT') &&
+        !docSimulation.hasColumnPrivilege(column, 'UPDATE') &&
+        !docSimulation.hasColumnPrivilege(column, 'DELETE'),
+    )
+  ) {
+    throw new Error('doc_updates effective privileges must be SELECT plus non-seq INSERT only');
+  }
+
+  const snapGrants = grants.filter((g) => g.target === 'page_snapshots');
+  const snapGrant = snapGrants[0];
+  if (
+    snapGrants.length !== 1 ||
+    !snapGrant ||
+    snapGrant.columns !== null ||
+    !sameList(sortedValues(snapGrant.privileges), CRUD_PRIVILEGES) ||
+    revokes.some((r) => r.target === 'page_snapshots')
+  ) {
+    throw new Error('page_snapshots grant invariant failed');
   }
 
   if (
@@ -689,7 +812,7 @@ function validateDocUpdatesMigration(upSql: string, downSql: string): void {
     down.policies.length !== 0 ||
     down.rlsEnabled.size !== 0 ||
     down.rlsForced.size !== 0 ||
-    down.grants.length !== 0 ||
+    down.acl.length !== 0 ||
     down.functions.size !== 0 ||
     down.triggers.length !== 0 ||
     !sameSet(down.drops, [...up.tables.keys()])
@@ -786,12 +909,36 @@ describe('0002_doc_updates SQL invariants', () => {
         functionName: MULTI_ROW_FUNCTION_NAME,
       },
     ]);
+    const docGrants = parsed.acl.filter((g) => g.action === 'GRANT' && g.target === 'doc_updates');
+    const docTableGrants = docGrants.filter((g) => g.columns === null);
+    const docInsertColGrants = docGrants.filter((g) => g.columns !== null);
+    expect(docGrants).toHaveLength(2);
+    expect(docTableGrants).toHaveLength(1);
+    expect(sortedValues(docTableGrants[0]?.privileges ?? [])).toEqual(['SELECT']);
+    expect(docInsertColGrants).toHaveLength(1);
+    expect(sortedValues(docInsertColGrants[0]?.privileges ?? [])).toEqual(['INSERT']);
+    expect(sortedValues(docInsertColGrants[0]?.columns ?? [])).toEqual([
+      'created_at',
+      'page_id',
+      'update',
+      'workspace_id',
+    ]);
+    expect(docInsertColGrants[0]?.columns ?? []).not.toContain('seq');
+    const docRevokes = parsed.acl.filter(
+      (a) => a.action === 'REVOKE' && a.target === 'doc_updates',
+    );
+    expect(docRevokes).toHaveLength(1);
+    expect(sortedValues(docRevokes[0]?.privileges ?? [])).toEqual(['INSERT']);
+    expect(docRevokes[0]?.columns).toBeNull();
+    const snapGrants = parsed.acl.filter(
+      (g) => g.action === 'GRANT' && g.target === 'page_snapshots',
+    );
+    expect(snapGrants).toHaveLength(1);
+    expect(sortedValues(snapGrants[0]?.privileges ?? [])).toEqual(CRUD_PRIVILEGES);
+    expect(snapGrants[0]?.columns).toBeNull();
     expect(
-      sortedValues(parsed.grants.find((g) => g.target === 'doc_updates')?.privileges ?? []),
-    ).toEqual(APPEND_PRIVILEGES);
-    expect(
-      sortedValues(parsed.grants.find((g) => g.target === 'page_snapshots')?.privileges ?? []),
-    ).toEqual(CRUD_PRIVILEGES);
+      parsed.acl.filter((a) => a.action === 'REVOKE' && a.target === 'page_snapshots'),
+    ).toHaveLength(0);
   });
 
   it('rejects weakened 0002 fixtures across RLS, policies, FKs, seq lock, grants, and down', async () => {
@@ -802,7 +949,11 @@ describe('0002_doc_updates SQL invariants', () => {
     const policySnap = `CREATE POLICY tenant_isolation ON page_snapshots FOR ALL ${pred};`;
     const fkPageSnap =
       'CONSTRAINT page_snapshots_page_fk FOREIGN KEY (workspace_id, page_id) REFERENCES pages (workspace_id, id) ON DELETE CASCADE';
-    const grantDoc = 'GRANT SELECT, INSERT ON doc_updates TO notnote_app;';
+    const grantDocSelect = 'GRANT SELECT ON doc_updates TO notnote_app;';
+    const grantDocInsert =
+      'GRANT INSERT (workspace_id, page_id, update, created_at) ON public.doc_updates TO notnote_app;';
+    const revokeDocInsert = 'REVOKE INSERT ON public.doc_updates FROM notnote_app;';
+    const twoLineRevokeGrant = `${revokeDocInsert}\n${grantDocInsert}`;
     const grantSnap = 'GRANT SELECT, INSERT, UPDATE, DELETE ON page_snapshots TO notnote_app;';
     const triggerStmt =
       'CREATE TRIGGER doc_updates_assign_seq BEFORE INSERT ON doc_updates FOR EACH ROW EXECUTE FUNCTION assign_doc_update_seq();';
@@ -877,11 +1028,57 @@ describe('0002_doc_updates SQL invariants', () => {
         '  updated_at timestamptz NOT NULL,',
       ],
       ['reintroduces sequence USAGE grant', grantSnap, `${grantSnap}\n${SEQ_GRANT_LINE}`],
-      ['grant missing INSERT', grantDoc, 'GRANT SELECT ON doc_updates TO notnote_app;'],
       [
-        'doc_updates regains UPDATE and DELETE grants',
-        grantDoc,
-        'GRANT SELECT, INSERT, UPDATE, DELETE ON doc_updates TO notnote_app;',
+        'grant INSERT omitted on doc_updates',
+        grantDocInsert,
+        'GRANT SELECT ON public.doc_updates TO notnote_app;',
+      ],
+      [
+        'doc_updates regains table-wide INSERT/UPDATE/DELETE grants',
+        grantDocSelect,
+        'GRANT SELECT, INSERT, UPDATE, DELETE ON public.doc_updates TO notnote_app;',
+      ],
+      [
+        'table-wide INSERT restored on doc_updates',
+        grantDocInsert,
+        'GRANT INSERT ON public.doc_updates TO notnote_app;',
+      ],
+      [
+        'seq included in doc_updates INSERT column grant',
+        grantDocInsert,
+        'GRANT INSERT (workspace_id, page_id, seq, update, created_at) ON public.doc_updates TO notnote_app;',
+      ],
+      [
+        'INSERT column grant omits update',
+        grantDocInsert,
+        'GRANT INSERT (workspace_id, page_id, created_at) ON public.doc_updates TO notnote_app;',
+      ],
+      [
+        'INSERT column grant omits created_at',
+        grantDocInsert,
+        'GRANT INSERT (workspace_id, page_id, update) ON public.doc_updates TO notnote_app;',
+      ],
+      ['REVOKE INSERT removed', `${revokeDocInsert}\n`, ''],
+      [
+        'REVOKE moved after GRANT INSERT',
+        twoLineRevokeGrant,
+        `${grantDocInsert}\n${revokeDocInsert}`,
+      ],
+      ['doc_updates SELECT grant removed', `${grantDocSelect}\n`, ''],
+      [
+        'doc_updates table-wide UPDATE granted',
+        grantDocSelect,
+        `${grantDocSelect}\nGRANT UPDATE ON public.doc_updates TO notnote_app;`,
+      ],
+      [
+        'doc_updates column-scoped UPDATE granted',
+        grantDocSelect,
+        `${grantDocSelect}\nGRANT UPDATE (update) ON public.doc_updates TO notnote_app;`,
+      ],
+      [
+        'duplicate column in INSERT grant list',
+        grantDocInsert,
+        'GRANT INSERT (workspace_id, workspace_id, page_id, update, created_at) ON public.doc_updates TO notnote_app;',
       ],
       [
         'grant to postgres',
@@ -1082,5 +1279,22 @@ describe('0002_doc_updates SQL invariants', () => {
     const m1 = loaded.find((m) => m.version === '0001');
     expect(m1).toBeDefined();
     expect(() => validateDocUpdatesMigration(m1?.upSql ?? '', m1?.downSql ?? '')).toThrow();
+  });
+
+  it('keeps ADR-003 doc_updates grant note in sync with the column-level INSERT grant', async () => {
+    const adr = await readFile(
+      new URL('../../../docs/adr/0003-yjs-source-of-truth.md', import.meta.url),
+      'utf8',
+    );
+    expect(adr).toContain(
+      '`notnote_app` receives `SELECT` and column-scoped `INSERT (workspace_id, page_id, update, created_at)` on `doc_updates`',
+    );
+    expect(adr).toContain('not table-wide INSERT and never column `seq`');
+    expect(adr).toContain(
+      'runtime appends always use trigger-allocated `seq` and cannot pin a page near bigint max',
+    );
+    expect(adr).toContain('explicit higher `seq` backfills remain admin-only');
+    expect(adr).not.toContain('`notnote_app` receives `SELECT, INSERT` on `doc_updates`');
+    expect(adr).toContain('`SELECT, INSERT, UPDATE, DELETE` on `page_snapshots`');
   });
 });
