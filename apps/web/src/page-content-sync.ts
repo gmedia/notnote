@@ -1,0 +1,112 @@
+import { ApiClientError, isValidStubSubject } from './api.js';
+import type { HttpApiClientOptions as ClientOpts } from './api.js';
+import * as Y from 'yjs';
+
+export const CONTENT_FIELD = 'content';
+type UpdateRow = { readonly seq: string; readonly update: string; readonly createdAt: string };
+type LogEntry = { readonly seq: string; readonly update: string };
+type FetchFn = (afterSeq: string, limit: number) => Promise<ReplayPage>;
+type AppendResult = { readonly seq: string; readonly createdAt: string };
+export type ReplayPage = { readonly updates: readonly UpdateRow[]; readonly nextAfterSeq: string };
+export type ContentSaveState = 'ready' | 'dirty' | 'saving' | 'saved' | 'error';
+export interface ContentSaveTrackerOptions {
+  readonly getEncoded: () => string;
+  readonly append: (encoded: string) => Promise<AppendResult>;
+  readonly onChange?: (state: ContentSaveState, saving: boolean) => void;
+}
+export function encodeBase64(data: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < data.length; i += 32768)
+    s += String.fromCharCode(...data.subarray(i, i + 32768));
+  return btoa(s);
+}
+export function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+export function encodeStateUpdate(document: Y.Doc): string {
+  return encodeBase64(Y.encodeStateAsUpdate(document));
+}
+export function applyLogToDoc(document: Y.Doc, entries: readonly LogEntry[]): string {
+  if (entries.length === 0) return '0';
+  const sorted = [...entries].sort((a, b) => {
+    const diff = BigInt(a.seq) - BigInt(b.seq);
+    return diff < 0n ? -1 : diff > 0n ? 1 : 0;
+  });
+  for (const entry of sorted) Y.applyUpdate(document, decodeBase64(entry.update));
+  return sorted[sorted.length - 1]?.seq ?? '0';
+}
+export async function loadPageContent(doc: Y.Doc, pageFn: FetchFn, limit = 500): Promise<string> {
+  let afterSeq = '0';
+  let maxSeq = '0';
+  for (let pages = 0; pages < 200; pages += 1) {
+    const p = await pageFn(afterSeq, limit);
+    const max = applyLogToDoc(doc, p.updates);
+    if (p.updates.length > 0 && BigInt(max) > BigInt(maxSeq)) maxSeq = max;
+    if (p.updates.length === 0 || p.updates.length < limit || p.nextAfterSeq === afterSeq)
+      return maxSeq;
+    afterSeq = p.nextAfterSeq;
+  }
+  throw new Error('Page update replay exceeded 200 pages');
+}
+export type PageUpdatesClientOptions = ClientOpts & { workspaceId: string; pageId: string };
+export type PageUpdatesClient = {
+  replay(afterSeq: string, limit?: number): Promise<ReplayPage>;
+  append(encoded: string): Promise<AppendResult>;
+};
+export function createPageUpdatesClient(options: PageUpdatesClientOptions): PageUpdatesClient {
+  const { subject, workspaceId, pageId } = options;
+  if (!isValidStubSubject(subject)) throw new Error('Invalid stub subject');
+  const base = (options.baseUrl ?? '').replace(/\/+$/, '');
+  const fetchImpl: typeof fetch = options.fetchImpl ?? ((i, init) => globalThis.fetch(i, init));
+  const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/pages/${encodeURIComponent(pageId)}/updates`;
+  const send = async <T>(method: 'GET' | 'POST', url: string, body?: string): Promise<T> => {
+    const auth = `Bearer stub:${subject}`;
+    const headers: Record<string, string> = { accept: 'application/json', authorization: auth };
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    const init: RequestInit = { method, headers, ...(body !== undefined ? { body } : {}) };
+    const res = await fetchImpl(`${base}${url}`, init);
+    if (!res.ok)
+      throw new ApiClientError(`Request failed with status ${res.status}`, res.status, null);
+    return (await res.json()) as T;
+  };
+  return {
+    replay: (a, limit = 500) =>
+      send('GET', `${path}?afterSeq=${encodeURIComponent(a)}&limit=${limit}`),
+    append: (encoded) => send('POST', path, JSON.stringify({ update: encoded })),
+  };
+}
+export class ContentSaveTracker {
+  state: ContentSaveState = 'ready';
+  private revision = 0;
+  private inFlight: Promise<void> | null = null;
+  constructor(private readonly options: ContentSaveTrackerOptions) {}
+  markDirty(): void {
+    this.revision += 1;
+    this.setState('dirty');
+  }
+  saveNow(): Promise<void> {
+    if (this.inFlight !== null) return this.inFlight;
+    const captured = this.revision;
+    this.setState('saving');
+    const promise = this.options.append(this.options.getEncoded()).then(
+      () => {
+        this.inFlight = null;
+        this.setState(this.revision === captured ? 'saved' : 'dirty');
+      },
+      (error: unknown) => {
+        this.inFlight = null;
+        this.setState('error');
+        throw error;
+      },
+    );
+    this.inFlight = promise;
+    return promise;
+  }
+  private setState(next: ContentSaveState): void {
+    this.state = next;
+    this.options.onChange?.(next, next === 'saving' || this.inFlight !== null);
+  }
+}

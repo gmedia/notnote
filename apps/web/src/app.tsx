@@ -5,6 +5,7 @@ import type { ShellStore } from './shell-store.js';
 import { PageTree } from './components/page-tree.js';
 import { CreatePageForm, MoveForm, RenamePageForm } from './components/page-actions.js';
 import { WorkspaceSwitcher } from './components/workspace-switcher.js';
+import { PageContentEditor } from './components/page-content-editor.js';
 
 export function App({ store }: { readonly store: ShellStore }) {
   const state = useSyncExternalStore(
@@ -107,6 +108,16 @@ export function App({ store }: { readonly store: ShellStore }) {
             </div>
           ) : null}
         </section>
+        {state.selectedWorkspaceId !== null && state.selectedId !== null ? (
+          <section aria-label="Page content">
+            <PageContentEditor
+              key={`${state.selectedWorkspaceId}:${state.selectedId}:${state.subject}`}
+              workspaceId={state.selectedWorkspaceId}
+              pageId={state.selectedId}
+              subject={state.subject}
+            />
+          </section>
+        ) : null}
       </main>
     </div>
   );
