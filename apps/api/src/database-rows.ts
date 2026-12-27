@@ -2,329 +2,122 @@ import { NotNoteError } from '@notnote/shared';
 
 export const DATABASE_PROPERTY_TYPES = ['title', 'text', 'number', 'checkbox'] as const;
 export type DatabasePropertyType = (typeof DATABASE_PROPERTY_TYPES)[number];
-
 export const ROW_FILTER_OPS = ['eq', 'contains', 'gt', 'lt'] as const;
 export type RowFilterOp = (typeof ROW_FILTER_OPS)[number];
 export type RowSortOrder = 'asc' | 'desc';
-
-export const MAX_DATABASE_PROPERTIES = 30;
-export const DATABASE_TITLE_MAX_LENGTH = 200;
-export const PROPERTY_NAME_MAX_LENGTH = 100;
-export const ROW_TITLE_MAX_LENGTH = 500;
-export const ROW_TEXT_MAX_LENGTH = 20_000;
-export const MAX_ROWS_LIMIT = 200;
 export const NUMBER_QUERY_PATTERN = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
 
-export interface CreateDatabasePropertyInput {
-  readonly name: string;
-  readonly type: DatabasePropertyType;
-}
-
-export interface CreateDatabaseInput {
-  readonly title: string;
-  readonly properties: readonly CreateDatabasePropertyInput[];
-}
-
-export interface DatabasePropertyDto {
-  readonly name: string;
-  readonly type: DatabasePropertyType;
-  readonly position: number;
-}
-
-export interface CreatedDatabaseDto {
-  readonly id: string;
-  readonly dataSourceId: string;
-  readonly title: string;
-  readonly properties: readonly DatabasePropertyDto[];
-}
-
-export interface DatabaseRowDto {
-  readonly id: string;
-  readonly pageId: string;
-  readonly values: Record<string, unknown>;
-}
-
-export interface ListRowsFilterInput {
-  readonly prop: string;
-  readonly op: string;
-  readonly value: string;
-}
-
-export interface ListRowsSortInput {
-  readonly prop: string;
-  readonly order: string;
-}
-
-export interface ListRowsQuery {
-  readonly filter?: ListRowsFilterInput;
-  readonly sort?: ListRowsSortInput;
-}
-
-export interface ListRowsResult {
-  readonly rows: readonly DatabaseRowDto[];
-}
+export type RowValues = Record<string, unknown>;
+export type CreateDatabasePropertyInput = { name: string; type: DatabasePropertyType };
+export type CreateDatabaseInput = { title: string; properties: CreateDatabasePropertyInput[] };
+export type DatabasePropertyDto = { name: string; type: DatabasePropertyType; position: number };
+export type CreatedDatabaseDto = {
+  id: string;
+  dataSourceId: string;
+  title: string;
+  properties: DatabasePropertyDto[];
+};
+export type DatabaseRowDto = { id: string; pageId: string; values: RowValues };
+export type ListRowsFilterInput = { prop: string; op: string; value: string };
+export type ListRowsSortInput = { prop: string; order: string };
+export type ListRowsQuery = { filter?: ListRowsFilterInput; sort?: ListRowsSortInput };
+export type ListRowsResult = { rows: readonly DatabaseRowDto[] };
 
 export interface DatabaseRowsStore {
   createDatabase(
     userId: string,
-    workspaceId: string,
-    input: CreateDatabaseInput,
+    ws: string,
+    body: CreateDatabaseInput,
   ): Promise<CreatedDatabaseDto>;
-  addRow(
-    userId: string,
-    workspaceId: string,
-    dataSourceId: string,
-    values: Record<string, unknown>,
-  ): Promise<DatabaseRowDto>;
-  listRows(
-    userId: string,
-    workspaceId: string,
-    dataSourceId: string,
-    query: ListRowsQuery,
-  ): Promise<ListRowsResult>;
+  addRow(userId: string, ws: string, ds: string, values: RowValues): Promise<DatabaseRowDto>;
+  listRows(userId: string, ws: string, ds: string, query: ListRowsQuery): Promise<ListRowsResult>;
 }
 
-export type ValidatedListRowsFilter =
-  | { readonly prop: string; readonly kind: 'text_eq' | 'text_contains'; readonly value: string }
-  | {
-      readonly prop: string;
-      readonly kind: 'number_eq' | 'number_gt' | 'number_lt';
-      readonly value: number;
-    }
-  | { readonly prop: string; readonly kind: 'boolean_eq'; readonly value: 'true' | 'false' };
+type Kind = 'text_eq' | 'text_contains' | 'number_eq' | 'number_gt' | 'number_lt' | 'boolean_eq';
+export type ValidatedListRowsFilter = { prop: string; kind: Kind; value: string | number };
+export type ListRowsSort = { prop: string; order: RowSortOrder };
+export type ValidatedListRowsQuery = { filter?: ValidatedListRowsFilter; sort?: ListRowsSort };
+export type CompiledListRowsSql = { sql: string; params: readonly unknown[] };
+export type ValidatedRowValues = { values: RowValues; pageTitle: string };
 
-export interface ValidatedListRowsQuery {
-  readonly filter?: ValidatedListRowsFilter;
-  readonly sort?: { readonly prop: string; readonly order: RowSortOrder };
-}
-
-export interface CompiledListRowsSql {
-  readonly sql: string;
-  readonly params: readonly unknown[];
-}
-
-export interface ValidatedRowValues {
-  readonly values: Record<string, unknown>;
-  readonly pageTitle: string;
-}
-
-export type DatabaseRowsMembershipChecker = (
-  userId: string,
-  workspaceId: string,
-) => Promise<void> | void;
-
-export interface InMemoryDatabaseRowsWorkspaceSeed {
-  readonly id: string;
-  readonly memberIds: readonly string[];
-}
-
-export interface InMemoryDatabaseRowsStoreOptions {
-  readonly checkMembership?: DatabaseRowsMembershipChecker;
-  readonly workspaces?: readonly InMemoryDatabaseRowsWorkspaceSeed[];
-  readonly createId?: () => string;
-}
-
-export interface InMemoryDatabaseRowsSnapshot {
-  readonly databases: readonly {
-    readonly id: string;
-    readonly workspaceId: string;
-    readonly title: string;
-  }[];
-  readonly dataSources: readonly {
-    readonly id: string;
-    readonly workspaceId: string;
-    readonly databaseId: string;
-    readonly title: string;
-  }[];
-  readonly properties: readonly {
-    readonly workspaceId: string;
-    readonly dataSourceId: string;
-    readonly name: string;
-    readonly type: DatabasePropertyType;
-    readonly position: number;
-  }[];
-  readonly pages: readonly {
-    readonly id: string;
-    readonly workspaceId: string;
-    readonly title: string;
-    readonly parentId: null;
-    readonly kind: 'database_row';
-  }[];
-  readonly rows: readonly {
-    readonly id: string;
-    readonly workspaceId: string;
-    readonly dataSourceId: string;
-    readonly pageId: string;
-    readonly values: Record<string, unknown>;
-  }[];
-}
-
-export interface InMemoryDatabaseRowsStore extends DatabaseRowsStore {
-  snapshot(): InMemoryDatabaseRowsSnapshot;
-}
-
-export type QueryParamsReader = Pick<URLSearchParams, 'get'>;
-
-const DATABASE_PROPERTY_TYPE_SET: ReadonlySet<string> = new Set<string>(DATABASE_PROPERTY_TYPES);
-const ROW_FILTER_OP_SET: ReadonlySet<string> = new Set<string>(ROW_FILTER_OPS);
-
-const LIST_ROWS_BASE_SQL =
+const TYPE_SET: ReadonlySet<string> = new Set<string>(DATABASE_PROPERTY_TYPES);
+const OP_SET: ReadonlySet<string> = new Set<string>(ROW_FILTER_OPS);
+const NUL = String.fromCharCode(0);
+const BASE_SQL =
   'SELECT r.id, r.page_id, r.values FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2';
 
+function bad(code: string, message: string): never {
+  throw new NotNoteError(code, message);
+}
+
 export function isDatabasePropertyType(value: unknown): value is DatabasePropertyType {
-  return typeof value === 'string' && DATABASE_PROPERTY_TYPE_SET.has(value);
+  return typeof value === 'string' && TYPE_SET.has(value);
 }
 
 export function isRowFilterOp(value: unknown): value is RowFilterOp {
-  return typeof value === 'string' && ROW_FILTER_OP_SET.has(value);
+  return typeof value === 'string' && OP_SET.has(value);
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const proto: unknown = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
 
+function isCleanLength(v: unknown, min: number, max: number): v is string {
+  return typeof v === 'string' && v.length >= min && v.length <= max && !v.includes(NUL);
+}
+
 export function validateCreateDatabaseInput(input: unknown): CreateDatabaseInput {
-  if (!isPlainObject(input)) {
-    throw new NotNoteError('invalid_body', 'Request body must be a JSON object');
-  }
+  if (!isPlainObject(input)) return bad('invalid_body', 'Body must be an object');
   const title = input['title'];
-  if (
-    typeof title !== 'string' ||
-    title.length < 1 ||
-    title.length > DATABASE_TITLE_MAX_LENGTH ||
-    title.includes('\u0000')
-  ) {
-    throw new NotNoteError(
-      'invalid_body',
-      'title must be a string of 1 to 200 characters without NUL',
-    );
-  }
-  const rawProperties = input['properties'];
-  if (
-    !Array.isArray(rawProperties) ||
-    rawProperties.length < 1 ||
-    rawProperties.length > MAX_DATABASE_PROPERTIES
-  ) {
-    throw new NotNoteError('invalid_body', 'properties must be an array of 1 to 30 items');
-  }
-  const seenNames = new Set<string>();
+  if (!isCleanLength(title, 1, 200)) return bad('invalid_body', 'Invalid title');
+  const rawProps = input['properties'];
+  if (!Array.isArray(rawProps) || rawProps.length < 1 || rawProps.length > 30)
+    return bad('invalid_body', 'properties 1..30');
+  const seen = new Set<string>();
   const properties: CreateDatabasePropertyInput[] = [];
-  let titleCount = 0;
-  for (const rawProp of rawProperties) {
-    if (!isPlainObject(rawProp)) {
-      throw new NotNoteError('invalid_body', 'Each property must be a JSON object');
-    }
-    const name = rawProp['name'];
-    if (
-      typeof name !== 'string' ||
-      name.length < 1 ||
-      name.length > PROPERTY_NAME_MAX_LENGTH ||
-      name.trim().length === 0 ||
-      name.includes('\u0000')
-    ) {
-      throw new NotNoteError(
-        'invalid_body',
-        'Property name must be a non-blank string of 1 to 100 characters without NUL',
-      );
-    }
-    const type = rawProp['type'];
-    if (!isDatabasePropertyType(type)) {
-      throw new NotNoteError(
-        'invalid_body',
-        'Property type must be title, text, number, or checkbox',
-      );
-    }
-    if (seenNames.has(name)) {
-      throw new NotNoteError('invalid_body', 'Property names must be unique');
-    }
-    seenNames.add(name);
-    if (type === 'title') {
-      titleCount += 1;
-    }
+  for (const item of rawProps) {
+    if (!isPlainObject(item)) return bad('invalid_body', 'Prop must be object');
+    const { name, type } = item;
+    if (!isCleanLength(name, 1, 100) || name.trim() === '')
+      return bad('invalid_body', 'Invalid name');
+    if (!isDatabasePropertyType(type)) return bad('invalid_body', 'Bad type');
+    if (seen.has(name)) return bad('invalid_body', 'Duplicate name');
+    seen.add(name);
     properties.push({ name, type });
   }
-  if (titleCount !== 1) {
-    throw new NotNoteError('invalid_body', 'properties must contain exactly one title property');
-  }
+  if (properties.filter((p) => p.type === 'title').length !== 1)
+    return bad('invalid_body', 'Need 1 title prop');
   return { title, properties };
+}
+
+function isValidRowValue(type: string, v: unknown): boolean {
+  if (type === 'title') return isCleanLength(v, 1, 500);
+  if (type === 'text') return isCleanLength(v, 0, 20_000);
+  if (type === 'number') return typeof v === 'number' && Number.isFinite(v);
+  if (type === 'checkbox') return typeof v === 'boolean';
+  return false;
 }
 
 export function validateRowValues(
   values: unknown,
-  propertyTypesByName: ReadonlyMap<string, string>,
+  types: ReadonlyMap<string, string>,
 ): ValidatedRowValues {
-  if (!isPlainObject(values)) {
-    throw new NotNoteError('invalid_body', 'values must be a plain object');
-  }
-  let titlePropName: string | undefined;
-  for (const [name, type] of propertyTypesByName) {
-    if (type === 'title') {
-      titlePropName = name;
-      break;
-    }
-  }
-
+  if (!isPlainObject(values)) return bad('invalid_body', 'values must be object');
   const entries: [string, unknown][] = [];
+  for (const [key, v] of Object.entries(values)) {
+    const type = types.get(key);
+    if (type === undefined || !isValidRowValue(type, v))
+      return bad('invalid_body', 'Bad value: ' + key);
+    entries.push([key, v]);
+  }
   let pageTitle = '';
-  for (const [key, rawValue] of Object.entries(values)) {
-    const propType = propertyTypesByName.get(key);
-    if (propType === undefined) {
-      throw new NotNoteError('invalid_body', `Unknown property name in values: ${key}`);
-    }
-    switch (propType) {
-      case 'title': {
-        if (
-          typeof rawValue !== 'string' ||
-          rawValue.length < 1 ||
-          rawValue.length > ROW_TITLE_MAX_LENGTH ||
-          rawValue.includes('\u0000')
-        ) {
-          throw new NotNoteError(
-            'invalid_body',
-            'title value must be a string of 1 to 500 characters without NUL',
-          );
-        }
-        entries.push([key, rawValue]);
-        if (key === titlePropName) {
-          pageTitle = rawValue;
-        }
-        break;
-      }
-      case 'text': {
-        if (
-          typeof rawValue !== 'string' ||
-          rawValue.length > ROW_TEXT_MAX_LENGTH ||
-          rawValue.includes('\u0000')
-        ) {
-          throw new NotNoteError(
-            'invalid_body',
-            'text value must be a string of 0 to 20000 characters without NUL',
-          );
-        }
-        entries.push([key, rawValue]);
-        break;
-      }
-      case 'number': {
-        if (typeof rawValue !== 'number' || !Number.isFinite(rawValue)) {
-          throw new NotNoteError('invalid_body', 'number value must be a finite number');
-        }
-        entries.push([key, rawValue]);
-        break;
-      }
-      case 'checkbox': {
-        if (typeof rawValue !== 'boolean') {
-          throw new NotNoteError('invalid_body', 'checkbox value must be a boolean');
-        }
-        entries.push([key, rawValue]);
-        break;
-      }
-      default:
-        throw new NotNoteError('invalid_body', 'Property type is not supported for row values');
-    }
+  for (const [name, type] of types) {
+    if (type !== 'title') continue;
+    const found = entries.find(([k]) => k === name)?.[1];
+    if (typeof found === 'string') pageTitle = found;
+    break;
   }
   return { values: Object.fromEntries(entries), pageTitle };
 }
@@ -335,190 +128,107 @@ function validateFilter(
   value: string,
   propType: string | undefined,
 ): ValidatedListRowsFilter {
-  if (propType === undefined) {
-    throw new NotNoteError('invalid_query', 'filterProp is not a property of this data source');
+  if (propType === undefined) return bad('invalid_query', 'Unknown filterProp');
+  if (!isRowFilterOp(op)) return bad('invalid_query', 'Bad op');
+  if (value.includes(NUL)) return bad('invalid_query', 'NUL in value');
+  if (propType === 'title' || propType === 'text') {
+    if (op === 'eq' || op === 'contains')
+      return { prop, kind: op === 'eq' ? 'text_eq' : 'text_contains', value };
+    return bad('invalid_query', 'Bad text op');
   }
-  if (!isRowFilterOp(op)) {
-    throw new NotNoteError('invalid_query', 'op must be eq, contains, gt, or lt');
+  if (propType === 'number') {
+    if (!NUMBER_QUERY_PATTERN.test(value) || !Number.isFinite(Number(value)))
+      return bad('invalid_query', 'Bad number value');
+    const kind =
+      op === 'eq' ? 'number_eq' : op === 'gt' ? 'number_gt' : op === 'lt' ? 'number_lt' : null;
+    if (kind === null) return bad('invalid_query', 'Bad number op');
+    return { prop, kind, value: Number(value) };
   }
-  if (typeof value !== 'string' || value.includes('\u0000')) {
-    throw new NotNoteError('invalid_query', 'Filter value must be a string without NUL characters');
+  if (propType === 'checkbox') {
+    if (op !== 'eq' || (value !== 'true' && value !== 'false'))
+      return bad('invalid_query', 'Bad checkbox filter');
+    return { prop, kind: 'boolean_eq', value };
   }
-  switch (propType) {
-    case 'title':
-    case 'text':
-      if (op === 'eq') {
-        return { prop, kind: 'text_eq', value };
-      }
-      if (op === 'contains') {
-        return { prop, kind: 'text_contains', value };
-      }
-      throw new NotNoteError('invalid_query', 'title and text filters support only eq or contains');
-    case 'number': {
-      if (!NUMBER_QUERY_PATTERN.test(value) || !Number.isFinite(Number(value))) {
-        throw new NotNoteError('invalid_query', 'number filter value must be a finite number');
-      }
-      const num = Number(value);
-      if (op === 'eq') {
-        return { prop, kind: 'number_eq', value: num };
-      }
-      if (op === 'gt') {
-        return { prop, kind: 'number_gt', value: num };
-      }
-      if (op === 'lt') {
-        return { prop, kind: 'number_lt', value: num };
-      }
-      throw new NotNoteError('invalid_query', 'number filters support only eq, gt, or lt');
-    }
-    case 'checkbox': {
-      if (op !== 'eq') {
-        throw new NotNoteError('invalid_query', 'checkbox filters support only eq');
-      }
-      if (value !== 'true' && value !== 'false') {
-        throw new NotNoteError('invalid_query', 'checkbox filter value must be true or false');
-      }
-      return { prop, kind: 'boolean_eq', value };
-    }
-    default:
-      throw new NotNoteError('invalid_query', 'Property type is not supported for filtering');
-  }
+  return bad('invalid_query', 'Bad filter prop type');
 }
 
 export function validateListRowsQuery(
-  propertyTypesByName: ReadonlyMap<string, string>,
+  types: ReadonlyMap<string, string>,
   query: ListRowsQuery,
 ): ValidatedListRowsQuery {
-  let filter: ValidatedListRowsFilter | undefined;
-  if (query.filter !== undefined) {
-    filter = validateFilter(
-      query.filter.prop,
-      query.filter.op,
-      query.filter.value,
-      propertyTypesByName.get(query.filter.prop),
-    );
-  }
-
-  let sort: { readonly prop: string; readonly order: RowSortOrder } | undefined;
+  const f = query.filter;
+  const filter =
+    f === undefined ? undefined : validateFilter(f.prop, f.op, f.value, types.get(f.prop));
+  let sort: ListRowsSort | undefined;
   if (query.sort !== undefined) {
-    const sortProp = query.sort.prop;
-    const sortType = propertyTypesByName.get(sortProp);
-    if (sortType === undefined || (sortType !== 'title' && sortType !== 'text')) {
-      throw new NotNoteError('invalid_query', 'sortProp must name a title or text property');
-    }
-    if (query.sort.order !== 'asc' && query.sort.order !== 'desc') {
-      throw new NotNoteError('invalid_query', 'order must be asc or desc');
-    }
-    sort = { prop: sortProp, order: query.sort.order };
+    const t = types.get(query.sort.prop);
+    if (t !== 'title' && t !== 'text') return bad('invalid_query', 'sortProp');
+    if (query.sort.order !== 'asc' && query.sort.order !== 'desc')
+      return bad('invalid_query', 'Bad order');
+    sort = { prop: query.sort.prop, order: query.sort.order };
   }
-
-  return {
-    ...(filter === undefined ? {} : { filter }),
-    ...(sort === undefined ? {} : { sort }),
-  };
+  return { ...(filter === undefined ? {} : { filter }), ...(sort === undefined ? {} : { sort }) };
 }
 
-export function parseListRowsQueryParams(searchParams: QueryParamsReader): ListRowsQuery {
-  const filterPropRaw = searchParams.get('filterProp');
-  const opRaw = searchParams.get('op');
-  const valueRaw = searchParams.get('value');
-  const sortPropRaw = searchParams.get('sortProp');
-  const orderRaw = searchParams.get('order');
-
-  let order: RowSortOrder = 'asc';
-  if (orderRaw !== null) {
-    if (orderRaw !== 'asc' && orderRaw !== 'desc') {
-      throw new NotNoteError('invalid_query', 'order must be asc or desc');
-    }
-    order = orderRaw;
-  }
-
-  if (opRaw !== null && !isRowFilterOp(opRaw)) {
-    throw new NotNoteError('invalid_query', 'op must be eq, contains, gt, or lt');
-  }
-  if (valueRaw !== null && valueRaw.includes('\u0000')) {
-    throw new NotNoteError('invalid_query', 'value must not contain NUL characters');
-  }
-
+export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): ListRowsQuery {
+  const filterProp = sp.get('filterProp');
+  const op = sp.get('op');
+  const value = sp.get('value');
+  const sortProp = sp.get('sortProp');
+  const orderRaw = sp.get('order');
+  const badOrder = orderRaw !== null && orderRaw !== 'asc' && orderRaw !== 'desc';
+  if (badOrder) return bad('invalid_query', 'Bad order');
+  const order: RowSortOrder = orderRaw === 'desc' ? 'desc' : 'asc';
+  if (op !== null && !isRowFilterOp(op)) return bad('invalid_query', 'Bad op');
+  if (value !== null && value.includes(NUL)) return bad('invalid_query', 'NUL in value');
   let filter: ListRowsFilterInput | undefined;
-  if (filterPropRaw !== null) {
-    if (opRaw === null) {
-      throw new NotNoteError('invalid_query', 'op is required when filterProp is given');
-    }
-    if (valueRaw === null) {
-      throw new NotNoteError('invalid_query', 'value is required when filterProp is given');
-    }
-    filter = { prop: filterPropRaw, op: opRaw, value: valueRaw };
-  } else if (opRaw !== null || valueRaw !== null) {
-    throw new NotNoteError('invalid_query', 'filterProp is required when op or value is given');
+  if (filterProp !== null) {
+    if (op === null || value === null) return bad('invalid_query', 'op and value required');
+    filter = { prop: filterProp, op, value };
+  } else if (op !== null || value !== null) {
+    return bad('invalid_query', 'filterProp required with op/value');
   }
-
   const sort: ListRowsSortInput | undefined =
-    sortPropRaw === null ? undefined : { prop: sortPropRaw, order };
+    sortProp === null ? undefined : { prop: sortProp, order };
+  return { ...(filter === undefined ? {} : { filter }), ...(sort === undefined ? {} : { sort }) };
+}
 
-  return {
-    ...(filter === undefined ? {} : { filter }),
-    ...(sort === undefined ? {} : { sort }),
-  };
+function filterFragment(filter: ValidatedListRowsFilter): string {
+  switch (filter.kind) {
+    case 'text_eq':
+      return '(r.values ->> $3) = $4';
+    case 'text_contains':
+      return 'position(lower($4) in lower(r.values ->> $3)) > 0';
+    case 'number_eq':
+      return "jsonb_typeof(r.values -> $3) = 'number' AND (r.values ->> $3)::numeric = $4";
+    case 'number_gt':
+      return "jsonb_typeof(r.values -> $3) = 'number' AND (r.values ->> $3)::numeric > $4";
+    case 'number_lt':
+      return "jsonb_typeof(r.values -> $3) = 'number' AND (r.values ->> $3)::numeric < $4";
+    case 'boolean_eq':
+      return "jsonb_typeof(r.values -> $3) = 'boolean' AND (r.values ->> $3) = $4";
+  }
 }
 
 export function buildListRowsSql(
-  workspaceId: string,
-  dataSourceId: string,
+  wsId: string,
+  dsId: string,
   query: ValidatedListRowsQuery,
 ): CompiledListRowsSql {
-  let sql = LIST_ROWS_BASE_SQL;
-  const params: unknown[] = [workspaceId, dataSourceId];
-
-  if (query.filter !== undefined) {
-    const filter = query.filter;
-    sql = sql + ' AND ';
-    switch (filter.kind) {
-      case 'text_eq':
-        sql = sql + '(r.values ->> $3) = $4';
-        params.push(filter.prop, filter.value);
-        break;
-      case 'text_contains':
-        sql = sql + 'position(lower($4) in lower(r.values ->> $3)) > 0';
-        params.push(filter.prop, filter.value);
-        break;
-      case 'number_eq':
-        sql = sql + "jsonb_typeof(r.values -> $3) = 'number' AND (r.values ->> $3)::numeric = $4";
-        params.push(filter.prop, String(filter.value));
-        break;
-      case 'number_gt':
-        sql = sql + "jsonb_typeof(r.values -> $3) = 'number' AND (r.values ->> $3)::numeric > $4";
-        params.push(filter.prop, String(filter.value));
-        break;
-      case 'number_lt':
-        sql = sql + "jsonb_typeof(r.values -> $3) = 'number' AND (r.values ->> $3)::numeric < $4";
-        params.push(filter.prop, String(filter.value));
-        break;
-      case 'boolean_eq':
-        sql = sql + "jsonb_typeof(r.values -> $3) = 'boolean' AND (r.values ->> $3) = $4";
-        params.push(filter.prop, filter.value);
-        break;
-    }
+  const params: unknown[] = [wsId, dsId];
+  let sql = BASE_SQL;
+  const f = query.filter;
+  if (f !== undefined) {
+    sql += ' AND ' + filterFragment(f);
+    const numeric = f.kind === 'number_eq' || f.kind === 'number_gt' || f.kind === 'number_lt';
+    params.push(f.prop, numeric ? String(f.value) : f.value);
   }
-
-  const hasFilter = query.filter !== undefined;
   if (query.sort === undefined) {
-    sql = sql + ' ORDER BY r.id ASC';
-  } else if (query.sort.order === 'desc') {
-    sql =
-      sql +
-      (hasFilter
-        ? ' ORDER BY (r.values ->> $5) DESC, r.id ASC'
-        : ' ORDER BY (r.values ->> $3) DESC, r.id ASC');
-    params.push(query.sort.prop);
+    sql += ' ORDER BY r.id ASC';
   } else {
-    sql =
-      sql +
-      (hasFilter
-        ? ' ORDER BY (r.values ->> $5) ASC, r.id ASC'
-        : ' ORDER BY (r.values ->> $3) ASC, r.id ASC');
+    const dir = query.sort.order === 'desc' ? ' DESC, r.id ASC' : ' ASC, r.id ASC';
+    sql += (f === undefined ? ' ORDER BY (r.values ->> $3)' : ' ORDER BY (r.values ->> $5)') + dir;
     params.push(query.sort.prop);
   }
-
-  sql = sql + ' LIMIT 200';
-  return { sql, params };
+  return { sql: sql + ' LIMIT 200', params };
 }

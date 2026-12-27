@@ -1,20 +1,9 @@
 import { withWorkspaceTransaction } from '@notnote/db-engine';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
-import {
-  buildListRowsSql,
-  isPlainObject,
-  validateCreateDatabaseInput,
-  validateListRowsQuery,
-  validateRowValues,
-  type CreateDatabaseInput,
-  type CreatedDatabaseDto,
-  type DatabasePropertyDto,
-  type DatabaseRowDto,
-  type DatabaseRowsStore,
-  type ListRowsQuery,
-  type ListRowsResult,
-} from './database-rows.js';
+import { buildListRowsSql, isPlainObject, validateCreateDatabaseInput } from './database-rows.js';
+import { validateListRowsQuery, validateRowValues } from './database-rows.js';
+import type { DatabaseRowDto, DatabaseRowsStore, RowValues } from './database-rows.js';
 import { isUuid } from './repository.js';
 import { MEMBERSHIP_SQL } from './postgres-store.js';
 
@@ -32,86 +21,25 @@ export const INSERT_ROW_PAGE_SQL =
 export const INSERT_DATABASE_ROW_SQL =
   'INSERT INTO rows (workspace_id, data_source_id, page_id, values) VALUES ($1, $2, $3, $4::jsonb) RETURNING id, page_id, values';
 
-export interface PostgresDatabaseRowsStoreOptions {
-  readonly pool: Pool;
-}
-
-type IdRow = {
-  id: unknown;
-};
-
-type PropertyTypeRow = {
-  name: unknown;
-  type: unknown;
-};
-
-type DatabaseRowRecord = {
-  id: unknown;
-  page_id: unknown;
-  values: unknown;
-};
+export type PostgresDatabaseRowsStoreOptions = { readonly pool: Pool };
+type DbRow = { id?: unknown; page_id?: unknown; values?: unknown; name?: unknown; type?: unknown };
 
 function requireUuid(value: unknown, code: string, label: string): string {
-  if (!isUuid(value)) {
-    throw new NotNoteError(code, `${label} must be a valid UUID`);
-  }
+  if (!isUuid(value)) throw new NotNoteError(code, `${label} must be a valid UUID`);
   return value.toLowerCase();
 }
 
-function requireReturnedId(row: IdRow | undefined): string {
-  if (row === undefined) {
-    throw new Error('Insert statement returned no row');
-  }
+function oneId(rows: readonly DbRow[]): string {
+  const row = rows[0];
+  if (row === undefined) throw new Error('Expected RETURNING id row');
   return String(row.id).toLowerCase();
 }
 
-function toRowDto(row: DatabaseRowRecord): DatabaseRowDto {
-  if (!isPlainObject(row.values)) {
-    throw new Error('Database row values column is not a JSON object');
-  }
-  return {
-    id: String(row.id).toLowerCase(),
-    pageId: String(row.page_id).toLowerCase(),
-    values: structuredClone(row.values),
-  };
-}
-
-async function requireMembership(
-  client: PoolClient,
-  workspaceId: string,
-  userId: string,
-): Promise<void> {
-  const result = await client.query(MEMBERSHIP_SQL, [workspaceId, userId]);
-  if (result.rows.length === 0) {
-    throw new NotNoteError('workspace_not_found', 'Workspace not found');
-  }
-}
-
-async function requireDataSource(
-  client: PoolClient,
-  workspaceId: string,
-  dataSourceId: string,
-): Promise<void> {
-  const result = await client.query(DATA_SOURCE_ID_SQL, [workspaceId, dataSourceId]);
-  if (result.rows.length === 0) {
-    throw new NotNoteError('data_source_not_found', 'Data source not found');
-  }
-}
-
-async function loadPropertyTypes(
-  client: PoolClient,
-  workspaceId: string,
-  dataSourceId: string,
-): Promise<Map<string, string>> {
-  const result = await client.query<PropertyTypeRow>(DATA_SOURCE_PROPERTIES_SQL, [
-    workspaceId,
-    dataSourceId,
-  ]);
-  const map = new Map<string, string>();
-  for (const row of result.rows) {
-    map.set(String(row.name), String(row.type));
-  }
-  return map;
+function toRowDto(row: DbRow | undefined): DatabaseRowDto {
+  if (row === undefined || !isPlainObject(row.values)) throw new Error('Bad row JSONB');
+  const id = String(row.id).toLowerCase();
+  const pageId = String(row.page_id).toLowerCase();
+  return { id, pageId, values: structuredClone(row.values) };
 }
 
 export function createPostgresDatabaseRowsStore(
@@ -119,98 +47,63 @@ export function createPostgresDatabaseRowsStore(
 ): DatabaseRowsStore {
   const pool = options.pool;
 
+  async function member(client: PoolClient, wsId: string, userId: string): Promise<void> {
+    const res = await client.query(MEMBERSHIP_SQL, [wsId, userId]);
+    if (res.rows.length === 0) throw new NotNoteError('workspace_not_found', 'Workspace not found');
+  }
+
+  async function dsProps(c: PoolClient, ws: string, ds: string): Promise<Map<string, string>> {
+    const found = await c.query(DATA_SOURCE_ID_SQL, [ws, ds]);
+    if (found.rows.length === 0) throw new NotNoteError('data_source_not_found', 'Not found');
+    const props = await c.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
+    return new Map(props.rows.map((r) => [String(r.name), String(r.type)]));
+  }
   return {
-    async createDatabase(
-      userId: string,
-      workspaceId: string,
-      input: CreateDatabaseInput,
-    ): Promise<CreatedDatabaseDto> {
-      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
-      const validated = validateCreateDatabaseInput(input);
-      return withWorkspaceTransaction(pool, wsId, async (client): Promise<CreatedDatabaseDto> => {
-        await requireMembership(client, wsId, userId);
-        const dbResult = await client.query<IdRow>(INSERT_DATABASE_SQL, [wsId, validated.title]);
-        const databaseId = requireReturnedId(dbResult.rows[0]);
-        const dsResult = await client.query<IdRow>(INSERT_DATA_SOURCE_SQL, [
-          wsId,
+    async createDatabase(userId, wsId, body) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const input = validateCreateDatabaseInput(body);
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const dbRes = await client.query<DbRow>(INSERT_DATABASE_SQL, [ws, input.title]);
+        const databaseId = oneId(dbRes.rows);
+        const dsRes = await client.query<DbRow>(INSERT_DATA_SOURCE_SQL, [
+          ws,
           databaseId,
-          validated.title,
+          input.title,
         ]);
-        const dataSourceId = requireReturnedId(dsResult.rows[0]);
-
-        const properties: DatabasePropertyDto[] = [];
-        for (const [position, prop] of validated.properties.entries()) {
-          await client.query(INSERT_PROPERTY_SQL, [
-            wsId,
-            dataSourceId,
-            prop.name,
-            prop.type,
-            position,
-          ]);
-          properties.push({ name: prop.name, type: prop.type, position });
+        const dataSourceId = oneId(dsRes.rows);
+        for (const [position, p] of input.properties.entries()) {
+          await client.query(INSERT_PROPERTY_SQL, [ws, dataSourceId, p.name, p.type, position]);
         }
-
-        return {
-          id: databaseId,
-          dataSourceId,
-          title: validated.title,
-          properties,
-        };
+        const properties = input.properties.map((p, position) => ({ ...p, position }));
+        return { id: databaseId, dataSourceId, title: input.title, properties };
       });
     },
 
-    async addRow(
-      userId: string,
-      workspaceId: string,
-      dataSourceId: string,
-      values: Record<string, unknown>,
-    ): Promise<DatabaseRowDto> {
-      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
-      const dsId = requireUuid(dataSourceId, 'invalid_data_source_id', 'Data source ID');
-      if (!isPlainObject(values)) {
-        throw new NotNoteError('invalid_body', 'values must be a plain object');
-      }
-      return withWorkspaceTransaction(pool, wsId, async (client): Promise<DatabaseRowDto> => {
-        await requireMembership(client, wsId, userId);
-        await requireDataSource(client, wsId, dsId);
-        const propertyTypes = await loadPropertyTypes(client, wsId, dsId);
-        const validated = validateRowValues(values, propertyTypes);
-
-        const pageResult = await client.query<IdRow>(INSERT_ROW_PAGE_SQL, [
-          wsId,
-          validated.pageTitle,
-        ]);
-        const pageId = requireReturnedId(pageResult.rows[0]);
-        const rowResult = await client.query<DatabaseRowRecord>(INSERT_DATABASE_ROW_SQL, [
-          wsId,
-          dsId,
-          pageId,
-          JSON.stringify(values),
-        ]);
-        const row = rowResult.rows[0];
-        if (row === undefined) {
-          throw new Error('Row insert returned no row');
-        }
-        return toRowDto(row);
+    async addRow(userId, wsId, dsId, values: RowValues) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      if (!isPlainObject(values)) throw new NotNoteError('invalid_body', 'values must be object');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const valid = validateRowValues(values, await dsProps(client, ws, ds));
+        const pgRes = await client.query<DbRow>(INSERT_ROW_PAGE_SQL, [ws, valid.pageTitle]);
+        const pageId = oneId(pgRes.rows);
+        const json = JSON.stringify(values);
+        const ins = await client.query<DbRow>(INSERT_DATABASE_ROW_SQL, [ws, ds, pageId, json]);
+        return toRowDto(ins.rows[0]);
       });
     },
 
-    async listRows(
-      userId: string,
-      workspaceId: string,
-      dataSourceId: string,
-      query: ListRowsQuery,
-    ): Promise<ListRowsResult> {
-      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
-      const dsId = requireUuid(dataSourceId, 'invalid_data_source_id', 'Data source ID');
-      return withWorkspaceTransaction(pool, wsId, async (client): Promise<ListRowsResult> => {
-        await requireMembership(client, wsId, userId);
-        await requireDataSource(client, wsId, dsId);
-        const propertyTypes = await loadPropertyTypes(client, wsId, dsId);
-        const validated = validateListRowsQuery(propertyTypes, query);
-        const compiled = buildListRowsSql(wsId, dsId, validated);
-        const result = await client.query<DatabaseRowRecord>(compiled.sql, [...compiled.params]);
-        return { rows: result.rows.map((row) => toRowDto(row)) };
+    async listRows(userId, wsId, dsId, query) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const types = await dsProps(client, ws, ds);
+        const compiled = buildListRowsSql(ws, ds, validateListRowsQuery(types, query));
+        const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
+        return { rows: res.rows.map((row) => toRowDto(row)) };
       });
     },
   };
