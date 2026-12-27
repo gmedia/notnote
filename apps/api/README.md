@@ -14,7 +14,7 @@ HTTP API for workspaces and pages, built on Node's `node:http` with Postgres per
 
 Tokens are supplied as `Authorization: Bearer stub:<rawSubject>`.
 
-- **Header grammar:** scheme `Bearer` is case-insensitive (`bearer` works), followed by one or more ASCII spaces and an exact lowercase `stub:` prefix (the `STUB:` prefix is rejected). `<rawSubject>` is a non-empty string with no whitespace, control characters, or commas. The header value must be a single header line (duplicate `Authorization` lines are rejected).
+- **Header grammar:** scheme `Bearer` is case-insensitive (`bearer` works), followed by one or more ASCII spaces and an exact lowercase `stub:` prefix (the `STUB:` prefix is rejected). `<rawSubject>` is any non-empty token without whitespace or control characters (commas inside a subject such as `stub:a,b` are allowed and hashed like any other non-UUID subject; whitespace after a comma is rejected). The header value must be a single header line (duplicate `Authorization` lines are rejected).
 - **Mapping to `users.id` (`resolveStubUserId(rawSubject)`):**
   1. If `<rawSubject>` is a UUID (case-insensitive), the user id is that UUID lowercased.
   2. Otherwise the user id is a deterministic RFC 9562 UUIDv8 (SHA-256, version nibble `8`, RFC variant bits) over the 16 namespace bytes of URL namespace `6ba7b811-9dad-11d1-80b4-00c04fd430c8` concatenated with the UTF-8 bytes of `'notnote:stub-user:' + rawSubject` (first 16 digest bytes, formatted `8-4-4-4-12` lowercase hex). UUIDv8 is the RFC 9562 custom version for name-based UUIDs using hashes other than SHA-1, so no weak hash is used:

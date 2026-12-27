@@ -257,14 +257,16 @@ describe('stub bearer header grammar over real HTTP', () => {
     expect(spy.calls).toBe(0);
   });
 
-  it('rejects boundary whitespace and control characters in parseStubSubject directly', () => {
+  it('rejects boundary whitespace and control characters and accepts commas in parseStubSubject directly', () => {
     expect(parseStubSubject('Bearer stub:alice ')).toBeNull();
     expect(parseStubSubject('Bearer stub:alice\t')).toBeNull();
     expect(parseStubSubject(' Bearer stub:alice')).toBeNull();
     expect(parseStubSubject('Bearer stub:a\tb')).toBeNull();
     expect(parseStubSubject('Bearer stub:a\u0000b')).toBeNull();
     expect(parseStubSubject('Bearer stub:a\x7fb')).toBeNull();
-    expect(parseStubSubject('Bearer stub:a,b')).toBeNull();
+    expect(parseStubSubject('Bearer stub:a, b')).toBeNull();
+    expect(parseStubSubject('Bearer stub:a,b')).toBe('a,b');
+    expect(parseStubSubject('Bearer stub:,')).toBe(',');
     expect(parseStubSubject('bearer stub:alice')).toBe('alice');
     expect(parseStubSubject('Bearer   stub:alice')).toBe('alice');
   });
@@ -285,5 +287,38 @@ describe('stub bearer header grammar over real HTTP', () => {
     );
     expect(multiSpace.status).toBe(200);
     expect(spy.calls).toBe(2);
+  });
+
+  it('accepts comma-containing non-whitespace subjects and maps them distinctly over HTTP', async () => {
+    const spy = makeSpyStore();
+    const { url } = await startServer(spy.store);
+
+    const created = await fetch(`${url}/v1/workspaces`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer stub:a,b', 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Comma', slug: 'comma-subject-ws' }),
+    });
+    expect(created.status).toBe(201);
+    const workspace = (await created.json()) as { id: string };
+    expect(workspace.id).toBeTruthy();
+
+    const commaList = await fetch(`${url}/v1/workspaces`, {
+      headers: { authorization: 'Bearer stub:a,b' },
+    });
+    expect(commaList.status).toBe(200);
+    expect(await commaList.json()).toEqual([
+      expect.objectContaining({ id: workspace.id, slug: 'comma-subject-ws' }),
+    ]);
+
+    const otherList = await fetch(`${url}/v1/workspaces`, {
+      headers: { authorization: 'Bearer stub:a' },
+    });
+    expect(otherList.status).toBe(200);
+    expect(await otherList.json()).toEqual([]);
+    expect(spy.calls).toBe(3);
+    expect(resolveStubUserId('a,b')).not.toBe(resolveStubUserId('a'));
+    expect(resolveStubUserId('a,b')).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
   });
 });

@@ -47,7 +47,7 @@ export function parseStubSubject(
   if (authorization === undefined || headerLineCount !== 1) {
     return null;
   }
-  const match = /^([^\s]+) +([^\s,]+)$/.exec(authorization);
+  const match = /^([^\s]+) +([^\s]+)$/.exec(authorization);
   if (match === null) {
     return null;
   }
@@ -60,7 +60,7 @@ export function parseStubSubject(
     return null;
   }
   const rawSubject = credential.slice(5);
-  if (rawSubject.length === 0 || !/^[^\s\x00-\x1f\x7f,]+$/.test(rawSubject)) {
+  if (rawSubject.length === 0 || !/^[^\s\x00-\x1f\x7f]+$/.test(rawSubject)) {
     return null;
   }
   return rawSubject;
