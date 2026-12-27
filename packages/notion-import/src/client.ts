@@ -8,6 +8,8 @@ const MAX_ATTEMPTS = 5;
 const RETRYABLE_CLIENT_STATUS = 429;
 const SENDABLE_HEADER_VALUE = /^[\t\x20-\x7e\x80-\xff]*$/;
 const RETRY_AFTER_SECONDS = /^\d+$/;
+const REDACTION_MARKER = '[REDACTED]';
+const FALLBACK_MARKER_CHARS = ['*', '#', '%', '&', '+', '~', '^', '=', '!', '?'];
 
 export const DEFAULT_MAX_PAGES = 1000;
 
@@ -81,6 +83,27 @@ export function createNotionClient(options: NotionClientOptions): NotionClient {
   }
 
   const token = options.token;
+  const secretVariants = Array.from(
+    new Set(
+      [token, wireToken, token.trim(), wireToken.trim()].filter((variant) => variant.length > 0),
+    ),
+  );
+  const fallbackMarker = chooseFallbackMarker(secretVariants);
+  const redactWith = (value: string, marker: string): string => {
+    let result = value;
+    for (const secret of secretVariants) {
+      result = result.split(secret).join(marker);
+    }
+    return result;
+  };
+  const redact = (value: string): string => {
+    const standard = redactWith(value, REDACTION_MARKER);
+    if (secretVariants.every((secret) => !standard.includes(secret))) {
+      return standard;
+    }
+    return redactWith(value, fallbackMarker);
+  };
+
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const sleep =
     options.sleep ??
@@ -130,11 +153,6 @@ export function createNotionClient(options: NotionClientOptions): NotionClient {
       () => undefined,
     );
     return task;
-  };
-
-  const redact = (value: string): string => {
-    const redactedRaw = value.split(token).join('[REDACTED]');
-    return wireToken === token ? redactedRaw : redactedRaw.split(wireToken).join('[REDACTED]');
   };
 
   const httpError = (status: number, bodyText: string): NotNoteError => {
@@ -363,6 +381,24 @@ function extractTransmittedToken(token: string): string | null {
   } catch {
     return null;
   }
+}
+
+function chooseFallbackMarker(secrets: readonly string[]): string {
+  for (const candidate of FALLBACK_MARKER_CHARS) {
+    if (secrets.every((secret) => !secret.includes(candidate))) {
+      return candidate;
+    }
+  }
+  for (let codePoint = 1; codePoint <= 0x10ffff; codePoint += 1) {
+    if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
+      continue;
+    }
+    const candidate = String.fromCodePoint(codePoint);
+    if (secrets.every((secret) => !secret.includes(candidate))) {
+      return candidate;
+    }
+  }
+  return '\u2588';
 }
 
 function assertValidId(id: string): void {

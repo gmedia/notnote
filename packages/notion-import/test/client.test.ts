@@ -901,6 +901,96 @@ describe('bearer token secrecy and zero logging', () => {
     expect(retryErr.message).not.toContain(transmitted);
   });
 
+  it('uses a replacement marker that never contains marker-substring tokens', async () => {
+    for (const markerToken of ['REDACTED', '[REDACTED]', 'REDACT', 'ACTED']) {
+      for (const status of [401, 500]) {
+        const { fetchImpl, calls } = fakeFetch(() =>
+          status === 401
+            ? jsonResponse(401, {
+                code: markerToken,
+                request_id: markerToken + '_req',
+                message: 'Credential ' + markerToken + ' echoed next to [REDACTED]',
+              })
+            : textResponse(500, 'plain upstream echo ' + markerToken),
+        );
+        const clock = fakeClock();
+        const client = createNotionClient({
+          token: markerToken,
+          fetchImpl,
+          sleep: clock.sleep,
+          now: clock.now,
+        });
+        const err = await catchError(client.retrievePage('p1'));
+        expect(err.code).toBe('http_error');
+        expect(calls).toHaveLength(status === 401 ? 1 : 5);
+        for (const surface of [
+          err.message,
+          String(err),
+          err.stack ?? '',
+          JSON.stringify(err),
+          Object.values(err).join(' '),
+        ]) {
+          expect(surface).not.toContain(markerToken);
+        }
+      }
+    }
+  });
+
+  it('redacts leading and surrounding whitespace tokens when server echoes trimmed credential', async () => {
+    const trimmedCredential = LEAK_TOKEN;
+    for (const paddedToken of [
+      ' ' + trimmedCredential,
+      ' \t' + trimmedCredential,
+      '  ' + trimmedCredential + ' ',
+      '\t' + trimmedCredential,
+    ]) {
+      const authSeen: Array<string | null> = [];
+      const { fetchImpl, calls } = fakeFetch((_url, init) => {
+        const auth = new Headers(init?.headers).get('authorization');
+        authSeen.push(auth);
+        const parsedCredential = (auth ?? '').slice('Bearer'.length).trim();
+        return jsonResponse(401, {
+          code: 'invalid_' + parsedCredential,
+          request_id: 'req_' + parsedCredential,
+          message: 'Rejected ' + parsedCredential + ' (' + paddedToken + ')',
+        });
+      });
+      const client = createNotionClient({
+        token: paddedToken,
+        fetchImpl,
+        sleep: async () => {},
+      });
+      const err = await catchError(client.retrievePage('p1'));
+      expect(calls).toHaveLength(1);
+      expect(authSeen[0]?.slice('Bearer'.length).trim()).toBe(trimmedCredential);
+      for (const surface of [
+        err.message,
+        String(err),
+        err.stack ?? '',
+        JSON.stringify(err),
+        Object.values(err).join(' '),
+      ]) {
+        expect(surface).not.toContain(trimmedCredential);
+        expect(surface).not.toContain(paddedToken);
+      }
+
+      const exhausted = fakeFetch(() =>
+        textResponse(500, 'upstream still sees ' + trimmedCredential),
+      );
+      const clock = fakeClock();
+      const retryClient = createNotionClient({
+        token: paddedToken,
+        fetchImpl: exhausted.fetchImpl,
+        sleep: clock.sleep,
+        now: clock.now,
+      });
+      const retryErr = await catchError(retryClient.retrievePage('p1'));
+      expect(exhausted.calls).toHaveLength(5);
+      expect(retryErr.message).not.toContain(trimmedCredential);
+      expect(String(retryErr)).not.toContain(trimmedCredential);
+    }
+  });
+
   it('never writes to console during success, retry or failure paths', async () => {
     const spies = [
       vi.spyOn(console, 'log').mockImplementation(() => {}),
