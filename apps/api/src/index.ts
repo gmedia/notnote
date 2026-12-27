@@ -36,3 +36,38 @@ export { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.j
 export type { InMemoryPageUpdatesStoreOptions } from './in-memory-page-updates-store.js';
 export { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
 export type { PostgresPageUpdatesStoreOptions } from './postgres-page-updates-store.js';
+export {
+  DATABASE_PROPERTY_TYPES,
+  ROW_FILTER_OPS,
+  buildListRowsSql,
+  isDatabasePropertyType,
+  isRowFilterOp,
+} from './database-rows.js';
+export type {
+  CompiledListRowsSql,
+  CreateDatabaseInput,
+  CreateDatabasePropertyInput,
+  CreatedDatabaseDto,
+  DatabasePropertyDto,
+  DatabasePropertyType,
+  DatabaseRowDto,
+  DatabaseRowsMembershipChecker,
+  DatabaseRowsStore,
+  InMemoryDatabaseRowsSnapshot,
+  InMemoryDatabaseRowsStore,
+  InMemoryDatabaseRowsStoreOptions,
+  InMemoryDatabaseRowsWorkspaceSeed,
+  ListRowsFilterInput,
+  ListRowsQuery,
+  ListRowsResult,
+  ListRowsSortInput,
+  QueryParamsReader,
+  RowFilterOp,
+  RowSortOrder,
+  ValidatedListRowsFilter,
+  ValidatedListRowsQuery,
+  ValidatedRowValues,
+} from './database-rows.js';
+export { createInMemoryDatabaseRowsStore } from './in-memory-database-rows-store.js';
+export { createPostgresDatabaseRowsStore } from './postgres-database-rows-store.js';
+export type { PostgresDatabaseRowsStoreOptions } from './postgres-database-rows-store.js';
