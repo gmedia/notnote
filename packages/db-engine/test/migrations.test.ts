@@ -51,6 +51,19 @@ interface ParsedGrant {
   readonly role: string;
 }
 
+interface ParsedPolicyDrop {
+  readonly name: string;
+  readonly table: string;
+}
+
+interface ExpectedForeignKey {
+  readonly name: string;
+  readonly localColumns: readonly string[];
+  readonly targetTable: string;
+  readonly targetColumns: readonly string[];
+  readonly onDelete: string;
+}
+
 interface ParsedSchema {
   readonly tables: Map<string, ParsedTable>;
   readonly policies: ParsedPolicy[];
@@ -59,7 +72,7 @@ interface ParsedSchema {
   readonly rlsForced: Map<string, number>;
   readonly grants: ParsedGrant[];
   readonly drops: string[];
-  readonly policyDrops: string[];
+  readonly policyDrops: ParsedPolicyDrop[];
   readonly statementCount: number;
 }
 
@@ -85,6 +98,248 @@ const EXPECTED_TABLES = ['schema_migrations', 'workspaces', 'users', ...TENANT_T
 const TENANT_PREDICATE =
   "workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid";
 const ROOT_PREDICATE = "id = NULLIF(current_setting('app.workspace_id', true), '')::uuid";
+const USERS_PREDICATE =
+  "EXISTS (SELECT 1 FROM memberships WHERE memberships.user_id = users.id AND memberships.workspace_id = NULLIF(current_setting('app.workspace_id', true), '')::uuid)";
+
+const EXPECTED_FOREIGN_KEYS: Readonly<Record<string, readonly ExpectedForeignKey[]>> = {
+  schema_migrations: [],
+  workspaces: [],
+  users: [],
+  memberships: [
+    {
+      name: 'memberships_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'memberships_user_fk',
+      localColumns: ['user_id'],
+      targetTable: 'users',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+  ],
+  groups: [
+    {
+      name: 'groups_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+  ],
+  pages: [
+    {
+      name: 'pages_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'pages_parent_fk',
+      localColumns: ['workspace_id', 'parent_id'],
+      targetTable: 'pages',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'RESTRICT',
+    },
+  ],
+  page_ancestors: [
+    {
+      name: 'page_ancestors_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'page_ancestors_page_fk',
+      localColumns: ['workspace_id', 'page_id'],
+      targetTable: 'pages',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'page_ancestors_ancestor_fk',
+      localColumns: ['workspace_id', 'ancestor_id'],
+      targetTable: 'pages',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+  ],
+  blocks: [
+    {
+      name: 'blocks_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'blocks_page_fk',
+      localColumns: ['workspace_id', 'page_id'],
+      targetTable: 'pages',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'blocks_parent_fk',
+      localColumns: ['workspace_id', 'parent_block_id'],
+      targetTable: 'blocks',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'RESTRICT',
+    },
+  ],
+  databases: [
+    {
+      name: 'databases_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+  ],
+  data_sources: [
+    {
+      name: 'data_sources_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'data_sources_database_fk',
+      localColumns: ['workspace_id', 'database_id'],
+      targetTable: 'databases',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+  ],
+  properties: [
+    {
+      name: 'properties_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'properties_data_source_fk',
+      localColumns: ['workspace_id', 'data_source_id'],
+      targetTable: 'data_sources',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+  ],
+  rows: [
+    {
+      name: 'rows_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'rows_data_source_fk',
+      localColumns: ['workspace_id', 'data_source_id'],
+      targetTable: 'data_sources',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'rows_page_fk',
+      localColumns: ['workspace_id', 'page_id'],
+      targetTable: 'pages',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+  ],
+  relations: [
+    {
+      name: 'relations_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'relations_property_fk',
+      localColumns: ['workspace_id', 'property_id'],
+      targetTable: 'properties',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'relations_source_row_fk',
+      localColumns: ['workspace_id', 'source_row_id'],
+      targetTable: 'rows',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'relations_target_row_fk',
+      localColumns: ['workspace_id', 'target_row_id'],
+      targetTable: 'rows',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+  ],
+  views: [
+    {
+      name: 'views_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'views_data_source_fk',
+      localColumns: ['workspace_id', 'data_source_id'],
+      targetTable: 'data_sources',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+  ],
+  grants: [
+    {
+      name: 'grants_workspace_fk',
+      localColumns: ['workspace_id'],
+      targetTable: 'workspaces',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'grants_page_fk',
+      localColumns: ['workspace_id', 'page_id'],
+      targetTable: 'pages',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'grants_database_fk',
+      localColumns: ['workspace_id', 'database_id'],
+      targetTable: 'databases',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'grants_group_fk',
+      localColumns: ['workspace_id', 'group_id'],
+      targetTable: 'groups',
+      targetColumns: ['workspace_id', 'id'],
+      onDelete: 'CASCADE',
+    },
+    {
+      name: 'grants_user_fk',
+      localColumns: ['user_id'],
+      targetTable: 'users',
+      targetColumns: ['id'],
+      onDelete: 'CASCADE',
+    },
+  ],
+};
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 const ALLOWED_TYPES = new Set(['uuid', 'text', 'integer', 'jsonb', 'timestamptz']);
 const ALLOWED_PRIVILEGES = new Set([
@@ -463,8 +718,8 @@ function parseSql(sql: string): ParsedSchema {
       const match = /^DROP POLICY IF EXISTS ([a-z_][a-z0-9_]*) ON ([a-z_][a-z0-9_]*)$/.exec(
         statement,
       );
-      if (!match || !match[1]) throw new Error(`Bad DROP POLICY: ${statement}`);
-      schema.policyDrops.push(match[1]);
+      if (!match || !match[1] || !match[2]) throw new Error(`Bad DROP POLICY: ${statement}`);
+      schema.policyDrops.push({ name: match[1], table: match[2] });
     } else if (statement.startsWith('DROP TABLE ')) {
       const match = /^DROP TABLE IF EXISTS ([a-z_][a-z0-9_]*)$/.exec(statement);
       if (!match || !match[1]) throw new Error(`Bad DROP TABLE: ${statement}`);
@@ -498,7 +753,9 @@ function validateMigrationSchema(upSql: string, downSql: string): void {
     down.tables.size !== 0 ||
     down.drops.length !== EXPECTED_TABLES.length ||
     !sortedSetEquals(down.drops, EXPECTED_TABLES) ||
-    !sameList(down.policyDrops, ['tenant_member_visibility'])
+    down.policyDrops.length !== 1 ||
+    down.policyDrops[0]?.name !== 'tenant_member_visibility' ||
+    down.policyDrops[0]?.table !== 'users'
   ) {
     throw new Error('Down drop set mismatch or unexpected statement in down');
   }
@@ -513,6 +770,24 @@ function validateMigrationSchema(upSql: string, downSql: string): void {
   const dropPosition = new Map(down.drops.map((name, index) => [name, index]));
 
   for (const [tableName, table] of up.tables) {
+    const expectedFks = EXPECTED_FOREIGN_KEYS[tableName] ?? [];
+    if (table.foreignKeys.length !== expectedFks.length) {
+      throw new Error(
+        `Foreign key count mismatch on ${tableName}: expected ${expectedFks.length}, got ${table.foreignKeys.length}`,
+      );
+    }
+    for (const want of expectedFks) {
+      const actual = table.foreignKeys.find((fk) => fk.name === want.name);
+      if (
+        !actual ||
+        !sameList(actual.localColumns, want.localColumns) ||
+        actual.targetTable !== want.targetTable ||
+        !sameList(actual.targetColumns, want.targetColumns) ||
+        actual.onDelete !== want.onDelete
+      ) {
+        throw new Error(`Foreign key mismatch on ${tableName}: missing or altered ${want.name}`);
+      }
+    }
     if (table.primaryKey.length === 0) throw new Error(`Table ${tableName} lacks a primary key`);
     for (const pkCol of table.primaryKey) {
       if (!table.columns.has(pkCol)) throw new Error(`PK column ${pkCol} missing on ${tableName}`);
@@ -577,8 +852,14 @@ function validateMigrationSchema(upSql: string, downSql: string): void {
 
     const policies = up.policies.filter((policy) => policy.table === tableName);
     const isolation = policies.find((policy) => policy.name === 'tenant_isolation');
-    if (!isolation || isolation.command !== 'ALL' || !isolation.using || !isolation.withCheck) {
-      throw new Error(`Missing ALL tenant_isolation policy on ${tableName}`);
+    if (
+      policies.length !== 1 ||
+      !isolation ||
+      isolation.command !== 'ALL' ||
+      !isolation.using ||
+      !isolation.withCheck
+    ) {
+      throw new Error(`Table ${tableName} must have exactly the tenant_isolation policy`);
     }
     const using = normalizeSqlExpression(isolation.using);
     const withCheck = normalizeSqlExpression(isolation.withCheck);
@@ -602,19 +883,23 @@ function validateMigrationSchema(upSql: string, downSql: string): void {
       throw new Error(`RLS ENABLE missing once on ${rlsTable}`);
     if ((up.rlsForced.get(rlsTable) ?? 0) !== 1)
       throw new Error(`RLS FORCE missing once on ${rlsTable}`);
-    if (!up.policies.some((policy) => policy.table === rlsTable)) {
-      throw new Error(`No policy on ${rlsTable}`);
-    }
+  }
+  const expectedPolicyCount = TENANT_TABLES.length + 2;
+  if (up.policies.length !== expectedPolicyCount) {
+    throw new Error(`Expected exactly ${expectedPolicyCount} policies, got ${up.policies.length}`);
   }
   if (
     (up.rlsEnabled.get('schema_migrations') ?? 0) !== 0 ||
-    (up.rlsForced.get('schema_migrations') ?? 0) !== 0
+    (up.rlsForced.get('schema_migrations') ?? 0) !== 0 ||
+    up.policies.some((policy) => policy.table === 'schema_migrations')
   ) {
-    throw new Error('schema_migrations must not have RLS enabled');
+    throw new Error('schema_migrations must not have RLS or policies');
   }
 
-  const workspacesPolicy = up.policies.find((policy) => policy.table === 'workspaces');
+  const workspacesPolicies = up.policies.filter((policy) => policy.table === 'workspaces');
+  const workspacesPolicy = workspacesPolicies.find((policy) => policy.name === 'tenant_isolation');
   if (
+    workspacesPolicies.length !== 1 ||
     !workspacesPolicy ||
     workspacesPolicy.name !== 'tenant_isolation' ||
     workspacesPolicy.command !== 'ALL' ||
@@ -629,20 +914,14 @@ function validateMigrationSchema(upSql: string, downSql: string): void {
   const usersPolicies = up.policies.filter((policy) => policy.table === 'users');
   const usersPolicy = usersPolicies.find((policy) => policy.name === 'tenant_member_visibility');
   if (
+    usersPolicies.length !== 1 ||
     !usersPolicy ||
     usersPolicy.command !== 'SELECT' ||
     usersPolicy.withCheck !== null ||
-    !usersPolicy.using
+    !usersPolicy.using ||
+    normalizeSqlExpression(usersPolicy.using) !== USERS_PREDICATE
   ) {
     throw new Error('Bad users policy shape');
-  }
-  for (const fragment of [
-    'memberships',
-    'users.id',
-    "current_setting('app.workspace_id', true)",
-    'NULLIF',
-  ]) {
-    if (!usersPolicy.using.includes(fragment)) throw new Error(`users policy missing ${fragment}`);
   }
 
   const tablePrivileges = new Map<string, Set<string>>();
@@ -945,6 +1224,52 @@ describe('migration SQL parsing and schema invariants', () => {
         name: 'CONCURRENTLY index in up SQL',
         up: `${upSql}\nCREATE INDEX CONCURRENTLY bad_idx ON pages (id);\n`,
         down: downSql,
+      },
+      {
+        name: 'remove blocks_page_fk tenant foreign key',
+        up: replaceOnceOrThrow(
+          upSql,
+          '  CONSTRAINT blocks_page_fk FOREIGN KEY (workspace_id, page_id) REFERENCES pages (workspace_id, id) ON DELETE CASCADE,\n',
+          '',
+        ),
+        down: downSql,
+      },
+      {
+        name: 'remove pages_parent_fk self foreign key',
+        up: replaceOnceOrThrow(
+          upSql,
+          ',\n  CONSTRAINT pages_parent_fk FOREIGN KEY (workspace_id, parent_id) REFERENCES pages (workspace_id, id) ON DELETE RESTRICT',
+          '',
+        ),
+        down: downSql,
+      },
+      {
+        name: 'remove memberships_user_fk user foreign key',
+        up: replaceOnceOrThrow(
+          upSql,
+          ',\n  CONSTRAINT memberships_user_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE',
+          '',
+        ),
+        down: downSql,
+      },
+      {
+        name: 'add permissive leak policy on pages',
+        up: `${upSql}\nCREATE POLICY leak ON pages FOR ALL USING (true) WITH CHECK (true);\n`,
+        down: downSql,
+      },
+      {
+        name: 'add permissive policy on users',
+        up: `${upSql}\nCREATE POLICY leak_users ON users FOR SELECT USING (true);\n`,
+        down: downSql,
+      },
+      {
+        name: 'down drops tenant_member_visibility on wrong table',
+        up: upSql,
+        down: replaceOnceOrThrow(
+          downSql,
+          'DROP POLICY IF EXISTS tenant_member_visibility ON users;',
+          'DROP POLICY IF EXISTS tenant_member_visibility ON pages;',
+        ),
       },
     ];
 
