@@ -71,6 +71,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
 type RouteShape =
   | 'workspaces'
   | 'workspacePages'
+  | 'search'
   | 'pageUpdates'
   | 'pageGrant'
   | 'workspaceDatabases'
@@ -206,6 +207,15 @@ function matchRoute(pathname: string): MatchedRoute | null {
       param: pagesMatch[1],
       allow: 'GET, POST',
       methods: ['GET', 'POST'],
+    };
+  }
+  const searchMatch = /^\/v1\/workspaces\/([^/]+)\/search$/.exec(pathname);
+  if (searchMatch?.[1] !== undefined) {
+    return {
+      shape: 'search',
+      param: searchMatch[1],
+      allow: 'GET',
+      methods: ['GET'],
     };
   }
   const pageUpdatesMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/updates$/.exec(pathname);
@@ -395,6 +405,23 @@ function parseUpdatePageBody(body: Record<string, unknown>): UpdatePageInput {
       ? { parentId: body['parentId'] === null ? null : (body['parentId'] as string).toLowerCase() }
       : {}),
   };
+}
+
+function parseSearchQuery(searchParams: URLSearchParams): string {
+  const q = searchParams.get('q');
+  if (
+    q === null ||
+    q.trim().length < 1 ||
+    q.length > 200 ||
+    q.trim().length > 100 ||
+    q.includes('\0')
+  ) {
+    throw new NotNoteError(
+      'invalid_query',
+      'q must be non-blank, at most 200 raw characters and 100 trimmed characters, and contain no NUL',
+    );
+  }
+  return q;
 }
 
 function createInMemoryUpdatesForWorkspaceStore(store: WorkspacePageStore): PageUpdatesStore {
@@ -614,6 +641,20 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         const body = await readJsonObject(request);
         const created = await store.createPage(userId, workspaceId, parseCreatePageBody(body));
         sendJson(response, 201, created);
+        return;
+      }
+
+      if (route.shape === 'search') {
+        request.resume();
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const searchParams = new URL(request.url ?? '/', 'http://localhost').searchParams;
+        const query = parseSearchQuery(searchParams);
+        const searchFn = store.searchPages;
+        if (searchFn === undefined) {
+          throw new NotNoteError('internal_error', 'Page search is not supported');
+        }
+        const pages = await searchFn.call(store, userId, workspaceId, query);
+        sendJson(response, 200, { pages: [...pages] });
         return;
       }
 

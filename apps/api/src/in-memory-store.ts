@@ -38,11 +38,19 @@ export interface InMemoryPageGrantSeed {
   readonly userId: string;
   readonly level: AccessLevel;
 }
+export interface InMemoryPageSeed {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly title: string;
+  readonly parentId?: string | null;
+  readonly kind: PageKind;
+}
 export interface InMemoryStoreOptions {
   readonly now?: () => Date;
   readonly createId?: () => string;
   readonly workspaces?: readonly InMemoryWorkspaceSeed[];
   readonly grants?: readonly InMemoryPageGrantSeed[];
+  readonly pages?: readonly InMemoryPageSeed[];
 }
 
 interface MemoryWorkspace {
@@ -128,6 +136,36 @@ export function createInMemoryWorkspacePageStore(
     });
   }
 
+  for (const seed of options.pages ?? []) {
+    if (!isUuid(seed.workspaceId))
+      throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+    const wsId = seed.workspaceId.toLowerCase();
+    if (!workspaces.has(wsId))
+      throw new NotNoteError('workspace_not_found', 'Seed page workspace does not exist');
+    if (!isUuid(seed.id)) throw new NotNoteError('invalid_page_id', 'Page ID must be a UUID');
+    const id = seed.id.toLowerCase();
+    if (pages.has(id)) throw new NotNoteError('invalid_body', 'Page ID collision');
+    if (!isValidTitle(seed.title))
+      throw new NotNoteError('invalid_body', 'title must be a string without NUL characters');
+    if (seed.kind !== 'page' && seed.kind !== 'database_row')
+      throw new NotNoteError('invalid_body', 'Invalid page kind');
+    const parentId = normalizePageParent(seed.parentId);
+    pages.set(id, {
+      id,
+      workspaceId: wsId,
+      title: seed.title,
+      parentId,
+      kind: seed.kind,
+      createdAt: now().toISOString(),
+    });
+  }
+  for (const seed of pages.values()) {
+    if (seed.parentId === null) continue;
+    const parents = workspaceParentMap(seed.workspaceId);
+    if (!parents.has(seed.parentId) || wouldCreateCycle(parents, seed.id))
+      throw new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
+  }
+
   for (const seed of options.grants ?? []) {
     if (!isUuid(seed.workspaceId))
       throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
@@ -181,6 +219,29 @@ export function createInMemoryWorkspacePageStore(
     return map;
   }
 
+  async function listVisiblePages(
+    userId: string,
+    workspaceId: string,
+  ): Promise<readonly PageDto[]> {
+    if (!isUuid(workspaceId)) {
+      throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+    }
+    const normalizedWorkspaceId = workspaceId.toLowerCase();
+    requireMembership(userId, normalizedWorkspaceId);
+    const result: MemoryPage[] = [];
+    for (const page of pages.values()) {
+      if (page.workspaceId === normalizedWorkspaceId) {
+        result.push(page);
+      }
+    }
+    const beforeMap = workspaceParentMap(normalizedWorkspaceId);
+    const grants = grantsForWorkspace(normalizedWorkspaceId);
+    const visible = result.filter((page) =>
+      isPageListVisible(grants, pageChainFromParents(beforeMap, page.id), userId, 'manage'),
+    );
+    return sortByCreatedThenId(visible).map(toPageDto);
+  }
+
   return {
     async listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]> {
       const list: WorkspaceDto[] = [];
@@ -219,23 +280,18 @@ export function createInMemoryWorkspacePageStore(
     },
 
     async listPages(userId: string, workspaceId: string): Promise<readonly PageDto[]> {
-      if (!isUuid(workspaceId)) {
-        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
-      }
-      const normalizedWorkspaceId = workspaceId.toLowerCase();
-      requireMembership(userId, normalizedWorkspaceId);
-      const result: MemoryPage[] = [];
-      for (const page of pages.values()) {
-        if (page.workspaceId === normalizedWorkspaceId) {
-          result.push(page);
-        }
-      }
-      const beforeMap = workspaceParentMap(normalizedWorkspaceId);
-      const grants = grantsForWorkspace(normalizedWorkspaceId);
-      const visible = result.filter((page) =>
-        isPageListVisible(grants, pageChainFromParents(beforeMap, page.id), userId, 'manage'),
-      );
-      return sortByCreatedThenId(visible).map(toPageDto);
+      return listVisiblePages(userId, workspaceId);
+    },
+    async searchPages(
+      userId: string,
+      workspaceId: string,
+      query: string,
+    ): Promise<readonly PageDto[]> {
+      const needle = query.trim().toLowerCase();
+      const visible = await listVisiblePages(userId, workspaceId);
+      return visible
+        .filter((page) => page.kind === 'page' && page.title.toLowerCase().includes(needle))
+        .slice(0, 50);
     },
     async pageAccessLevel(userId: string, wsId: string, pageId: string): Promise<AccessLevel> {
       const ws = wsId.toLowerCase();

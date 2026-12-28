@@ -52,6 +52,7 @@ export interface WorkspacePageStore {
     targetUserId: string,
     level: AccessLevel,
   ): Promise<PageGrantDto>;
+  searchPages?(userId: string, workspaceId: string, query: string): Promise<readonly PageDto[]>;
 }
 
 export function isUuid(value: unknown): value is string {
