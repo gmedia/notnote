@@ -75,6 +75,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   view_not_found: 404,
   row_not_found: 404,
   property_name_conflict: 409,
+  database_not_found: 404,
 };
 
 type RouteShape =
@@ -86,6 +87,7 @@ type RouteShape =
   | 'pageGrants'
   | 'pageGrant'
   | 'workspaceDatabases'
+  | 'workspaceDatabase'
   | 'dataSourceRows'
   | 'dataSourceRow'
   | 'dataSourceProperties'
@@ -295,6 +297,18 @@ function matchRoute(pathname: string): MatchedRoute | null {
       allow: 'GET, POST',
       methods: ['GET', 'POST'],
     };
+  const dbItem = /^\/v1\/workspaces\/([^/]+)\/databases\/([^/]+)$/.exec(pathname);
+  if (dbItem !== null) {
+    const [, w, d] = dbItem;
+    if (w !== undefined && d !== undefined)
+      return {
+        shape: 'workspaceDatabase',
+        param: w,
+        secondParam: d,
+        allow: 'GET, PATCH',
+        methods: ['GET', 'PATCH'],
+      };
+  }
   const rsm = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows$/.exec(pathname);
   if (rsm?.[1] !== undefined && rsm[2] !== undefined) {
     return {
@@ -827,6 +841,36 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         const input = validateCreateDatabaseInput(body);
         const created = await databaseRowsStore.createDatabase(userId, workspaceId, input);
         sendJson(response, 201, created);
+        return;
+      }
+
+      if (route.shape === 'workspaceDatabase') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const databaseId = decodeRouteParam(route.secondParam ?? '', 'invalid_body');
+        if (method === 'GET') {
+          request.resume();
+          const getDatabase = databaseRowsStore.getDatabase;
+          if (!getDatabase) throw new NotNoteError('database_not_found', 'Database not found');
+          const database = await getDatabase.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            databaseId,
+          );
+          sendJson(response, 200, database);
+          return;
+        }
+        const body = await readJsonObject(request);
+        const renameDatabase = databaseRowsStore.renameDatabase;
+        if (!renameDatabase) throw new NotNoteError('database_not_found', 'Database not found');
+        const updated = await renameDatabase.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          databaseId,
+          body,
+        );
+        sendJson(response, 200, updated);
         return;
       }
 

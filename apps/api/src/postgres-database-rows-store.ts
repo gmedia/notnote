@@ -15,6 +15,7 @@ import {
   validateAddPropertyInput,
   validateCreateDatabaseInput,
   validateListRowsQuery,
+  validateRenameDatabaseTitle,
   validateRowValues,
   validateViewConfigForTypes,
 } from './database-rows.js';
@@ -62,6 +63,16 @@ export const LIST_DATA_SOURCES_SQL =
   'SELECT id, database_id FROM data_sources WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
 export const LIST_PROPERTIES_SQL =
   'SELECT data_source_id, name, type, position FROM properties WHERE workspace_id = $1 ORDER BY position ASC';
+export const SELECT_DATABASE_SQL =
+  'SELECT id, title FROM databases WHERE workspace_id = $1 AND id = $2';
+export const SELECT_DATABASE_FOR_UPDATE_SQL =
+  'SELECT id FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
+export const UPDATE_DATABASE_TITLE_SQL =
+  'UPDATE databases SET title = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2';
+export const DATABASE_DATA_SOURCES_SQL =
+  'SELECT id, database_id FROM data_sources WHERE workspace_id = $1 AND database_id = $2 ORDER BY created_at ASC, id ASC';
+export const DATABASE_PROPERTIES_SQL =
+  'SELECT data_source_id, name, type, position FROM properties WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC';
 export const LIST_VIEWS_SQL =
   'SELECT id, data_source_id, name, config, config::text AS config_text, position FROM views WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC, id ASC';
 export const SELECT_VIEW_SQL =
@@ -139,6 +150,44 @@ function isDatabasePropertyType(value: unknown): value is DatabasePropertyType {
   return typeof value === 'string' && PROPERTY_TYPE_SET.has(value);
 }
 
+function toCreatedDatabaseDtos(
+  dbs: readonly DbRow[],
+  dss: readonly DbRow[],
+  props: readonly DbRow[],
+): CreatedDatabaseDto[] {
+  const dsByDb = new Map<string, string>();
+  for (const r of dss) {
+    const databaseId = String(r.database_id).toLowerCase();
+    if (!dsByDb.has(databaseId)) dsByDb.set(databaseId, String(r.id).toLowerCase());
+  }
+  const propsByDs = new Map<string, DatabasePropertyDto[]>();
+  for (const r of props) {
+    const type = r.type;
+    if (!isDatabasePropertyType(type)) continue;
+    const dsId = String(r.data_source_id).toLowerCase();
+    const dto: DatabasePropertyDto = {
+      name: String(r.name),
+      type,
+      position: Number(r.position),
+    };
+    const list = propsByDs.get(dsId);
+    if (list === undefined) propsByDs.set(dsId, [dto]);
+    else list.push(dto);
+  }
+  const out: CreatedDatabaseDto[] = [];
+  for (const r of dbs) {
+    const id = String(r.id).toLowerCase();
+    const dataSourceId = dsByDb.get(id);
+    if (dataSourceId === undefined) continue;
+    const properties = (propsByDs.get(dataSourceId) ?? [])
+      .slice()
+      .sort((a, b) => a.position - b.position)
+      .map((p) => ({ name: p.name, type: p.type, position: p.position }));
+    out.push({ id, dataSourceId, title: String(r.title), properties });
+  }
+  return out;
+}
+
 export function createPostgresDatabaseRowsStore(
   options: PostgresDatabaseRowsStoreOptions,
 ): DatabaseRowsStore {
@@ -155,6 +204,25 @@ export function createPostgresDatabaseRowsStore(
     const props = await c.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
     return new Map(props.rows.map((r) => [String(r.name), String(r.type)]));
   }
+
+  async function databaseDto(
+    client: PoolClient,
+    ws: string,
+    dbId: string,
+    dbRow: DbRow,
+  ): Promise<CreatedDatabaseDto> {
+    const dsRes = await client.query<DbRow>(DATABASE_DATA_SOURCES_SQL, [ws, dbId]);
+    const firstDs = dsRes.rows[0];
+    const firstDsId = firstDs === undefined ? '' : String(firstDs.id).toLowerCase();
+    const propRes =
+      firstDsId === ''
+        ? { rows: [] as DbRow[] }
+        : await client.query<DbRow>(DATABASE_PROPERTIES_SQL, [ws, firstDsId]);
+    const dto = toCreatedDatabaseDtos([dbRow], dsRes.rows, propRes.rows)[0];
+    if (dto === undefined) throw new NotNoteError('database_not_found', 'Database not found');
+    return dto;
+  }
+
   return {
     async createDatabase(userId, wsId, body) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
@@ -259,38 +327,36 @@ export function createPostgresDatabaseRowsStore(
         const dbsRes = await client.query<DbRow>(LIST_DATABASES_SQL, [ws]);
         const dsRes = await client.query<DbRow>(LIST_DATA_SOURCES_SQL, [ws]);
         const propRes = await client.query<DbRow>(LIST_PROPERTIES_SQL, [ws]);
+        return toCreatedDatabaseDtos(dbsRes.rows, dsRes.rows, propRes.rows);
+      });
+    },
 
-        const dsByDb = new Map<string, string>();
-        for (const r of dsRes.rows) {
-          const databaseId = String(r.database_id).toLowerCase();
-          if (!dsByDb.has(databaseId)) dsByDb.set(databaseId, String(r.id).toLowerCase());
-        }
-        const propsByDs = new Map<string, DatabasePropertyDto[]>();
-        for (const r of propRes.rows) {
-          const type = r.type;
-          if (!isDatabasePropertyType(type)) continue;
-          const dsId = String(r.data_source_id).toLowerCase();
-          const dto: DatabasePropertyDto = {
-            name: String(r.name),
-            type,
-            position: Number(r.position),
-          };
-          const list = propsByDs.get(dsId);
-          if (list === undefined) propsByDs.set(dsId, [dto]);
-          else list.push(dto);
-        }
-        const out: CreatedDatabaseDto[] = [];
-        for (const r of dbsRes.rows) {
-          const id = String(r.id).toLowerCase();
-          const dataSourceId = dsByDb.get(id);
-          if (dataSourceId === undefined) continue;
-          const properties = (propsByDs.get(dataSourceId) ?? [])
-            .slice()
-            .sort((a, b) => a.position - b.position)
-            .map((p) => ({ name: p.name, type: p.type, position: p.position }));
-          out.push({ id, dataSourceId, title: String(r.title), properties });
-        }
-        return out;
+    async getDatabase(userId, wsId, databaseId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const found = await client.query<DbRow>(SELECT_DATABASE_SQL, [ws, dbId]);
+        const row = found.rows[0];
+        if (row === undefined) throw new NotNoteError('database_not_found', 'Database not found');
+        return databaseDto(client, ws, dbId, row);
+      });
+    },
+
+    async renameDatabase(userId, wsId, databaseId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const locked = await client.query<DbRow>(SELECT_DATABASE_FOR_UPDATE_SQL, [ws, dbId]);
+        if (locked.rows.length === 0)
+          throw new NotNoteError('database_not_found', 'Database not found');
+        const storedTitle = validateRenameDatabaseTitle(body);
+        await client.query(UPDATE_DATABASE_TITLE_SQL, [ws, dbId, storedTitle]);
+        const fresh = await client.query<DbRow>(SELECT_DATABASE_SQL, [ws, dbId]);
+        const row = fresh.rows[0];
+        if (row === undefined) throw new NotNoteError('database_not_found', 'Database not found');
+        return databaseDto(client, ws, dbId, row);
       });
     },
 
