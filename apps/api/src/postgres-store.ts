@@ -59,6 +59,10 @@ export const WORKSPACE_USER_GRANTS_SQL =
   'SELECT page_id, level FROM grants WHERE workspace_id = $1 AND user_id = $2 AND page_id IS NOT NULL';
 export const UPSERT_PAGE_GRANT_SQL =
   'INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, page_id, user_id) WHERE page_id IS NOT NULL AND user_id IS NOT NULL DO UPDATE SET level = EXCLUDED.level, updated_at = now() RETURNING level';
+export const LIST_PAGE_GRANTS_SQL =
+  'SELECT page_id, user_id, level FROM grants WHERE workspace_id = $1 AND page_id = $2 AND user_id IS NOT NULL ORDER BY user_id ASC';
+export const DELETE_PAGE_GRANT_SQL =
+  'DELETE FROM grants WHERE workspace_id = $1 AND page_id = $2 AND user_id = $3';
 
 export interface PostgresStoreOptions {
   readonly pool: Pool;
@@ -94,6 +98,7 @@ type PageWorkspaceRow = {
 
 type ChainGrantRow = { page_id: string; depth: number | string; level: string | null };
 type UserGrantRow = { page_id: string; level: string };
+type PageGrantListRow = { page_id: unknown; user_id: unknown; level: unknown };
 function parseGrantLevel(value: string): AccessLevel {
   if (!isAccessLevel(value)) throw new Error('Unexpected grant level in database row');
   return value;
@@ -637,6 +642,49 @@ export function createPostgresWorkspacePageStore(
         const row = upserted.rows[0];
         if (row === undefined) throw new Error('Grant upsert returned no row');
         return { pageId: pid, userId: targetId, level: parseGrantLevel(row.level) };
+      });
+    },
+    async listPageGrants(userId, workspaceId, pageId): Promise<readonly PageGrantDto[]> {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const pid = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, callerId)))
+          throw new NotNoteError('forbidden', 'Forbidden');
+        const existing = await client.query(PAGE_ID_SQL, [wsId, pid]);
+        if (existing.rows.length === 0) throw new NotNoteError('page_not_found', 'Page not found');
+        await assertMin(client, wsId, pid, callerId, 'manage');
+        const listed = await client.query<PageGrantListRow>(LIST_PAGE_GRANTS_SQL, [wsId, pid]);
+        const grants: PageGrantDto[] = [];
+        for (const row of listed.rows) {
+          if (
+            typeof row.page_id !== 'string' ||
+            typeof row.user_id !== 'string' ||
+            typeof row.level !== 'string'
+          ) {
+            throw new Error('Unexpected grant row in database result');
+          }
+          grants.push({
+            pageId: row.page_id.toLowerCase(),
+            userId: row.user_id.toLowerCase(),
+            level: parseGrantLevel(row.level),
+          });
+        }
+        return grants;
+      });
+    },
+    async deletePageGrant(userId, workspaceId, pageId, targetUserId): Promise<void> {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const pid = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      const targetId = requireUuid(targetUserId, 'invalid_body', 'userId');
+      await withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, callerId)))
+          throw new NotNoteError('forbidden', 'Forbidden');
+        const existing = await client.query(PAGE_ID_SQL, [wsId, pid]);
+        if (existing.rows.length === 0) throw new NotNoteError('page_not_found', 'Page not found');
+        await assertMin(client, wsId, pid, callerId, 'manage');
+        await client.query(DELETE_PAGE_GRANT_SQL, [wsId, pid, targetId]);
       });
     },
   };

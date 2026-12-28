@@ -436,5 +436,40 @@ export function createInMemoryWorkspacePageStore(
       mutablePageGrants(wsId, pid).set(targetId, level);
       return { pageId: pid, userId: targetId, level };
     },
+    async listPageGrants(userId, workspaceId, pageId): Promise<readonly PageGrantDto[]> {
+      const wsId = workspaceId.toLowerCase();
+      const pid = pageId.toLowerCase();
+      if (!isUuid(workspaceId))
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      if (!isUuid(pageId)) throw new NotNoteError('invalid_page_id', 'Page ID must be a UUID');
+      const workspace = workspaces.get(wsId);
+      if (!workspace?.members.has(userId)) throw new NotNoteError('forbidden', 'Forbidden');
+      const page = pages.get(pid);
+      if (page?.workspaceId !== wsId) throw new NotNoteError('page_not_found', 'Page not found');
+      assertPageLevel(wsId, workspaceParentMap(wsId), pid, userId, 'manage');
+      const pageGrants = grantsForWorkspace(wsId).get(pid);
+      const list: PageGrantDto[] = [];
+      if (pageGrants !== undefined) {
+        for (const [grantUserId, level] of pageGrants) {
+          list.push({ pageId: pid, userId: grantUserId.toLowerCase(), level });
+        }
+      }
+      return list.sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+    },
+    async deletePageGrant(userId, workspaceId, pageId, targetUserId): Promise<void> {
+      const wsId = workspaceId.toLowerCase();
+      const pid = pageId.toLowerCase();
+      const targetId = targetUserId.toLowerCase();
+      if (!isUuid(workspaceId))
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      if (!isUuid(pageId)) throw new NotNoteError('invalid_page_id', 'Page ID must be a UUID');
+      if (!isUuid(targetUserId)) throw new NotNoteError('invalid_body', 'userId must be a UUID');
+      const workspace = workspaces.get(wsId);
+      if (!workspace?.members.has(userId)) throw new NotNoteError('forbidden', 'Forbidden');
+      const page = pages.get(pid);
+      if (page?.workspaceId !== wsId) throw new NotNoteError('page_not_found', 'Page not found');
+      assertPageLevel(wsId, workspaceParentMap(wsId), pid, userId, 'manage');
+      grantsByWorkspace.get(wsId)?.get(pid)?.delete(targetId);
+    },
   };
 }
