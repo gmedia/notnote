@@ -8,6 +8,7 @@ import {
   parseViewBody,
   readStoredViewConfig,
   validateAddPropertyInput,
+  validateBulkRowItems,
   validateCreateDatabaseInput,
   validateRenameDatabaseTitle,
   validateViewConfigForTypes,
@@ -240,6 +241,45 @@ export function createInMemoryDatabaseRowsStore(
       };
       rows.set(key(ws, id), row);
       return toRowDto(row);
+    },
+
+    async bulkAddRows(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const validatedItems = validateBulkRowItems(body, typeMap(ws, ds));
+      const staged: { row: RowRec; page: PageRec }[] = [];
+      const reservedIds = new Set<string>();
+      for (const vi of validatedItems) {
+        const pageId = nextId((x) => pages.has(key(ws, x)) || reservedIds.has(x));
+        reservedIds.add(pageId);
+        const id = nextId((x) => x === pageId || rows.has(key(ws, x)) || reservedIds.has(x));
+        reservedIds.add(id);
+        staged.push({
+          page: {
+            id: pageId,
+            workspaceId: ws,
+            title: vi.pageTitle,
+            parentId: null,
+            kind: 'database_row',
+          },
+          row: {
+            id,
+            workspaceId: ws,
+            dataSourceId: ds,
+            pageId,
+            values: structuredClone(vi.values),
+          },
+        });
+      }
+      const created: DatabaseRowDto[] = [];
+      for (const { page, row } of staged) {
+        pages.set(key(ws, page.id), page);
+        rows.set(key(ws, row.id), row);
+        created.push(toRowDto(row));
+      }
+      return created;
     },
 
     async updateRow(userId, wsId, dsId, rowId, body: unknown) {

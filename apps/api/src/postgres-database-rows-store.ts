@@ -15,6 +15,7 @@ import {
 import {
   parseViewBody,
   validateAddPropertyInput,
+  validateBulkRowItems,
   validateCreateDatabaseInput,
   validateListRowsQuery,
   validateRenameDatabaseTitle,
@@ -286,6 +287,25 @@ export function createPostgresDatabaseRowsStore(
         const json = JSON.stringify(valid.values);
         const ins = await client.query<DbRow>(INSERT_DATABASE_ROW_SQL, [ws, ds, pageId, json]);
         return toRowDto(ins.rows[0]);
+      });
+    },
+
+    async bulkAddRows(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const types = await dsProps(client, ws, ds);
+        const validatedItems = validateBulkRowItems(body, types);
+        const created: DatabaseRowDto[] = [];
+        for (const vi of validatedItems) {
+          const pgRes = await client.query<DbRow>(INSERT_ROW_PAGE_SQL, [ws, vi.pageTitle]);
+          const pageId = oneId(pgRes.rows);
+          const json = JSON.stringify(vi.values);
+          const ins = await client.query<DbRow>(INSERT_DATABASE_ROW_SQL, [ws, ds, pageId, json]);
+          created.push(toRowDto(ins.rows[0]));
+        }
+        return created;
       });
     },
 
