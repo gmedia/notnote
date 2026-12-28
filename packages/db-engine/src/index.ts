@@ -429,3 +429,16 @@ export type {
   ValidatedViewSort,
   ViewRowGroup,
 } from './view-config.js';
+export {
+  getPageSnapshotPointer,
+  normalizeBigintParam,
+  readPageUpdatesSince,
+  savePageSnapshotPointer,
+} from './snapshot-log.js';
+export type {
+  DocUpdateChunk,
+  PageSnapshotPointer,
+  PageUpdatesBatch,
+  SaveSnapshotPointerInput,
+  SaveSnapshotPointerResult,
+} from './snapshot-log.js';
