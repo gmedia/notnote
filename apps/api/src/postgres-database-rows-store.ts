@@ -58,9 +58,9 @@ export const NEXT_VIEW_POSITION_SQL =
 export const INSERT_VIEW_SQL =
   'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id, data_source_id, name, config, config::text AS config_text, position';
 export const UPDATE_VIEW_SQL =
-  'UPDATE views SET name = $4, config = $5::jsonb, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, config::text AS config_text, position';
+  'UPDATE views SET name = $4, config = $5::jsonb WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, config::text AS config_text, position';
 export const UPDATE_VIEW_NAME_SQL =
-  'UPDATE views SET name = $4, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, config::text AS config_text, position';
+  'UPDATE views SET name = $4 WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, config::text AS config_text, position';
 export const DELETE_VIEW_SQL =
   'DELETE FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id';
 
