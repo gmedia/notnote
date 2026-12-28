@@ -507,6 +507,17 @@ export function createInMemoryDatabaseRowsStore(
       return { name: rec.name, type: rec.type, position: rec.position };
     },
 
+    async listDataSourceProperties(userId, wsId, dsId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      return (propsByDs.get(key(ws, ds)) ?? [])
+        .slice()
+        .sort((a, b) => (a.position !== b.position ? a.position - b.position : cmp(a.name, b.name)))
+        .map((p) => ({ name: p.name, type: p.type, position: p.position }));
+    },
+
     async putDatabaseGrant(userId, wsId, databaseId, targetUserId, level) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');

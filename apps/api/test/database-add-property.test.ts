@@ -307,7 +307,7 @@ it('POST /properties adds trimmed columns with max+1 positions, keeps rows, filt
   expect(maxOk.json).toEqual({ name: 'x'.repeat(100), type: 'text', position: 5 });
 });
 
-it('enforces auth, membership, UUID, missing data source, and 405 Allow POST on /properties', async () => {
+it('enforces auth, membership, UUID, missing data source, and 405 Allow GET, POST on /properties', async () => {
   const u = await start();
   const ws = await makeWs(u, ALICE);
   const db = await makeDb(u, ws, 'SecureDB', [{ name: 'Name', type: 'title' }]);
@@ -341,18 +341,16 @@ it('enforces auth, membership, UUID, missing data source, and 405 Allow POST on 
     'invalid_data_source_id',
   );
 
-  for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) {
-    const r = await api(
-      u,
-      method,
-      pp,
-      ALICE,
-      method === 'POST' ? { name: 'A', type: 'text' } : undefined,
-    );
+  for (const method of ['PUT', 'PATCH', 'DELETE']) {
+    const r = await api(u, method, pp, ALICE);
     expect(r.status).toBe(405);
-    expect(r.headers.get('allow')).toBe('POST');
-    if (method !== 'GET') expect(codeOf(r.json)).toBe('method_not_allowed');
+    expect(r.headers.get('allow')).toBe('GET, POST');
+    expect(codeOf(r.json)).toBe('method_not_allowed');
   }
+
+  const getOk = await api(u, 'GET', pp, ALICE);
+  expect(getOk.status).toBe(200);
+  expect(getOk.json).toEqual({ properties: [{ name: 'Name', type: 'title', position: 0 }] });
 
   expect(await listDbProperties(u, ws, db.id)).toEqual([
     { name: 'Name', type: 'title', position: 0 },

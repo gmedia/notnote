@@ -117,6 +117,11 @@ export interface DatabaseRowsStore {
   ): Promise<DatabaseViewDto>;
   deleteView?(userId: string, ws: string, ds: string, viewId: string): Promise<void>;
   addProperty?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabasePropertyDto>;
+  listDataSourceProperties?(
+    userId: string,
+    ws: string,
+    ds: string,
+  ): Promise<readonly DatabasePropertyDto[]>;
   putDatabaseGrant?(
     userId: string,
     ws: string,
