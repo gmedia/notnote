@@ -293,6 +293,16 @@ export function validateRenameDatabaseTitle(body: unknown): string {
   return storedTitle;
 }
 
+export function validateRenameWorkspaceName(body: unknown): string {
+  if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'name'))
+    return bad('invalid_body', 'Body must be an object with only name');
+  const name = body['name'];
+  if (!isCleanLength(name, 1, 200)) return bad('invalid_body', 'Invalid name');
+  const storedName = name.trim();
+  if (storedName.length < 1) return bad('invalid_body', 'Invalid name');
+  return storedName;
+}
+
 export function isIsoCalendarDate(v: unknown): v is string {
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
   const t = Date.parse(v + 'T00:00:00Z');

@@ -80,6 +80,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
 
 type RouteShape =
   | 'workspaces'
+  | 'workspaceDetail'
   | 'workspacePages'
   | 'search'
   | 'pageUpdates'
@@ -221,6 +222,15 @@ function readCorsOrigin(raw: string | undefined): string | undefined {
 function matchRoute(pathname: string): MatchedRoute | null {
   if (/^\/v1\/workspaces$/.test(pathname)) {
     return { shape: 'workspaces', allow: 'GET, POST', methods: ['GET', 'POST'] };
+  }
+  const workspaceMatch = /^\/v1\/workspaces\/([^/]+)$/.exec(pathname);
+  if (workspaceMatch?.[1] !== undefined) {
+    return {
+      shape: 'workspaceDetail',
+      param: workspaceMatch[1],
+      allow: 'GET, PATCH',
+      methods: ['GET', 'PATCH'],
+    };
   }
   const pagesMatch = /^\/v1\/workspaces\/([^/]+)\/pages$/.exec(pathname);
   if (pagesMatch?.[1] !== undefined) {
@@ -821,6 +831,26 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         const body = await readJsonObject(request);
         const created = await store.createWorkspace(userId, parseWorkspaceBody(body));
         sendJson(response, 201, created);
+        return;
+      }
+
+      if (route.shape === 'workspaceDetail') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        if (method === 'GET') {
+          request.resume();
+          const getWorkspace = store.getWorkspace;
+          if (getWorkspace === undefined) {
+            throw new NotNoteError('workspace_not_found', 'Workspace not found');
+          }
+          sendJson(response, 200, await getWorkspace.call(store, userId, workspaceId));
+          return;
+        }
+        const body = await readJsonObject(request);
+        const renameWorkspace = store.renameWorkspace;
+        if (renameWorkspace === undefined) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        sendJson(response, 200, await renameWorkspace.call(store, userId, workspaceId, body));
         return;
       }
 
