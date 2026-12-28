@@ -55,6 +55,13 @@ export { isIsoCalendarDate, matchesValidatedFilter } from './database-rows.js';
 export type { CreateDatabaseInput, CreatedDatabaseDto } from './database-rows.js';
 export type { DatabasePropertyType, DatabaseRowDto, DatabaseRowsStore } from './database-rows.js';
 export type { ListRowsQuery, ListRowsResult } from './database-rows.js';
+export { validateViewConfigForTypes } from './database-rows.js';
+export type {
+  DatabaseViewConfigDto,
+  DatabaseViewDto,
+  DatabaseViewFilterDto,
+  DatabaseViewSortDto,
+} from './database-rows.js';
 export { createInMemoryDatabaseRowsStore } from './in-memory-database-rows-store.js';
 export type { InMemoryDatabaseRowsStoreOptions } from './in-memory-database-rows-store.js';
 export { createPostgresDatabaseRowsStore } from './postgres-database-rows-store.js';

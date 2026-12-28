@@ -1,11 +1,18 @@
 import { withWorkspaceTransaction } from '@notnote/db-engine';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
-import { buildListRowsSql, isPlainObject } from './database-rows.js';
 import {
+  attachRawViewConfigJson,
+  buildListRowsSql,
+  isPlainObject,
+  readStoredViewConfig,
+} from './database-rows.js';
+import {
+  parseViewBody,
   validateCreateDatabaseInput,
   validateListRowsQuery,
   validateRowValues,
+  validateViewConfigForTypes,
 } from './database-rows.js';
 import type {
   CreatedDatabaseDto,
@@ -13,10 +20,11 @@ import type {
   DatabasePropertyType,
   DatabaseRowDto,
   DatabaseRowsStore,
+  DatabaseViewDto,
   RowValues,
 } from './database-rows.js';
 import { isUuid } from './repository.js';
-import { MEMBERSHIP_SQL } from './postgres-store.js';
+import { LOCK_WORKSPACE_SQL, MEMBERSHIP_SQL } from './postgres-store.js';
 
 export const DATA_SOURCE_ID_SQL = 'SELECT id FROM data_sources WHERE workspace_id = $1 AND id = $2';
 export const DATA_SOURCE_PROPERTIES_SQL =
@@ -37,6 +45,24 @@ export const LIST_DATA_SOURCES_SQL =
   'SELECT id, database_id FROM data_sources WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
 export const LIST_PROPERTIES_SQL =
   'SELECT data_source_id, name, type, position FROM properties WHERE workspace_id = $1 ORDER BY position ASC';
+export const LIST_VIEWS_SQL =
+  'SELECT id, data_source_id, name, config, config::text AS config_text, position FROM views WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC, id ASC';
+export const SELECT_VIEW_SQL =
+  'SELECT id, data_source_id, name, config, config::text AS config_text, position FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3';
+export const VIEW_NAME_CONFLICT_SQL =
+  'SELECT id FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND name = $3';
+export const UPDATE_VIEW_NAME_CONFLICT_SQL =
+  'SELECT id FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND name = $3 AND id <> $4';
+export const NEXT_VIEW_POSITION_SQL =
+  'SELECT COALESCE((SELECT max(position) + 1 FROM views WHERE workspace_id = $1 AND data_source_id = $2), 0)::int AS position';
+export const INSERT_VIEW_SQL =
+  'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id, data_source_id, name, config, config::text AS config_text, position';
+export const UPDATE_VIEW_SQL =
+  'UPDATE views SET name = $4, config = $5::jsonb WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, config::text AS config_text, position';
+export const UPDATE_VIEW_NAME_SQL =
+  'UPDATE views SET name = $4 WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, config::text AS config_text, position';
+export const DELETE_VIEW_SQL =
+  'DELETE FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id';
 
 export type PostgresDatabaseRowsStoreOptions = { readonly pool: Pool };
 type DbRow = {
@@ -49,6 +75,8 @@ type DbRow = {
   data_source_id?: unknown;
   title?: unknown;
   position?: unknown;
+  config?: unknown;
+  config_text?: unknown;
 };
 
 function requireUuid(value: unknown, code: string, label: string): string {
@@ -67,6 +95,20 @@ function toRowDto(row: DbRow | undefined): DatabaseRowDto {
   const id = String(row.id).toLowerCase();
   const pageId = String(row.page_id).toLowerCase();
   return { id, pageId, values: structuredClone(row.values) };
+}
+
+function toViewDto(row: DbRow | undefined): DatabaseViewDto {
+  if (row === undefined || !isPlainObject(row.config)) throw new Error('Bad view row');
+  const position = Number(row.position);
+  if (!Number.isInteger(position) || position < 0) throw new Error('Bad view position');
+  const dto: DatabaseViewDto = {
+    id: String(row.id).toLowerCase(),
+    dataSourceId: String(row.data_source_id).toLowerCase(),
+    name: String(row.name),
+    config: readStoredViewConfig(row.config),
+    position,
+  };
+  return typeof row.config_text === 'string' ? attachRawViewConfigJson(dto, row.config_text) : dto;
 }
 
 const LISTED_PROPERTY_TYPES: ReadonlySet<string> = new Set(['title', 'text', 'number', 'checkbox']);
@@ -179,6 +221,88 @@ export function createPostgresDatabaseRowsStore(
           out.push({ id, dataSourceId, title: String(r.title), properties });
         }
         return out;
+      });
+    },
+
+    async listViews(userId, wsId, dsId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        const res = await client.query<DbRow>(LIST_VIEWS_SQL, [ws, ds]);
+        return res.rows.map((row) => toViewDto(row));
+      });
+    },
+
+    async createView(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const types = await dsProps(client, ws, ds);
+        const parsed = parseViewBody(body);
+        const config = validateViewConfigForTypes(types, parsed.hasConfig ? parsed.config : {});
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const dup = await client.query(VIEW_NAME_CONFLICT_SQL, [ws, ds, parsed.name]);
+        if (dup.rows.length > 0)
+          throw new NotNoteError('view_name_conflict', 'View name already exists in data source');
+        const nextPos = await client.query<DbRow>(NEXT_VIEW_POSITION_SQL, [ws, ds]);
+        const position = Number(nextPos.rows[0]?.position ?? 0);
+        const ins = await client.query<DbRow>(INSERT_VIEW_SQL, [
+          ws,
+          ds,
+          parsed.name,
+          JSON.stringify(config),
+          position,
+        ]);
+        return toViewDto(ins.rows[0]);
+      });
+    },
+
+    async updateView(userId, wsId, dsId, viewId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const types = await dsProps(client, ws, ds);
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const existing = await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, vid]);
+        const current = existing.rows[0];
+        if (current === undefined) throw new NotNoteError('view_not_found', 'View not found');
+        const parsed = parseViewBody(body);
+        if (!parsed.hasConfig) readStoredViewConfig(current.config);
+        const config = parsed.hasConfig
+          ? validateViewConfigForTypes(types, parsed.config)
+          : undefined;
+        const dup = await client.query(UPDATE_VIEW_NAME_CONFLICT_SQL, [ws, ds, parsed.name, vid]);
+        if (dup.rows.length > 0)
+          throw new NotNoteError('view_name_conflict', 'View name already exists in data source');
+        const upd =
+          config === undefined
+            ? await client.query<DbRow>(UPDATE_VIEW_NAME_SQL, [ws, ds, vid, parsed.name])
+            : await client.query<DbRow>(UPDATE_VIEW_SQL, [
+                ws,
+                ds,
+                vid,
+                parsed.name,
+                JSON.stringify(config),
+              ]);
+        if (upd.rows.length === 0) throw new NotNoteError('view_not_found', 'View not found');
+        return toViewDto(upd.rows[0]);
+      });
+    },
+
+    async deleteView(userId, wsId, dsId, viewId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        const del = await client.query<DbRow>(DELETE_VIEW_SQL, [ws, ds, vid]);
+        if (del.rows.length === 0) throw new NotNoteError('view_not_found', 'View not found');
       });
     },
   };

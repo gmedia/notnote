@@ -726,3 +726,430 @@ test(
     }
   },
 );
+
+test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => {
+  type ViewShape = {
+    id: string;
+    dataSourceId: string;
+    name: string;
+    config: {
+      filters: Array<{ prop: string; op: string; value?: string }>;
+      sorts: Array<{ prop: string; order: string }>;
+    };
+    position: number;
+  };
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_views_it_' + randomBytes(6).toString('hex');
+  const urlForDb = (base: string, db: string) =>
+    Object.assign(new URL(base), { pathname: `/${db}` }).href;
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: urlForDb(adminBase, testDb), max: 4 });
+  const appPool = new Pool({ connectionString: urlForDb(appBase, testDb), max: 2 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  let done: Promise<number> | undefined;
+  let createdDb = false;
+  const out: string[] = [];
+  const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    createdDb = true;
+    const applied = await applyMigrations(adminPool);
+    assert.ok(applied.includes('0001') && applied.includes('0002'), '0001 and 0002 applied');
+    const roleRes = await appPool.query(
+      'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
+    );
+    assert.deepEqual(roleRes.rows[0], { u: 'notnote_app', rolsuper: false, rolbypassrls: false });
+    const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
+    for (const u of ['vw-alice', 'vw-outsider']) {
+      const uid = resolveStubUserId(u);
+      await aq('INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)', [
+        uid,
+        'stub:' + u,
+        u,
+      ]);
+    }
+    const ws = randomUUID();
+    await aq(WS_SQL, [ws, 'ViewsWS', 'itv-' + ws.slice(0, 8)]);
+    await aq(MEM_SQL, [ws, resolveStubUserId('vw-alice')]);
+    const env = {
+      API_PORT: '0',
+      DATABASE_URL: urlForDb(appBase, testDb),
+      DATABASE_ADMIN_URL: urlForDb(adminBase, testDb),
+    };
+    const running = runServer({
+      env,
+      signals,
+      stdout: {
+        write: (s: string) => {
+          out.push(s);
+        },
+      },
+      stderr: {
+        write: (s: string) => {
+          errs.push(s);
+        },
+      },
+      stopLimitMs: 2_000,
+    });
+    done = running;
+    for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
+    assert.ok(url !== '');
+    const call = async (m: string, pth: string, subj?: string, b?: unknown) => {
+      const headers: Record<string, string> = {};
+      if (subj !== undefined) headers['authorization'] = 'Bearer stub:' + subj;
+      if (b !== undefined) headers['content-type'] = 'application/json';
+      const payload =
+        b !== undefined && m !== 'GET' && m !== 'HEAD' ? JSON.stringify(b) : undefined;
+      const init = { method: m, headers, ...(payload === undefined ? {} : { body: payload }) };
+      const res = await fetch(url + pth, init);
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, text, json };
+    };
+    const codeOf = (j: unknown) => (j as { error?: { code?: string } }).error?.code ?? '';
+    const vp = (ds: string) => `/v1/workspaces/${ws}/data-sources/${ds}/views`;
+    const vpOne = (ds: string, v: string) => `${vp(ds)}/${v}`;
+    const props = [
+      p('Name', 'title'),
+      p('Notes', 'text'),
+      p('Score', 'number'),
+      p('Done', 'checkbox'),
+    ];
+    const cA = await call('POST', dbP(ws), 'vw-alice', { title: 'ViewsDB1', properties: props });
+    assert.equal(cA.status, 201, cA.text);
+    const dsA = (cA.json as { dataSourceId: string }).dataSourceId;
+    const cB = await call('POST', dbP(ws), 'vw-alice', { title: 'ViewsDB2', properties: props });
+    assert.equal(cB.status, 201, cB.text);
+    const dsB = (cB.json as { dataSourceId: string }).dataSourceId;
+    assert.notEqual(dsA, dsB);
+
+    const cfg1 = {
+      filters: [
+        { prop: 'Score', op: 'gte', value: '5' },
+        { prop: 'Done', op: 'eq', value: 'true' },
+      ],
+      sorts: [{ prop: 'Name', order: 'asc' }],
+    };
+    const p1 = await call('POST', vp(dsA), 'vw-alice', { name: '  Active  ', config: cfg1 });
+    assert.equal(p1.status, 201, p1.text);
+    const v1 = p1.json as ViewShape;
+    assert.equal(v1.position, 0);
+    assert.equal(v1.name, 'Active');
+    assert.equal(v1.dataSourceId, dsA);
+    assert.deepEqual(v1.config, cfg1);
+    const p2 = await call('POST', vp(dsA), 'vw-alice', { name: 'Second' });
+    assert.equal(p2.status, 201, p2.text);
+    const v2 = p2.json as ViewShape;
+    assert.equal(v2.position, 1);
+    assert.deepEqual(v2.config, { filters: [], sorts: [] });
+
+    const list1 = await call('GET', vp(dsA), 'vw-alice');
+    assert.equal(list1.status, 200, list1.text);
+    const listed1 = (list1.json as { views: ViewShape[] }).views;
+    assert.deepEqual(
+      listed1.map((v) => v.id),
+      [v1.id, v2.id],
+    );
+    assert.deepEqual(
+      listed1.map((v) => v.position),
+      [0, 1],
+    );
+
+    const uKeep = await call('PUT', vpOne(dsA, v1.id), 'vw-alice', { name: 'Renamed active' });
+    assert.equal(uKeep.status, 200, uKeep.text);
+    const vuKeep = uKeep.json as ViewShape;
+    assert.equal(vuKeep.name, 'Renamed active');
+    assert.deepEqual(vuKeep.config, cfg1);
+    assert.equal(vuKeep.position, 0);
+    assert.deepEqual(
+      (await aq('SELECT config FROM views WHERE id = $1', [v1.id])).rows[0]?.config,
+      cfg1,
+    );
+
+    const cfg2 = {
+      filters: [{ prop: 'Notes', op: 'contains', value: 'keep' }],
+      sorts: [{ prop: 'Score', order: 'desc' }],
+    };
+    const uRepl = await call('PUT', vpOne(dsA, v1.id), 'vw-alice', {
+      name: 'Renamed active',
+      config: cfg2,
+    });
+    assert.equal(uRepl.status, 200, uRepl.text);
+    assert.deepEqual((uRepl.json as ViewShape).config, cfg2);
+    const savedCfg = (await aq('SELECT config FROM views WHERE id = $1', [v1.id])).rows[0]
+      ?.config as ViewShape['config'];
+    assert.deepEqual(savedCfg, cfg2);
+    assert.ok(Array.isArray(savedCfg.filters) && Array.isArray(savedCfg.sorts));
+    assert.deepEqual(savedCfg.filters, [{ prop: 'Notes', op: 'contains', value: 'keep' }]);
+    assert.deepEqual(savedCfg.sorts, [{ prop: 'Score', order: 'desc' }]);
+
+    const dupPost = await call('POST', vp(dsA), 'vw-alice', { name: ' Renamed active ' });
+    assert.equal(dupPost.status, 409, dupPost.text);
+    assert.equal(codeOf(dupPost.json), 'view_name_conflict');
+    const dupPut = await call('PUT', vpOne(dsA, v2.id), 'vw-alice', { name: 'Renamed active' });
+    assert.equal(dupPut.status, 409, dupPut.text);
+    assert.equal(codeOf(dupPut.json), 'view_name_conflict');
+    assert.equal(
+      (await aq('SELECT name FROM views WHERE id = $1', [v2.id])).rows[0]?.name,
+      'Second',
+    );
+
+    const listB = await call('GET', vp(dsB), 'vw-alice');
+    assert.equal(listB.status, 200, listB.text);
+    assert.deepEqual(listB.json, { views: [] });
+    const crossPut = await call('PUT', vpOne(dsB, v1.id), 'vw-alice', { name: 'Cross DS hijack' });
+    assert.equal(crossPut.status, 404, crossPut.text);
+    assert.equal(codeOf(crossPut.json), 'view_not_found');
+    const afterCross = (await aq('SELECT name, data_source_id FROM views WHERE id = $1', [v1.id]))
+      .rows[0];
+    assert.equal(afterCross?.name, 'Renamed active');
+    assert.equal(afterCross?.data_source_id, dsA);
+    const crossDel = await call('DELETE', vpOne(dsB, v1.id), 'vw-alice');
+    assert.equal(crossDel.status, 404, crossDel.text);
+    assert.equal(codeOf(crossDel.json), 'view_not_found');
+    assert.equal(
+      (await aq('SELECT count(*)::int AS n FROM views WHERE id = $1', [v1.id])).rows[0]?.n,
+      1,
+    );
+
+    const nonMemGet = await call('GET', vp(dsA), 'vw-outsider');
+    assert.equal(nonMemGet.status, 404, nonMemGet.text);
+    assert.equal(codeOf(nonMemGet.json), 'workspace_not_found');
+    assert.equal(nonMemGet.text.includes(v1.id), false);
+    const nonMemPost = await call('POST', vp(dsA), 'vw-outsider', { name: 'Outsider view' });
+    assert.equal(nonMemPost.status, 404, nonMemPost.text);
+    assert.equal(codeOf(nonMemPost.json), 'workspace_not_found');
+
+    const del = await call('DELETE', vpOne(dsA, v2.id), 'vw-alice');
+    assert.equal(del.status, 204, del.text);
+    assert.equal(del.text, '');
+    const goneCnt = await aq('SELECT count(*)::int AS n FROM views WHERE id = $1', [v2.id]);
+    assert.equal(goneCnt.rows[0]?.n, 0);
+    const afterDelList = await call('GET', vp(dsA), 'vw-alice');
+    assert.equal(afterDelList.status, 200);
+    assert.equal((afterDelList.json as { views: ViewShape[] }).views.length, 1);
+
+    const raceName = 'Race view ' + randomBytes(4).toString('hex');
+    const raceResults = await Promise.all([
+      call('POST', vp(dsA), 'vw-alice', { name: raceName }),
+      call('POST', vp(dsA), 'vw-alice', { name: raceName }),
+    ]);
+    const statuses = raceResults.map((r) => r.status).sort((a, b) => a - b);
+    assert.deepEqual(statuses, [201, 409], raceResults.map((r) => r.text).join(' | '));
+    const conflictRes = raceResults.find((r) => r.status === 409);
+    assert.ok(conflictRes !== undefined);
+    assert.equal(codeOf(conflictRes.json), 'view_name_conflict');
+    const raceCount = await aq(
+      'SELECT count(*)::int AS n FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND name = $3',
+      [ws, dsA, raceName],
+    );
+    assert.equal(raceCount.rows[0]?.n, 1);
+    const positions = (
+      await aq(
+        'SELECT position FROM views WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC',
+        [ws, dsA],
+      )
+    ).rows.map((r) => Number(r.position));
+    assert.deepEqual(positions, [0, 1]);
+
+    const countViewsA = async (): Promise<number> =>
+      Number(
+        (
+          await aq(
+            'SELECT count(*)::int AS n FROM views WHERE workspace_id = $1 AND data_source_id = $2',
+            [ws, dsA],
+          )
+        ).rows[0]?.n,
+      );
+    const rawCall = async (m: string, pth: string, rawBody: string) => {
+      const res = await fetch(url + pth, {
+        method: m,
+        headers: { authorization: 'Bearer stub:vw-alice', 'content-type': 'application/json' },
+        body: rawBody,
+      });
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, text, json };
+    };
+    const beforeBadCount = await countViewsA();
+    const badPostBodies = [
+      '{"name":"Bad NUL","config":{"filters":[{"prop":"Notes","op":"contains","value":"bad\\u0000value"}]}}',
+      '{"name":"Bad high surrogate","config":{"filters":[{"prop":"Notes","op":"contains","value":"bad\\ud800"}]}}',
+      '{"name":"Bad low surrogate","config":{"filters":[{"prop":"Notes","op":"eq","value":"\\udc00tail"}]}}',
+    ];
+    for (const rawBody of badPostBodies) {
+      const r = await rawCall('POST', vp(dsA), rawBody);
+      assert.equal(r.status, 400, r.text);
+      assert.equal(codeOf(r.json), 'invalid_body');
+    }
+    const badJsValues = ['js\0nul', 'js\ud800lone', 'js\udc00lone'];
+    for (const [i, value] of badJsValues.entries()) {
+      const r = await call('POST', vp(dsA), 'vw-alice', {
+        name: 'JS invalid ' + i,
+        config: { filters: [{ prop: 'Notes', op: 'contains', value }] },
+      });
+      assert.equal(r.status, 400, r.text);
+      assert.equal(codeOf(r.json), 'invalid_body');
+    }
+    const badPut = await rawCall(
+      'PUT',
+      vpOne(dsA, v1.id),
+      '{"name":"Must not persist","config":{"filters":[{"prop":"Notes","op":"contains","value":"bad\\ud800"}]}}',
+    );
+    assert.equal(badPut.status, 400, badPut.text);
+    assert.equal(codeOf(badPut.json), 'invalid_body');
+    assert.equal(await countViewsA(), beforeBadCount);
+    const afterBadPutRow = (await aq('SELECT name, config FROM views WHERE id = $1', [v1.id]))
+      .rows[0];
+    assert.equal(afterBadPutRow?.name, 'Renamed active');
+    assert.deepEqual(afterBadPutRow?.config, cfg2);
+
+    const emojiValue = 'valid emoji \u{1F600} ok';
+    const emojiPost = await call('POST', vp(dsA), 'vw-alice', {
+      name: 'Emoji config view',
+      config: { filters: [{ prop: 'Notes', op: 'contains', value: emojiValue }] },
+    });
+    assert.equal(emojiPost.status, 201, emojiPost.text);
+    const emojiView = emojiPost.json as ViewShape;
+    assert.deepEqual(emojiView.config.filters, [
+      { prop: 'Notes', op: 'contains', value: emojiValue },
+    ]);
+    const emojiSaved = (await aq('SELECT config FROM views WHERE id = $1', [emojiView.id])).rows[0]
+      ?.config as ViewShape['config'];
+    assert.equal(emojiSaved.filters[0]?.value, emojiValue);
+    const emojiDel = await call('DELETE', vpOne(dsA, emojiView.id), 'vw-alice');
+    assert.equal(emojiDel.status, 204, emojiDel.text);
+
+    const legacyConfig1 = { filters: [], sorts: [], meta: 1 };
+    const legacyConfig2 = { filters: [{ prop: 'Notes', op: 'eq', value: 42 }], meta: 'keep-me' };
+    const insLegacy1 = await aq(
+      'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id',
+      [ws, dsA, 'Legacy one', JSON.stringify(legacyConfig1), 50],
+    );
+    const legacyId1 = String(insLegacy1.rows[0]?.id).toLowerCase();
+    const insLegacy2 = await aq(
+      'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id',
+      [ws, dsA, 'Legacy two', JSON.stringify(legacyConfig2), 51],
+    );
+    const legacyId2 = String(insLegacy2.rows[0]?.id).toLowerCase();
+
+    const uLeg1 = await call('PUT', vpOne(dsA, legacyId1), 'vw-alice', {
+      name: 'Legacy one renamed',
+    });
+    assert.equal(uLeg1.status, 200, uLeg1.text);
+    assert.deepEqual((uLeg1.json as { config: unknown }).config, legacyConfig1);
+    assert.deepEqual(
+      (await aq('SELECT config FROM views WHERE id = $1', [legacyId1])).rows[0]?.config,
+      legacyConfig1,
+    );
+
+    const uLeg2 = await call('PUT', vpOne(dsA, legacyId2), 'vw-alice', {
+      name: 'Legacy two renamed',
+    });
+    assert.equal(uLeg2.status, 200, uLeg2.text);
+    assert.deepEqual((uLeg2.json as { config: unknown }).config, legacyConfig2);
+    assert.deepEqual(
+      (await aq('SELECT config FROM views WHERE id = $1', [legacyId2])).rows[0]?.config,
+      legacyConfig2,
+    );
+    const listWithLegacy = await call('GET', vp(dsA), 'vw-alice');
+    assert.equal(listWithLegacy.status, 200, listWithLegacy.text);
+    const listedLegacy = (listWithLegacy.json as { views: Array<{ id: string; config: unknown }> })
+      .views;
+    assert.deepEqual(listedLegacy.find((v) => v.id === legacyId1)?.config, legacyConfig1);
+    assert.deepEqual(listedLegacy.find((v) => v.id === legacyId2)?.config, legacyConfig2);
+
+    const rawLargeNumberConfig =
+      '{"filters":[{"prop":"Score","op":"gt","value":123456789012345678901234567890}],"sorts":[],"huge":1e400}';
+    const insLarge = await aq(
+      'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id',
+      [ws, dsA, 'Large number view', rawLargeNumberConfig, 52],
+    );
+    const largeId = String(insLarge.rows[0]?.id).toLowerCase();
+    const beforeLargeRaw = (
+      await aq('SELECT config::text AS raw FROM views WHERE id = $1', [largeId])
+    ).rows[0]?.raw as string;
+    const jsParsedLarge = JSON.parse(beforeLargeRaw) as {
+      huge: number;
+      filters: Array<{ value: number }>;
+    };
+    assert.equal(jsParsedLarge.huge, Infinity);
+    assert.equal(jsParsedLarge.filters[0]?.value, 1.2345678901234568e29);
+    const buggyReserializedRaw = (
+      await aq('SELECT $1::jsonb::text AS raw', [JSON.stringify(jsParsedLarge)])
+    ).rows[0]?.raw as string;
+    assert.notEqual(beforeLargeRaw, buggyReserializedRaw);
+
+    const uLarge = await call('PUT', vpOne(dsA, largeId), 'vw-alice', {
+      name: 'Large number renamed',
+    });
+    assert.equal(uLarge.status, 200, uLarge.text);
+    assert.equal((uLarge.json as ViewShape).name, 'Large number renamed');
+    assert.ok(uLarge.text.includes('123456789012345678901234567890'), uLarge.text);
+    assert.equal(uLarge.text.includes('1.2345678901234568e+29'), false, uLarge.text);
+    const afterLarge = (
+      await aq(
+        "SELECT config::text AS raw, config = $2::jsonb AS unchanged, ($3::jsonb -> 'config')::text AS http_raw, ($3::jsonb -> 'config') = config AS http_unchanged FROM views WHERE id = $1",
+        [largeId, rawLargeNumberConfig, uLarge.text],
+      )
+    ).rows[0];
+    assert.equal(afterLarge?.unchanged, true);
+    assert.equal(afterLarge?.raw, beforeLargeRaw);
+    assert.notEqual(afterLarge?.raw, buggyReserializedRaw);
+    assert.equal(afterLarge?.http_unchanged, true, uLarge.text);
+    assert.equal(afterLarge?.http_raw, beforeLargeRaw, uLarge.text);
+    assert.deepEqual(
+      (uLarge.json as { config: unknown }).config,
+      JSON.parse(beforeLargeRaw) as unknown,
+    );
+    const listLarge = await call('GET', vp(dsA), 'vw-alice');
+    assert.equal(listLarge.status, 200, listLarge.text);
+    assert.ok(listLarge.text.includes('123456789012345678901234567890'), listLarge.text);
+    const listedLarge = (
+      listLarge.json as { views: Array<{ id: string; config: unknown }> }
+    ).views.find((v) => v.id === largeId);
+    assert.ok(listedLarge !== undefined);
+    assert.deepEqual(listedLarge.config, (uLarge.json as { config: unknown }).config);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(running, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    if (done !== undefined) {
+      if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+      await bounded(done, 15_000).catch(() => undefined);
+    }
+    await Promise.allSettled([appPool.end(), adminPool.end()]);
+    try {
+      if (createdDb) {
+        await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+      }
+    } finally {
+      assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+      assert.equal(await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]), 0);
+      await maint.end();
+    }
+  }
+});
