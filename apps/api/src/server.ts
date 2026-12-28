@@ -73,6 +73,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   user_not_provisioned: 403,
   view_name_conflict: 409,
   view_not_found: 404,
+  row_not_found: 404,
 };
 
 type RouteShape =
@@ -83,6 +84,7 @@ type RouteShape =
   | 'pageGrant'
   | 'workspaceDatabases'
   | 'dataSourceRows'
+  | 'dataSourceRow'
   | 'views'
   | 'view'
   | 'import-synthetic'
@@ -271,6 +273,21 @@ function matchRoute(pathname: string): MatchedRoute | null {
       allow: 'GET, POST',
       methods: ['GET', 'POST'],
     };
+  }
+  const rsmItem = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows\/([^/]+)$/.exec(
+    pathname,
+  );
+  if (rsmItem !== null) {
+    const [, w, ds, r] = rsmItem;
+    if (w !== undefined && ds !== undefined && r !== undefined)
+      return {
+        shape: 'dataSourceRow',
+        param: w,
+        secondParam: ds,
+        thirdParam: r,
+        allow: 'PATCH, DELETE',
+        methods: ['PATCH', 'DELETE'],
+      };
   }
   const viewsMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/views$/.exec(pathname);
   if (viewsMatch !== null) {
@@ -827,6 +844,35 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         response.statusCode = 204;
         response.setHeader('cache-control', 'no-store');
         response.end();
+        return;
+      }
+
+      if (route.shape === 'dataSourceRow') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const rowId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        if (method === 'DELETE') {
+          request.resume();
+          const deleteRow = databaseRowsStore.deleteRow;
+          if (!deleteRow) throw new NotNoteError('row_not_found', 'Row not found');
+          await deleteRow.call(databaseRowsStore, userId, workspaceId, dataSourceId, rowId);
+          response.statusCode = 204;
+          response.setHeader('cache-control', 'no-store');
+          response.end();
+          return;
+        }
+        const body = await readJsonObject(request);
+        const updateRow = databaseRowsStore.updateRow;
+        if (!updateRow) throw new NotNoteError('row_not_found', 'Row not found');
+        const updated = await updateRow.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          rowId,
+          body,
+        );
+        sendJson(response, 200, updated);
         return;
       }
 

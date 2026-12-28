@@ -4,7 +4,9 @@ import type { Pool, PoolClient } from 'pg';
 import {
   attachRawViewConfigJson,
   buildListRowsSql,
+  firstTitleProperty,
   isPlainObject,
+  parseRowPatchBody,
   readStoredViewConfig,
 } from './database-rows.js';
 import {
@@ -24,7 +26,12 @@ import type {
   RowValues,
 } from './database-rows.js';
 import { isUuid } from './repository.js';
-import { LOCK_WORKSPACE_SQL, MEMBERSHIP_SQL } from './postgres-store.js';
+import {
+  CHILD_PAGE_SQL,
+  DELETE_PAGE_SQL,
+  LOCK_WORKSPACE_SQL,
+  MEMBERSHIP_SQL,
+} from './postgres-store.js';
 
 export const DATA_SOURCE_ID_SQL = 'SELECT id FROM data_sources WHERE workspace_id = $1 AND id = $2';
 export const DATA_SOURCE_PROPERTIES_SQL =
@@ -39,6 +46,14 @@ export const INSERT_ROW_PAGE_SQL =
   "INSERT INTO pages (workspace_id, title, kind) VALUES ($1, $2, 'database_row') RETURNING id";
 export const INSERT_DATABASE_ROW_SQL =
   'INSERT INTO rows (workspace_id, data_source_id, page_id, values) VALUES ($1, $2, $3, $4::jsonb) RETURNING id, page_id, values';
+export const SELECT_ROW_FOR_UPDATE_SQL =
+  'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 FOR UPDATE';
+export const SELECT_ROW_PAGE_FOR_UPDATE_SQL =
+  'SELECT id, page_id FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 FOR UPDATE';
+export const UPDATE_ROW_VALUES_SQL =
+  'UPDATE rows SET values = $4::jsonb, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, page_id, values';
+export const SYNC_ROW_PAGE_TITLE_SQL =
+  "UPDATE pages SET title = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2 AND kind = 'database_row'";
 export const LIST_DATABASES_SQL =
   'SELECT id, title FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
 export const LIST_DATA_SOURCES_SQL =
@@ -167,6 +182,54 @@ export function createPostgresDatabaseRowsStore(
         const json = JSON.stringify(valid.values);
         const ins = await client.query<DbRow>(INSERT_DATABASE_ROW_SQL, [ws, ds, pageId, json]);
         return toRowDto(ins.rows[0]);
+      });
+    },
+
+    async updateRow(userId, wsId, dsId, rowId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const types = await dsProps(client, ws, ds);
+        const locked = await client.query<DbRow>(SELECT_ROW_FOR_UPDATE_SQL, [ws, ds, rid]);
+        const currentRow = locked.rows[0];
+        if (currentRow === undefined) throw new NotNoteError('row_not_found', 'Row not found');
+        const patchValues = parseRowPatchBody(body);
+        const currentValues = isPlainObject(currentRow.values) ? currentRow.values : {};
+        const merged: RowValues = { ...currentValues, ...patchValues };
+        const validated = validateRowValues(merged, types);
+        const upd = await client.query<DbRow>(UPDATE_ROW_VALUES_SQL, [
+          ws,
+          ds,
+          rid,
+          JSON.stringify(validated.values),
+        ]);
+        const updatedDto = toRowDto(upd.rows[0]);
+        const titleProp = firstTitleProperty(types);
+        if (titleProp !== undefined && Object.hasOwn(patchValues, titleProp)) {
+          await client.query(SYNC_ROW_PAGE_TITLE_SQL, [ws, updatedDto.pageId, validated.pageTitle]);
+        }
+        return updatedDto;
+      });
+    },
+
+    async deleteRow(userId, wsId, dsId, rowId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const locked = await client.query<DbRow>(SELECT_ROW_PAGE_FOR_UPDATE_SQL, [ws, ds, rid]);
+        const currentRow = locked.rows[0];
+        if (currentRow === undefined) throw new NotNoteError('row_not_found', 'Row not found');
+        const pageId = String(currentRow.page_id).toLowerCase();
+        const children = await client.query(CHILD_PAGE_SQL, [ws, pageId]);
+        if (children.rows.length > 0)
+          throw new NotNoteError('page_has_children', 'Page has child pages');
+        await client.query(DELETE_PAGE_SQL, [ws, pageId]);
       });
     },
 
