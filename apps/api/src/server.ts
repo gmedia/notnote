@@ -74,6 +74,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   view_name_conflict: 409,
   view_not_found: 404,
   row_not_found: 404,
+  property_name_conflict: 409,
 };
 
 type RouteShape =
@@ -87,6 +88,7 @@ type RouteShape =
   | 'workspaceDatabases'
   | 'dataSourceRows'
   | 'dataSourceRow'
+  | 'dataSourceProperties'
   | 'views'
   | 'view'
   | 'import-synthetic'
@@ -343,6 +345,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
         thirdParam: v,
         allow: 'PUT, DELETE',
         methods: ['PUT', 'DELETE'],
+      };
+  }
+  const propsMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/properties$/.exec(
+    pathname,
+  );
+  if (propsMatch !== null) {
+    const [, w, ds] = propsMatch;
+    if (w !== undefined && ds !== undefined)
+      return {
+        shape: 'dataSourceProperties',
+        param: w,
+        secondParam: ds,
+        allow: 'POST',
+        methods: ['POST'],
       };
   }
   const importMatch = /^\/v1\/workspaces\/([^/]+)\/imports\/synthetic$/.exec(pathname);
@@ -886,6 +902,23 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         response.statusCode = 204;
         response.setHeader('cache-control', 'no-store');
         response.end();
+        return;
+      }
+
+      if (route.shape === 'dataSourceProperties') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const body = await readJsonObject(request);
+        const addProperty = databaseRowsStore.addProperty;
+        if (!addProperty) throw new NotNoteError('data_source_not_found', 'Not found');
+        const created = await addProperty.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          body,
+        );
+        sendJson(response, 201, created);
         return;
       }
 

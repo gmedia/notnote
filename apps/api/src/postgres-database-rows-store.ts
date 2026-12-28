@@ -12,6 +12,7 @@ import {
 } from './database-rows.js';
 import {
   parseViewBody,
+  validateAddPropertyInput,
   validateCreateDatabaseInput,
   validateListRowsQuery,
   validateRowValues,
@@ -79,6 +80,10 @@ export const UPDATE_VIEW_NAME_SQL =
   'UPDATE views SET name = $4 WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, config::text AS config_text, position';
 export const DELETE_VIEW_SQL =
   'DELETE FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id';
+export const NEXT_PROPERTY_POSITION_SQL =
+  'SELECT COALESCE((SELECT max(position) + 1 FROM properties WHERE workspace_id = $1 AND data_source_id = $2), 0)::int AS position';
+export const INSERT_PROPERTY_COLUMN_SQL =
+  'INSERT INTO properties (workspace_id, data_source_id, name, type, position) VALUES ($1, $2, $3, $4, $5) RETURNING name, type, position';
 
 export type PostgresDatabaseRowsStoreOptions = { readonly pool: Pool };
 type DbRow = {
@@ -368,6 +373,46 @@ export function createPostgresDatabaseRowsStore(
         await dsProps(client, ws, ds);
         const del = await client.query<DbRow>(DELETE_VIEW_SQL, [ws, ds, vid]);
         if (del.rows.length === 0) throw new NotNoteError('view_not_found', 'View not found');
+      });
+    },
+
+    async addProperty(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        const input = validateAddPropertyInput(body);
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const propsRes = await client.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
+        const lockedTypes = new Map<string, string>();
+        for (const row of propsRes.rows) {
+          if (typeof row.name === 'string') lockedTypes.set(row.name, String(row.type));
+        }
+        if (lockedTypes.has(input.name))
+          throw new NotNoteError(
+            'property_name_conflict',
+            'Property name already exists in data source',
+          );
+        if (input.type === 'title' && Array.from(lockedTypes.values()).includes('title'))
+          throw new NotNoteError('invalid_body', 'Data source already has a title property');
+        const nextPos = await client.query<DbRow>(NEXT_PROPERTY_POSITION_SQL, [ws, ds]);
+        const position = Number(nextPos.rows[0]?.position);
+        if (!Number.isInteger(position) || position < 0) throw new Error('Bad property position');
+        const ins = await client.query<DbRow>(INSERT_PROPERTY_COLUMN_SQL, [
+          ws,
+          ds,
+          input.name,
+          input.type,
+          position,
+        ]);
+        const row = ins.rows[0];
+        if (row === undefined || typeof row.name !== 'string' || !isDatabasePropertyType(row.type))
+          throw new Error('Bad inserted property row');
+        const insertedPosition = Number(row.position);
+        if (!Number.isInteger(insertedPosition) || insertedPosition < 0)
+          throw new Error('Bad inserted property position');
+        return { name: row.name, type: row.type, position: insertedPosition };
       });
     },
   };

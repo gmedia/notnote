@@ -1,4 +1,7 @@
+import { createElement as h } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { panelErrorAlerts } from '../src/components/database-panel.js';
 import {
   DATABASE_COLUMN_TYPES,
   INITIAL_PANEL_ERRORS,
@@ -162,5 +165,28 @@ describe('database-values helpers', () => {
     for (const s of [...next, clearedFilter]) expect(s.rowError).toBe('row err');
     expect(next[0]?.filterError).toBe('filter err');
     expect(reducePanelErrors(s0, { type: 'row', message: null }).rowError).toBeNull();
+  });
+
+  it('renders every concurrent error channel in its own role=alert element', () => {
+    const s0 = reducePanelErrors(INITIAL_PANEL_ERRORS, { type: 'row', message: 'row failed' });
+    const s1 = reducePanelErrors(s0, { type: 'list', message: 'list failed' });
+    const s2 = reducePanelErrors(s1, { type: 'create', message: 'create failed' });
+    const s3 = reducePanelErrors(s2, { type: 'filter', message: 'filter failed' });
+    const allHtml = renderToStaticMarkup(h('div', null, ...panelErrorAlerts(s3)));
+    for (const id of ['db-error', 'create-error', 'row-add-error', 'list-error', 'filter-error']) {
+      expect(allHtml).toContain(`data-testid="${id}"`);
+    }
+    for (const msg of ['row failed', 'list failed', 'create failed', 'filter failed']) {
+      expect(allHtml).toContain(msg);
+    }
+    const rowAndListHtml = renderToStaticMarkup(h('div', null, ...panelErrorAlerts(s1)));
+    expect(rowAndListHtml).toContain('data-testid="list-error"');
+    expect(rowAndListHtml).toContain('data-testid="row-add-error"');
+    expect(rowAndListHtml).toContain('list failed');
+    expect(rowAndListHtml).not.toContain('data-testid="create-error"');
+    expect(rowAndListHtml).not.toContain('data-testid="filter-error"');
+    expect(
+      renderToStaticMarkup(h('div', null, ...panelErrorAlerts(INITIAL_PANEL_ERRORS))),
+    ).not.toContain('role="alert"');
   });
 });

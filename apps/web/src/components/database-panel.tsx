@@ -17,7 +17,7 @@ import {
   reducePanelErrors,
   shouldApplyAsyncResult,
 } from '../database-values.js';
-import type { DatabaseType } from '../database-values.js';
+import type { DatabaseType, PanelErrorState } from '../database-values.js';
 import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
 import type { BoardRowLike } from '../board-model.js';
 
@@ -38,6 +38,22 @@ type BoardData = {
 const INIT_FILTER = { filterProp: '', op: 'eq', value: '', sortProp: '', order: 'asc' as const };
 const alertBox = (id: string, msg: string | null): ReactElement | null =>
   msg !== null ? h('div', { key: id, role: 'alert', 'data-testid': id }, msg) : null;
+
+export function panelErrorAlerts(errors: PanelErrorState): ReactElement[] {
+  const entries: ReadonlyArray<readonly [string, string | null]> = [
+    ['db-error', errors.createError ?? errors.rowError ?? errors.listError ?? errors.filterError],
+    ['create-error', errors.createError],
+    ['row-add-error', errors.rowError],
+    ['list-error', errors.listError],
+    ['filter-error', errors.filterError],
+  ];
+  const out: ReactElement[] = [];
+  for (const [id, msg] of entries) {
+    const el = alertBox(id, msg);
+    if (el !== null) out.push(el);
+  }
+  return out;
+}
 const checkboxVal = (v: string): string => (v === 'false' ? 'false' : 'true');
 const BOARD_CANDIDATE_TYPES: ReadonlySet<string> = new Set(['select', 'status', 'text', 'title']);
 const pairOf = (vals: readonly string[]): OptionPair[] => vals.map((v) => [v, v] as const);
@@ -440,7 +456,6 @@ function DatabaseWorkspacePanel({
     ['sort-prop', 'Sort property', effectiveSortProp, sortPropOptions, setFilterSortProp],
     ['sort-order', 'Sort order', filter.order, ORDER_OPTIONS, setOrder],
   ] as const;
-  const dbError = errors.createError ?? errors.rowError ?? errors.listError ?? errors.filterError;
   const listDatabasesLoading = listDatabasesPending;
   const draftText = (name: string): string => {
     const v = drafts.get(name);
@@ -529,9 +544,7 @@ function DatabaseWorkspacePanel({
   );
   return (
     <section aria-label="Databases">
-      {alertBox('db-error', dbError)}
-      {alertBox('row-add-error', errors.rowError)}
-      {alertBox('filter-error', errors.filterError)}
+      {panelErrorAlerts(errors)}
       {createRefreshFailed
         ? h('button', { type: 'button', onClick: () => void handleRetryListRefresh() }, 'Retry')
         : null}
