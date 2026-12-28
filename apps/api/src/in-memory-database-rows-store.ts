@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { NotNoteError } from '@notnote/shared';
 import {
+  firstTitleProperty,
   isPlainObject,
+  parseRowPatchBody,
   parseViewBody,
   readStoredViewConfig,
   validateCreateDatabaseInput,
@@ -34,7 +36,7 @@ type Rec = { id: string; workspaceId: string };
 type DbRec = Rec & { title: string };
 type DsRec = Rec & { databaseId: string; title: string };
 type PropRec = DatabasePropertyDto & { workspaceId: string; dataSourceId: string };
-type PageRec = Rec & { title: string; parentId: null; kind: 'database_row' };
+type PageRec = Rec & { title: string; parentId: string | null; kind: 'database_row' };
 type RowRec = Rec & { dataSourceId: string; pageId: string; values: RowValues };
 type ViewRec = Rec & {
   dataSourceId: string;
@@ -190,6 +192,47 @@ export function createInMemoryDatabaseRowsStore(
       };
       rows.set(key(ws, id), row);
       return toRowDto(row);
+    },
+
+    async updateRow(userId, wsId, dsId, rowId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const existing = rows.get(key(ws, rid));
+      if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
+        throw new NotNoteError('row_not_found', 'Row not found');
+      const patchValues = parseRowPatchBody(body);
+      const types = typeMap(ws, ds);
+      const merged: RowValues = { ...existing.values, ...patchValues };
+      const validated = validateRowValues(merged, types);
+      const updated: RowRec = { ...existing, values: structuredClone(validated.values) };
+      const titleProp = firstTitleProperty(types);
+      if (titleProp !== undefined && Object.hasOwn(patchValues, titleProp)) {
+        const pageKey = key(ws, existing.pageId);
+        const page = pages.get(pageKey);
+        if (page !== undefined) pages.set(pageKey, { ...page, title: validated.pageTitle });
+      }
+      rows.set(key(ws, rid), updated);
+      return toRowDto(updated);
+    },
+
+    async deleteRow(userId, wsId, dsId, rowId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const existing = rows.get(key(ws, rid));
+      if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
+        throw new NotNoteError('row_not_found', 'Row not found');
+      for (const page of pages.values()) {
+        if (page.workspaceId === ws && page.parentId === existing.pageId)
+          throw new NotNoteError('page_has_children', 'Page has child pages');
+      }
+      rows.delete(key(ws, rid));
+      pages.delete(key(ws, existing.pageId));
     },
 
     async listRows(userId, wsId, dsId, query: ListRowsQuery) {

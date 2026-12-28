@@ -75,6 +75,14 @@ export interface DatabaseRowsStore {
     body: CreateDatabaseInput,
   ): Promise<CreatedDatabaseDto>;
   addRow(userId: string, ws: string, ds: string, values: RowValues): Promise<DatabaseRowDto>;
+  updateRow?(
+    userId: string,
+    ws: string,
+    ds: string,
+    rowId: string,
+    body: unknown,
+  ): Promise<DatabaseRowDto>;
+  deleteRow?(userId: string, ws: string, ds: string, rowId: string): Promise<void>;
   listRows(userId: string, ws: string, ds: string, query: ListRowsQuery): Promise<ListRowsResult>;
   listDatabases?(userId: string, ws: string): Promise<readonly CreatedDatabaseDto[]>;
   listViews?(userId: string, ws: string, ds: string): Promise<readonly DatabaseViewDto[]>;
@@ -254,6 +262,22 @@ function isValidRowValue(type: string, v: unknown): boolean {
   if (type === 'email') return isValidEmail(v);
   if (type === 'phone') return isValidPhone(v);
   return false;
+}
+
+export function parseRowPatchBody(body: unknown): RowValues {
+  if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'values'))
+    return bad('invalid_body', 'Body must be an object with only values');
+  const patch: unknown = body['values'];
+  if (!isPlainObject(patch) || Object.keys(patch).length < 1)
+    return bad('invalid_body', 'values must be a non-empty plain object');
+  return patch;
+}
+
+export function firstTitleProperty(types: ReadonlyMap<string, string>): string | undefined {
+  for (const [name, type] of types) {
+    if (type === 'title') return name;
+  }
+  return undefined;
 }
 
 export function validateRowValues(
