@@ -135,7 +135,7 @@ export function App({ store }: { readonly store: ShellStore }) {
         ) : null}
         {state.selectedWorkspaceId !== null ? (
           <ImportPanel
-            key={`${state.selectedWorkspaceId}:${state.subject}`}
+            key={`import:${state.selectedWorkspaceId}:${state.subject}`}
             workspaceId={state.selectedWorkspaceId}
             subject={state.subject}
             onImported={() => {
@@ -166,7 +166,7 @@ export function App({ store }: { readonly store: ShellStore }) {
         ) : null}
         {state.selectedWorkspaceId !== null ? (
           <DatabasePanel
-            key={state.selectedWorkspaceId + ':' + state.subject}
+            key={'database:' + state.selectedWorkspaceId + ':' + state.subject}
             workspaceId={state.selectedWorkspaceId}
             subject={state.subject}
           />
