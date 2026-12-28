@@ -457,3 +457,4 @@ export type {
 } from './closure-audit.js';
 export { compareAndDeletePageSnapshotPointer, listPageSnapshotPointers } from './snapshot-prune.js';
 export type { DeleteSnapshotPointerResult, ListedSnapshotPointer } from './snapshot-prune.js';
+export { listAncestorIds, traceAncestorIds } from './ancestry.js';
