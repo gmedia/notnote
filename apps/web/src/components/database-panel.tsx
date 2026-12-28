@@ -173,6 +173,7 @@ function DatabaseWorkspacePanel({
   const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
   const filterReqRef = useRef(0);
   const rowReqRef = useRef(0);
+  const rowsLoadSeqRef = useRef(0);
   const createBusyRef = useRef(false);
   const createdDsIdRef = useRef<string | null>(null);
   const liveInScope = (scope: string): boolean =>
@@ -203,13 +204,15 @@ function DatabaseWorkspacePanel({
     dataSourceId: string,
     params: RowFilterParams,
     capturedScope: string,
-    channel: 'list' | 'filter' | 'row',
-    seq?: number,
+    channel: 'list' | 'filter',
   ): Promise<void> => {
+    const loadSeq = ++rowsLoadSeqRef.current;
+    const filterSeq = filterReqRef.current;
     const guard = (): boolean =>
       liveInScope(capturedScope) &&
       selectedDsRef.current === dataSourceId &&
-      (seq === undefined || seq === filterReqRef.current);
+      loadSeq === rowsLoadSeqRef.current &&
+      (channel !== 'filter' || filterSeq === filterReqRef.current);
     try {
       const loaded = await api.listRows(dataSourceId, params);
       if (!guard()) return;
@@ -284,6 +287,8 @@ function DatabaseWorkspacePanel({
     const capturedScope = scopeRef.current;
     selectedDsRef.current = nextDataSourceId;
     filterReqRef.current += 1;
+    rowReqRef.current += 1;
+    rowsLoadSeqRef.current += 1;
     setSelectedDs(nextDataSourceId);
     replaceDbUrlParam(nextDataSourceId);
     setDrafts(new Map());
@@ -291,6 +296,7 @@ function DatabaseWorkspacePanel({
     setRows([]);
     dispatchError({ type: 'filter', message: null });
     dispatchError({ type: 'list', message: null });
+    dispatchError({ type: 'row', message: null });
     if (nextDataSourceId !== '') {
       void runListRows(nextDataSourceId, INIT_FILTER, capturedScope, 'list');
     }
@@ -318,10 +324,13 @@ function DatabaseWorkspacePanel({
     setDatabases(dbs);
     selectedDsRef.current = createdDsId;
     setSelectedDs(createdDsId);
+    rowReqRef.current += 1;
+    rowsLoadSeqRef.current += 1;
     setFilter(INIT_FILTER);
     setDrafts(new Map());
     setRows([]);
     dispatchError({ type: 'filter', message: null });
+    dispatchError({ type: 'row', message: null });
     replaceDbUrlParam(createdDsId);
     setPendingColumns([]);
     setNewColumnName('');
@@ -438,13 +447,7 @@ function DatabaseWorkspacePanel({
       await api.addRow(dsId, built.values);
       if (!rowLive()) return;
       setDrafts(new Map());
-      await runListRows(
-        dsId,
-        effectiveParamsRef.current,
-        capturedScope,
-        'row',
-        filterReqRef.current,
-      );
+      await runListRows(dsId, effectiveParamsRef.current, capturedScope, 'list');
     } catch (err) {
       if (rowLive()) dispatchError({ type: 'row', message: formatRequestError(err) });
     } finally {
@@ -466,14 +469,19 @@ function DatabaseWorkspacePanel({
   const applyFilterSort = (): void => {
     if (selectedDs === '') return;
     const capturedScope = scopeRef.current;
-    if (filter.filterProp !== '' && effectiveOp === 'starts_with' && effectiveFilterValue === '') {
+    if (
+      filter.filterProp !== '' &&
+      effectiveOp === 'starts_with' &&
+      effectiveFilterValue.trim() === ''
+    ) {
       filterReqRef.current += 1;
+      rowsLoadSeqRef.current += 1;
       dispatchError({ type: 'filter', message: 'Filter value must not be empty for starts_with' });
       return;
     }
-    const seq = ++filterReqRef.current;
+    filterReqRef.current += 1;
     dispatchError({ type: 'filter', message: null });
-    void runListRows(selectedDs, effectiveParams, capturedScope, 'filter', seq);
+    void runListRows(selectedDs, effectiveParams, capturedScope, 'filter');
   };
   const patchFilter = (patch: Partial<FilterState>): void => setFilter((s) => ({ ...s, ...patch }));
   const setFilterOp = (op: string): void => patchFilter({ op });

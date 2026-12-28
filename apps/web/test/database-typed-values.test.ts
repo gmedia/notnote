@@ -206,4 +206,21 @@ describe('database-values helpers', () => {
       renderToStaticMarkup(h('div', null, ...panelErrorAlerts(INITIAL_PANEL_ERRORS))),
     ).not.toContain('role="alert"');
   });
+
+  it('list-channel refresh error renders list-error without row-add-error or touching rowError', () => {
+    const listOnly = reducePanelErrors(INITIAL_PANEL_ERRORS, {
+      type: 'list',
+      message: 'refresh failed',
+    });
+    const html = renderToStaticMarkup(h('div', null, ...panelErrorAlerts(listOnly)));
+    expect(listOnly.rowError).toBeNull();
+    expect(html).toContain('data-testid="list-error"');
+    expect(html).toContain('refresh failed');
+    expect(html).not.toContain('data-testid="row-add-error"');
+    const clearedList = reducePanelErrors(listOnly, { type: 'list', message: null });
+    expect(clearedList.listError).toBeNull();
+    expect(renderToStaticMarkup(h('div', null, ...panelErrorAlerts(clearedList)))).not.toContain(
+      'role="alert"',
+    );
+  });
 });

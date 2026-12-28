@@ -1,3 +1,4 @@
+import { ACCESS_LEVELS, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 
 export const DATABASE_PROPERTY_TYPES = [
@@ -66,6 +67,11 @@ export type DatabaseViewDto = {
   readonly config: DatabaseViewConfigDto;
   readonly position: number;
 };
+export type DatabaseGrantDto = {
+  readonly databaseId: string;
+  readonly userId: string;
+  readonly level: AccessLevel;
+};
 export type ParsedViewBody = { name: string; hasConfig: boolean; config: unknown };
 
 export interface DatabaseRowsStore {
@@ -103,6 +109,18 @@ export interface DatabaseRowsStore {
   ): Promise<DatabaseViewDto>;
   deleteView?(userId: string, ws: string, ds: string, viewId: string): Promise<void>;
   addProperty?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabasePropertyDto>;
+  putDatabaseGrant?(
+    userId: string,
+    ws: string,
+    databaseId: string,
+    targetUserId: string,
+    level: string,
+  ): Promise<DatabaseGrantDto>;
+  listDatabaseGrants?(
+    userId: string,
+    ws: string,
+    databaseId: string,
+  ): Promise<readonly DatabaseGrantDto[]>;
 }
 
 type Kind =
@@ -155,6 +173,10 @@ export function isDatabasePropertyType(value: unknown): value is DatabasePropert
 
 export function isRowFilterOp(value: unknown): value is RowFilterOp {
   return typeof value === 'string' && OP_SET.has(value);
+}
+
+export function isDatabaseGrantLevel(value: unknown): value is AccessLevel {
+  return typeof value === 'string' && ACCESS_LEVELS.some((level) => level === value);
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
