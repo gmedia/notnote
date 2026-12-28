@@ -457,3 +457,10 @@ export type {
 } from './closure-audit.js';
 export { compareAndDeletePageSnapshotPointer, listPageSnapshotPointers } from './snapshot-prune.js';
 export type { DeleteSnapshotPointerResult, ListedSnapshotPointer } from './snapshot-prune.js';
+export { packByteBudget, readPageUpdatesByByteBudget } from './byte-budget-log.js';
+export type {
+  ByteBudgetBatch,
+  ByteBudgetChunk,
+  ByteBudgetPackResult,
+  SizedUpdate,
+} from './byte-budget-log.js';
