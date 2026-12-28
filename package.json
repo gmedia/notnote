@@ -2,6 +2,7 @@
   "name": "notnote",
   "version": "0.0.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "description": "Collaborative workspace with high-fidelity Notion migration",
   "packageManager": "pnpm@12.18.0",
   "engines": {

@@ -12,15 +12,16 @@ High-fidelity migration from Notion (notion.so) is the **entry bridge**, not the
 The economic driver is **affordability for Indonesian organizations**: companies (especially SMEs/startups), schools, campuses, and non-profits that cannot keep paying Notion's per-seat USD subscriptions, worsened by a rising USD exchange rate. NotNote answers this by being:
 
 - **Self-hostable:** runs on an organization's own server via Docker Compose (and Helm `infra/helm` later) with **no per-seat USD licensing meter**, keeping data under the organization's control.
-- **Open-source aligned:** intended to be usable, inspectable, and modifiable by the organizations running it under an OSI license (§1.1).
+- **Open source (AGPL-3.0):** licensed under `AGPL-3.0-only` so organizations can use, self-host, inspect, and modify it without per-seat licensing fees (§1.1).
 - **Notion-familiar, not Notion-locked:** pages, subpages, blocks, databases, properties, relations, and views follow familiar Notion mental models, and steady-state runtime never requires a Notion account.
 
-### 1.1 Licensing alignment (owner decision pending — do not assume)
+### 1.1 Open-source license (`AGPL-3.0`)
 
-At this baseline `LICENSE` is the **NotNote Source-Available License**: it states public readability is not an open-source grant and **prohibits internal commercial/business use beyond evaluation** without written permission. That contradicts both operational business use and an open-source mission.
+NotNote is open source under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only` in `package.json` and `LICENSE`). Organizations may use NotNote internally and self-host it for their business without per-seat license fees.
 
-- Migrating `LICENSE` (plus `README.md` license notice and contribution/CLA terms) to an OSI license chosen by the owner (`AGPL-3.0`, `Apache-2.0`, or `MIT`) is a **pending owner decision/action**.
-- Agents/reviewers must not treat Source-Available business restrictions as a product non-goal, nor edit `LICENSE` unless an issue AC explicitly says to. Cite `LICENSE` for legal terms; never claim it is already OSI-licensed.
+- **Network copyleft (AGPL §13):** if a modified version of NotNote is offered to users interacting with it remotely over a network, those users must be offered the corresponding source code under `AGPL-3.0-only`. This keeps self-hosting free for organizations while preventing closed-source SaaS re-hosting of NotNote forks.
+- **Third-party dependencies:** npm dependencies carry their own permissive licenses from the approved allowlist (§7 item 7) compatible with AGPL-3.0.
+- **License file governance:** `LICENSE` holds the verbatim canonical license text and must not be edited for wording tweaks. Agents and reviewers must not modify `LICENSE` unless an issue AC explicitly instructs it.
 
 ### 1.2 Self-host and runtime independence
 
