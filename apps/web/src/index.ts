@@ -56,7 +56,19 @@ export type { AddColumnType, NewColumnDraftResult } from './add-column-model.js'
 export { buildCreateDatabaseInput, buildRowsQuery } from './database-client.js';
 export { createDatabaseClient, renderCellValue } from './database-client.js';
 export type { DatabaseItemDto, DatabasePropertyDto, DatabaseRowDto } from './database-client.js';
-export type { CreateDatabaseRequest, DatabaseType, RowFilterParams } from './database-client.js';
+export type {
+  CreateDatabaseRequest,
+  DatabaseType,
+  RowFilterParams,
+  RowValues,
+} from './database-client.js';
+export { buildUpdateValues, findClearError, initialEditDrafts } from './row-edit-model.js';
+export type {
+  BuildUpdateValuesResult,
+  RowEditDraft,
+  RowEditProperty,
+  RowEditSource,
+} from './row-edit-model.js';
 export { DatabasePanel, boardCandidatesFor } from './components/database-panel.js';
 export type { GroupCandidate } from './components/database-panel.js';
 export { groupRowsForBoard, pickBoardGroupProperty } from './board-model.js';
