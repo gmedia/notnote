@@ -31,7 +31,14 @@ type BoardData = {
   readonly error: string | null;
 };
 type ScopedRowState = { readonly key: string; readonly rowId: string };
-type ScopedErrorState = { readonly key: string; readonly message: string };
+type ScopedErrorState = {
+  readonly key: string;
+  readonly message: string;
+  readonly reloadFailed?: boolean;
+};
+type RowsLoadResult =
+  | { readonly status: 'loaded' | 'superseded' }
+  | { readonly status: 'failed'; readonly message: string };
 type ScopedBusyState = { readonly key: string; readonly busy: boolean };
 const INIT_FILTER = { filterProp: '', op: 'eq', value: '', sortProp: '', order: 'asc' as const };
 const INIT_COLUMN = { key: '', name: '', type: 'text', error: null as string | null };
@@ -193,22 +200,23 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     dataSourceId: string,
     params?: RowFilterParams,
     options?: { readonly keepRowsOnError?: boolean },
-  ): Promise<boolean> => {
+  ): Promise<RowsLoadResult> => {
     const seq = ++rowsSeqRef.current;
     const errSeq = ++errorSeqRef.current;
     rowsParamsRef.current = params;
     setError(null);
     try {
       const loaded = await api.listRows(dataSourceId, params);
-      if (!mountedRef.current || seq !== rowsSeqRef.current) return false;
+      if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
       setRows(loaded);
       if (errSeq === errorSeqRef.current) setError(null);
-      return true;
+      return { status: 'loaded' };
     } catch (err) {
-      if (!mountedRef.current || seq !== rowsSeqRef.current) return false;
+      if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
       if (options?.keepRowsOnError !== true) setRows([]);
-      if (errSeq === errorSeqRef.current) setError(formatRequestError(err));
-      return false;
+      const message = formatRequestError(err);
+      if (errSeq === errorSeqRef.current) setError(message);
+      return { status: 'failed', message };
     }
   };
   useEffect(() => {
@@ -304,6 +312,9 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       setDeleteState((prev) => (prev !== null && prev.rowId === deleteTargetId ? null : prev));
     }
   }, [editingRowId, deleteTargetId, rows]);
+  useEffect(() => {
+    setMutationErrorState((prev) => (prev?.reloadFailed === true ? null : prev));
+  }, [rows]);
   const filterPropDto = orderedProps.find((p) => p.name === filter.filterProp);
   const allowedOps = allowedOpsForType(filterPropDto ? filterPropDto.type : null);
   const selectDb = (nextDataSourceId: string): void => {
@@ -350,8 +361,8 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       resetViewControls();
       setRows([]);
       replaceDbUrlParam(created.dataSourceId);
-      const ok = await runListRows(created.dataSourceId);
-      if (mountedRef.current && ok) for (const f of createFields) f[2]('');
+      const { status } = await runListRows(created.dataSourceId);
+      if (mountedRef.current && status === 'loaded') for (const f of createFields) f[2]('');
     } catch (err) {
       if (mountedRef.current && errSeq === errorSeqRef.current) setError(formatRequestError(err));
     } finally {
@@ -435,7 +446,13 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
         scopeRef.current !== capturedScope
       )
         return;
-      if (refreshed) {
+      if (refreshed.status === 'failed') {
+        setMutationErrorState({
+          key: capturedScope,
+          message: `Row saved, but the table could not be reloaded: ${refreshed.message}`,
+          reloadFailed: true,
+        });
+      } else {
         setEditState((prev) =>
           prev !== null && prev.key === capturedScope && prev.rowId === rowId ? null : prev,
         );
@@ -498,13 +515,15 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
         scopeRef.current !== capturedScope
       )
         return;
-      if (refreshed) {
-        setDeleteState((prev) =>
-          prev !== null && prev.key === capturedScope && prev.rowId === rowId ? null : prev,
-        );
-        setMutationErrorState((prev) =>
-          prev !== null && prev.key === capturedScope ? null : prev,
-        );
+      setDeleteState((prev) =>
+        prev !== null && prev.key === capturedScope && prev.rowId === rowId ? null : prev,
+      );
+      if (refreshed.status === 'failed') {
+        setMutationErrorState({
+          key: capturedScope,
+          message: `Row deleted, but the table could not be reloaded: ${refreshed.message}`,
+          reloadFailed: true,
+        });
       }
     } catch (err) {
       if (

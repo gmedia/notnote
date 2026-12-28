@@ -135,11 +135,11 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
   const base = rawBase.slice(0, baseEnd);
   const fetchImpl: typeof fetch =
     options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-  const requestJson = async <T>(
+  const send = async (
     path: string,
-    method: 'GET' | 'POST' | 'PATCH',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     body?: unknown,
-  ): Promise<T> => {
+  ): Promise<Response> => {
     const headers: Record<string, string> = {
       accept: 'application/json',
       authorization: `Bearer stub:${subject}`,
@@ -159,23 +159,27 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
       const failure = await parseErrorMessage(res);
       throw new ApiClientError(failure.message, res.status, failure.code);
     }
+    return res;
+  };
+  const requestJson = async <T>(
+    path: string,
+    method: 'GET' | 'POST' | 'PATCH',
+    body?: unknown,
+  ): Promise<T> => {
+    const res = await send(path, method, body);
     const data: unknown = await res.json();
     return data as T;
   };
   const requestVoid = async (path: string, method: 'DELETE'): Promise<void> => {
-    const headers: Record<string, string> = {
-      accept: 'application/json',
-      authorization: `Bearer stub:${subject}`,
-    };
-    let res: Response;
-    try {
-      res = await fetchImpl(`${base}${path}`, { method, headers });
-    } catch {
-      throw new ApiClientError('Could not reach the API', 0, 'network_error');
-    }
-    if (!res.ok) {
-      const failure = await parseErrorMessage(res);
-      throw new ApiClientError(failure.message, res.status, failure.code);
+    const res = await send(path, method);
+    if (res.status === 204) return;
+    await res.text();
+    if (res.status !== 200) {
+      throw new ApiClientError(
+        `The API returned an unexpected status ${res.status}`,
+        res.status,
+        'invalid_response',
+      );
     }
   };
   const databasesPath = `/v1/workspaces/${encodeURIComponent(workspaceId)}/databases`;

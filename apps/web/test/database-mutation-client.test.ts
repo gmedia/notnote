@@ -86,6 +86,24 @@ describe('database mutation client methods', () => {
     await expectApiError(client.deleteRow('ds-1', 'row-1'), 0, 'network_error');
   });
 
+  it('deleteRow accepts 200 with an empty or non-JSON body', async () => {
+    for (const body of ['', 'deleted']) {
+      const res = new Response(body, { status: 200 });
+      const client = makeClient(() => Promise.resolve(res));
+      expect(await client.deleteRow('ds-1', 'row-1')).toBeUndefined();
+      expect(res.bodyUsed).toBe(true);
+    }
+  });
+
+  it.each([201, 202, 206])('deleteRow rejects unexpected success status %i', async (status) => {
+    const { fetchImpl } = makeFakeFetch([status, { queued: true }]);
+    await expectApiError(
+      makeClient(fetchImpl).deleteRow('ds-1', 'row-1'),
+      status,
+      'invalid_response',
+    );
+  });
+
   it('deleteRow handles non-JSON error bodies cleanly', async () => {
     const failing: typeof fetch = () => Promise.resolve(new Response('conflict', { status: 409 }));
     const client = makeClient(failing);

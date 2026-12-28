@@ -95,6 +95,7 @@ type RouteShape =
   | 'dataSourceRow'
   | 'dataSourceProperties'
   | 'views'
+  | 'dataSourceViewsOrder'
   | 'view'
   | 'viewDuplicate'
   | 'import-synthetic'
@@ -389,6 +390,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
         secondParam: ds,
         allow: 'GET, POST',
         methods: ['GET', 'POST'],
+      };
+  }
+  const viewsOrderMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/views-order$/.exec(
+    pathname,
+  );
+  if (viewsOrderMatch !== null) {
+    const [, w, ds] = viewsOrderMatch;
+    if (w !== undefined && ds !== undefined)
+      return {
+        shape: 'dataSourceViewsOrder',
+        param: w,
+        secondParam: ds,
+        allow: 'PUT',
+        methods: ['PUT'],
       };
   }
   const viewDuplicateMatch =
@@ -1062,6 +1077,23 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           body,
         );
         sendJsonBody(response, 201, serializeDatabaseViewJson(created));
+        return;
+      }
+
+      if (route.shape === 'dataSourceViewsOrder') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const body = await readJsonObject(request);
+        const reorderViews = databaseRowsStore.reorderViews;
+        if (!reorderViews) throw new NotNoteError('data_source_not_found', 'Not found');
+        const views = await reorderViews.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          body,
+        );
+        sendJsonBody(response, 200, serializeDatabaseViewListJson(views));
         return;
       }
 

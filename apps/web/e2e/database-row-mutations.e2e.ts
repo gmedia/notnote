@@ -221,3 +221,81 @@ test('database table edits and deletes rows from server truth and reports confli
   await expect(rowsTable.locator(`tbody tr[data-row-id="${rowB.id}"]`)).toHaveCount(1);
   await expect(panel.getByTestId('db-rows-count')).toHaveText('1');
 });
+
+test('a failed refetch after a saved edit or delete is reported next to the table', async ({
+  page,
+}) => {
+  const runId = randomBytes(4).toString('hex');
+  const workspaceName = `ws-row-refetch-${runId}`;
+  const workspace = await seedPost('/v1/workspaces', {
+    name: workspaceName,
+    slug: workspaceName,
+  });
+  const wsId = readStringField(workspace, 'id');
+  workspacesToClean.push(wsId);
+  const encWs = encodeURIComponent(wsId);
+  const createdDb = await seedPost(`/v1/workspaces/${encWs}/databases`, {
+    title: `Refetch ${runId}`,
+    properties: [
+      { name: 'Name', type: 'title' },
+      { name: 'Points', type: 'number' },
+    ],
+  });
+  const dsId = readStringField(createdDb, 'dataSourceId');
+  const rowsPath = `/v1/workspaces/${encWs}/data-sources/${encodeURIComponent(dsId)}/rows`;
+  await seedPost(rowsPath, { values: { Name: 'RowA', Points: 10 } });
+  await seedPost(rowsPath, { values: { Name: 'RowB', Points: 20 } });
+  const rowA = findRowByTitle(parseRows(await apiGet(rowsPath)), 'RowA');
+
+  await switchToAlice(page);
+  await selectWorkspace(page, wsId);
+  const panel = page.locator('section[aria-label="Databases"]');
+  await panel.locator('#database-select').selectOption(dsId);
+  const rowsTable = panel.locator('table[aria-label="Database rows"]');
+  const rowALocator = rowsTable.locator(`tbody tr[data-row-id="${rowA.id}"]`);
+  const pointsCell = rowALocator.locator('td[data-column="Points"]');
+  const mutationError = panel.getByTestId('row-mutation-error');
+  await expect(pointsCell).toHaveText('10');
+
+  let failRowLists = true;
+  await page.route(
+    (url) => url.pathname === rowsPath,
+    async (route) => {
+      if (!failRowLists || route.request().method() !== 'GET') return route.fallback();
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'unavailable', message: 'Rows unavailable' } }),
+      });
+    },
+  );
+
+  await rowALocator.getByTestId('edit-row-button').click();
+  await panel.getByLabel('Edit Points').fill('5');
+  await panel.getByTestId('save-row-edit-button').click();
+  await expect(mutationError).toContainText('Row saved, but the table could not be reloaded');
+  await expect(panel.getByTestId('edit-row-form')).toBeVisible();
+  await expect(panel.getByTestId('save-row-edit-button')).toBeEnabled();
+  await expect(pointsCell).toHaveText('10');
+  expect(findRowByTitle(parseRows(await apiGet(rowsPath)), 'RowA').values['Points']).toBe(5);
+
+  failRowLists = false;
+  await panel.getByTestId('save-row-edit-button').click();
+  await expect(panel.getByTestId('edit-row-form')).toHaveCount(0);
+  await expect(mutationError).toHaveCount(0);
+  await expect(pointsCell).toHaveText('5');
+
+  failRowLists = true;
+  await rowALocator.getByTestId('delete-row-button').click();
+  await panel.getByTestId('confirm-delete-row').click();
+  await expect(mutationError).toContainText('Row deleted, but the table could not be reloaded');
+  await expect(panel.getByTestId('delete-confirm-bar')).toHaveCount(0);
+  await expect(rowALocator).toHaveCount(1);
+  expect(parseRows(await apiGet(rowsPath)).map((row) => row.values['Name'])).toEqual(['RowB']);
+
+  failRowLists = false;
+  await panel.getByRole('button', { name: 'Apply filter and sort', exact: true }).click();
+  await expect(rowALocator).toHaveCount(0);
+  await expect(mutationError).toHaveCount(0);
+  await expect(rowsTable).toContainText('RowB');
+});
