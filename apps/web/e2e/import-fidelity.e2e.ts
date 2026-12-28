@@ -24,9 +24,10 @@ async function createWorkspace(page: Page, name: string, slug: string): Promise<
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
   await expect(switcher).toBeVisible();
   await expect(switcher).not.toHaveValue(previousValue);
+  aliceWorkspaceToClean = await switcher.inputValue();
   await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
   await expect(page.locator('[data-state="mutation-error"]')).toHaveCount(0);
-  return switcher.inputValue();
+  return aliceWorkspaceToClean;
 }
 
 async function selectWorkspace(page: Page, workspaceId: string): Promise<void> {

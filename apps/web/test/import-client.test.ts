@@ -139,15 +139,20 @@ describe('createHttpImportClient', () => {
     }
   });
 
-  it('rejects transport failures using the api.ts network error convention', async () => {
-    const fetchImpl: typeof fetch = () => Promise.reject(new TypeError('socket closed'));
+  it('rejects transport failures with ApiClientError preserving the original cause', async () => {
+    const transportFailure = new TypeError('socket closed');
+    const fetchImpl: typeof fetch = () => Promise.reject(transportFailure);
     const client = createHttpImportClient({ subject: 'alice', fetchImpl });
-    await expectApiError(
-      client.importSample('ws-1'),
-      0,
-      'network_error',
-      'Could not reach the API',
+    const error: unknown = await client.importSample('ws-1').then(
+      () => null,
+      (reason: unknown) => reason,
     );
+    expect(error).toBeInstanceOf(ApiClientError);
+    if (!(error instanceof ApiClientError)) throw new Error('Expected ApiClientError');
+    expect(error.status).toBe(0);
+    expect(error.code).toBe('network_error');
+    expect(error.message).toBe('Could not reach the API');
+    expect(error.cause).toBe(transportFailure);
   });
 
   it('rejects malformed 201 payloads without unsafe casts', async () => {

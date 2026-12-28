@@ -169,8 +169,10 @@ export function createHttpImportClient(options: HttpImportClientOptions): {
             body: JSON.stringify({ fixtureId: 'phase1-sample' }),
           },
         );
-      } catch {
-        throw new ApiClientError('Could not reach the API', 0, 'network_error');
+      } catch (error) {
+        const networkError = new ApiClientError('Could not reach the API', 0, 'network_error');
+        networkError.cause = error;
+        throw networkError;
       }
       if (res.status !== 201) {
         const failure = await parseErrorMessage(res);
