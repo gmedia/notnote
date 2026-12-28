@@ -767,8 +767,6 @@ describe('postgres database views store transactions', () => {
     const ws = uuid();
     const ds = uuid();
     const vid = uuid();
-    const rawJson =
-      '{"filters":[{"prop":"Score","op":"gt","value":123456789012345678901234567890}],"sorts":[],"huge":1e400}';
     const pgConfigText =
       '{"filters": [{"op": "gt", "prop": "Score", "value": 123456789012345678901234567890}], "huge": ' +
       '1' +
