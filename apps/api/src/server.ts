@@ -374,8 +374,8 @@ function matchRoute(pathname: string): MatchedRoute | null {
         param: w,
         secondParam: ds,
         thirdParam: r,
-        allow: 'PATCH, DELETE',
-        methods: ['PATCH', 'DELETE'],
+        allow: 'GET, PATCH, DELETE',
+        methods: ['GET', 'PATCH', 'DELETE'],
       };
   }
   const viewsMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/views$/.exec(pathname);
@@ -1108,6 +1108,20 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           response.statusCode = 204;
           response.setHeader('cache-control', 'no-store');
           response.end();
+          return;
+        }
+        if (method === 'GET') {
+          request.resume();
+          const getRow = databaseRowsStore.getRow;
+          if (!getRow) throw new NotNoteError('row_not_found', 'Row not found');
+          const row = await getRow.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            dataSourceId,
+            rowId,
+          );
+          sendJson(response, 200, row);
           return;
         }
         const body = await readJsonObject(request);

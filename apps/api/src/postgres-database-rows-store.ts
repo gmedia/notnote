@@ -53,6 +53,8 @@ export const INSERT_ROW_PAGE_SQL =
   "INSERT INTO pages (workspace_id, title, kind) VALUES ($1, $2, 'database_row') RETURNING id";
 export const INSERT_DATABASE_ROW_SQL =
   'INSERT INTO rows (workspace_id, data_source_id, page_id, values) VALUES ($1, $2, $3, $4::jsonb) RETURNING id, page_id, values';
+export const SELECT_ROW_SQL =
+  'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3';
 export const SELECT_ROW_FOR_UPDATE_SQL =
   'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 FOR UPDATE';
 export const SELECT_ROW_PAGE_FOR_UPDATE_SQL =
@@ -354,6 +356,20 @@ export function createPostgresDatabaseRowsStore(
         if (children.rows.length > 0)
           throw new NotNoteError('page_has_children', 'Page has child pages');
         await client.query(DELETE_PAGE_SQL, [ws, pageId]);
+      });
+    },
+
+    async getRow(userId, wsId, dsId, rowId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        const found = await client.query<DbRow>(SELECT_ROW_SQL, [ws, ds, rid]);
+        const row = found.rows[0];
+        if (row === undefined) throw new NotNoteError('row_not_found', 'Row not found');
+        return toRowDto(row);
       });
     },
 
