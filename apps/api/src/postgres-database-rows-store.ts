@@ -14,6 +14,7 @@ import {
 } from './database-rows.js';
 import {
   parseViewBody,
+  parseViewOrderBody,
   validateAddPropertyInput,
   validateBulkRowItems,
   validateCreateDatabaseInput,
@@ -83,6 +84,10 @@ export const DATABASE_PROPERTIES_SQL =
   'SELECT data_source_id, name, type, position FROM properties WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC';
 export const LIST_VIEWS_SQL =
   'SELECT id, data_source_id, name, config, config::text AS config_text, position FROM views WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC, id ASC';
+export const LIST_VIEW_IDS_SQL =
+  'SELECT id FROM views WHERE workspace_id = $1 AND data_source_id = $2';
+export const UPDATE_VIEW_POSITION_SQL =
+  'UPDATE views SET position = $3, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $4';
 export const SELECT_VIEW_SQL =
   'SELECT id, data_source_id, name, config, config::text AS config_text, position FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3';
 export const VIEW_NAME_CONFLICT_SQL =
@@ -433,6 +438,31 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
         await dsProps(client, ws, ds);
+        const res = await client.query<DbRow>(LIST_VIEWS_SQL, [ws, ds]);
+        return res.rows.map((row) => toViewDto(row));
+      });
+    },
+
+    async reorderViews(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const viewIds = parseViewOrderBody(body);
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const existing = await client.query<DbRow>(LIST_VIEW_IDS_SQL, [ws, ds]);
+        const dbIds = existing.rows.map((row) => String(row.id).toLowerCase());
+        const existingIds = new Set(dbIds);
+        if (viewIds.length !== dbIds.length || viewIds.some((id) => !existingIds.has(id))) {
+          throw new NotNoteError(
+            'invalid_body',
+            'viewIds must contain exactly all view IDs of this data source',
+          );
+        }
+        for (const [position, viewId] of viewIds.entries()) {
+          await client.query(UPDATE_VIEW_POSITION_SQL, [ws, ds, position, viewId]);
+        }
         const res = await client.query<DbRow>(LIST_VIEWS_SQL, [ws, ds]);
         return res.rows.map((row) => toViewDto(row));
       });
