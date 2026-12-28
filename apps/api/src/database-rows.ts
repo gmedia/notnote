@@ -46,6 +46,27 @@ export type ListRowsFilterInput = { prop: string; op: string; value: string };
 export type ListRowsSortInput = { prop: string; order: string };
 export type ListRowsQuery = { filter?: ListRowsFilterInput; sort?: ListRowsSortInput };
 export type ListRowsResult = { rows: readonly DatabaseRowDto[] };
+export type DatabaseViewFilterDto = {
+  readonly prop: string;
+  readonly op: RowFilterOp;
+  readonly value?: string;
+};
+export type DatabaseViewSortDto = {
+  readonly prop: string;
+  readonly order: RowSortOrder;
+};
+export type DatabaseViewConfigDto = {
+  readonly filters: readonly DatabaseViewFilterDto[];
+  readonly sorts: readonly DatabaseViewSortDto[];
+};
+export type DatabaseViewDto = {
+  readonly id: string;
+  readonly dataSourceId: string;
+  readonly name: string;
+  readonly config: DatabaseViewConfigDto;
+  readonly position: number;
+};
+export type ParsedViewBody = { name: string; hasConfig: boolean; config: unknown };
 
 export interface DatabaseRowsStore {
   createDatabase(
@@ -56,6 +77,16 @@ export interface DatabaseRowsStore {
   addRow(userId: string, ws: string, ds: string, values: RowValues): Promise<DatabaseRowDto>;
   listRows(userId: string, ws: string, ds: string, query: ListRowsQuery): Promise<ListRowsResult>;
   listDatabases?(userId: string, ws: string): Promise<readonly CreatedDatabaseDto[]>;
+  listViews?(userId: string, ws: string, ds: string): Promise<readonly DatabaseViewDto[]>;
+  createView?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabaseViewDto>;
+  updateView?(
+    userId: string,
+    ws: string,
+    ds: string,
+    viewId: string,
+    body: unknown,
+  ): Promise<DatabaseViewDto>;
+  deleteView?(userId: string, ws: string, ds: string, viewId: string): Promise<void>;
 }
 
 type Kind =
@@ -351,6 +382,116 @@ export function validateListRowsQuery(
     sort = { prop: query.sort.prop, order: query.sort.order, type: t };
   }
   return { ...(filter === undefined ? {} : { filter }), ...(sort === undefined ? {} : { sort }) };
+}
+
+function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(obj).every((k) => allowed.includes(k));
+}
+
+function viewConfigArray(value: unknown, label: string, max: number): readonly unknown[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > max)
+    return bad('invalid_body', `${label} must be an array of at most ${max} items`);
+  const out: readonly unknown[] = value;
+  return out;
+}
+
+export function validateViewConfigForTypes(
+  types: ReadonlyMap<string, string>,
+  input: unknown,
+): DatabaseViewConfigDto {
+  if (!isPlainObject(input) || !hasOnlyKeys(input, ['filters', 'sorts']))
+    return bad('invalid_body', 'View config must be an object with only filters and sorts');
+  const filterItems = viewConfigArray(input['filters'], 'filters', 20);
+  const sortItems = viewConfigArray(input['sorts'], 'sorts', 5);
+  const filters: DatabaseViewFilterDto[] = [];
+  for (const item of filterItems) {
+    if (!isPlainObject(item) || !hasOnlyKeys(item, ['prop', 'op', 'value']))
+      return bad('invalid_body', 'Each filter must be an object with prop, op, and optional value');
+    const prop = item['prop'];
+    const op = item['op'];
+    const value: unknown = item['value'];
+    if (typeof prop !== 'string' || !isRowFilterOp(op))
+      return bad('invalid_body', 'Invalid filter prop or op');
+    const needsValue = op !== 'is_empty' && op !== 'is_not_empty';
+    if (needsValue && typeof value !== 'string')
+      return bad('invalid_body', 'Filter value must be a string');
+    const valueStr = typeof value === 'string' ? value : '';
+    let validatedProp: string;
+    try {
+      const q = validateListRowsQuery(types, { filter: { prop, op, value: valueStr } });
+      if (q.filter === undefined) return bad('invalid_body', 'Invalid filter');
+      validatedProp = q.filter.prop;
+    } catch {
+      return bad('invalid_body', 'Invalid view filter for property type');
+    }
+    filters.push({ prop: validatedProp, op, ...(needsValue ? { value: valueStr } : {}) });
+  }
+  const sorts: DatabaseViewSortDto[] = [];
+  for (const item of sortItems) {
+    if (!isPlainObject(item) || !hasOnlyKeys(item, ['prop', 'order']))
+      return bad('invalid_body', 'Each sort must be an object with prop and order');
+    const prop = item['prop'];
+    const order = item['order'];
+    if (typeof prop !== 'string' || (order !== 'asc' && order !== 'desc'))
+      return bad('invalid_body', 'Invalid sort prop or order');
+    let sortDto: DatabaseViewSortDto;
+    try {
+      const q = validateListRowsQuery(types, { sort: { prop, order } });
+      if (q.sort === undefined) throw new Error('Missing validated sort');
+      sortDto = { prop: q.sort.prop, order: q.sort.order };
+    } catch {
+      return bad('invalid_body', 'Invalid view sort property or order');
+    }
+    sorts.push(sortDto);
+  }
+  return { filters, sorts };
+}
+
+export function parseViewBody(input: unknown): ParsedViewBody {
+  if (!isPlainObject(input) || !hasOnlyKeys(input, ['name', 'config']))
+    return bad('invalid_body', 'Body must be an object with name and optional config');
+  if (!Object.hasOwn(input, 'name')) return bad('invalid_body', 'name is required');
+  const rawName = input['name'];
+  if (typeof rawName !== 'string' || rawName.includes(NUL) || hasUnpairedSurrogate(rawName))
+    return bad('invalid_body', 'name must be a valid string');
+  const name = rawName.trim();
+  if (name.length < 1 || name.length > 100)
+    return bad('invalid_body', 'name must be 1..100 characters after trimming');
+  const hasConfig = Object.hasOwn(input, 'config');
+  const config: unknown = input['config'];
+  if (hasConfig && !isPlainObject(config)) return bad('invalid_body', 'config must be an object');
+  return { name, hasConfig, config };
+}
+
+export function readStoredViewConfig(value: unknown): DatabaseViewConfigDto {
+  if (!isPlainObject(value)) throw new Error('Stored view config is not an object');
+  const rawFilters: unknown = value['filters'] === undefined ? [] : value['filters'];
+  const rawSorts: unknown = value['sorts'] === undefined ? [] : value['sorts'];
+  if (!Array.isArray(rawFilters) || !Array.isArray(rawSorts))
+    throw new Error('Stored view config filters/sorts are not arrays');
+  const filters: DatabaseViewFilterDto[] = [];
+  for (const item of rawFilters) {
+    if (!isPlainObject(item) || typeof item['prop'] !== 'string' || !isRowFilterOp(item['op']))
+      throw new Error('Stored view filter is malformed');
+    const v = item['value'];
+    filters.push({
+      prop: item['prop'],
+      op: item['op'],
+      ...(typeof v === 'string' ? { value: v } : {}),
+    });
+  }
+  const sorts: DatabaseViewSortDto[] = [];
+  for (const item of rawSorts) {
+    if (
+      !isPlainObject(item) ||
+      typeof item['prop'] !== 'string' ||
+      (item['order'] !== 'asc' && item['order'] !== 'desc')
+    )
+      throw new Error('Stored view sort is malformed');
+    sorts.push({ prop: item['prop'], order: item['order'] });
+  }
+  return { filters, sorts };
 }
 
 export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): ListRowsQuery {
