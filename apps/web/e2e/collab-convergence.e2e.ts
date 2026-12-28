@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl, webOrigin } from './stack-config.ts';
@@ -70,11 +70,13 @@ test('two users converge via collab WebSocket without reload and survive reload 
 }) => {
   const runId = randomBytes(4).toString('hex');
   const pool = new Pool({ connectionString: pgAdminUrl, max: 2 });
-  const contextA = await browser.newContext({ baseURL: webOrigin });
-  const contextB = await browser.newContext({ baseURL: webOrigin });
+  let contextA: BrowserContext | undefined;
+  let contextB: BrowserContext | undefined;
   let workspaceId: string | null = null;
 
   try {
+    contextA = await browser.newContext({ baseURL: webOrigin });
+    contextB = await browser.newContext({ baseURL: webOrigin });
     workspaceId = await postForId('/v1/workspaces', {
       name: `Flow4 ${runId}`,
       slug: `flow4-${runId}`,
@@ -143,14 +145,17 @@ test('two users converge via collab WebSocket without reload and survive reload 
     await expect(reloadedEditorB).toContainText('AlphaFlow4');
     await expect(reloadedEditorB).toContainText('BetaFlow4');
   } finally {
-    await contextA.close().catch(() => undefined);
-    await contextB.close().catch(() => undefined);
-    if (workspaceId !== null) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      await pool
-        .query('DELETE FROM workspaces WHERE id = $1', [workspaceId])
-        .catch(() => undefined);
+    try {
+      await Promise.all([contextA?.close(), contextB?.close()]);
+    } finally {
+      try {
+        if (workspaceId !== null) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          await pool.query('DELETE FROM workspaces WHERE id = $1', [workspaceId]);
+        }
+      } finally {
+        await pool.end();
+      }
     }
-    await pool.end();
   }
 });

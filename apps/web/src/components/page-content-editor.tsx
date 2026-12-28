@@ -6,6 +6,7 @@ import { Collaboration } from '@tiptap/extension-collaboration';
 import * as Y from 'yjs';
 import { ContentSaveTracker, createPageUpdatesClient } from '../page-content-sync.js';
 import { CONTENT_FIELD, encodeStateUpdate, loadPageContent } from '../page-content-sync.js';
+import type { PageUpdatesClient } from '../page-content-sync.js';
 import { CollabSession, buildCollabUrl, resolveCollabBaseUrl } from '../collab-client.js';
 import type { CollabStatus } from '../collab-client.js';
 import { filterSlashCommands, parseSlashTrigger } from '../slash-menu.js';
@@ -76,6 +77,8 @@ export function PageContentEditor({
   const editorRef = useRef<Editor | null>(null);
   const trackerRef = useRef<ContentSaveTracker | null>(null);
   const sessionRef = useRef<CollabSession | null>(null);
+  const ydocRef = useRef<Y.Doc | null>(null);
+  const clientRef = useRef<PageUpdatesClient | null>(null);
   const [status, setStatus] = useState<Status>('loading');
   const [collabState, setCollabState] = useState<CollabStatus>('closed');
   const rawCollabBase = collabUrl ?? resolveCollabBaseUrl();
@@ -117,6 +120,8 @@ export function PageContentEditor({
     setActiveIndex(0);
     const ydoc = new Y.Doc();
     const client = createPageUpdatesClient({ workspaceId, pageId, subject });
+    ydocRef.current = ydoc;
+    clientRef.current = client;
     const tracker = new ContentSaveTracker({
       getEncoded: () => encodeStateUpdate(ydoc),
       append: (encoded) => client.append(encoded),
@@ -241,6 +246,8 @@ export function PageContentEditor({
       session?.close();
       session = undefined;
       trackerRef.current = null;
+      ydocRef.current = null;
+      clientRef.current = null;
       editorRef.current = null;
       ydoc.off('update', onDocUpdate);
       removeMenuListeners?.();
@@ -251,13 +258,18 @@ export function PageContentEditor({
   }, [workspaceId, pageId, subject, collabTarget]);
   const onSave = () => {
     const tracker = trackerRef.current;
-    if (tracker === null) return;
+    const ydoc = ydocRef.current;
+    const client = clientRef.current;
+    if (tracker === null || ydoc === null || client === null || ydoc.isDestroyed) return;
+    const snapshot = encodeStateUpdate(ydoc);
     const activeSession = sessionRef.current;
     const ready = activeSession === null ? Promise.resolve() : activeSession.flush();
     void ready
       .then(() => {
-        if (trackerRef.current === tracker) return tracker.saveNow();
-        return undefined;
+        if (trackerRef.current === tracker && ydocRef.current === ydoc && !ydoc.isDestroyed) {
+          return tracker.saveNow();
+        }
+        return client.append(snapshot).then(() => undefined);
       })
       .catch(() => undefined);
   };

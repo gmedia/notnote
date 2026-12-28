@@ -201,6 +201,39 @@ describe('CollabSession', () => {
     }
   });
 
+  test('emits zero frames synchronously when applying a remote update frame', async () => {
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+    const socketA = new FakeSocket();
+    const socketB = new FakeSocket();
+    linkSockets(socketA, socketB);
+    const sessionA = makeSession(docA, socketA);
+    const sessionB = makeSession(docB, socketB);
+    const remoteDoc = new Y.Doc();
+    try {
+      sessionA.start();
+      sessionB.start();
+      socketA.connect();
+      socketB.connect();
+      await tick(20);
+
+      remoteDoc.getText('content').insert(0, 'single-remote-update');
+      const inbound = encodeFrame(MSG_SYNC_UPDATE, Y.encodeStateAsUpdate(remoteDoc));
+      const sentBefore = socketA.sentFrames.length;
+      socketA.deliver({ data: Uint8Array.from(inbound).buffer });
+      expect(socketA.sentFrames.length).toBe(sentBefore);
+      await tick(20);
+      expect(socketA.sentFrames.length).toBe(sentBefore);
+      expect(docA.getText('content').toString()).toContain('single-remote-update');
+    } finally {
+      sessionA.close();
+      sessionB.close();
+      remoteDoc.destroy();
+      docA.destroy();
+      docB.destroy();
+    }
+  });
+
   test('does not send local updates while socket is not open', async () => {
     const doc = new Y.Doc();
     const socket = new FakeSocket();
