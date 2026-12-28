@@ -199,7 +199,7 @@ it('rejects invalid q values with 400 invalid_query before calling store and all
 it('enforces auth, workspace UUID and membership checks with proper status codes', async () => {
   const wsId = randomUUID();
   const otherWsId = randomUUID();
-  const { userA, userB, tokA, tokB } = fixtureUserTokens();
+  const { userA, userB, tokA } = fixtureUserTokens();
   const base = createInMemoryWorkspacePageStore({
     workspaces: [seedWorkspaceOption(wsId, [userA]), seedWorkspaceOption(otherWsId, [userB])],
   });
