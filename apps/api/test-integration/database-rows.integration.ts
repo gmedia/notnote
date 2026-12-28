@@ -3097,3 +3097,365 @@ test('data source properties list over Postgres RLS', { timeout: 120_000 }, asyn
     }
   }
 });
+
+test('duplicate database view over Postgres RLS', { timeout: 120_000 }, async () => {
+  type ViewShape = {
+    id: string;
+    dataSourceId: string;
+    name: string;
+    config: unknown;
+    position: number;
+  };
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_vdup_it_' + randomBytes(6).toString('hex');
+  const urlForDb = (base: string, db: string) =>
+    Object.assign(new URL(base), { pathname: `/${db}` }).href;
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: urlForDb(adminBase, testDb), max: 4 });
+  const appPool = new Pool({ connectionString: urlForDb(appBase, testDb), max: 2 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  let done: Promise<number> | undefined;
+  let createdDb = false;
+  const out: string[] = [];
+  const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    createdDb = true;
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    const roleRes = await appPool.query(
+      'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
+    );
+    assert.deepEqual(roleRes.rows[0], { u: 'notnote_app', rolsuper: false, rolbypassrls: false });
+    const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
+    for (const subj of ['vdup-alice', 'vdup-bob']) {
+      const uid = resolveStubUserId(subj);
+      await aq('INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)', [
+        uid,
+        'stub:' + subj,
+        subj,
+      ]);
+    }
+    const wsA = randomUUID();
+    const wsB = randomUUID();
+    await aq(WS_SQL, [wsA, 'VdupWsA', 'itvda-' + wsA.slice(0, 8)]);
+    await aq(WS_SQL, [wsB, 'VdupWsB', 'itvdb-' + wsB.slice(0, 8)]);
+    const aliceId = resolveStubUserId('vdup-alice');
+    await aq(MEM_SQL, [wsA, aliceId]);
+    await aq(MEM_SQL, [wsB, aliceId]);
+
+    const running = runServer({
+      env: {
+        API_PORT: '0',
+        DATABASE_URL: urlForDb(appBase, testDb),
+        DATABASE_ADMIN_URL: urlForDb(adminBase, testDb),
+      },
+      signals,
+      stdout: {
+        write: (s: string) => {
+          out.push(s);
+        },
+      },
+      stderr: {
+        write: (s: string) => {
+          errs.push(s);
+        },
+      },
+      stopLimitMs: 2_000,
+    });
+    done = running;
+    for (let i = 0; i < 200 && out.join('').indexOf('Listening on http://') === -1; i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const logText = out.join('');
+    const marker = 'Listening on http://';
+    const markerAt = logText.indexOf(marker);
+    const url =
+      markerAt === -1
+        ? ''
+        : (logText
+            .slice(markerAt + 'Listening on '.length)
+            .split('\n')[0]
+            ?.trim() ?? '');
+    assert.ok(url.startsWith('http://'), 'server listening URL not found: ' + logText);
+    const call = async (m: string, pth: string, subj?: string, b?: unknown) => {
+      const headers: Record<string, string> = {};
+      if (subj !== undefined) headers['authorization'] = 'Bearer stub:' + subj;
+      if (b !== undefined) headers['content-type'] = 'application/json';
+      const payload = b !== undefined && m !== 'GET' ? JSON.stringify(b) : undefined;
+      const init = { method: m, headers, ...(payload === undefined ? {} : { body: payload }) };
+      const res = await fetch(url + pth, init);
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, headers: res.headers, text, json };
+    };
+    const codeOf = (j: unknown) => (j as { error?: { code?: string } }).error?.code ?? '';
+    const vp = (wsId: string, dsId: string) => `/v1/workspaces/${wsId}/data-sources/${dsId}/views`;
+    const dupUrl = (wsId: string, dsId: string, viewId: string) =>
+      `${vp(wsId, dsId)}/${viewId}/duplicate`;
+    const dsViewCountSql = CNT + 'views WHERE workspace_id = $1 AND data_source_id = $2';
+    const dsViewCount = (wsId: string, dsId: string) =>
+      countSql(adminPool, dsViewCountSql, [wsId, dsId]);
+    const sqlConfigText = async (wsId: string, viewId: string): Promise<string> => {
+      const r = await adminPool.query<{ t: string }>(
+        'SELECT config::text AS t FROM views WHERE workspace_id = $1 AND id = $2',
+        [wsId, viewId],
+      );
+      return String(r.rows[0]?.t ?? '');
+    };
+    const assertSameJsonb = async (srcId: string, copyId: string, wsId: string) => {
+      const srcText = await sqlConfigText(wsId, srcId);
+      assert.notEqual(srcText, '');
+      const copyText = await sqlConfigText(wsId, copyId);
+      assert.equal(copyText, srcText);
+      const eqRes = await adminPool.query<{ same: boolean }>(
+        'SELECT (config = $1::jsonb) AS same FROM views WHERE workspace_id = $2 AND id = $3',
+        [srcText, wsId, copyId],
+      );
+      assert.equal(eqRes.rows[0]?.same, true);
+    };
+
+    const props = [
+      p('Name', 'title'),
+      p('Notes', 'text'),
+      p('Score', 'number'),
+      p('Done', 'checkbox'),
+    ];
+    const dbA = await call('POST', dbP(wsA), 'vdup-alice', {
+      title: 'Vdup DB A',
+      properties: props,
+    });
+    assert.equal(dbA.status, 201, dbA.text);
+    const dsA = (dbA.json as { dataSourceId: string }).dataSourceId;
+    const dbB = await call('POST', dbP(wsA), 'vdup-alice', {
+      title: 'Vdup DB B',
+      properties: props,
+    });
+    assert.equal(dbB.status, 201, dbB.text);
+    const dsB = (dbB.json as { dataSourceId: string }).dataSourceId;
+    const dbW2 = await call('POST', dbP(wsB), 'vdup-alice', {
+      title: 'Vdup WS B DB',
+      properties: props,
+    });
+    assert.equal(dbW2.status, 201, dbW2.text);
+    const dsB2 = (dbW2.json as { dataSourceId: string }).dataSourceId;
+    assert.notEqual(dsA, dsB);
+
+    const bOwnRes = await call('POST', vp(wsA, dsB), 'vdup-alice', { name: 'Existing in B' });
+    assert.equal(bOwnRes.status, 201, bOwnRes.text);
+
+    const cfg = {
+      filters: [
+        { prop: 'Score', op: 'gte', value: '5' },
+        { prop: 'Done', op: 'eq', value: 'true' },
+      ],
+      sorts: [{ prop: 'Name', order: 'desc' }],
+    };
+    const createdRes = await call('POST', vp(wsA, dsA), 'vdup-alice', {
+      name: 'Source view',
+      config: cfg,
+    });
+    assert.equal(createdRes.status, 201, createdRes.text);
+    const source = createdRes.json as ViewShape;
+    assert.equal(source.position, 0);
+    assert.equal(source.name, 'Source view');
+
+    const c1Res = await call('POST', dupUrl(wsA, dsA, source.id), 'vdup-alice', {
+      name: 'Copy one',
+    });
+    assert.equal(c1Res.status, 201, c1Res.text);
+    const copy1 = c1Res.json as ViewShape;
+    assert.deepEqual(Object.keys(copy1).sort(), [
+      'config',
+      'dataSourceId',
+      'id',
+      'name',
+      'position',
+    ]);
+    assert.notEqual(copy1.id, source.id);
+    assert.equal(copy1.dataSourceId, dsA);
+    assert.equal(copy1.name, 'Copy one');
+    assert.equal(copy1.position, 1);
+    assert.deepEqual(copy1.config, cfg);
+
+    const c2Res = await call('POST', dupUrl(wsA, dsA, source.id), 'vdup-alice', {
+      name: 'Copy two',
+    });
+    assert.equal(c2Res.status, 201, c2Res.text);
+    const copy2 = c2Res.json as ViewShape;
+    assert.notEqual(copy2.id, source.id);
+    assert.notEqual(copy2.id, copy1.id);
+    assert.equal(copy2.name, 'Copy two');
+    assert.equal(copy2.position, 2);
+    assert.deepEqual(copy2.config, cfg);
+
+    const listRes = await call('GET', vp(wsA, dsA), 'vdup-alice');
+    assert.equal(listRes.status, 200, listRes.text);
+    const listed = (listRes.json as { views: ViewShape[] }).views;
+    assert.deepEqual(
+      listed.map((v) => [v.id, v.name, v.position]),
+      [
+        [source.id, 'Source view', 0],
+        [copy1.id, 'Copy one', 1],
+        [copy2.id, 'Copy two', 2],
+      ],
+    );
+    await assertSameJsonb(source.id, copy1.id, wsA);
+    await assertSameJsonb(source.id, copy2.id, wsA);
+
+    const rlsRows = await withWorkspaceTransaction(appPool, wsA, (cl) =>
+      cl.query<{ id: string; t: string }>(
+        'SELECT id, config::text AS t FROM views WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC',
+        [wsA, dsA],
+      ),
+    );
+    assert.equal(rlsRows.rows.length, 3);
+    assert.equal(String(rlsRows.rows[1]?.t ?? ''), String(rlsRows.rows[0]?.t ?? ''));
+    assert.equal(await countSql(appPool, CNT + 'views', []), 0);
+
+    const rawSrcRes = await call('POST', vp(wsA, dsA), 'vdup-alice', { name: 'Raw source' });
+    assert.equal(rawSrcRes.status, 201, rawSrcRes.text);
+    const rawSrc = rawSrcRes.json as ViewShape;
+    assert.equal(rawSrc.position, 3);
+    const bigIntLiteral = '1' + '0'.repeat(40);
+    const rawJson =
+      '{"filters":[{"op":"gt","prop":"Score","value":123456789012345678901234567890}],' +
+      '"meta":{"big":' +
+      bigIntLiteral +
+      '},"sorts":[]}';
+    const updRaw = await withWorkspaceTransaction(appPool, wsA, (cl) =>
+      cl.query('UPDATE views SET config = $1::jsonb WHERE workspace_id = $2 AND id = $3', [
+        rawJson,
+        wsA,
+        rawSrc.id,
+      ]),
+    );
+    assert.equal(updRaw.rowCount, 1);
+    const rawCopyRes = await call('POST', dupUrl(wsA, dsA, rawSrc.id), 'vdup-alice', {
+      name: 'Raw copy',
+    });
+    assert.equal(rawCopyRes.status, 201, rawCopyRes.text);
+    const rawCopy = rawCopyRes.json as ViewShape;
+    assert.equal(rawCopy.position, 4);
+    await assertSameJsonb(rawSrc.id, rawCopy.id, wsA);
+    const rawCopyText = await sqlConfigText(wsA, rawCopy.id);
+    assert.ok(rawCopyText.includes('123456789012345678901234567890'), rawCopyText);
+    assert.ok(rawCopyText.includes(bigIntLiteral), rawCopyText);
+    assert.ok(rawCopyRes.text.includes('123456789012345678901234567890'), rawCopyRes.text);
+    assert.ok(rawCopyRes.text.includes(bigIntLiteral), rawCopyRes.text);
+
+    const countBeforeConflicts = await dsViewCount(wsA, dsA);
+    for (const badName of [source.name, '  Source view  ', 'Copy one']) {
+      const conflict = await call('POST', dupUrl(wsA, dsA, source.id), 'vdup-alice', {
+        name: badName,
+      });
+      assert.equal(conflict.status, 409, conflict.text);
+      assert.equal(codeOf(conflict.json), 'view_name_conflict');
+      assert.equal(await dsViewCount(wsA, dsA), countBeforeConflicts);
+    }
+
+    const crossDs = await call('POST', dupUrl(wsA, dsB, source.id), 'vdup-alice', {
+      name: 'Cross DS copy',
+    });
+    assert.equal(crossDs.status, 404, crossDs.text);
+    assert.equal(codeOf(crossDs.json), 'view_not_found');
+    assert.equal(crossDs.text.includes('Source view'), false);
+    assert.equal(await dsViewCount(wsA, dsB), 1);
+    assert.equal(await dsViewCount(wsA, dsA), countBeforeConflicts);
+
+    const wsBBefore = await dsViewCount(wsB, dsB2);
+    const crossWs = await call('POST', dupUrl(wsB, dsB2, source.id), 'vdup-alice', {
+      name: 'Cross WS copy',
+    });
+    assert.equal(crossWs.status, 404, crossWs.text);
+    assert.equal(codeOf(crossWs.json), 'view_not_found');
+    assert.equal(await dsViewCount(wsB, dsB2), wsBBefore);
+
+    const missing = await call('POST', dupUrl(wsA, dsA, randomUUID()), 'vdup-alice', {
+      name: 'Missing source',
+    });
+    assert.equal(missing.status, 404, missing.text);
+    assert.equal(codeOf(missing.json), 'view_not_found');
+
+    const nonMember = await call('POST', dupUrl(wsA, dsA, source.id), 'vdup-bob', {
+      name: 'Non-member copy',
+    });
+    assert.equal(nonMember.status, 404, nonMember.text);
+    assert.equal(codeOf(nonMember.json), 'workspace_not_found');
+
+    for (const badBody of [{}, { name: '', config: {} }, { name: 'x', extra: 1 }]) {
+      const bad = await call('POST', dupUrl(wsA, dsA, source.id), 'vdup-alice', badBody);
+      assert.equal(bad.status, 400, bad.text);
+      assert.equal(codeOf(bad.json), 'invalid_body');
+    }
+    const wrongMethod = await call('GET', dupUrl(wsA, dsA, source.id), 'vdup-alice');
+    assert.equal(wrongMethod.status, 405, wrongMethod.text);
+    assert.equal(wrongMethod.headers.get('allow'), 'POST');
+    const noAuth = await call('POST', dupUrl(wsA, dsA, source.id), undefined, { name: 'No auth' });
+    assert.equal(noAuth.status, 401, noAuth.text);
+
+    assert.equal(await dsViewCount(wsA, dsA), countBeforeConflicts);
+    assert.equal(await dsViewCount(wsA, dsB), 1);
+    assert.equal(await dsViewCount(wsB, dsB2), wsBBefore);
+
+    const raceName = 'Race dup ' + randomBytes(4).toString('hex');
+    const raceResults = await Promise.all([
+      call('POST', dupUrl(wsA, dsA, source.id), 'vdup-alice', { name: raceName }),
+      call('POST', dupUrl(wsA, dsA, source.id), 'vdup-alice', { name: raceName }),
+    ]);
+    const raceStatuses = raceResults.map((r) => r.status).sort((a, b) => a - b);
+    assert.deepEqual(raceStatuses, [201, 409], raceResults.map((r) => r.text).join(' | '));
+    assert.equal(
+      await countSql(adminPool, dsViewCountSql + ' AND name = $3', [wsA, dsA, raceName]),
+      1,
+    );
+    assert.equal(await dsViewCount(wsA, dsA), countBeforeConflicts + 1);
+    assert.deepEqual(errs, []);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(running, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    try {
+      if (done !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(done, 15_000), 0);
+      }
+    } finally {
+      try {
+        await Promise.all([appPool, adminPool].map((pl) => pl.end()));
+      } finally {
+        try {
+          if (createdDb) {
+            await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+          }
+          assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+          assert.equal(
+            await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]),
+            0,
+          );
+        } finally {
+          await maint.end();
+        }
+      }
+    }
+  }
+});
