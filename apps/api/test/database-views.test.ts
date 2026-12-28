@@ -218,6 +218,29 @@ describe('validateViewConfigForTypes', () => {
     const noValueEq = { filters: [{ prop: 'Name', op: 'eq', value: undefined }] };
     expectConfigInvalid(TYPES, noValueEq);
   });
+
+  it('rejects NUL and unpaired surrogates in filter values with invalid_body', () => {
+    const badValues = [
+      'a\u0000b',
+      '\u0000',
+      '\ud800',
+      '\udc00',
+      'x\ud800y',
+      'x\udc00y',
+      '\ud800\ud800',
+    ];
+    for (const value of badValues) {
+      expectConfigInvalid(TYPES, { filters: [{ prop: 'Notes', op: 'contains', value }] });
+      expectConfigInvalid(TYPES, { filters: [{ prop: 'Name', op: 'eq', value }] });
+      expectConfigInvalid(TYPES, { filters: [{ prop: 'Tags', op: 'is_empty', value }] });
+    }
+    const okEmoji = 'emoji \u{1F600} rocket \ud83d\ude80';
+    expect(
+      validateViewConfigForTypes(TYPES, {
+        filters: [{ prop: 'Notes', op: 'contains', value: okEmoji }],
+      }),
+    ).toEqual({ filters: [{ prop: 'Notes', op: 'contains', value: okEmoji }], sorts: [] });
+  });
 });
 
 describe('database views HTTP CRUD (in-memory)', () => {
@@ -317,6 +340,46 @@ describe('database views HTTP CRUD (in-memory)', () => {
     const afterDel = await api(u, 'GET', vp(ws, dbA.dataSourceId), ALICE);
     expect(viewsOf(afterDel.json).length).toBe(1);
     await errOf(api(u, 'DELETE', vpOne(ws, dbA.dataSourceId, v2.id), ALICE), 404, 'view_not_found');
+  });
+
+  it('rejects NUL and lone-surrogate filter values over HTTP with 400 invalid_body without persisting', async () => {
+    const u = await start();
+    const ws = await makeWs(u);
+    const dbA = await makeDb(u, ws, 'DB unicode');
+    const ds = dbA.dataSourceId;
+    const cfg: DatabaseViewConfigDto = {
+      filters: [{ prop: 'Notes', op: 'contains', value: 'original' }],
+      sorts: [],
+    };
+    const created = await api(u, 'POST', vp(ws, ds), ALICE, { name: 'Keep me', config: cfg });
+    expect(created.status).toBe(201);
+    const v1 = created.json as DatabaseViewDto;
+
+    const badValues = ['nul\u0000byte', 'high\ud800surrogate', 'low\udc00surrogate'];
+    for (const [i, value] of badValues.entries()) {
+      await errOf(
+        api(u, 'POST', vp(ws, ds), ALICE, {
+          name: `Bad ${i}`,
+          config: { filters: [{ prop: 'Notes', op: 'contains', value }] },
+        }),
+        400,
+        'invalid_body',
+      );
+      await errOf(
+        api(u, 'PUT', vpOne(ws, ds, v1.id), ALICE, {
+          name: 'Hijacked name',
+          config: { filters: [{ prop: 'Notes', op: 'contains', value }] },
+        }),
+        400,
+        'invalid_body',
+      );
+    }
+    const listed = await api(u, 'GET', vp(ws, ds), ALICE);
+    expect(listed.status).toBe(200);
+    const views = viewsOf(listed.json);
+    expect(views.length).toBe(1);
+    expect(views[0]?.name).toBe('Keep me');
+    expect(views[0]?.config).toEqual(cfg);
   });
 
   it('enforces per-data-source name scope, cross-data-source/workspace isolation, and non-member 404', async () => {
@@ -475,7 +538,14 @@ describe('database views HTTP CRUD (in-memory)', () => {
 
 type RawRow = Record<string, unknown>;
 
-function fakePgPool(opts: { member?: boolean; dup?: boolean; selectRows?: RawRow[] } = {}) {
+function fakePgPool(
+  opts: {
+    member?: boolean;
+    dup?: boolean;
+    selectRows?: RawRow[];
+    updateRows?: RawRow[];
+  } = {},
+) {
   const queries: { sql: string; params: unknown[] }[] = [];
   const releases: boolean[] = [];
   const client = {
@@ -508,6 +578,7 @@ function fakePgPool(opts: { member?: boolean; dup?: boolean; selectRows?: RawRow
         };
       }
       if (sql === UPDATE_VIEW_SQL) {
+        if (opts.updateRows !== undefined) return { rows: opts.updateRows };
         return {
           rows: [
             {
@@ -597,5 +668,77 @@ describe('postgres database views store transactions', () => {
     const listed = await s2.listViews!('u1', ws, ds);
     expect(listed).toEqual([]);
     expect(LIST_VIEWS_SQL).toContain('ORDER BY position ASC, id ASC');
+  });
+
+  it('preserves stored config JSON verbatim on omitted-config PUT and rejects unsupported shapes first', async () => {
+    const ws = uuid();
+    const ds = uuid();
+    const vid = uuid();
+    const legacyConfigs: RawRow[] = [
+      { filters: [], sorts: [], meta: 1 },
+      {
+        filters: [{ prop: 'Name', op: 'eq', value: 42, extraKey: 'kept' }],
+        meta: { nested: true },
+      },
+    ];
+    for (const legacyConfig of legacyConfigs) {
+      const snapshot = structuredClone(legacyConfig);
+      const f = fakePgPool({
+        selectRows: [
+          { id: vid, data_source_id: ds, name: 'Old', config: legacyConfig, position: 2 },
+        ],
+      });
+      const store = createPostgresDatabaseRowsStore({ pool: f.pool });
+      const updated = await store.updateView!('u1', ws, ds, vid, { name: 'Renamed legacy' });
+      expect(updated.name).toBe('Renamed legacy');
+      expect(updated.config).toEqual(legacyConfig);
+      expect(updated.config).not.toBe(legacyConfig);
+      expect(legacyConfig).toEqual(snapshot);
+      const upd = f.queries.find((q) => q.sql === UPDATE_VIEW_SQL);
+      expect(typeof upd?.params[4]).toBe('string');
+      expect(JSON.parse(String(upd?.params[4]))).toEqual(legacyConfig);
+      expect(f.queries.at(-1)?.sql).toBe('COMMIT');
+    }
+
+    const badStored: RawRow[] = [
+      { filters: 'not-array', sorts: [] },
+      { filters: [null], sorts: [] },
+      { filters: [], sorts: 5 },
+    ];
+    for (const badConfig of badStored) {
+      const f = fakePgPool({
+        selectRows: [{ id: vid, data_source_id: ds, name: 'Old', config: badConfig, position: 2 }],
+      });
+      const store = createPostgresDatabaseRowsStore({ pool: f.pool });
+      await expect(store.updateView!('u1', ws, ds, vid, { name: 'Nope' })).rejects.toMatchObject({
+        code: 'invalid_body',
+      });
+      expect(f.queries.some((q) => q.sql === UPDATE_VIEW_SQL)).toBe(false);
+      expect(f.queries.at(-1)?.sql).toBe('ROLLBACK');
+    }
+  });
+
+  it('maps zero-row UPDATE result to view_not_found rather than a generic error', async () => {
+    const ws = uuid();
+    const ds = uuid();
+    const vid = uuid();
+    const f = fakePgPool({
+      selectRows: [
+        {
+          id: vid,
+          data_source_id: ds,
+          name: 'Old',
+          config: { filters: [], sorts: [] },
+          position: 0,
+        },
+      ],
+      updateRows: [],
+    });
+    const store = createPostgresDatabaseRowsStore({ pool: f.pool });
+    await expect(store.updateView!('u1', ws, ds, vid, { name: 'Gone' })).rejects.toMatchObject({
+      code: 'view_not_found',
+    });
+    expect(f.queries.some((q) => q.sql === UPDATE_VIEW_SQL)).toBe(true);
+    expect(f.queries.at(-1)?.sql).toBe('ROLLBACK');
   });
 });

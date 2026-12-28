@@ -416,6 +416,8 @@ export function validateViewConfigForTypes(
     const needsValue = op !== 'is_empty' && op !== 'is_not_empty';
     if (needsValue && typeof value !== 'string')
       return bad('invalid_body', 'Filter value must be a string');
+    if (typeof value === 'string' && (value.includes(NUL) || hasUnpairedSurrogate(value)))
+      return bad('invalid_body', 'Filter value must be valid text without NUL or lone surrogates');
     const valueStr = typeof value === 'string' ? value : '';
     let validatedProp: string;
     try {
@@ -465,33 +467,21 @@ export function parseViewBody(input: unknown): ParsedViewBody {
 }
 
 export function readStoredViewConfig(value: unknown): DatabaseViewConfigDto {
-  if (!isPlainObject(value)) throw new Error('Stored view config is not an object');
-  const rawFilters: unknown = value['filters'] === undefined ? [] : value['filters'];
-  const rawSorts: unknown = value['sorts'] === undefined ? [] : value['sorts'];
-  if (!Array.isArray(rawFilters) || !Array.isArray(rawSorts))
-    throw new Error('Stored view config filters/sorts are not arrays');
-  const filters: DatabaseViewFilterDto[] = [];
-  for (const item of rawFilters) {
-    if (!isPlainObject(item) || typeof item['prop'] !== 'string' || !isRowFilterOp(item['op']))
-      throw new Error('Stored view filter is malformed');
-    const v = item['value'];
-    filters.push({
-      prop: item['prop'],
-      op: item['op'],
-      ...(typeof v === 'string' ? { value: v } : {}),
-    });
-  }
-  const sorts: DatabaseViewSortDto[] = [];
-  for (const item of rawSorts) {
-    if (
-      !isPlainObject(item) ||
-      typeof item['prop'] !== 'string' ||
-      (item['order'] !== 'asc' && item['order'] !== 'desc')
-    )
-      throw new Error('Stored view sort is malformed');
-    sorts.push({ prop: item['prop'], order: item['order'] });
-  }
-  return { filters, sorts };
+  if (!isPlainObject(value))
+    throw new NotNoteError('invalid_body', 'Stored view config must be an object');
+  const rawFilters: unknown = value['filters'];
+  const rawSorts: unknown = value['sorts'];
+  if (
+    (rawFilters !== undefined &&
+      (!Array.isArray(rawFilters) || !rawFilters.every((item) => isPlainObject(item)))) ||
+    (rawSorts !== undefined &&
+      (!Array.isArray(rawSorts) || !rawSorts.every((item) => isPlainObject(item))))
+  )
+    throw new NotNoteError(
+      'invalid_body',
+      'Stored view config filters/sorts have an invalid shape',
+    );
+  return structuredClone(value) as DatabaseViewConfigDto;
 }
 
 export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): ListRowsQuery {

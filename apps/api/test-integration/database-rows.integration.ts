@@ -972,6 +972,113 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
     ).rows.map((r) => Number(r.position));
     assert.deepEqual(positions, [0, 1]);
 
+    const countViewsA = async (): Promise<number> =>
+      Number(
+        (
+          await aq(
+            'SELECT count(*)::int AS n FROM views WHERE workspace_id = $1 AND data_source_id = $2',
+            [ws, dsA],
+          )
+        ).rows[0]?.n,
+      );
+    const rawCall = async (m: string, pth: string, rawBody: string) => {
+      const res = await fetch(url + pth, {
+        method: m,
+        headers: { authorization: 'Bearer stub:vw-alice', 'content-type': 'application/json' },
+        body: rawBody,
+      });
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, text, json };
+    };
+    const beforeBadCount = await countViewsA();
+    const badPostBodies = [
+      '{"name":"Bad NUL","config":{"filters":[{"prop":"Notes","op":"contains","value":"bad\\u0000value"}]}}',
+      '{"name":"Bad high surrogate","config":{"filters":[{"prop":"Notes","op":"contains","value":"bad\\ud800"}]}}',
+      '{"name":"Bad low surrogate","config":{"filters":[{"prop":"Notes","op":"eq","value":"\\udc00tail"}]}}',
+    ];
+    for (const rawBody of badPostBodies) {
+      const r = await rawCall('POST', vp(dsA), rawBody);
+      assert.equal(r.status, 400, r.text);
+      assert.equal(codeOf(r.json), 'invalid_body');
+    }
+    const badJsValues = ['js\0nul', 'js\ud800lone', 'js\udc00lone'];
+    for (const [i, value] of badJsValues.entries()) {
+      const r = await call('POST', vp(dsA), 'vw-alice', {
+        name: 'JS invalid ' + i,
+        config: { filters: [{ prop: 'Notes', op: 'contains', value }] },
+      });
+      assert.equal(r.status, 400, r.text);
+      assert.equal(codeOf(r.json), 'invalid_body');
+    }
+    const badPut = await rawCall(
+      'PUT',
+      vpOne(dsA, v1.id),
+      '{"name":"Must not persist","config":{"filters":[{"prop":"Notes","op":"contains","value":"bad\\ud800"}]}}',
+    );
+    assert.equal(badPut.status, 400, badPut.text);
+    assert.equal(codeOf(badPut.json), 'invalid_body');
+    assert.equal(await countViewsA(), beforeBadCount);
+    const afterBadPutRow = (await aq('SELECT name, config FROM views WHERE id = $1', [v1.id]))
+      .rows[0];
+    assert.equal(afterBadPutRow?.name, 'Renamed active');
+    assert.deepEqual(afterBadPutRow?.config, cfg2);
+
+    const emojiValue = 'valid emoji \u{1F600} ok';
+    const emojiPost = await call('POST', vp(dsA), 'vw-alice', {
+      name: 'Emoji config view',
+      config: { filters: [{ prop: 'Notes', op: 'contains', value: emojiValue }] },
+    });
+    assert.equal(emojiPost.status, 201, emojiPost.text);
+    const emojiView = emojiPost.json as ViewShape;
+    assert.deepEqual(emojiView.config.filters, [
+      { prop: 'Notes', op: 'contains', value: emojiValue },
+    ]);
+    const emojiSaved = (await aq('SELECT config FROM views WHERE id = $1', [emojiView.id])).rows[0]
+      ?.config as ViewShape['config'];
+    assert.equal(emojiSaved.filters[0]?.value, emojiValue);
+    const emojiDel = await call('DELETE', vpOne(dsA, emojiView.id), 'vw-alice');
+    assert.equal(emojiDel.status, 204, emojiDel.text);
+
+    const legacyConfig1 = { filters: [], sorts: [], meta: 1 };
+    const legacyConfig2 = { filters: [{ prop: 'Notes', op: 'eq', value: 42 }], meta: 'keep-me' };
+    const insLegacy1 = await aq(
+      'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id',
+      [ws, dsA, 'Legacy one', JSON.stringify(legacyConfig1), 50],
+    );
+    const legacyId1 = String(insLegacy1.rows[0]?.id).toLowerCase();
+    const insLegacy2 = await aq(
+      'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id',
+      [ws, dsA, 'Legacy two', JSON.stringify(legacyConfig2), 51],
+    );
+    const legacyId2 = String(insLegacy2.rows[0]?.id).toLowerCase();
+
+    const uLeg1 = await call('PUT', vpOne(dsA, legacyId1), 'vw-alice', {
+      name: 'Legacy one renamed',
+    });
+    assert.equal(uLeg1.status, 200, uLeg1.text);
+    assert.deepEqual((uLeg1.json as { config: unknown }).config, legacyConfig1);
+    assert.deepEqual(
+      (await aq('SELECT config FROM views WHERE id = $1', [legacyId1])).rows[0]?.config,
+      legacyConfig1,
+    );
+
+    const uLeg2 = await call('PUT', vpOne(dsA, legacyId2), 'vw-alice', {
+      name: 'Legacy two renamed',
+    });
+    assert.equal(uLeg2.status, 200, uLeg2.text);
+    assert.deepEqual((uLeg2.json as { config: unknown }).config, legacyConfig2);
+    assert.deepEqual(
+      (await aq('SELECT config FROM views WHERE id = $1', [legacyId2])).rows[0]?.config,
+      legacyConfig2,
+    );
+    const listWithLegacy = await call('GET', vp(dsA), 'vw-alice');
+    assert.equal(listWithLegacy.status, 200, listWithLegacy.text);
+    const listedLegacy = (listWithLegacy.json as { views: Array<{ id: string; config: unknown }> })
+      .views;
+    assert.deepEqual(listedLegacy.find((v) => v.id === legacyId1)?.config, legacyConfig1);
+    assert.deepEqual(listedLegacy.find((v) => v.id === legacyId2)?.config, legacyConfig2);
+
     signals.emit('SIGTERM');
     assert.equal(await bounded(running, 15_000), 0);
     done = undefined;

@@ -276,6 +276,7 @@ export function createPostgresDatabaseRowsStore(
           parsed.name,
           JSON.stringify(config),
         ]);
+        if (upd.rows.length === 0) throw new NotNoteError('view_not_found', 'View not found');
         return toViewDto(upd.rows[0]);
       });
     },
