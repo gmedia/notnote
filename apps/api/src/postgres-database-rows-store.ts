@@ -1,7 +1,12 @@
 import { withWorkspaceTransaction } from '@notnote/db-engine';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
-import { buildListRowsSql, isPlainObject, readStoredViewConfig } from './database-rows.js';
+import {
+  attachRawViewConfigJson,
+  buildListRowsSql,
+  isPlainObject,
+  readStoredViewConfig,
+} from './database-rows.js';
 import {
   parseViewBody,
   validateCreateDatabaseInput,
@@ -41,9 +46,9 @@ export const LIST_DATA_SOURCES_SQL =
 export const LIST_PROPERTIES_SQL =
   'SELECT data_source_id, name, type, position FROM properties WHERE workspace_id = $1 ORDER BY position ASC';
 export const LIST_VIEWS_SQL =
-  'SELECT id, data_source_id, name, config, position FROM views WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC, id ASC';
+  'SELECT id, data_source_id, name, config, config::text AS config_text, position FROM views WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC, id ASC';
 export const SELECT_VIEW_SQL =
-  'SELECT id, data_source_id, name, config, position FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3';
+  'SELECT id, data_source_id, name, config, config::text AS config_text, position FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3';
 export const VIEW_NAME_CONFLICT_SQL =
   'SELECT id FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND name = $3';
 export const UPDATE_VIEW_NAME_CONFLICT_SQL =
@@ -51,11 +56,11 @@ export const UPDATE_VIEW_NAME_CONFLICT_SQL =
 export const NEXT_VIEW_POSITION_SQL =
   'SELECT COALESCE((SELECT max(position) + 1 FROM views WHERE workspace_id = $1 AND data_source_id = $2), 0)::int AS position';
 export const INSERT_VIEW_SQL =
-  'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id, data_source_id, name, config, position';
+  'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id, data_source_id, name, config, config::text AS config_text, position';
 export const UPDATE_VIEW_SQL =
-  'UPDATE views SET name = $4, config = $5::jsonb, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, position';
+  'UPDATE views SET name = $4, config = $5::jsonb, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, config::text AS config_text, position';
 export const UPDATE_VIEW_NAME_SQL =
-  'UPDATE views SET name = $4, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, position';
+  'UPDATE views SET name = $4, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, config::text AS config_text, position';
 export const DELETE_VIEW_SQL =
   'DELETE FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id';
 
@@ -71,6 +76,7 @@ type DbRow = {
   title?: unknown;
   position?: unknown;
   config?: unknown;
+  config_text?: unknown;
 };
 
 function requireUuid(value: unknown, code: string, label: string): string {
@@ -95,13 +101,14 @@ function toViewDto(row: DbRow | undefined): DatabaseViewDto {
   if (row === undefined || !isPlainObject(row.config)) throw new Error('Bad view row');
   const position = Number(row.position);
   if (!Number.isInteger(position) || position < 0) throw new Error('Bad view position');
-  return {
+  const dto: DatabaseViewDto = {
     id: String(row.id).toLowerCase(),
     dataSourceId: String(row.data_source_id).toLowerCase(),
     name: String(row.name),
     config: readStoredViewConfig(row.config),
     position,
   };
+  return typeof row.config_text === 'string' ? attachRawViewConfigJson(dto, row.config_text) : dto;
 }
 
 const LISTED_PROPERTY_TYPES: ReadonlySet<string> = new Set(['title', 'text', 'number', 'checkbox']);

@@ -1105,15 +1105,31 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
     });
     assert.equal(uLarge.status, 200, uLarge.text);
     assert.equal((uLarge.json as ViewShape).name, 'Large number renamed');
+    assert.ok(uLarge.text.includes('123456789012345678901234567890'), uLarge.text);
+    assert.equal(uLarge.text.includes('1.2345678901234568e+29'), false, uLarge.text);
     const afterLarge = (
       await aq(
-        'SELECT config::text AS raw, config = $2::jsonb AS unchanged FROM views WHERE id = $1',
-        [largeId, rawLargeNumberConfig],
+        "SELECT config::text AS raw, config = $2::jsonb AS unchanged, ($3::jsonb -> 'config')::text AS http_raw, ($3::jsonb -> 'config') = config AS http_unchanged FROM views WHERE id = $1",
+        [largeId, rawLargeNumberConfig, uLarge.text],
       )
     ).rows[0];
     assert.equal(afterLarge?.unchanged, true);
     assert.equal(afterLarge?.raw, beforeLargeRaw);
     assert.notEqual(afterLarge?.raw, buggyReserializedRaw);
+    assert.equal(afterLarge?.http_unchanged, true, uLarge.text);
+    assert.equal(afterLarge?.http_raw, beforeLargeRaw, uLarge.text);
+    assert.deepEqual(
+      (uLarge.json as { config: unknown }).config,
+      JSON.parse(beforeLargeRaw) as unknown,
+    );
+    const listLarge = await call('GET', vp(dsA), 'vw-alice');
+    assert.equal(listLarge.status, 200, listLarge.text);
+    assert.ok(listLarge.text.includes('123456789012345678901234567890'), listLarge.text);
+    const listedLarge = (
+      listLarge.json as { views: Array<{ id: string; config: unknown }> }
+    ).views.find((v) => v.id === largeId);
+    assert.ok(listedLarge !== undefined);
+    assert.deepEqual(listedLarge.config, (uLarge.json as { config: unknown }).config);
 
     signals.emit('SIGTERM');
     assert.equal(await bounded(running, 15_000), 0);

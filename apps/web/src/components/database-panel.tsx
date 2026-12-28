@@ -12,12 +12,24 @@ import type {
   DatabaseRowDto,
   RowFilterParams,
 } from '../database-client.js';
+import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
+import type { BoardRowLike } from '../board-model.js';
 
 type Props = { readonly workspaceId: string; readonly subject: string };
 type FilterState = Required<RowFilterParams>;
 type OptionPair = readonly [string, string];
+type ViewMode = 'table' | 'board';
+type BoardStatus = 'loading' | 'ready' | 'error';
+export type GroupCandidate = { readonly name: string; readonly type: string };
+type BoardData = {
+  readonly scope: string;
+  readonly rows: readonly DatabaseRowDto[];
+  readonly status: BoardStatus;
+  readonly error: string | null;
+};
 const INIT_FILTER = { filterProp: '', op: 'eq', value: '', sortProp: '', order: 'asc' as const };
 const INPUT_TYPE = { title: 'text', text: 'text', number: 'number', checkbox: 'checkbox' } as const;
+const BOARD_CANDIDATE_TYPES: ReadonlySet<string> = new Set(['select', 'status', 'text', 'title']);
 const pairOf = (vals: readonly string[]): OptionPair[] => vals.map((v) => [v, v] as const);
 const ORDER_OPTIONS = pairOf(['asc', 'desc']);
 
@@ -45,6 +57,34 @@ function selectElement(...[id, label, value, options, onChange]: SelectArgs): Re
 const cell = (name: string, v: unknown): ReactElement =>
   h('td', { key: name, 'data-column': name }, renderCellValue(v));
 
+export function boardCandidatesFor(
+  props: readonly { readonly name: string; readonly type: string }[],
+  boardRows: readonly BoardRowLike[],
+): GroupCandidate[] {
+  const out: GroupCandidate[] = [];
+  const known = new Set<string>();
+  for (const p of props) {
+    if (known.has(p.name)) continue;
+    known.add(p.name);
+    if (BOARD_CANDIDATE_TYPES.has(p.type)) {
+      out.push({ name: p.name, type: p.type });
+    }
+  }
+  for (const row of boardRows) {
+    for (const key of Object.keys(row.values)) {
+      if (known.has(key)) continue;
+      known.add(key);
+      out.push({ name: key, type: 'text' });
+    }
+  }
+  return out;
+}
+
+function boardCardTitle(row: BoardRowLike, titleProp: string | undefined): string {
+  if (titleProp === undefined) return '';
+  return String(row.values[titleProp] ?? '');
+}
+
 function replaceDbUrlParam(dsId: string): void {
   if (typeof window === 'undefined') return;
   const url = new URL(window.location.href);
@@ -55,8 +95,23 @@ function replaceDbUrlParam(dsId: string): void {
 
 export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const api = useMemo(() => createDatabaseClient({ workspaceId, subject }), [workspaceId, subject]);
-  const [databases, setDatabases] = useState<readonly DatabaseItemDto[]>([]);
-  const [selectedDs, setSelectedDs] = useState('');
+  const identity = JSON.stringify([workspaceId, subject]);
+  const [databasesState, setDatabasesState] = useState<{
+    readonly scope: string;
+    readonly items: readonly DatabaseItemDto[];
+  }>({ scope: identity, items: [] });
+  const [selectedDsState, setSelectedDsState] = useState<{
+    readonly scope: string;
+    readonly dsId: string;
+  }>({ scope: identity, dsId: '' });
+  const databases = databasesState.scope === identity ? databasesState.items : [];
+  const selectedDs = selectedDsState.scope === identity ? selectedDsState.dsId : '';
+  const setDatabases = (items: readonly DatabaseItemDto[]): void => {
+    setDatabasesState({ scope: identity, items });
+  };
+  const setSelectedDs = (dsId: string): void => {
+    setSelectedDsState({ scope: identity, dsId });
+  };
   const [rows, setRows] = useState<readonly DatabaseRowDto[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [listDatabasesPending, setListDatabasesPending] = useState(true);
@@ -69,6 +124,15 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const [textDrafts, setTextDrafts] = useState<ReadonlyMap<string, string>>(new Map());
   const [cbDrafts, setCbDrafts] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [filter, setFilter] = useState<FilterState>(INIT_FILTER);
+  const [viewMode, setViewMode] = useState<ViewMode>('table');
+  const [groupProp, setGroupProp] = useState('');
+  const [boardData, setBoardData] = useState<BoardData>({
+    scope: '',
+    rows: [],
+    status: 'ready',
+    error: null,
+  });
+  const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
   const mountedRef = useRef(true);
   const rowsSeqRef = useRef(0);
   const errorSeqRef = useRef(0);
@@ -124,6 +188,35 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       rowsSeqRef.current += 1;
     };
   }, [api]);
+  const boardScope = JSON.stringify([subject, workspaceId, selectedDs]);
+  useEffect(() => {
+    if (viewMode !== 'board') return;
+    if (selectedDs === '') {
+      setBoardData({ scope: boardScope, rows: [], status: 'ready', error: null });
+      return;
+    }
+    let cancelled = false;
+    setBoardData({ scope: boardScope, rows: [], status: 'loading', error: null });
+    const loadBoard = async (): Promise<void> => {
+      try {
+        const loaded = await api.listRows(selectedDs);
+        if (cancelled) return;
+        setBoardData({ scope: boardScope, rows: loaded, status: 'ready', error: null });
+      } catch (err) {
+        if (cancelled) return;
+        setBoardData({
+          scope: boardScope,
+          rows: [],
+          status: 'error',
+          error: formatRequestError(err),
+        });
+      }
+    };
+    void loadBoard();
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, selectedDs, boardScope, boardRefreshSeq, api]);
   const resetViewControls = (): void => {
     setTextDrafts(new Map());
     setCbDrafts(new Map());
@@ -238,23 +331,126 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     ['sort-prop', 'Sort property', filter.sortProp, sortPropOptions, setFilterSortProp],
     ['sort-order', 'Sort order', filter.order, ORDER_OPTIONS, setOrder],
   ] as const;
+  const listDatabasesLoading = listDatabasesPending || databasesState.scope !== identity;
+  const boardScopeMatches = boardData.scope === boardScope;
+  const boardRows = boardScopeMatches ? boardData.rows : [];
+  const boardStatus: BoardStatus =
+    selectedDs === ''
+      ? listDatabasesLoading
+        ? 'loading'
+        : 'ready'
+      : boardScopeMatches
+        ? boardData.status
+        : 'loading';
+  const boardError = boardScopeMatches ? boardData.error : null;
+  const boardCandidates = boardCandidatesFor(orderedProps, boardRows);
+  const pickedGroupProp = pickBoardGroupProperty(boardCandidates);
+  const fallbackGroupProp =
+    pickedGroupProp !== '' ? pickedGroupProp : (boardCandidates[0]?.name ?? '');
+  const effectiveGroupProp = boardCandidates.some((c) => c.name === groupProp)
+    ? groupProp
+    : fallbackGroupProp;
+  const boardColumns = groupRowsForBoard(boardRows, effectiveGroupProp);
+  const boardTitleProp = orderedProps.find((p) => p.type === 'title')?.name;
+  const boardStatusText =
+    boardStatus === 'loading' ? 'Loading board...' : boardStatus === 'ready' ? 'Ready' : 'Error';
+  const boardView = (
+    <div data-testid="database-board">
+      <label>
+        Group by{' '}
+        <select
+          data-testid="board-group-select"
+          aria-label="Board group property"
+          value={effectiveGroupProp}
+          onChange={(e) => setGroupProp(e.currentTarget.value)}
+        >
+          {boardCandidates.length > 0 ? (
+            boardCandidates.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name}
+              </option>
+            ))
+          ) : (
+            <option value="">None (ungrouped)</option>
+          )}
+        </select>
+      </label>
+      <button
+        type="button"
+        data-testid="board-refresh-button"
+        onClick={() => setBoardRefreshSeq((n) => n + 1)}
+      >
+        Refresh board
+      </button>
+      <div data-testid="board-status" data-state={boardStatus} role="status">
+        {boardStatusText}
+      </div>
+      {boardStatus === 'error' && boardError !== null ? (
+        <div role="alert" data-testid="board-error">
+          {boardError}
+        </div>
+      ) : null}
+      {boardCandidates.length === 0 ? <p>No text or select property to group by</p> : null}
+      <div data-testid="board-total-count">{boardRows.length}</div>
+      <div data-testid="board-columns" role="list">
+        {boardColumns.map((col) => (
+          <section
+            key={col.key}
+            role="listitem"
+            data-testid="board-column"
+            data-column-label={col.label}
+            aria-label={'Board column ' + col.label}
+          >
+            <h3>{col.label}</h3>
+            <span data-testid="board-column-count">{col.rows.length}</span>
+            {col.rows.map((row) => (
+              <div key={row.id} data-testid="board-card" data-row-id={row.id}>
+                {boardCardTitle(row, boardTitleProp)}
+              </div>
+            ))}
+          </section>
+        ))}
+      </div>
+    </div>
+  );
   return (
     <section aria-label="Databases">
       {error !== null ? h('div', { role: 'alert', 'data-testid': 'db-error' }, error) : null}
       {selectElement('database-select', 'Select database', selectedDs, dbOptions, selectDb)}
-      <form aria-label="Create database" onSubmit={(e) => void handleCreateDatabase(e)}>
-        {createFields.map(([label, value, setter]) =>
-          h('input', {
-            key: label,
-            'aria-label': label,
-            type: 'text',
-            value,
-            onChange: (e: FormEvent<HTMLInputElement>) => setter(e.currentTarget.value),
-          }),
-        )}
-        {h('button', { type: 'submit', disabled: busy }, 'Create database')}
-      </form>
-      {selDb !== undefined ? (
+      <div>
+        <button
+          type="button"
+          aria-pressed={viewMode === 'table'}
+          onClick={() => setViewMode('table')}
+        >
+          Table view
+        </button>
+        <button
+          type="button"
+          aria-pressed={viewMode === 'board'}
+          onClick={() => setViewMode('board')}
+        >
+          Board view
+        </button>
+      </div>
+      {viewMode === 'board' ? boardView : null}
+      {viewMode === 'table' ? (
+        <>
+          <form aria-label="Create database" onSubmit={(e) => void handleCreateDatabase(e)}>
+            {createFields.map(([label, value, setter]) =>
+              h('input', {
+                key: label,
+                'aria-label': label,
+                type: 'text',
+                value,
+                onChange: (e: FormEvent<HTMLInputElement>) => setter(e.currentTarget.value),
+              }),
+            )}
+            {h('button', { type: 'submit', disabled: busy }, 'Create database')}
+          </form>
+        </>
+      ) : null}
+      {viewMode === 'table' && selDb !== undefined ? (
         <div>
           <form aria-label="Add row" onSubmit={(e) => void handleAddRow(e)}>
             {orderedProps.map((p) =>

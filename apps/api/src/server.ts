@@ -3,7 +3,12 @@ import { isIPv6 } from 'node:net';
 import { NotNoteError } from '@notnote/shared';
 import { Pool } from 'pg';
 import { parseStubSubject, resolveStubUserId } from './auth.js';
-import { parseListRowsQueryParams, validateCreateDatabaseInput } from './database-rows.js';
+import {
+  parseListRowsQueryParams,
+  serializeDatabaseViewJson,
+  serializeDatabaseViewListJson,
+  validateCreateDatabaseInput,
+} from './database-rows.js';
 import { isPlainObject, type DatabaseRowsStore } from './database-rows.js';
 import { health } from './health.js';
 import { createInMemoryDatabaseRowsStore } from './in-memory-database-rows-store.js';
@@ -503,13 +508,12 @@ function parseSyntheticImportBody(body: Record<string, unknown>): string {
   return 'phase1-sample';
 }
 
-function sendJson(
+function sendJsonBody(
   response: ServerResponse,
   status: number,
-  value: unknown,
+  body: string,
   extraHeaders: Readonly<Record<string, string>> = {},
 ): void {
-  const body = JSON.stringify(value);
   response.statusCode = status;
   response.setHeader('content-type', 'application/json');
   response.setHeader('cache-control', 'no-store');
@@ -518,6 +522,15 @@ function sendJson(
     response.setHeader(key, headerValue);
   }
   response.end(body);
+}
+
+function sendJson(
+  response: ServerResponse,
+  status: number,
+  value: unknown,
+  extraHeaders: Readonly<Record<string, string>> = {},
+): void {
+  sendJsonBody(response, status, JSON.stringify(value), extraHeaders);
 }
 
 function sendErrorEnvelope(
@@ -771,7 +784,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           const listViews = databaseRowsStore.listViews;
           if (!listViews) throw new Error('database views unsupported');
           const views = await listViews.call(databaseRowsStore, userId, workspaceId, dataSourceId);
-          sendJson(response, 200, { views });
+          sendJsonBody(response, 200, serializeDatabaseViewListJson(views));
           return;
         }
         const body = await readJsonObject(request);
@@ -784,7 +797,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           dataSourceId,
           body,
         );
-        sendJson(response, 201, created);
+        sendJsonBody(response, 201, serializeDatabaseViewJson(created));
         return;
       }
 
@@ -804,7 +817,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
             viewId,
             body,
           );
-          sendJson(response, 200, updated);
+          sendJsonBody(response, 200, serializeDatabaseViewJson(updated));
           return;
         }
         request.resume();

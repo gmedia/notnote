@@ -388,10 +388,15 @@ function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): 
   return Object.keys(obj).every((k) => allowed.includes(k));
 }
 
-function viewConfigArray(value: unknown, label: string, max: number): readonly unknown[] {
-  if (value === undefined) return [];
+function viewConfigArray(
+  obj: Record<string, unknown>,
+  key: 'filters' | 'sorts',
+  max: number,
+): readonly unknown[] {
+  if (!Object.hasOwn(obj, key)) return [];
+  const value: unknown = obj[key];
   if (!Array.isArray(value) || value.length > max)
-    return bad('invalid_body', `${label} must be an array of at most ${max} items`);
+    return bad('invalid_body', `${key} must be an array of at most ${max} items`);
   const out: readonly unknown[] = value;
   return out;
 }
@@ -402,8 +407,8 @@ export function validateViewConfigForTypes(
 ): DatabaseViewConfigDto {
   if (!isPlainObject(input) || !hasOnlyKeys(input, ['filters', 'sorts']))
     return bad('invalid_body', 'View config must be an object with only filters and sorts');
-  const filterItems = viewConfigArray(input['filters'], 'filters', 20);
-  const sortItems = viewConfigArray(input['sorts'], 'sorts', 5);
+  const filterItems = viewConfigArray(input, 'filters', 20);
+  const sortItems = viewConfigArray(input, 'sorts', 5);
   const filters: DatabaseViewFilterDto[] = [];
   for (const item of filterItems) {
     if (!isPlainObject(item) || !hasOnlyKeys(item, ['prop', 'op', 'value']))
@@ -482,6 +487,38 @@ export function readStoredViewConfig(value: unknown): DatabaseViewConfigDto {
       'Stored view config filters/sorts have an invalid shape',
     );
   return structuredClone(value) as DatabaseViewConfigDto;
+}
+
+const rawViewConfigJson = new WeakMap<DatabaseViewDto, string>();
+
+export function attachRawViewConfigJson(
+  dto: DatabaseViewDto,
+  rawConfigJson: string,
+): DatabaseViewDto {
+  rawViewConfigJson.set(dto, rawConfigJson);
+  return dto;
+}
+
+export function serializeDatabaseViewJson(dto: DatabaseViewDto): string {
+  const rawConfig = rawViewConfigJson.get(dto);
+  if (rawConfig === undefined) return JSON.stringify(dto);
+  return (
+    '{"id":' +
+    JSON.stringify(dto.id) +
+    ',"dataSourceId":' +
+    JSON.stringify(dto.dataSourceId) +
+    ',"name":' +
+    JSON.stringify(dto.name) +
+    ',"config":' +
+    rawConfig +
+    ',"position":' +
+    JSON.stringify(dto.position) +
+    '}'
+  );
+}
+
+export function serializeDatabaseViewListJson(views: readonly DatabaseViewDto[]): string {
+  return '{"views":[' + views.map(serializeDatabaseViewJson).join(',') + ']}';
 }
 
 export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): ListRowsQuery {

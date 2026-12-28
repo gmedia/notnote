@@ -220,6 +220,27 @@ describe('validateViewConfigForTypes', () => {
     expectConfigInvalid(TYPES, noValueEq);
   });
 
+  it('distinguishes omitted filters/sorts from explicitly present undefined values', () => {
+    expect(validateViewConfigForTypes(TYPES, {})).toEqual({ filters: [], sorts: [] });
+    expect(validateViewConfigForTypes(TYPES, { filters: [] })).toEqual({
+      filters: [],
+      sorts: [],
+    });
+    expect(validateViewConfigForTypes(TYPES, { sorts: [] })).toEqual({
+      filters: [],
+      sorts: [],
+    });
+    for (const input of [
+      { filters: undefined },
+      { sorts: undefined },
+      { filters: undefined, sorts: [] },
+      { filters: [], sorts: undefined },
+      { filters: undefined, sorts: undefined },
+    ]) {
+      expectConfigInvalid(TYPES, input);
+    }
+  });
+
   it('rejects NUL and unpaired surrogates in filter values with invalid_body', () => {
     const badValues = [
       'a\u0000b',
@@ -564,15 +585,17 @@ function fakePgPool(
       if (sql === VIEW_NAME_CONFLICT_SQL || sql === UPDATE_VIEW_NAME_CONFLICT_SQL)
         return { rows: opts.dup ? [{ id: uuid() }] : [] };
       if (sql === NEXT_VIEW_POSITION_SQL) return { rows: [{ position: 4 }] };
-      if (sql === SELECT_VIEW_SQL) return { rows: opts.selectRows ?? [] };
+      if (sql === SELECT_VIEW_SQL || sql === LIST_VIEWS_SQL) return { rows: opts.selectRows ?? [] };
       if (sql === INSERT_VIEW_SQL) {
+        const raw = String(params[3]);
         return {
           rows: [
             {
               id: uuid(),
               data_source_id: params[1],
               name: params[2],
-              config: JSON.parse(String(params[3])) as unknown,
+              config: JSON.parse(raw) as unknown,
+              config_text: raw,
               position: params[4],
             },
           ],
@@ -580,13 +603,15 @@ function fakePgPool(
       }
       if (sql === UPDATE_VIEW_SQL) {
         if (opts.updateRows !== undefined) return { rows: opts.updateRows };
+        const raw = String(params[4]);
         return {
           rows: [
             {
               id: params[2],
               data_source_id: params[1],
               name: params[3],
-              config: JSON.parse(String(params[4])) as unknown,
+              config: JSON.parse(raw) as unknown,
+              config_text: raw,
               position: 2,
             },
           ],
@@ -595,6 +620,7 @@ function fakePgPool(
       if (sql === UPDATE_VIEW_NAME_SQL) {
         if (opts.updateRows !== undefined) return { rows: opts.updateRows };
         const stored = opts.selectRows?.[0];
+        const raw = stored?.['config_text'];
         return {
           rows: [
             {
@@ -602,6 +628,7 @@ function fakePgPool(
               data_source_id: params[1],
               name: params[3],
               config: structuredClone(stored?.['config'] ?? { filters: [], sorts: [] }),
+              ...(typeof raw === 'string' ? { config_text: raw } : {}),
               position: Number(stored?.['position'] ?? 2),
             },
           ],
@@ -736,18 +763,32 @@ describe('postgres database views store transactions', () => {
     }
   });
 
-  it('leaves config untouched in SQL on omitted PUT even when pg number parsing loses precision', async () => {
+  it('returns lossless HTTP config and leaves JSONB untouched in SQL on omitted PUT', async () => {
     const ws = uuid();
     const ds = uuid();
     const vid = uuid();
     const rawJson =
       '{"filters":[{"prop":"Score","op":"gt","value":123456789012345678901234567890}],"sorts":[],"huge":1e400}';
-    const parsedByPg = JSON.parse(rawJson) as RawRow;
+    const pgConfigText =
+      '{"filters": [{"op": "gt", "prop": "Score", "value": 123456789012345678901234567890}], "huge": ' +
+      '1' +
+      '0'.repeat(400) +
+      ', "sorts": []}';
+    const parsedByPg = JSON.parse(pgConfigText) as RawRow;
     expect((parsedByPg['filters'] as RawRow[])[0]?.['value']).toBe(1.2345678901234568e29);
     expect(parsedByPg['huge']).toBe(Infinity);
 
     const f = fakePgPool({
-      selectRows: [{ id: vid, data_source_id: ds, name: 'Old', config: parsedByPg, position: 2 }],
+      selectRows: [
+        {
+          id: vid,
+          data_source_id: ds,
+          name: 'Old',
+          config: parsedByPg,
+          config_text: pgConfigText,
+          position: 2,
+        },
+      ],
     });
     const store = createPostgresDatabaseRowsStore({ pool: f.pool });
     const renamed = await store.updateView!('u1', ws, ds, vid, { name: 'Large number kept' });
@@ -757,6 +798,21 @@ describe('postgres database views store transactions', () => {
     expect(nameOnly?.params).toEqual([ws, ds, vid, 'Large number kept']);
     expect(f.queries.some((q) => q.sql === UPDATE_VIEW_SQL)).toBe(false);
     expect(f.queries.at(-1)?.sql).toBe('COMMIT');
+
+    const httpStore = createPostgresDatabaseRowsStore({ pool: f.pool });
+    const base = await start({ databaseRowsStore: httpStore });
+    const putRes = await api(base, 'PUT', vpOne(ws, ds, vid), ALICE, { name: 'HTTP rename' });
+    expect(putRes.status).toBe(200);
+    expect(putRes.text).toBe(
+      `{"id":"${vid}","dataSourceId":"${ds}","name":"HTTP rename","config":${pgConfigText},"position":2}`,
+    );
+    expect(putRes.text).not.toContain('"huge":null');
+    expect(putRes.text).not.toContain('1.2345678901234568e');
+
+    const getRes = await api(base, 'GET', vp(ws, ds), ALICE);
+    expect(getRes.status).toBe(200);
+    expect(getRes.text).toContain('123456789012345678901234567890');
+    expect(getRes.text).toContain(pgConfigText);
 
     const replaced = await store.updateView!('u1', ws, ds, vid, {
       name: 'Replaced config',
