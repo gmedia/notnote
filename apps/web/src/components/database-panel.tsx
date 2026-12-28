@@ -20,7 +20,13 @@ type FilterState = Required<RowFilterParams>;
 type OptionPair = readonly [string, string];
 type ViewMode = 'table' | 'board';
 type BoardStatus = 'loading' | 'ready' | 'error';
-type GroupCandidate = { readonly name: string; readonly type: string };
+export type GroupCandidate = { readonly name: string; readonly type: string };
+type BoardData = {
+  readonly scope: string;
+  readonly rows: readonly DatabaseRowDto[];
+  readonly status: BoardStatus;
+  readonly error: string | null;
+};
 const INIT_FILTER = { filterProp: '', op: 'eq', value: '', sortProp: '', order: 'asc' as const };
 const INPUT_TYPE = { title: 'text', text: 'text', number: 'number', checkbox: 'checkbox' } as const;
 const BOARD_CANDIDATE_TYPES: ReadonlySet<string> = new Set(['select', 'status', 'text', 'title']);
@@ -51,21 +57,23 @@ function selectElement(...[id, label, value, options, onChange]: SelectArgs): Re
 const cell = (name: string, v: unknown): ReactElement =>
   h('td', { key: name, 'data-column': name }, renderCellValue(v));
 
-function boardCandidatesFor(
-  props: readonly DatabasePropertyDto[],
-  boardRows: readonly DatabaseRowDto[],
+export function boardCandidatesFor(
+  props: readonly { readonly name: string; readonly type: string }[],
+  boardRows: readonly BoardRowLike[],
 ): GroupCandidate[] {
   const out: GroupCandidate[] = [];
-  const seen = new Set<string>();
+  const known = new Set<string>();
   for (const p of props) {
-    if (!BOARD_CANDIDATE_TYPES.has(p.type)) continue;
-    out.push({ name: p.name, type: p.type });
-    seen.add(p.name);
+    if (known.has(p.name)) continue;
+    known.add(p.name);
+    if (BOARD_CANDIDATE_TYPES.has(p.type)) {
+      out.push({ name: p.name, type: p.type });
+    }
   }
   for (const row of boardRows) {
     for (const key of Object.keys(row.values)) {
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (known.has(key)) continue;
+      known.add(key);
       out.push({ name: key, type: 'text' });
     }
   }
@@ -103,9 +111,12 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const [filter, setFilter] = useState<FilterState>(INIT_FILTER);
   const [viewMode, setViewMode] = useState<ViewMode>('table');
   const [groupProp, setGroupProp] = useState('');
-  const [boardRows, setBoardRows] = useState<readonly DatabaseRowDto[]>([]);
-  const [boardStatus, setBoardStatus] = useState<BoardStatus>('ready');
-  const [boardError, setBoardError] = useState<string | null>(null);
+  const [boardData, setBoardData] = useState<BoardData>({
+    scope: '',
+    rows: [],
+    status: 'ready',
+    error: null,
+  });
   const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
   const mountedRef = useRef(true);
   const rowsSeqRef = useRef(0);
@@ -162,36 +173,35 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       rowsSeqRef.current += 1;
     };
   }, [api]);
+  const boardScope = JSON.stringify([workspaceId, selectedDs]);
   useEffect(() => {
     if (viewMode !== 'board') return;
     if (selectedDs === '') {
-      setBoardRows([]);
-      setBoardError(null);
-      setBoardStatus('ready');
+      setBoardData({ scope: boardScope, rows: [], status: 'ready', error: null });
       return;
     }
     let cancelled = false;
-    setBoardRows([]);
-    setBoardError(null);
-    setBoardStatus('loading');
+    setBoardData({ scope: boardScope, rows: [], status: 'loading', error: null });
     const loadBoard = async (): Promise<void> => {
       try {
         const loaded = await api.listRows(selectedDs);
         if (cancelled) return;
-        setBoardRows(loaded);
-        setBoardStatus('ready');
+        setBoardData({ scope: boardScope, rows: loaded, status: 'ready', error: null });
       } catch (err) {
         if (cancelled) return;
-        setBoardRows([]);
-        setBoardError(formatRequestError(err));
-        setBoardStatus('error');
+        setBoardData({
+          scope: boardScope,
+          rows: [],
+          status: 'error',
+          error: formatRequestError(err),
+        });
       }
     };
     void loadBoard();
     return () => {
       cancelled = true;
     };
-  }, [viewMode, selectedDs, boardRefreshSeq, api]);
+  }, [viewMode, selectedDs, boardScope, boardRefreshSeq, api]);
   const resetViewControls = (): void => {
     setTextDrafts(new Map());
     setCbDrafts(new Map());
@@ -306,6 +316,11 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     ['sort-prop', 'Sort property', filter.sortProp, sortPropOptions, setFilterSortProp],
     ['sort-order', 'Sort order', filter.order, ORDER_OPTIONS, setOrder],
   ] as const;
+  const boardScopeMatches = boardData.scope === boardScope;
+  const boardRows = boardScopeMatches ? boardData.rows : [];
+  const boardStatus: BoardStatus =
+    selectedDs === '' ? 'ready' : boardScopeMatches ? boardData.status : 'loading';
+  const boardError = boardScopeMatches ? boardData.error : null;
   const boardCandidates = boardCandidatesFor(orderedProps, boardRows);
   const pickedGroupProp = pickBoardGroupProperty(boardCandidates);
   const fallbackGroupProp =
