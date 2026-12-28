@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
+import { ADD_COLUMN_TYPES, validateNewColumnDraft } from '../add-column-model.js';
 import { formatRequestError } from '../api.js';
 import {
   buildCreateDatabaseInput,
@@ -28,14 +29,27 @@ type BoardData = {
   readonly error: string | null;
 };
 const INIT_FILTER = { filterProp: '', op: 'eq', value: '', sortProp: '', order: 'asc' as const };
-const INPUT_TYPE = { title: 'text', text: 'text', number: 'number', checkbox: 'checkbox' } as const;
+const INIT_COLUMN = { key: '', name: '', type: 'text', error: null as string | null };
+const INPUT_TYPE = {
+  title: 'text',
+  text: 'text',
+  number: 'number',
+  checkbox: 'checkbox',
+  select: 'text',
+  multi_select: 'text',
+  status: 'text',
+  date: 'date',
+  url: 'text',
+  email: 'text',
+  phone: 'text',
+} as const;
 const BOARD_CANDIDATE_TYPES: ReadonlySet<string> = new Set(['select', 'status', 'text', 'title']);
 const pairOf = (vals: readonly string[]): OptionPair[] => vals.map((v) => [v, v] as const);
 const ORDER_OPTIONS = pairOf(['asc', 'desc']);
 
 function allowedOpsForType(type: DatabasePropertyDto['type'] | null): readonly string[] {
-  if (type === 'number') return ['eq', 'gt', 'lt'];
-  if (type === 'checkbox') return ['eq'];
+  if (type === 'number' || type === 'date') return ['eq', 'gt', 'lt'];
+  if (type === 'checkbox' || type === 'select' || type === 'status') return ['eq'];
   return ['eq', 'contains'];
 }
 
@@ -133,7 +147,11 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     error: null,
   });
   const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
+  const [columnDraft, setColumnDraft] = useState(INIT_COLUMN);
+  const [pendingColumnScopes, setPendingColumnScopes] = useState<ReadonlySet<string>>(new Set());
   const mountedRef = useRef(true);
+  const scopeRef = useRef('');
+  const rowsParamsRef = useRef<RowFilterParams | undefined>(undefined);
   const rowsSeqRef = useRef(0);
   const errorSeqRef = useRef(0);
   const viewRef = useRef({ dsId: '', filter: INIT_FILTER as FilterState });
@@ -143,6 +161,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const runListRows = async (dataSourceId: string, params?: RowFilterParams): Promise<boolean> => {
     const seq = ++rowsSeqRef.current;
     const errSeq = ++errorSeqRef.current;
+    rowsParamsRef.current = params;
     setError(null);
     try {
       const loaded = await api.listRows(dataSourceId, params);
@@ -188,24 +207,25 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       rowsSeqRef.current += 1;
     };
   }, [api]);
-  const boardScope = JSON.stringify([subject, workspaceId, selectedDs]);
+  const scopeKey = JSON.stringify([subject, workspaceId, selectedDs]);
+  scopeRef.current = scopeKey;
   useEffect(() => {
     if (viewMode !== 'board') return;
     if (selectedDs === '') {
-      setBoardData({ scope: boardScope, rows: [], status: 'ready', error: null });
+      setBoardData({ scope: scopeKey, rows: [], status: 'ready', error: null });
       return;
     }
     let cancelled = false;
-    setBoardData({ scope: boardScope, rows: [], status: 'loading', error: null });
+    setBoardData({ scope: scopeKey, rows: [], status: 'loading', error: null });
     const loadBoard = async (): Promise<void> => {
       try {
         const loaded = await api.listRows(selectedDs);
         if (cancelled) return;
-        setBoardData({ scope: boardScope, rows: loaded, status: 'ready', error: null });
+        setBoardData({ scope: scopeKey, rows: loaded, status: 'ready', error: null });
       } catch (err) {
         if (cancelled) return;
         setBoardData({
-          scope: boardScope,
+          scope: scopeKey,
           rows: [],
           status: 'error',
           error: formatRequestError(err),
@@ -216,11 +236,12 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     return () => {
       cancelled = true;
     };
-  }, [viewMode, selectedDs, boardScope, boardRefreshSeq, api]);
+  }, [viewMode, selectedDs, scopeKey, boardRefreshSeq, api]);
   const resetViewControls = (): void => {
     setTextDrafts(new Map());
     setCbDrafts(new Map());
     setFilter(INIT_FILTER);
+    setColumnDraft(INIT_COLUMN);
   };
   const selDb = databases.find((d) => d.dataSourceId === selectedDs);
   const orderedProps = [...(selDb?.properties ?? [])].sort((a, b) => a.position - b.position);
@@ -283,7 +304,8 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     if (selDb === undefined || rowPending) return;
     setError(null);
     const errSeq = ++errorSeqRef.current;
-    const values: Record<string, string | number | boolean> = Object.create(null);
+    const values: Record<string, string | number | boolean | readonly string[]> =
+      Object.create(null);
     for (const p of orderedProps) {
       const s = textDrafts.get(p.name) ?? '';
       const num = Number(s);
@@ -291,7 +313,11 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       if (p.type === 'number' && s !== '' && !Number.isFinite(num))
         return setError(`Row ${p.name} must be a finite number`);
       if (p.type === 'checkbox') values[p.name] = cbDrafts.get(p.name) ?? false;
-      else if (s !== '' || p.type === 'title') values[p.name] = p.type === 'number' ? num : s;
+      else if (p.type === 'multi_select') {
+        const labels = new Set(s.split(',').map((label) => label.trim()));
+        labels.delete('');
+        if (labels.size > 0) values[p.name] = [...labels];
+      } else if (s !== '' || p.type === 'title') values[p.name] = p.type === 'number' ? num : s;
     }
     const dsId = selDb.dataSourceId;
     setRowPending(true);
@@ -307,12 +333,64 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       if (mountedRef.current) setRowPending(false);
     }
   };
+  const columnForm = columnDraft.key === scopeKey ? columnDraft : INIT_COLUMN;
+  const columnBusy = pendingColumnScopes.has(scopeKey);
+  const hasTitleColumn = orderedProps.some((p) => p.type === 'title');
+  const patchColumnDraft = (patch: Partial<typeof INIT_COLUMN>, key = scopeKey): void => {
+    setColumnDraft((st) => ({ ...(st.key === key ? st : INIT_COLUMN), ...patch, key }));
+  };
+  const handleAddColumn = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    if (selDb === undefined || columnBusy) return;
+    const scope = scopeKey;
+    const dsId = selDb.dataSourceId;
+    const draft = validateNewColumnDraft(
+      columnForm.name,
+      columnForm.type,
+      orderedProps.map((p) => p.name),
+      orderedProps.map((p) => p.type),
+    );
+    patchColumnDraft({ error: draft.ok ? null : draft.message });
+    if (!draft.ok) return;
+    const stale = (): boolean => !mountedRef.current || scopeRef.current !== scope;
+    let added = false;
+    setPendingColumnScopes((st) => new Set(st).add(scope));
+    try {
+      await api.addProperty(dsId, { name: draft.name, type: draft.type });
+      added = true;
+      const fresh = (await api.listDatabases()).find((d) => d.dataSourceId === dsId);
+      if (fresh === undefined) throw new Error('Database missing after adding a column');
+      setDatabasesState((st) =>
+        st.scope === identity
+          ? { scope: identity, items: st.items.map((d) => (d.dataSourceId === dsId ? fresh : d)) }
+          : st,
+      );
+      if (stale()) return;
+      const seq = ++rowsSeqRef.current;
+      const loaded = await api.listRows(dsId, rowsParamsRef.current);
+      if (stale()) return;
+      if (seq === rowsSeqRef.current) setRows(loaded);
+      patchColumnDraft({ name: '', error: null }, scope);
+    } catch (err) {
+      if (stale()) return;
+      const reason = formatRequestError(err);
+      const prefix = added ? 'Column added, but the table could not be reloaded: ' : '';
+      patchColumnDraft({ error: prefix + reason }, scope);
+    } finally {
+      setPendingColumnScopes((st) => {
+        const next = new Set(st);
+        next.delete(scope);
+        return next;
+      });
+    }
+  };
   const withEmpty = (text: string, rest: OptionPair[]): OptionPair[] => [['', text], ...rest];
   const dbOptions = withEmpty(
     'Select a database',
     databases.map((d) => [d.dataSourceId, d.title] as const),
   );
-  const filterPropOptions = withEmpty('No filter', pairOf(orderedProps.map((p) => p.name)));
+  const filterNames = orderedProps.filter((p) => p.type !== 'multi_select').map((p) => p.name);
+  const filterPropOptions = withEmpty('No filter', pairOf(filterNames));
   const sortNames = orderedProps
     .filter((p) => p.type === 'title' || p.type === 'text')
     .map((p) => p.name);
@@ -332,7 +410,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     ['sort-order', 'Sort order', filter.order, ORDER_OPTIONS, setOrder],
   ] as const;
   const listDatabasesLoading = listDatabasesPending || databasesState.scope !== identity;
-  const boardScopeMatches = boardData.scope === boardScope;
+  const boardScopeMatches = boardData.scope === scopeKey;
   const boardRows = boardScopeMatches ? boardData.rows : [];
   const boardStatus: BoardStatus =
     selectedDs === ''
@@ -486,6 +564,39 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
             {h('button', { type: 'button', onClick: applyFilterSort }, 'Apply filter and sort')}
             <div data-testid="db-rows-count">{rows.length}</div>
           </div>
+          <form
+            aria-label="Add column to database"
+            data-testid="add-existing-column-form"
+            onSubmit={(e) => void handleAddColumn(e)}
+          >
+            <input
+              aria-label="Existing table new column name"
+              data-testid="add-existing-column-name"
+              type="text"
+              value={columnForm.name}
+              onChange={(e) => patchColumnDraft({ name: e.currentTarget.value })}
+            />
+            <select
+              aria-label="Existing table new column type"
+              data-testid="add-existing-column-type"
+              value={columnForm.type}
+              onChange={(e) => patchColumnDraft({ type: e.currentTarget.value })}
+            >
+              {ADD_COLUMN_TYPES.map((type) => (
+                <option key={type} value={type} disabled={type === 'title' && hasTitleColumn}>
+                  {type}
+                </option>
+              ))}
+            </select>
+            <button type="submit" data-testid="add-existing-column-submit" disabled={columnBusy}>
+              Add column to table
+            </button>
+          </form>
+          {columnForm.error !== null ? (
+            <div role="alert" data-testid="add-existing-column-error">
+              {columnForm.error}
+            </div>
+          ) : null}
           <table aria-label="Database rows">
             <thead>
               <tr>{orderedProps.map((p) => h('th', { key: p.name }, p.name))}</tr>
