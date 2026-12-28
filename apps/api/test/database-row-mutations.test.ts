@@ -311,10 +311,10 @@ describe('database row update and delete HTTP (in-memory)', () => {
     const unDel = await errOf(api(u, 'DELETE', item, undefined), 401, 'invalid_token');
     expect(unDel.headers.get('www-authenticate')).toBe('Bearer');
 
-    for (const m of ['GET', 'POST', 'PUT']) {
-      const r = await api(u, m, item, ALICE, m === 'GET' ? undefined : { values: { Score: 1 } });
+    for (const m of ['POST', 'PUT']) {
+      const r = await api(u, m, item, ALICE, { values: { Score: 1 } });
       expect(r.status).toBe(405);
-      expect(r.headers.get('allow')).toBe('PATCH, DELETE');
+      expect(r.headers.get('allow')).toBe('GET, PATCH, DELETE');
     }
     for (const m of ['PATCH', 'DELETE']) {
       const r = await api(

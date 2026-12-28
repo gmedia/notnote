@@ -323,6 +323,18 @@ export function createInMemoryDatabaseRowsStore(
       pages.delete(key(ws, existing.pageId));
     },
 
+    async getRow(userId, wsId, dsId, rowId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const existing = rows.get(key(ws, rid));
+      if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
+        throw new NotNoteError('row_not_found', 'Row not found');
+      return toRowDto(existing);
+    },
+
     async listRows(userId, wsId, dsId, query: ListRowsQuery) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
