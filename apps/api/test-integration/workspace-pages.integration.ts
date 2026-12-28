@@ -1580,6 +1580,192 @@ test(
       );
 
       await t.test(
+        'workspace members list and idempotent add over RLS provision users safely',
+        async () => {
+          const userA = randomUUID();
+          const userB = randomUUID();
+          const userC = randomUUID();
+          const userD = randomUUID();
+          const userE = randomUUID();
+          await insertUser(adminPool!, userA, `stub:${userA}`, 'Members User A');
+          await insertUser(adminPool!, userC, `stub:${userC}`, 'Members User C');
+          const membersWsId = randomUUID();
+          await seedWorkspace(
+            adminPool!,
+            membersWsId,
+            'Members IT WS',
+            `members-${membersWsId.slice(0, 8)}`,
+            [userA],
+          );
+          const tokA = tokenFor(userA);
+          const tokB = tokenFor(userB);
+          const tokC = tokenFor(userC);
+          const membersPath = `/v1/workspaces/${membersWsId}/members`;
+          const pagesPath = `/v1/workspaces/${membersWsId}/pages`;
+          const errCode = (body: unknown) => (body as { error: { code: string } }).error.code;
+          const countUsers = (id: string) =>
+            countFor(adminPool!, 'SELECT count(*)::int AS count FROM users WHERE id = $1', [id]);
+          const countMembership = (id: string) =>
+            countFor(
+              adminPool!,
+              'SELECT count(*)::int AS count FROM memberships WHERE workspace_id = $1 AND user_id = $2',
+              [membersWsId, id],
+            );
+
+          assert.equal(resolveStubUserId(userA), userA);
+          assert.equal(resolveStubUserId(userB), userB);
+          assert.equal(await countUsers(userB), 0);
+          assert.equal(await countUsers(userD), 0);
+
+          const initialList = await requestJson(baseUrl, tokA, 'GET', membersPath);
+          assert.equal(initialList.status, 200);
+          assert.deepEqual(Object.keys(initialList.json as object), ['members']);
+          const initialMembers = (initialList.json as { members: Record<string, unknown>[] })
+            .members;
+          assert.equal(initialMembers.length, 1);
+          const firstMember = initialMembers[0];
+          assert.ok(firstMember !== undefined);
+          assert.deepEqual(Object.keys(firstMember).sort(), ['createdAt', 'userId']);
+          assert.equal(firstMember['userId'], userA);
+          assert.equal(
+            new Date(String(firstMember['createdAt'])).toISOString(),
+            firstMember['createdAt'],
+          );
+
+          const createdPage = await requestJson(baseUrl, tokA, 'POST', pagesPath, {
+            title: 'Member-visible page',
+          });
+          assert.equal(createdPage.status, 201);
+
+          const addedB = await requestJson(baseUrl, tokA, 'POST', membersPath, { userId: userB });
+          assert.equal(addedB.status, 201);
+          const bBody = addedB.json as { userId: string; created: boolean; createdAt: string };
+          assert.deepEqual(Object.keys(bBody).sort(), ['created', 'createdAt', 'userId']);
+          assert.equal(bBody.userId, userB);
+          assert.equal(bBody.created, true);
+          assert.equal(new Date(bBody.createdAt).toISOString(), bBody.createdAt);
+          assert.equal(await countUsers(userB), 1);
+          assert.equal(await countMembership(userB), 1);
+          const userBRow = await adminPool!.query<{ oidc_subject: string; display_name: string }>(
+            'SELECT oidc_subject, display_name FROM users WHERE id = $1',
+            [userB],
+          );
+          assert.equal(userBRow.rows[0]?.oidc_subject, `stub:${userB}`);
+          assert.equal(userBRow.rows[0]?.display_name, userB);
+
+          const repeatB = await requestJson(baseUrl, tokA, 'POST', membersPath, {
+            userId: userB.toUpperCase(),
+          });
+          assert.equal(repeatB.status, 200);
+          assert.deepEqual(repeatB.json, {
+            userId: userB,
+            created: false,
+            createdAt: bBody.createdAt,
+          });
+          assert.equal(await countMembership(userB), 1);
+          assert.equal(await countUsers(userB), 1);
+
+          const afterBList = await requestJson(baseUrl, tokA, 'GET', membersPath);
+          assert.equal(afterBList.status, 200);
+          const afterBMembers = (afterBList.json as { members: Record<string, unknown>[] }).members;
+          assert.equal(afterBMembers.length, 2);
+          assert.deepEqual(
+            afterBMembers.map((m) => m['userId']),
+            [userA, userB],
+          );
+          for (const item of afterBMembers) {
+            assert.deepEqual(Object.keys(item).sort(), ['createdAt', 'userId']);
+          }
+
+          const bPages = await requestJson(baseUrl, tokB, 'GET', pagesPath);
+          assert.equal(bPages.status, 200);
+          assert.ok(
+            (bPages.json as PageShape[]).some((p) => p.title === 'Member-visible page'),
+            'added member B can list workspace pages',
+          );
+          assert.equal((await requestJson(baseUrl, tokB, 'GET', membersPath)).status, 200);
+
+          const nonMemberPost = await requestJson(baseUrl, tokC, 'POST', membersPath, {
+            userId: userD,
+          });
+          assert.equal(nonMemberPost.status, 404);
+          assert.equal(errCode(nonMemberPost.json), 'workspace_not_found');
+          assert.equal(
+            await countUsers(userD),
+            0,
+            'non-member caller must never provision target user in users',
+          );
+          assert.equal(await countMembership(userD), 0);
+
+          const nonMemberGet = await requestJson(baseUrl, tokC, 'GET', membersPath);
+          assert.equal(nonMemberGet.status, 404);
+          assert.equal(errCode(nonMemberGet.json), 'workspace_not_found');
+          assert.ok(!nonMemberGet.text.includes(userB));
+
+          for (const badBody of [{ userId: 'bad' }, {}, { userId: userE, extra: 1 }]) {
+            const badRes = await requestJson(baseUrl, tokA, 'POST', membersPath, badBody);
+            assert.equal(badRes.status, 400);
+            assert.equal(errCode(badRes.json), 'invalid_body');
+          }
+          assert.equal(await countUsers(userE), 0);
+
+          const badWs = await requestJson(
+            baseUrl,
+            tokA,
+            'GET',
+            '/v1/workspaces/not-a-uuid/members',
+          );
+          assert.equal(badWs.status, 400);
+          assert.equal(errCode(badWs.json), 'invalid_workspace_id');
+
+          const noAuthGet = await requestJson(baseUrl, undefined, 'GET', membersPath);
+          assert.equal(noAuthGet.status, 401);
+          const noAuthPost = await requestJson(baseUrl, undefined, 'POST', membersPath, {
+            userId: userE,
+          });
+          assert.equal(noAuthPost.status, 401);
+
+          const putRes = await requestJson(baseUrl, tokA, 'PUT', membersPath, { userId: userE });
+          assert.equal(putRes.status, 405);
+          assert.equal(putRes.headers.get('allow'), 'GET, POST');
+
+          const [race1, race2] = await Promise.all([
+            requestJson(baseUrl, tokA, 'POST', membersPath, { userId: userE }),
+            requestJson(baseUrl, tokA, 'POST', membersPath, { userId: userE }),
+          ]);
+          assert.deepEqual(
+            [race1.status, race2.status].sort((x, y) => x - y),
+            [200, 201],
+            `expected one 201 and one 200, got ${race1.status} and ${race2.status}`,
+          );
+          assert.ok(race1.status < 500 && race2.status < 500);
+          const eBodies = [race1.json, race2.json] as {
+            userId: string;
+            created: boolean;
+            createdAt: string;
+          }[];
+          assert.deepEqual(eBodies.map((b) => b.created).sort(), [false, true]);
+          assert.equal(eBodies[0]?.userId, userE);
+          assert.equal(eBodies[1]?.userId, userE);
+          assert.equal(eBodies[0]?.createdAt, eBodies[1]?.createdAt);
+          assert.equal(await countUsers(userE), 1);
+          assert.equal(await countMembership(userE), 1);
+
+          const finalList = await requestJson(baseUrl, tokA, 'GET', membersPath);
+          assert.equal(finalList.status, 200);
+          const finalIds = (finalList.json as { members: { userId: string }[] }).members.map(
+            (m) => m.userId,
+          );
+          assert.equal(finalIds.length, 3);
+          assert.ok(finalIds.includes(userA));
+          assert.ok(finalIds.includes(userB));
+          assert.ok(finalIds.includes(userE));
+          assert.ok(!finalIds.includes(userC));
+          assert.ok(!finalIds.includes(userD));
+        },
+      );
+
+      await t.test(
         'runtime left schema v0 ledger and object set untouched with no API DDL artifacts',
         async () => {
           await assertExactSchemaV0Objects();

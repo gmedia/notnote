@@ -71,6 +71,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
 type RouteShape =
   | 'workspaces'
   | 'workspacePages'
+  | 'members'
   | 'search'
   | 'pageUpdates'
   | 'pageGrant'
@@ -199,6 +200,15 @@ function readCorsOrigin(raw: string | undefined): string | undefined {
 function matchRoute(pathname: string): MatchedRoute | null {
   if (/^\/v1\/workspaces$/.test(pathname)) {
     return { shape: 'workspaces', allow: 'GET, POST', methods: ['GET', 'POST'] };
+  }
+  const membersMatch = /^\/v1\/workspaces\/([^/]+)\/members$/.exec(pathname);
+  if (membersMatch?.[1] !== undefined) {
+    return {
+      shape: 'members',
+      param: membersMatch[1],
+      allow: 'GET, POST',
+      methods: ['GET', 'POST'],
+    };
   }
   const pagesMatch = /^\/v1\/workspaces\/([^/]+)\/pages$/.exec(pathname);
   if (pagesMatch?.[1] !== undefined) {
@@ -627,6 +637,46 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         const body = await readJsonObject(request);
         const created = await store.createWorkspace(userId, parseWorkspaceBody(body));
         sendJson(response, 201, created);
+        return;
+      }
+
+      if (route.shape === 'members') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        if (method === 'GET') {
+          request.resume();
+          const listMembers = store.listMembers;
+          if (listMembers === undefined) {
+            throw new NotNoteError('workspace_not_found', 'Workspace not found');
+          }
+          const members = await listMembers.call(store, userId, workspaceId);
+          sendJson(response, 200, {
+            members: members.map((member) => ({
+              userId: member.userId,
+              createdAt: member.createdAt,
+            })),
+          });
+          return;
+        }
+        const body = await readJsonObject(request);
+        const targetUserId = body['userId'];
+        if (
+          !isPlainObject(body) ||
+          Object.keys(body).length !== 1 ||
+          Object.keys(body)[0] !== 'userId' ||
+          !isUuid(targetUserId)
+        ) {
+          throw new NotNoteError('invalid_body', 'Body must contain only userId as a valid UUID');
+        }
+        const addMember = store.addMember;
+        if (addMember === undefined) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const result = await addMember.call(store, userId, workspaceId, targetUserId);
+        sendJson(response, result.created ? 201 : 200, {
+          userId: result.userId,
+          created: result.created,
+          createdAt: result.createdAt,
+        });
         return;
       }
 

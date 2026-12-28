@@ -15,8 +15,10 @@ import {
   isValidTitle,
   isValidWorkspaceField,
   sortByCreatedThenId,
+  type AddMemberResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
+  type MemberDto,
   type PageDto,
   type PageGrantDto,
   type PageKind,
@@ -27,6 +29,12 @@ import {
 import { ancestorChain, collectSubtreeIds, wouldCreateCycle } from './tree.js';
 
 export const MEMBERSHIP_SQL = 'SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2';
+export const LIST_MEMBERS_SQL =
+  'SELECT user_id, created_at FROM memberships WHERE workspace_id = $1 ORDER BY created_at ASC, user_id ASC';
+export const INSERT_MEMBER_IF_ABSENT_SQL =
+  'INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2) ON CONFLICT (workspace_id, user_id) DO NOTHING RETURNING created_at';
+export const MEMBER_CREATED_AT_SQL =
+  'SELECT created_at FROM memberships WHERE workspace_id = $1 AND user_id = $2';
 export const WORKSPACE_BY_ID_SQL =
   'SELECT id, name, slug, created_at FROM workspaces WHERE id = $1';
 export const LOCK_WORKSPACE_SQL = 'SELECT id FROM workspaces WHERE id = $1 FOR UPDATE';
@@ -110,6 +118,10 @@ function chainFromCteRows(rows: readonly ChainGrantRow[], userId: string) {
 }
 function isPgCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+}
+
+function toIso(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString();
 }
 
 function toWorkspaceDto(row: WorkspaceRow): WorkspaceDto {
@@ -637,6 +649,69 @@ export function createPostgresWorkspacePageStore(
         const row = upserted.rows[0];
         if (row === undefined) throw new Error('Grant upsert returned no row');
         return { pageId: pid, userId: targetId, level: parseGrantLevel(row.level) };
+      });
+    },
+
+    async listMembers(userId: string, workspaceId: string): Promise<readonly MemberDto[]> {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, callerId))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const result = await client.query<{
+          user_id: string;
+          created_at: Date | string;
+        }>(LIST_MEMBERS_SQL, [wsId]);
+        return result.rows.map((row) => ({
+          userId: String(row.user_id).toLowerCase(),
+          createdAt: toIso(row.created_at),
+        }));
+      });
+    },
+
+    async addMember(
+      userId: string,
+      workspaceId: string,
+      newUserId: string,
+    ): Promise<AddMemberResult> {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const targetUserId = requireUuid(newUserId, 'invalid_body', 'userId');
+
+      await withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, callerId))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+      });
+
+      await adminPool.query(PROVISION_USER_SQL, [
+        targetUserId,
+        `stub:${targetUserId}`,
+        targetUserId,
+      ]);
+
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, callerId))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const inserted = await client.query<{ created_at: Date | string }>(
+          INSERT_MEMBER_IF_ABSENT_SQL,
+          [wsId, targetUserId],
+        );
+        const insertedRow = inserted.rows[0];
+        if (insertedRow !== undefined) {
+          return { userId: targetUserId, created: true, createdAt: toIso(insertedRow.created_at) };
+        }
+        const existing = await client.query<{ created_at: Date | string }>(MEMBER_CREATED_AT_SQL, [
+          wsId,
+          targetUserId,
+        ]);
+        const existingRow = existing.rows[0];
+        if (existingRow === undefined) {
+          throw new Error('Membership row missing after idempotent insert');
+        }
+        return { userId: targetUserId, created: false, createdAt: toIso(existingRow.created_at) };
       });
     },
   };

@@ -14,8 +14,10 @@ import {
   isValidTitle,
   isValidWorkspaceField,
   sortByCreatedThenId,
+  type AddMemberResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
+  type MemberDto,
   type PageDto,
   type PageGrantDto,
   type PageKind,
@@ -90,6 +92,10 @@ function toPageDto(page: MemoryPage): PageDto {
 
 const EMPTY_GRANTS: GrantsByPageId = new Map();
 
+function memberCreatedAtKey(workspaceId: string, userId: string): string {
+  return `${workspaceId}:${userId}`;
+}
+
 function normalizePageParent(value: string | null | undefined): string | null {
   if (value === undefined || value === null) {
     return null;
@@ -106,6 +112,7 @@ export function createInMemoryWorkspacePageStore(
   const now = options.now ?? (() => new Date());
   const createId = options.createId ?? randomUUID;
   const workspaces = new Map<string, MemoryWorkspace>();
+  const membershipCreatedAt = new Map<string, string>();
   const pages = new Map<string, MemoryPage>();
   const grantsByWorkspace = new Map<string, Map<string, Map<string, AccessLevel>>>();
 
@@ -127,13 +134,18 @@ export function createInMemoryWorkspacePageStore(
       members.add(memberId);
     }
     slugsInUse.add(seed.slug);
+    const createdAt = now().toISOString();
     workspaces.set(id, {
       id,
       name: seed.name,
       slug: seed.slug,
-      createdAt: now().toISOString(),
+      createdAt,
       members,
     });
+    // Seeded members have no membership row timestamp; workspace createdAt is the deterministic fallback.
+    for (const memberId of members) {
+      membershipCreatedAt.set(memberCreatedAtKey(id, memberId), createdAt);
+    }
   }
 
   for (const seed of options.pages ?? []) {
@@ -267,14 +279,16 @@ export function createInMemoryWorkspacePageStore(
       if (!isUuid(id)) {
         throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
       }
+      const createdAt = now().toISOString();
       const workspace: MemoryWorkspace = {
         id,
         name: input.name,
         slug: input.slug,
-        createdAt: now().toISOString(),
+        createdAt,
         members: new Set([userId]),
       };
       workspaces.set(id, workspace);
+      membershipCreatedAt.set(memberCreatedAtKey(id, userId), createdAt);
       slugsInUse.add(input.slug);
       return toWorkspaceDto(workspace);
     },
@@ -435,6 +449,47 @@ export function createInMemoryWorkspacePageStore(
         throw new NotNoteError('invalid_body', 'Target user must be a member of this workspace');
       mutablePageGrants(wsId, pid).set(targetId, level);
       return { pageId: pid, userId: targetId, level };
+    },
+    async listMembers(userId: string, workspaceId: string): Promise<readonly MemberDto[]> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      const wsId = workspaceId.toLowerCase();
+      const workspace = requireMembership(userId, wsId);
+      const members = [...workspace.members].map((memberId) => ({
+        userId: memberId,
+        createdAt:
+          membershipCreatedAt.get(memberCreatedAtKey(wsId, memberId)) ?? workspace.createdAt,
+      }));
+      members.sort((a, b) => {
+        if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? -1 : 1;
+        if (a.userId === b.userId) return 0;
+        return a.userId < b.userId ? -1 : 1;
+      });
+      return members;
+    },
+    async addMember(
+      userId: string,
+      workspaceId: string,
+      newUserId: string,
+    ): Promise<AddMemberResult> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      if (!isUuid(newUserId)) {
+        throw new NotNoteError('invalid_body', 'userId must be a valid UUID');
+      }
+      const wsId = workspaceId.toLowerCase();
+      const targetId = newUserId.toLowerCase();
+      const workspace = requireMembership(userId, wsId);
+      const created = !workspace.members.has(targetId);
+      if (created) {
+        workspace.members.add(targetId);
+        membershipCreatedAt.set(memberCreatedAtKey(wsId, targetId), now().toISOString());
+      }
+      const createdAt =
+        membershipCreatedAt.get(memberCreatedAtKey(wsId, targetId)) ?? workspace.createdAt;
+      return { userId: targetId, created, createdAt };
     },
   };
 }

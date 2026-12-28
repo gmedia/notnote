@@ -37,6 +37,18 @@ export interface PageGrantDto {
   readonly userId: string;
   readonly level: AccessLevel;
 }
+
+export interface MemberDto {
+  readonly userId: string;
+  readonly createdAt: string;
+}
+
+export interface AddMemberResult {
+  readonly userId: string;
+  readonly created: boolean;
+  readonly createdAt: string;
+}
+
 export interface WorkspacePageStore {
   listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]>;
   createWorkspace(userId: string, input: CreateWorkspaceInput): Promise<WorkspaceDto>;
@@ -44,6 +56,8 @@ export interface WorkspacePageStore {
   createPage(userId: string, workspaceId: string, input: CreatePageInput): Promise<PageDto>;
   updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto>;
   deletePage(userId: string, pageId: string): Promise<void>;
+  listMembers?(userId: string, workspaceId: string): Promise<readonly MemberDto[]>;
+  addMember?(userId: string, workspaceId: string, newUserId: string): Promise<AddMemberResult>;
   pageAccessLevel?(userId: string, workspaceId: string, pageId: string): Promise<AccessLevel>;
   putPageGrant?(
     userId: string,
