@@ -1,0 +1,163 @@
+import { ApiClientError, isValidStubSubject } from './api.js';
+
+export type DatabaseType = 'title' | 'text' | 'number' | 'checkbox';
+export interface DatabasePropertyDto {
+  readonly name: string;
+  readonly type: DatabaseType;
+  readonly position: number;
+}
+export interface DatabaseItemDto {
+  readonly id: string;
+  readonly dataSourceId: string;
+  readonly title: string;
+  readonly properties: readonly DatabasePropertyDto[];
+}
+export interface DatabaseRowDto {
+  readonly id: string;
+  readonly pageId: string;
+  readonly values: Record<string, unknown>;
+}
+export interface CreateDatabaseRequest {
+  readonly title: string;
+  readonly properties: Array<{ name: string; type: DatabaseType }>;
+}
+export interface RowFilterParams {
+  readonly filterProp?: string;
+  readonly op?: string;
+  readonly value?: string;
+  readonly sortProp?: string;
+  readonly order?: 'asc' | 'desc';
+}
+
+type RowValues = Record<string, string | number | boolean>;
+interface DatabaseClientOptions {
+  readonly workspaceId: string;
+  readonly subject: string;
+  readonly baseUrl?: string;
+  readonly fetchImpl?: typeof fetch;
+}
+interface DatabaseClient {
+  listDatabases(): Promise<readonly DatabaseItemDto[]>;
+  createDatabase(input: CreateDatabaseRequest): Promise<DatabaseItemDto>;
+  addRow(dataSourceId: string, values: RowValues): Promise<DatabaseRowDto>;
+  listRows(dataSourceId: string, params?: RowFilterParams): Promise<readonly DatabaseRowDto[]>;
+}
+
+export function buildRowsQuery(params?: RowFilterParams): string {
+  const sp = new URLSearchParams();
+  const filterProp = params?.filterProp;
+  if (filterProp !== undefined && filterProp !== '') {
+    sp.set('filterProp', filterProp);
+    sp.set('op', params?.op ?? 'eq');
+    sp.set('value', params?.value ?? '');
+  }
+  const sortProp = params?.sortProp;
+  if (sortProp !== undefined && sortProp !== '') {
+    sp.set('sortProp', sortProp);
+    sp.set('order', params?.order ?? 'asc');
+  }
+  return sp.toString();
+}
+
+export function renderCellValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  return '';
+}
+
+export function buildCreateDatabaseInput(
+  title: string,
+  optionalNames: { readonly text?: string; readonly number?: string; readonly checkbox?: string },
+): CreateDatabaseRequest {
+  const properties: Array<{ name: string; type: DatabaseType }> = [{ name: 'Name', type: 'title' }];
+  for (const key of ['text', 'number', 'checkbox'] as const) {
+    const trimmedName = optionalNames[key]?.trim() ?? '';
+    if (trimmedName !== '') properties.push({ name: trimmedName, type: key });
+  }
+  return { title, properties };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function parseErrorMessage(res: Response): Promise<{ message: string; code: string | null }> {
+  const text = await res.text().catch(() => '');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    parsed = undefined;
+  }
+  if (isRecord(parsed) && isRecord(parsed['error'])) {
+    const errorBody = parsed['error'];
+    const message = errorBody['message'];
+    const code = errorBody['code'];
+    return {
+      message:
+        typeof message === 'string' && message.length > 0
+          ? message
+          : `Request failed with status ${res.status}`,
+      code: typeof code === 'string' ? code : null,
+    };
+  }
+  return { message: `Request failed with status ${res.status}`, code: null };
+}
+
+export function createDatabaseClient(options: DatabaseClientOptions): DatabaseClient {
+  const subject = options.subject;
+  if (!isValidStubSubject(subject)) throw new Error('Invalid stub subject');
+  const workspaceId = options.workspaceId;
+  const rawBase = options.baseUrl ?? '';
+  let baseEnd = rawBase.length;
+  while (baseEnd > 0 && rawBase.charCodeAt(baseEnd - 1) === 47) baseEnd -= 1;
+  const base = rawBase.slice(0, baseEnd);
+  const fetchImpl: typeof fetch =
+    options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+  const requestJson = async <T>(
+    path: string,
+    method: 'GET' | 'POST',
+    body?: unknown,
+  ): Promise<T> => {
+    const headers: Record<string, string> = {
+      accept: 'application/json',
+      authorization: `Bearer stub:${subject}`,
+    };
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    let res: Response;
+    try {
+      res = await fetchImpl(`${base}${path}`, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch {
+      throw new ApiClientError('Could not reach the API', 0, 'network_error');
+    }
+    if (!res.ok) {
+      const failure = await parseErrorMessage(res);
+      throw new ApiClientError(failure.message, res.status, failure.code);
+    }
+    const data: unknown = await res.json();
+    return data as T;
+  };
+  const databasesPath = `/v1/workspaces/${encodeURIComponent(workspaceId)}/databases`;
+  const rowsPath = (dataSourceId: string): string =>
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/data-sources/${encodeURIComponent(dataSourceId)}/rows`;
+  return {
+    listDatabases: async () => {
+      const b = await requestJson<{ databases: readonly DatabaseItemDto[] }>(databasesPath, 'GET');
+      return b.databases;
+    },
+    createDatabase: (input) => requestJson<DatabaseItemDto>(databasesPath, 'POST', input),
+    addRow: (dataSourceId, values) =>
+      requestJson<DatabaseRowDto>(rowsPath(dataSourceId), 'POST', { values }),
+    listRows: async (dataSourceId, params) => {
+      const qs = buildRowsQuery(params);
+      const path = rowsPath(dataSourceId) + (qs ? `?${qs}` : '');
+      const b = await requestJson<{ rows: readonly DatabaseRowDto[] }>(path, 'GET');
+      return b.rows;
+    },
+  };
+}
