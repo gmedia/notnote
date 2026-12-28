@@ -2664,3 +2664,212 @@ test('get single database row over Postgres RLS', { timeout: 120_000 }, async ()
     }
   }
 });
+
+test('get single database view over Postgres RLS', { timeout: 120_000 }, async () => {
+  type ViewShape = {
+    id: string;
+    dataSourceId: string;
+    name: string;
+    config: unknown;
+    position: number;
+  };
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_viewget_it_' + randomBytes(6).toString('hex');
+  const urlForDb = (base: string, db: string) =>
+    Object.assign(new URL(base), { pathname: `/${db}` }).href;
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: urlForDb(adminBase, testDb), max: 4 });
+  const appPool = new Pool({ connectionString: urlForDb(appBase, testDb), max: 2 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  let done: Promise<number> | undefined;
+  let createdDb = false;
+  const out: string[] = [];
+  const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    createdDb = true;
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    const roleRes = await appPool.query(
+      'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
+    );
+    assert.deepEqual(roleRes.rows[0], { u: 'notnote_app', rolsuper: false, rolbypassrls: false });
+    const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
+    for (const subj of ['vg-alice', 'vg-bob']) {
+      const uid = resolveStubUserId(subj);
+      await aq('INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)', [
+        uid,
+        'stub:' + subj,
+        subj,
+      ]);
+    }
+    const ws = randomUUID();
+    await aq(WS_SQL, [ws, 'ViewGetWs', 'itvg-' + ws.slice(0, 8)]);
+    await aq(MEM_SQL, [ws, resolveStubUserId('vg-alice')]);
+
+    const running = runServer({
+      env: {
+        API_PORT: '0',
+        DATABASE_URL: urlForDb(appBase, testDb),
+        DATABASE_ADMIN_URL: urlForDb(adminBase, testDb),
+      },
+      signals,
+      stdout: {
+        write: (s: string) => {
+          out.push(s);
+        },
+      },
+      stderr: {
+        write: (s: string) => {
+          errs.push(s);
+        },
+      },
+      stopLimitMs: 2_000,
+    });
+    done = running;
+    for (let i = 0; i < 200 && out.join('').indexOf('Listening on http://') === -1; i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const logText = out.join('');
+    const marker = 'Listening on http://';
+    const markerAt = logText.indexOf(marker);
+    const url =
+      markerAt === -1
+        ? ''
+        : (logText
+            .slice(markerAt + 'Listening on '.length)
+            .split('\n')[0]
+            ?.trim() ?? '');
+    assert.ok(url.startsWith('http://'), 'server listening URL not found: ' + logText);
+    const call = async (m: string, pth: string, subj?: string, b?: unknown) => {
+      const headers: Record<string, string> = {};
+      if (subj !== undefined) headers['authorization'] = 'Bearer stub:' + subj;
+      if (b !== undefined) headers['content-type'] = 'application/json';
+      const payload = b !== undefined && m !== 'GET' ? JSON.stringify(b) : undefined;
+      const init = { method: m, headers, ...(payload === undefined ? {} : { body: payload }) };
+      const res = await fetch(url + pth, init);
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, headers: res.headers, text, json };
+    };
+    const codeOf = (j: unknown) => (j as { error?: { code?: string } }).error?.code ?? '';
+    const vp = (dsId: string) => `/v1/workspaces/${ws}/data-sources/${dsId}/views`;
+    const vpOne = (dsId: string, viewId: string) => `${vp(dsId)}/${viewId}`;
+
+    const props = [
+      p('Name', 'title'),
+      p('Notes', 'text'),
+      p('Score', 'number'),
+      p('Done', 'checkbox'),
+    ];
+    const dbA = await call('POST', dbP(ws), 'vg-alice', { title: 'View DB A', properties: props });
+    assert.equal(dbA.status, 201, dbA.text);
+    const dsA = (dbA.json as { dataSourceId: string }).dataSourceId;
+    const dbB = await call('POST', dbP(ws), 'vg-alice', { title: 'View DB B', properties: props });
+    assert.equal(dbB.status, 201, dbB.text);
+    const dsB = (dbB.json as { dataSourceId: string }).dataSourceId;
+    assert.notEqual(dsA, dsB);
+
+    const cfg = {
+      filters: [
+        { prop: 'Score', op: 'gte', value: '5' },
+        { prop: 'Done', op: 'eq', value: 'true' },
+      ],
+      sorts: [{ prop: 'Name', order: 'desc' }],
+    };
+    const createdRes = await call('POST', vp(dsA), 'vg-alice', {
+      name: '  High score  ',
+      config: cfg,
+    });
+    assert.equal(createdRes.status, 201, createdRes.text);
+    const createdBody = createdRes.json;
+    const created = createdBody as ViewShape;
+    assert.equal(created.name, 'High score');
+
+    const got = await call('GET', vpOne(dsA, created.id), 'vg-alice');
+    assert.equal(got.status, 200, got.text);
+    assert.deepEqual(Object.keys(got.json as object).sort(), [
+      'config',
+      'dataSourceId',
+      'id',
+      'name',
+      'position',
+    ]);
+    assert.deepEqual(got.json, createdBody);
+    assert.deepEqual((got.json as ViewShape).config, cfg);
+    assert.equal((got.json as ViewShape).dataSourceId, dsA);
+    assert.equal((got.json as ViewShape).position, 0);
+    const savedCfg = (await aq('SELECT config FROM views WHERE id = $1', [created.id])).rows[0]
+      ?.config;
+    assert.deepEqual(savedCfg, cfg);
+
+    const crossDs = await call('GET', vpOne(dsB, created.id), 'vg-alice');
+    assert.equal(crossDs.status, 404, crossDs.text);
+    assert.equal(codeOf(crossDs.json), 'view_not_found');
+    assert.equal(crossDs.text.includes(created.id), false);
+    assert.equal(crossDs.text.includes('High score'), false);
+    assert.equal(
+      Number(
+        (await aq('SELECT count(*)::int AS c FROM views WHERE id = $1', [created.id])).rows[0]?.c,
+      ),
+      1,
+    );
+    const dsAStill = await call('GET', vpOne(dsA, created.id), 'vg-alice');
+    assert.equal(dsAStill.status, 200, dsAStill.text);
+    assert.deepEqual(dsAStill.json, created);
+
+    const missing = await call('GET', vpOne(dsA, randomUUID()), 'vg-alice');
+    assert.equal(missing.status, 404, missing.text);
+    assert.equal(codeOf(missing.json), 'view_not_found');
+
+    const nonMember = await call('GET', vpOne(dsA, created.id), 'vg-bob');
+    assert.equal(nonMember.status, 404, nonMember.text);
+    assert.equal(codeOf(nonMember.json), 'workspace_not_found');
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(running, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    try {
+      if (done !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(done, 15_000), 0);
+      }
+    } finally {
+      try {
+        await Promise.all([appPool, adminPool].map((pl) => pl.end()));
+      } finally {
+        try {
+          if (createdDb) {
+            await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+          }
+          assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+          assert.equal(
+            await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]),
+            0,
+          );
+        } finally {
+          await maint.end();
+        }
+      }
+    }
+  }
+});
