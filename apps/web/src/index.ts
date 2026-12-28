@@ -56,6 +56,8 @@ export { createDatabaseClient, renderCellValue } from './database-client.js';
 export type { DatabaseItemDto, DatabasePropertyDto, DatabaseRowDto } from './database-client.js';
 export type { CreateDatabaseRequest, DatabaseType, RowFilterParams } from './database-client.js';
 export { DatabasePanel } from './components/database-panel.js';
+export { groupRowsForBoard, pickBoardGroupProperty } from './board-model.js';
+export type { BoardColumn, BoardRowLike } from './board-model.js';
 export { GRANT_LEVELS, createGrantClient, isGrantLevel } from './grant-client.js';
 export type { GrantLevel } from './grant-client.js';
 export { PageSharingPanel } from './components/page-sharing-panel.js';
