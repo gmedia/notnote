@@ -6,6 +6,7 @@ import {
   parseRowPatchBody,
   parseViewBody,
   readStoredViewConfig,
+  validateAddPropertyInput,
   validateCreateDatabaseInput,
   validateViewConfigForTypes,
 } from './database-rows.js';
@@ -347,6 +348,35 @@ export function createInMemoryDatabaseRowsStore(
       if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
         throw new NotNoteError('view_not_found', 'View not found');
       views.delete(key(ws, vid));
+    },
+
+    async addProperty(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const input = validateAddPropertyInput(body);
+      const list = propsByDs.get(key(ws, ds)) ?? [];
+      if (list.some((p) => p.name === input.name))
+        throw new NotNoteError(
+          'property_name_conflict',
+          'Property name already exists in data source',
+        );
+      if (input.type === 'title' && list.some((p) => p.type === 'title'))
+        throw new NotNoteError('invalid_body', 'Data source already has a title property');
+      let maxPosition = -1;
+      for (const p of list) {
+        if (p.position > maxPosition) maxPosition = p.position;
+      }
+      const rec: PropRec = {
+        name: input.name,
+        type: input.type,
+        position: maxPosition + 1,
+        workspaceId: ws,
+        dataSourceId: ds,
+      };
+      propsByDs.set(key(ws, ds), [...list, rec]);
+      return { name: rec.name, type: rec.type, position: rec.position };
     },
 
     snapshot() {

@@ -95,6 +95,7 @@ export interface DatabaseRowsStore {
     body: unknown,
   ): Promise<DatabaseViewDto>;
   deleteView?(userId: string, ws: string, ds: string, viewId: string): Promise<void>;
+  addProperty?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabasePropertyDto>;
 }
 
 type Kind =
@@ -179,6 +180,29 @@ function isCleanLength(v: unknown, min: number, max: number): v is string {
   );
 }
 
+function isValidPropertyName(name: unknown): name is string {
+  return isCleanLength(name, 1, 100) && name.trim().length > 0;
+}
+
+export function validateAddPropertyInput(input: unknown): CreateDatabasePropertyInput {
+  if (!isPlainObject(input)) return bad('invalid_body', 'Body must be an object');
+  const keys = Object.keys(input).sort();
+  if (
+    keys.length !== 2 ||
+    keys[0] !== 'name' ||
+    keys[1] !== 'type' ||
+    !Object.hasOwn(input, 'name') ||
+    !Object.hasOwn(input, 'type')
+  ) {
+    return bad('invalid_body', 'Body must contain only name and type');
+  }
+  const name = input['name'];
+  const type = input['type'];
+  if (!isValidPropertyName(name)) return bad('invalid_body', 'Invalid name');
+  if (!isDatabasePropertyType(type)) return bad('invalid_body', 'Bad type');
+  return { name: name.trim(), type };
+}
+
 export function validateCreateDatabaseInput(input: unknown): CreateDatabaseInput {
   if (!isPlainObject(input)) return bad('invalid_body', 'Body must be an object');
   const title = input['title'];
@@ -191,8 +215,7 @@ export function validateCreateDatabaseInput(input: unknown): CreateDatabaseInput
   for (const item of rawProps) {
     if (!isPlainObject(item)) return bad('invalid_body', 'Prop must be object');
     const { name, type } = item;
-    if (!isCleanLength(name, 1, 100) || name.trim() === '')
-      return bad('invalid_body', 'Invalid name');
+    if (!isValidPropertyName(name)) return bad('invalid_body', 'Invalid name');
     if (!isDatabasePropertyType(type)) return bad('invalid_body', 'Bad type');
     if (seen.has(name)) return bad('invalid_body', 'Duplicate name');
     seen.add(name);
