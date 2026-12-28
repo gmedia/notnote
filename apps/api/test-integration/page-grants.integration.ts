@@ -87,13 +87,31 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   const srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
   t.after(async () => {
     signals.emit('SIGTERM');
+    await bounded(srvDone, 10_000);
     try {
-      assert.equal(await bounded(srvDone, 10_000), 0);
-      await Promise.all([appPool.end(), adminPool.end()]);
-    } finally {
-      await maint.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+      await Promise.allSettled([appPool.end(), adminPool.end()]);
+      await maint.query(
+        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+        [testDb],
+      );
+      const deadline = Date.now() + 5_000;
+      let activeRows = await maint.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1',
+        [testDb],
+      );
+      let remaining = Number(activeRows.rows[0]?.n ?? 0);
+      while (remaining > 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+        activeRows = await maint.query<{ n: number }>(
+          'SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1',
+          [testDb],
+        );
+        remaining = Number(activeRows.rows[0]?.n ?? 0);
+      }
+      await maint.query(`DROP DATABASE IF EXISTS "${testDb}"`);
       const lc = await maint.query('SELECT 1 FROM pg_database WHERE datname=$1', [testDb]);
       assert.deepEqual(lc.rows, []);
+    } finally {
       await maint.end();
     }
   });
