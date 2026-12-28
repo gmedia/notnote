@@ -39,6 +39,7 @@ async function openSharedPage(
   workspaceId: string,
   pageId: string,
   subject: string,
+  waitForCollabOpen = true,
 ): Promise<void> {
   await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
   await page.getByLabel('Stub user subject').fill(subject);
@@ -60,9 +61,11 @@ async function openSharedPage(
   await expect(page.locator(`#treeitem-${pageId}[aria-selected="true"]`)).toHaveCount(1);
   await expect(page.getByTestId('content-status')).toHaveAttribute('data-state', 'ready');
   await expect(page.locator(EDITOR_SELECTOR)).toBeVisible();
-  await expect(page.getByTestId('collab-status')).toHaveAttribute('data-state', 'open', {
-    timeout: 15_000,
-  });
+  if (waitForCollabOpen) {
+    await expect(page.getByTestId('collab-status')).toHaveAttribute('data-state', 'open', {
+      timeout: 15_000,
+    });
+  }
 }
 
 test('two users converge via collab WebSocket without reload and survive reload from persisted updates', async ({
@@ -132,6 +135,41 @@ test('two users converge via collab WebSocket without reload and survive reload 
     await pageA.getByRole('button', { name: 'Save content', exact: true }).click();
     await expect(pageA.getByTestId('content-status')).toHaveAttribute('data-state', 'saved');
     await expect(pageA.getByTestId('content-status')).toHaveText('Saved');
+    await expect(pageA.getByTestId('pending-content-save-alert')).toHaveCount(0);
+
+    const httpPageA = await contextA.newPage();
+    const httpPageB = await contextB.newPage();
+    try {
+      let interceptedA = 0;
+      let interceptedB = 0;
+      await httpPageA.routeWebSocket(/\/collab/, async (ws) => {
+        interceptedA += 1;
+        await ws.close();
+      });
+      await httpPageB.routeWebSocket(/\/collab/, async (ws) => {
+        interceptedB += 1;
+        await ws.close();
+      });
+      await Promise.all([httpPageA.goto('/'), httpPageB.goto('/')]);
+      await openSharedPage(httpPageA, workspaceId, pageId, 'alice', false);
+      await openSharedPage(httpPageB, workspaceId, pageId, 'bob', false);
+      await expect.poll(() => interceptedA).toBeGreaterThan(0);
+      await expect.poll(() => interceptedB).toBeGreaterThan(0);
+      await expect(httpPageA.getByTestId('collab-status')).not.toHaveAttribute(
+        'data-state',
+        'open',
+      );
+      await expect(httpPageB.getByTestId('collab-status')).not.toHaveAttribute(
+        'data-state',
+        'open',
+      );
+      await expect(httpPageA.locator(EDITOR_SELECTOR)).toContainText('AlphaFlow4');
+      await expect(httpPageA.locator(EDITOR_SELECTOR)).toContainText('BetaFlow4');
+      await expect(httpPageB.locator(EDITOR_SELECTOR)).toContainText('AlphaFlow4');
+      await expect(httpPageB.locator(EDITOR_SELECTOR)).toContainText('BetaFlow4');
+    } finally {
+      await Promise.all([httpPageA.close(), httpPageB.close()]);
+    }
 
     await Promise.all([pageA.reload(), pageB.reload()]);
 

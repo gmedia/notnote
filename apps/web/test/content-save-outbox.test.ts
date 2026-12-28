@@ -1,13 +1,22 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test, vi } from 'vitest';
+import * as Y from 'yjs';
 import {
   ContentSaveOutbox,
+  appendWithConcurrentFlush,
   contentSaveKey,
-  persistContentSave,
+  recoverFailedContentSave,
 } from '../src/content-save-outbox.js';
 import type { FailedContentSave, PendingContentSaveInput } from '../src/content-save-outbox.js';
+import { ContentSaveTracker, decodeBase64, encodeStateUpdate } from '../src/page-content-sync.js';
 import type { PageUpdatesClient } from '../src/page-content-sync.js';
+import { CollabSession } from '../src/collab-client.js';
+import type {
+  WebSocketEventListener,
+  WebSocketLike,
+  WebSocketMessageListener,
+} from '../src/collab-client.js';
 import { PendingContentSaveAlert } from '../src/components/pending-content-save-alert.js';
 
 function deferred<T>() {
@@ -273,76 +282,331 @@ describe('ContentSaveOutbox', () => {
   });
 });
 
-describe('persistContentSave', () => {
-  test('uses tracker save when still mounted and surfaces rejection via onMountedError', async () => {
-    const outbox = new ContentSaveOutbox({ retryDelaysMs: [1] });
-    const enqueueSpy = vi.spyOn(outbox, 'enqueue');
-    const append = async (_encoded: string) => ({ seq: '1', createdAt: 'now' });
-    const pending = makeInput('snap-m', append);
+type SocketListener = (event: never) => void;
 
-    let mountedErrorCount = 0;
-    const onMountedError = (): void => {
-      mountedErrorCount += 1;
-    };
-    await persistContentSave({
-      isMounted: () => true,
-      saveMounted: () => Promise.resolve(),
-      onMountedError,
-      outbox,
-      pending,
-    });
-    expect(mountedErrorCount).toBe(0);
+class SilentSocket implements WebSocketLike {
+  binaryType = 'blob';
+  readyState = 0;
+  readonly sent: Uint8Array[] = [];
+  private readonly listeners = new Map<string, Set<SocketListener>>();
 
-    await persistContentSave({
-      isMounted: () => true,
-      saveMounted: () => Promise.reject(new Error('500 server error')),
-      onMountedError,
-      outbox,
-      pending,
+  open(): void {
+    this.readyState = 1;
+    this.dispatch('open', new Event('open'));
+  }
+
+  send(data: Uint8Array): void {
+    if (this.readyState !== 1) throw new Error('Socket is not open');
+    this.sent.push(new Uint8Array(data));
+  }
+
+  close(): void {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.dispatch('close', new Event('close'));
+  }
+
+  addEventListener(type: 'open' | 'close' | 'error', listener: WebSocketEventListener): void;
+  addEventListener(type: 'message', listener: WebSocketMessageListener): void;
+  addEventListener(
+    type: string,
+    listener: WebSocketEventListener | WebSocketMessageListener,
+  ): void {
+    let set = this.listeners.get(type);
+    if (set === undefined) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener as SocketListener);
+  }
+
+  removeEventListener(type: 'open' | 'close' | 'error', listener: WebSocketEventListener): void;
+  removeEventListener(type: 'message', listener: WebSocketMessageListener): void;
+  removeEventListener(
+    type: string,
+    listener: WebSocketEventListener | WebSocketMessageListener,
+  ): void {
+    this.listeners.get(type)?.delete(listener as SocketListener);
+  }
+
+  private dispatch(type: string, event: Event): void {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) {
+      listener(event as never);
+    }
+  }
+}
+
+function startSilentSession(doc: Y.Doc): { session: CollabSession; socket: SilentSocket } {
+  const socket = new SilentSocket();
+  const session = new CollabSession({
+    url: 'ws://example.test/collab',
+    doc,
+    createSocket: () => socket,
+  });
+  session.start();
+  socket.open();
+  return { session, socket };
+}
+
+describe('immediate content save with concurrent collab flush', () => {
+  test('posts click-time snapshot and enters saving immediately while open WebSocket server stays silent', async () => {
+    const doc = new Y.Doc();
+    doc.getText('content').insert(0, 'click-time');
+    const { session, socket } = startSilentSession(doc);
+    const httpGate = deferred<{ seq: string; createdAt: string }>();
+    const payloads: string[] = [];
+    const append = vi.fn((encoded: string) => {
+      payloads.push(encoded);
+      return httpGate.promise;
     });
-    expect(mountedErrorCount).toBe(1);
-    expect(enqueueSpy).not.toHaveBeenCalled();
-    expect(outbox.getFailed()).toEqual([]);
+    const client = makeClient(append);
+    const states: string[] = [];
+    const tracker = new ContentSaveTracker({
+      getEncoded: () => encodeStateUpdate(doc),
+      append: (encoded) =>
+        appendWithConcurrentFlush(
+          encoded,
+          (value) => client.append(value),
+          () => session.flush(),
+        ),
+      onChange: (next) => states.push(next),
+    });
+    const clickSnapshot = encodeStateUpdate(doc);
+    const outbox = new ContentSaveOutbox({ retryDelaysMs: [1], onFailure: () => {} });
+    try {
+      const saveResult = recoverFailedContentSave({
+        save: () => tracker.saveNow(),
+        outbox,
+        pending: makeInput(clickSnapshot, append),
+      });
+      expect(tracker.state).toBe('saving');
+      expect(states).toEqual(['saving']);
+      expect(append).toHaveBeenCalledTimes(1);
+      expect(payloads).toEqual([clickSnapshot]);
+
+      doc.getText('content').insert(0, 'later-edit ');
+      httpGate.resolve({ seq: '1', createdAt: 'now' });
+      await tick(20);
+
+      expect(socket.readyState).toBe(1);
+      expect(tracker.state).toBe('saving');
+      expect(append).toHaveBeenCalledTimes(1);
+      const persistedDoc = new Y.Doc();
+      try {
+        const persisted = payloads[0];
+        if (persisted === undefined) throw new Error('Expected HTTP POST payload');
+        Y.applyUpdate(persistedDoc, decodeBase64(persisted));
+        expect(persistedDoc.getText('content').toString()).toBe('click-time');
+      } finally {
+        persistedDoc.destroy();
+      }
+
+      session.close();
+      await expect(saveResult).resolves.toEqual({ state: 'saved' });
+      expect(tracker.state).toBe('saved');
+      expect(outbox.getFailed()).toEqual([]);
+      expect(append).toHaveBeenCalledTimes(1);
+    } finally {
+      session.close();
+      doc.destroy();
+    }
   });
 
-  test('after navigation persists snapshot via outbox and never silently drops failed POSTs', async () => {
-    let shouldFail = true;
+  test('surfaces HTTP failure immediately without waiting for silent flush and recovers via outbox retry', async () => {
+    const doc = new Y.Doc();
+    doc.getText('content').insert(0, 'recover-me');
+    const { session } = startSilentSession(doc);
+    const snapshot = encodeStateUpdate(doc);
+    let attempts = 0;
     const seen: string[] = [];
-    const append = async (encoded: string) => {
+    const append = vi.fn(async (encoded: string) => {
+      attempts += 1;
       seen.push(encoded);
-      if (shouldFail) throw new Error('502 bad gateway');
-      return { seq: '5', createdAt: 'now' };
-    };
+      if (attempts === 1) throw new Error('503 api unavailable');
+      return { seq: '2', createdAt: 'now' };
+    });
+    const client = makeClient(append);
+    const onFailure = vi.fn();
+    const outbox = new ContentSaveOutbox({ retryDelaysMs: [5], onFailure });
+    try {
+      const tracker = new ContentSaveTracker({
+        getEncoded: () => encodeStateUpdate(doc),
+        append: (encoded) =>
+          appendWithConcurrentFlush(
+            encoded,
+            (value) => client.append(value),
+            () => session.flush(),
+          ),
+      });
+      const start = Date.now();
+      const result = await recoverFailedContentSave({
+        save: () => tracker.saveNow(),
+        outbox,
+        pending: makeInput(snapshot, append),
+      });
+      expect(Date.now() - start).toBeLessThan(1_000);
+      expect(result).toEqual({ state: 'saved' });
+      expect(seen).toEqual([snapshot, snapshot]);
+      expect(tracker.state).toBe('error');
+      expect(outbox.getFailed()).toEqual([]);
+      expect(onFailure).not.toHaveBeenCalled();
+    } finally {
+      session.close();
+      doc.destroy();
+    }
+  });
+
+  test('preserves and surfaces failed snapshot when HTTP POST and outbox retries all fail on silent socket', async () => {
+    const doc = new Y.Doc();
+    doc.getText('content').insert(0, 'keep-me');
+    const { session } = startSilentSession(doc);
+    const snapshot = encodeStateUpdate(doc);
+    const append = vi.fn(async (_encoded: string) => {
+      throw new Error('network offline');
+    });
+    const client = makeClient(append);
     const reported: FailedContentSave[] = [];
+    let notifications = 0;
     const outbox = new ContentSaveOutbox({
-      retryDelaysMs: [1, 2],
+      retryDelaysMs: [1, 1],
       onFailure: (failure) => reported.push(failure),
     });
-    const saveMounted = vi.fn(() => Promise.resolve());
-    const pending = makeInput('snapshot-before-navigation', append);
-
-    await persistContentSave({
-      isMounted: () => false,
-      saveMounted,
-      onMountedError: () => {},
-      outbox,
-      pending,
+    const unsubscribe = outbox.subscribe(() => {
+      notifications += 1;
     });
-    expect(seen).toEqual([
-      'snapshot-before-navigation',
-      'snapshot-before-navigation',
-      'snapshot-before-navigation',
-    ]);
-    expect(reported).toHaveLength(1);
-    expect(reported[0]?.message).toBe('502 bad gateway');
-    expect(outbox.getFailed()).toHaveLength(1);
-    expect(saveMounted).not.toHaveBeenCalled();
+    try {
+      const tracker = new ContentSaveTracker({
+        getEncoded: () => encodeStateUpdate(doc),
+        append: (encoded) =>
+          appendWithConcurrentFlush(
+            encoded,
+            (value) => client.append(value),
+            () => session.flush(),
+          ),
+      });
+      const result = await recoverFailedContentSave({
+        save: () => tracker.saveNow(),
+        outbox,
+        pending: makeInput(snapshot, append),
+      });
+      expect(result).toEqual({ state: 'error', message: 'network offline' });
+      expect(tracker.state).toBe('error');
+      expect(append).toHaveBeenCalledTimes(4);
+      expect(outbox.getFailed()).toHaveLength(1);
+      expect(outbox.getFailed()[0]?.message).toBe('network offline');
+      expect(reported).toEqual(outbox.getFailed());
+      expect(notifications).toBe(1);
+    } finally {
+      unsubscribe();
+      session.close();
+      doc.destroy();
+    }
+  });
 
-    shouldFail = false;
-    await outbox.retryAll();
-    expect(seen[seen.length - 1]).toBe('snapshot-before-navigation');
-    expect(outbox.getFailed()).toEqual([]);
-    expect(saveMounted).not.toHaveBeenCalled();
+  test('persists click-time snapshot after unmount and socket close without touching unmounted status', async () => {
+    const doc = new Y.Doc();
+    doc.getText('content').insert(0, 'before-nav');
+    const { session } = startSilentSession(doc);
+    const httpGate = deferred<{ seq: string; createdAt: string }>();
+    const payloads: string[] = [];
+    const append = vi.fn((encoded: string) => {
+      payloads.push(encoded);
+      return httpGate.promise;
+    });
+    const client = makeClient(append);
+    let cancelled = false;
+    const statuses: string[] = [];
+    const tracker = new ContentSaveTracker({
+      getEncoded: () => encodeStateUpdate(doc),
+      append: (encoded) =>
+        appendWithConcurrentFlush(
+          encoded,
+          (value) => client.append(value),
+          () => session.flush(),
+        ),
+      onChange: (next) => {
+        if (!cancelled) statuses.push(next);
+      },
+    });
+    const clickSnapshot = encodeStateUpdate(doc);
+    const outbox = new ContentSaveOutbox({ retryDelaysMs: [1], onFailure: () => {} });
+    try {
+      const saveResult = recoverFailedContentSave({
+        save: () => tracker.saveNow(),
+        outbox,
+        pending: makeInput(clickSnapshot, append),
+      });
+      expect(statuses).toEqual(['saving']);
+      cancelled = true;
+      session.close();
+      doc.destroy();
+      httpGate.resolve({ seq: '7', createdAt: 'now' });
+      await expect(saveResult).resolves.toEqual({ state: 'saved' });
+      expect(payloads).toEqual([clickSnapshot]);
+      expect(statuses).toEqual(['saving']);
+      expect(outbox.getFailed()).toEqual([]);
+    } finally {
+      session.close();
+      doc.destroy();
+    }
+  });
+
+  test('after navigation retries a failed in-flight POST through original client without touching new client', async () => {
+    const doc = new Y.Doc();
+    doc.getText('content').insert(0, 'old-page-edit');
+    const { session } = startSilentSession(doc);
+    const snapshot = encodeStateUpdate(doc);
+    const oldSeen: string[] = [];
+    let oldAttempts = 0;
+    const oldAppend = async (encoded: string) => {
+      oldAttempts += 1;
+      oldSeen.push(encoded);
+      if (oldAttempts <= 2) throw new Error('old page 502');
+      return { seq: '11', createdAt: 'now' };
+    };
+    const oldClient = makeClient(oldAppend);
+    const newClientAppend = vi.fn(async (_encoded: string) => ({ seq: '12', createdAt: 'now' }));
+    const newClient = makeClient(newClientAppend);
+    let cancelled = false;
+    const oldStatuses: string[] = [];
+    const oldTracker = new ContentSaveTracker({
+      getEncoded: () => encodeStateUpdate(doc),
+      append: (encoded) =>
+        appendWithConcurrentFlush(
+          encoded,
+          (value) => oldClient.append(value),
+          () => session.flush(),
+        ),
+      onChange: (next) => {
+        if (!cancelled) oldStatuses.push(next);
+      },
+    });
+    const outbox = new ContentSaveOutbox({ retryDelaysMs: [5, 5], onFailure: () => {} });
+    try {
+      const saveResult = recoverFailedContentSave({
+        save: () => oldTracker.saveNow(),
+        outbox,
+        pending: {
+          workspaceId: 'ws-1',
+          pageId: 'old-page',
+          subject: 'alice',
+          encoded: snapshot,
+          client: oldClient,
+        },
+      });
+      cancelled = true;
+      session.close();
+      doc.destroy();
+      await expect(saveResult).resolves.toEqual({ state: 'saved' });
+      expect(oldSeen).toEqual([snapshot, snapshot, snapshot]);
+      expect(oldStatuses).toEqual(['saving']);
+      expect(newClientAppend).not.toHaveBeenCalled();
+      expect(newClient).not.toBe(oldClient);
+      expect(outbox.getFailed()).toEqual([]);
+    } finally {
+      session.close();
+      doc.destroy();
+    }
   });
 });
 

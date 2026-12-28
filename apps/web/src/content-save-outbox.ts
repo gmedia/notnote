@@ -185,22 +185,29 @@ export class ContentSaveOutbox {
 
 export const contentSaveOutbox = new ContentSaveOutbox();
 
-export interface PersistContentSaveOptions {
-  readonly isMounted: () => boolean;
-  readonly saveMounted: () => Promise<void>;
-  readonly onMountedError: () => void;
+export function appendWithConcurrentFlush<T>(
+  encoded: string,
+  append: (encoded: string) => Promise<T>,
+  flush: () => Promise<void>,
+): Promise<T> {
+  const appended = append(encoded);
+  const flushed = flush();
+  return Promise.all([appended, flushed]).then(([result]) => result);
+}
+
+export interface RecoverFailedContentSaveOptions {
+  readonly save: () => Promise<void>;
   readonly outbox: ContentSaveOutbox;
   readonly pending: PendingContentSaveInput;
 }
 
-export async function persistContentSave(options: PersistContentSaveOptions): Promise<void> {
-  if (options.isMounted()) {
-    try {
-      await options.saveMounted();
-    } catch {
-      options.onMountedError();
-    }
-    return;
+export async function recoverFailedContentSave(
+  options: RecoverFailedContentSaveOptions,
+): Promise<ContentSaveResult> {
+  try {
+    await options.save();
+    return { state: 'saved' };
+  } catch {
+    return options.outbox.enqueue(options.pending);
   }
-  await options.outbox.enqueue(options.pending);
 }

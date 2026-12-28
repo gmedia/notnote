@@ -9,7 +9,11 @@ import { CONTENT_FIELD, encodeStateUpdate, loadPageContent } from '../page-conte
 import type { PageUpdatesClient } from '../page-content-sync.js';
 import { CollabSession, buildCollabUrl, resolveCollabBaseUrl } from '../collab-client.js';
 import type { CollabStatus } from '../collab-client.js';
-import { contentSaveOutbox, persistContentSave } from '../content-save-outbox.js';
+import {
+  appendWithConcurrentFlush,
+  contentSaveOutbox,
+  recoverFailedContentSave,
+} from '../content-save-outbox.js';
 import { filterSlashCommands, parseSlashTrigger } from '../slash-menu.js';
 import type { SlashCommandId, SlashTrigger } from '../slash-menu.js';
 
@@ -77,7 +81,6 @@ export function PageContentEditor({
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const trackerRef = useRef<ContentSaveTracker | null>(null);
-  const sessionRef = useRef<CollabSession | null>(null);
   const ydocRef = useRef<Y.Doc | null>(null);
   const clientRef = useRef<PageUpdatesClient | null>(null);
   const [status, setStatus] = useState<Status>('loading');
@@ -125,7 +128,12 @@ export function PageContentEditor({
     clientRef.current = client;
     const tracker = new ContentSaveTracker({
       getEncoded: () => encodeStateUpdate(ydoc),
-      append: (encoded) => client.append(encoded),
+      append: (encoded) =>
+        appendWithConcurrentFlush(
+          encoded,
+          (value) => client.append(value),
+          () => (session === undefined ? Promise.resolve() : session.flush()),
+        ),
       onChange: (next, saving) =>
         !cancelled && setStatus(next === 'dirty' && saving ? 'saving' : next),
     });
@@ -224,15 +232,12 @@ export function PageContentEditor({
             },
           });
           session.start();
-          sessionRef.current = session;
         } catch {
           session?.close();
           session = undefined;
-          sessionRef.current = null;
           if (!cancelled) setCollabState('closed');
         }
       } else {
-        sessionRef.current = null;
         setCollabState('closed');
       }
       if (!cancelled) {
@@ -243,7 +248,6 @@ export function PageContentEditor({
     void mount();
     return () => {
       cancelled = true;
-      sessionRef.current = null;
       session?.close();
       session = undefined;
       trackerRef.current = null;
@@ -263,20 +267,11 @@ export function PageContentEditor({
     const client = clientRef.current;
     if (tracker === null || ydoc === null || client === null || ydoc.isDestroyed) return;
     const snapshot = encodeStateUpdate(ydoc);
-    const activeSession = sessionRef.current;
-    const ready = activeSession === null ? Promise.resolve() : activeSession.flush();
-    void ready.then(() =>
-      persistContentSave({
-        isMounted: () =>
-          trackerRef.current === tracker && ydocRef.current === ydoc && !ydoc.isDestroyed,
-        saveMounted: () => tracker.saveNow(),
-        onMountedError: () => {
-          if (trackerRef.current === tracker) setStatus('error');
-        },
-        outbox: contentSaveOutbox,
-        pending: { workspaceId, pageId, subject, encoded: snapshot, client },
-      }),
-    );
+    void recoverFailedContentSave({
+      save: () => tracker.saveNow(),
+      outbox: contentSaveOutbox,
+      pending: { workspaceId, pageId, subject, encoded: snapshot, client },
+    });
   };
   const disabled = status === 'loading' || status === 'saving' || (status === 'error' && !loaded);
   const label =
