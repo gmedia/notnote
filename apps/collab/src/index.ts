@@ -23,6 +23,8 @@ export type { JoinInfo } from './subject.js';
 export type { AuthorizePort, LoadPageUpdatesPort, PersistUpdatePort } from './postgres-ports.js';
 export { parseRevalidateInterval } from './revalidation.js';
 export type { ScheduleRevalidation } from './revalidation.js';
+export { parseLivenessInterval, trackLiveness } from './liveness.js';
+export type { LivenessHandle, LivenessSocket, ScheduleLiveness } from './liveness.js';
 export {
   createCollabServer,
   rawDataToUint8Array,
