@@ -5,9 +5,12 @@ import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import {
   applyMigrations,
+  getPageSnapshotPointer,
   loadMigrations,
+  readPageUpdatesSince,
   rollbackMigrations,
   runMigrations,
+  savePageSnapshotPointer,
   withWorkspaceTransaction,
 } from '../dist/index.js';
 
@@ -1996,6 +1999,242 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
       }
     } finally {
       await maintenancePool.end();
+    }
+  }
+});
+
+test('snapshot log reader and snapshot pointer CAS over RLS', { timeout: 120_000 }, async () => {
+  const snapshotDb = `notnote_it_${randomBytes(6).toString('hex')}`;
+  assert.match(snapshotDb, /^notnote_it_[0-9a-f]{12}$/);
+  const snapshotAdminUrl = withDatabaseName(adminBaseUrl, snapshotDb);
+  const snapshotAppUrl = withDatabaseName(appBaseUrl, snapshotDb);
+  const snapshotPoolErrors: Error[] = [];
+  const snapshotOpenPools: Pool[] = [];
+  const trackSnapshotPool = (config: { connectionString: string; max: number }): Pool => {
+    const pool = new Pool(config);
+    pool.on('error', (error: Error) => {
+      snapshotPoolErrors.push(error);
+    });
+    snapshotOpenPools.push(pool);
+    return pool;
+  };
+
+  const snapshotMaintenancePool = new Pool({ connectionString: adminBaseUrl, max: 1 });
+  snapshotMaintenancePool.on('error', (error: Error) => {
+    snapshotPoolErrors.push(error);
+  });
+  let createdSnapshotDb = false;
+
+  try {
+    await withDeadline(
+      snapshotMaintenancePool.query(`CREATE DATABASE "${snapshotDb}" TEMPLATE template0`),
+      30_000,
+      'create snapshot temporary database',
+    );
+    createdSnapshotDb = true;
+
+    const adminPool = trackSnapshotPool({ connectionString: snapshotAdminUrl, max: 2 });
+    const appPool = trackSnapshotPool({ connectionString: snapshotAppUrl, max: 4 });
+    assert.deepEqual(
+      await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on temp DB'),
+      ['0001', '0002'],
+    );
+
+    const wsA = randomUUID();
+    const wsB = randomUUID();
+    await adminPool.query(
+      'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3), ($4, $5, $6)',
+      [
+        wsA,
+        'Snapshot Workspace A',
+        `snap-a-${wsA.slice(0, 8)}`,
+        wsB,
+        'Snapshot Workspace B',
+        `snap-b-${wsB.slice(0, 8)}`,
+      ],
+    );
+
+    const pageA = await withWorkspaceTransaction(appPool, wsA, async (client) => {
+      const inserted = await client.query<{ id: string }>(
+        "INSERT INTO pages (workspace_id, title, kind) VALUES ($1, $2, 'page') RETURNING id",
+        [wsA, 'Snapshot page A'],
+      );
+      const id = inserted.rows[0]?.id;
+      assert.ok(id, 'page A id must be returned');
+      return id;
+    });
+    await withWorkspaceTransaction(appPool, wsB, async (client) => {
+      await client.query("INSERT INTO pages (workspace_id, title, kind) VALUES ($1, $2, 'page')", [
+        wsB,
+        'Snapshot page B',
+      ]);
+    });
+
+    const payload1 = Uint8Array.from([0x11]);
+    const payload2 = Uint8Array.from([0x21, 0x22]);
+    const payload3 = Uint8Array.from([0x31, 0x32, 0x33]);
+    const payload4 = Uint8Array.from([0x41, 0x42, 0x43, 0x44]);
+    const payload5 = Uint8Array.from([0x51, 0x52, 0x53, 0x54, 0x55]);
+    const seededPayloads: readonly Uint8Array[] = [
+      payload1,
+      payload2,
+      payload3,
+      payload4,
+      payload5,
+    ];
+    await withWorkspaceTransaction(appPool, wsA, async (client) => {
+      for (const payload of seededPayloads) {
+        await client.query(
+          'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3)',
+          [wsA, pageA, payload],
+        );
+      }
+    });
+
+    const expectBytes = (actual: Uint8Array | undefined, expected: Uint8Array): void => {
+      assert.ok(actual, 'chunk data must exist');
+      assert.ok(actual instanceof Uint8Array);
+      assert.deepEqual(Array.from(actual), Array.from(expected));
+    };
+
+    const firstBatch = await readPageUpdatesSince(appPool, wsA, pageA, 0, 2);
+    assert.deepEqual(
+      firstBatch.updates.map((chunk) => chunk.seq),
+      ['1', '2'],
+    );
+    assert.equal(firstBatch.lastSeq, '2');
+    expectBytes(firstBatch.updates[0]?.data, payload1);
+    expectBytes(firstBatch.updates[1]?.data, payload2);
+
+    const secondBatch = await readPageUpdatesSince(appPool, wsA, pageA, '2', 2);
+    assert.deepEqual(
+      secondBatch.updates.map((chunk) => chunk.seq),
+      ['3', '4'],
+    );
+    assert.equal(secondBatch.lastSeq, '4');
+    expectBytes(secondBatch.updates[0]?.data, payload3);
+    expectBytes(secondBatch.updates[1]?.data, payload4);
+
+    const lastBatch = await readPageUpdatesSince(appPool, wsA, pageA, '4', 2);
+    assert.deepEqual(
+      lastBatch.updates.map((chunk) => chunk.seq),
+      ['5'],
+    );
+    assert.equal(lastBatch.lastSeq, '5');
+    expectBytes(lastBatch.updates[0]?.data, payload5);
+
+    const afterEnd = await readPageUpdatesSince(appPool, wsA, pageA, '5');
+    assert.deepEqual(afterEnd, { updates: [], lastSeq: null });
+
+    const crossWorkspaceBatch = await readPageUpdatesSince(appPool, wsB, pageA, 0, 10);
+    assert.deepEqual(crossWorkspaceBatch, { updates: [], lastSeq: null });
+    assert.equal(
+      await countRows(
+        adminPool,
+        'SELECT count(*)::int AS count FROM doc_updates WHERE page_id = $1',
+        [pageA],
+      ),
+      5,
+      'reader is strictly read-only and appends never pinned explicit seq',
+    );
+
+    assert.equal(await getPageSnapshotPointer(appPool, wsA, pageA), null);
+    const initialPointer = await savePageSnapshotPointer(appPool, wsA, pageA, {
+      objectKey: 'snapshots/a/10',
+      version: '10',
+      sha256: 'a'.repeat(64),
+    });
+    assert.deepEqual(initialPointer, { applied: true, version: '10' });
+    assert.deepEqual(await getPageSnapshotPointer(appPool, wsA, pageA), {
+      objectKey: 'snapshots/a/10',
+      version: '10',
+      sha256: 'a'.repeat(64),
+    });
+
+    const equalVersion = await savePageSnapshotPointer(appPool, wsA, pageA, {
+      objectKey: 'snapshots/a/10-equal',
+      version: '10',
+      sha256: 'a'.repeat(64),
+    });
+    assert.deepEqual(equalVersion, { applied: true, version: '10' });
+    assert.deepEqual(await getPageSnapshotPointer(appPool, wsA, pageA), {
+      objectKey: 'snapshots/a/10-equal',
+      version: '10',
+      sha256: 'a'.repeat(64),
+    });
+
+    const staleWrite = await savePageSnapshotPointer(appPool, wsA, pageA, {
+      objectKey: 'snapshots/a/9-stale',
+      version: '9',
+      sha256: 'b'.repeat(64),
+    });
+    assert.deepEqual(staleWrite, { applied: false, version: '10' });
+    assert.deepEqual(await getPageSnapshotPointer(appPool, wsA, pageA), {
+      objectKey: 'snapshots/a/10-equal',
+      version: '10',
+      sha256: 'a'.repeat(64),
+    });
+
+    const hugeVersion = '9007199254740993';
+    const bigAdvance = await savePageSnapshotPointer(appPool, wsA, pageA, {
+      objectKey: 'snapshots/a/big',
+      version: hugeVersion,
+      sha256: 'c'.repeat(64),
+    });
+    assert.deepEqual(bigAdvance, { applied: true, version: hugeVersion });
+    const bigPointer = await getPageSnapshotPointer(appPool, wsA, pageA);
+    assert.deepEqual(bigPointer, {
+      objectKey: 'snapshots/a/big',
+      version: hugeVersion,
+      sha256: 'c'.repeat(64),
+    });
+    assert.equal(bigPointer?.version, '9007199254740993');
+
+    assert.equal(await getPageSnapshotPointer(appPool, wsB, pageA), null);
+    assert.deepEqual(snapshotPoolErrors, [], 'no idle-client pool errors expected');
+  } finally {
+    const cleanupErrors: unknown[] = [];
+    for (const pool of [...snapshotOpenPools].reverse()) {
+      try {
+        await withDeadline(pool.end(), 10_000, 'close snapshot pool');
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    snapshotOpenPools.length = 0;
+    try {
+      if (createdSnapshotDb) {
+        await withDeadline(
+          waitForZeroBackends(snapshotMaintenancePool, snapshotDb),
+          15_000,
+          'zero backends on snapshot DB before drop',
+        );
+        await withDeadline(
+          snapshotMaintenancePool.query(`DROP DATABASE IF EXISTS "${snapshotDb}" WITH (FORCE)`),
+          30_000,
+          'drop snapshot temp database',
+        );
+        const remaining = await snapshotMaintenancePool.query<{ count: number }>(
+          'SELECT count(*)::int AS count FROM pg_database WHERE datname = $1',
+          [snapshotDb],
+        );
+        assert.equal(remaining.rows[0]?.count, 0, 'snapshot temp database must be dropped');
+      }
+    } catch (error) {
+      cleanupErrors.push(error);
+    } finally {
+      try {
+        await withDeadline(
+          snapshotMaintenancePool.end(),
+          10_000,
+          'close snapshot maintenance pool',
+        );
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(cleanupErrors, 'snapshot integration cleanup failed');
     }
   }
 });
