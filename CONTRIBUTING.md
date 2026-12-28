@@ -35,7 +35,7 @@ Agent branches must be named `agent/<agent-id>/<issue>-<slug>` and the pull requ
 
 ## External contributions
 
-The repository is public for inspection, but the license is source-available and does not grant commercial use. External pull requests are accepted only with a signed Contributor License Agreement. Open an issue first if you want to propose a change.
+NotNote is open source under the GNU Affero General Public License v3.0 (`AGPL-3.0-only`). External contributions are welcome. Open an issue first if you want to propose a change so scope and approach are aligned before writing code.
 
 ## Quality gates
 
@@ -52,6 +52,6 @@ Changes to the permission model, CRDT persistence, database schema, or import en
 
 ## Licensing
 
-This repository is proprietary. Do not add third-party code unless its license is on the approved list (MIT, BSD, Apache-2.0, MPL-2.0). GPL, AGPL, SSPL, BSL, and source-available non-commercial licenses require written approval and an SBOM entry.
+NotNote itself is licensed under `AGPL-3.0-only` (`LICENSE`). Do not add third-party dependencies unless their license is on the approved list (`MIT`, `0BSD`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `Apache-2.0`, `MPL-2.0`), which is compatible with AGPL-3.0 and the publisher dependency allowlist. Third-party GPL, AGPL, SSPL, BSL, or source-available dependencies require explicit owner approval and a license-compatibility review before inclusion.
 
-External contributions require a signed Contributor License Agreement before merge. Do not accept code without it.
+No separate Contributor License Agreement is required. By submitting a pull request, you agree that your contribution is licensed under `AGPL-3.0-only` on the same terms as the project (`LICENSE`).

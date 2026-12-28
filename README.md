@@ -4,7 +4,7 @@ Collaborative workspace with pages and relational databases, designed for **high
 
 > **Status:** Phase 0 (foundation). Not production-ready. Phase 0 foundation is implemented: Postgres schema with workspace RLS and SQL migrations via `pg`, explicit-deny permission evaluation and versioned ACL cache in `packages/permissions`, rate-limited Notion API read client in `packages/notion-import`, workspace/page REST API with local OIDC bearer stub in `apps/api`, React + Vite web shell with workspace switcher and page tree in `apps/web`, `doc_updates`/`page_snapshots` tables, and a Playwright e2e smoke test in `apps/web/e2e`. Higher-layer features are still being built in Phase 1.
 >
-> **License:** source-available, not open source. Public readability does not grant commercial use. See [`LICENSE`](LICENSE).
+> **License:** open source under the GNU Affero General Public License v3.0 (`AGPL-3.0-only`). See [`LICENSE`](LICENSE).
 
 ## Why
 
@@ -107,4 +107,6 @@ Report vulnerabilities through GitHub private security advisories. See [`SECURIT
 
 ## License
 
-Source-available. All rights reserved. Public readability does not grant commercial use. See [`LICENSE`](LICENSE).
+NotNote is open-source software licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`). Copyright (c) 2026 gmedia.
+
+You may run, self-host, modify, and use NotNote for internal business and other commercial purposes without per-seat fees under the terms of [`LICENSE`](LICENSE). If you modify NotNote and make it available to users interacting with it over a network, AGPL-3.0 requires offering those users the corresponding source code under the same license. Third-party dependencies retain their own licenses (see approved dependency licenses in [`CONTRIBUTING.md`](CONTRIBUTING.md)).
