@@ -21,6 +21,8 @@ export type { Frame } from './protocol.js';
 export { SUBJECT_PATTERN, UUID_PATTERN, parseJoinParams, resolveStubUserId } from './subject.js';
 export type { JoinInfo } from './subject.js';
 export type { AuthorizePort, LoadPageUpdatesPort, PersistUpdatePort } from './postgres-ports.js';
+export { parseRevalidateInterval } from './revalidation.js';
+export type { ScheduleRevalidation } from './revalidation.js';
 export {
   createCollabServer,
   rawDataToUint8Array,
