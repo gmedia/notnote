@@ -613,16 +613,8 @@ describe('liveness over real loopback WebSockets', () => {
 
   it('terminates an unresponsive real peer, removes it from room clients, and closes room cleanly', async () => {
     const harness = await startSessionHarness();
-    const {
-      rooms,
-      liveness,
-      revalidation,
-      livenessScheduler,
-      revalidationScheduler,
-      sessions,
-      wss,
-      ports,
-    } = harness;
+    const { rooms, liveness, livenessScheduler, revalidationScheduler, sessions, wss, ports } =
+      harness;
     try {
       const peer = makeRawClient(harness.port, 'dead-peer', { autoPong: false });
       let clientPings = 0;

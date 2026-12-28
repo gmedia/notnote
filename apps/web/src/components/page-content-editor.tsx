@@ -16,6 +16,8 @@ import {
 } from '../content-save-outbox.js';
 import { filterSlashCommands, parseSlashTrigger } from '../slash-menu.js';
 import type { SlashCommandId, SlashTrigger } from '../slash-menu.js';
+import { isToolbarActionActive, runToolbarAction } from '../format-toolbar.js';
+import { FormatToolbar } from './format-toolbar.js';
 
 type Props = {
   readonly workspaceId: string;
@@ -91,6 +93,8 @@ export function PageContentEditor({
   const [loaded, setLoaded] = useState(false);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [toolbarEditor, setToolbarEditor] = useState<Editor | null>(null);
+  const [, setToolbarTick] = useState(0);
   const menuQuery = menu?.query;
   useEffect(() => {
     setActiveIndex(0);
@@ -242,6 +246,7 @@ export function PageContentEditor({
       }
       if (!cancelled) {
         setLoaded(true);
+        setToolbarEditor(instance);
         setStatus('ready');
       }
     };
@@ -257,10 +262,21 @@ export function PageContentEditor({
       ydoc.off('update', onDocUpdate);
       removeMenuListeners?.();
       removeMenuListeners = undefined;
+      setToolbarEditor(null);
       editor?.destroy();
       ydoc.destroy();
     };
   }, [workspaceId, pageId, subject, collabTarget]);
+  useEffect(() => {
+    if (toolbarEditor === null) return;
+    const onTx = (): void => {
+      setToolbarTick((n) => n + 1);
+    };
+    toolbarEditor.on('transaction', onTx);
+    return () => {
+      toolbarEditor.off('transaction', onTx);
+    };
+  }, [toolbarEditor]);
   const onSave = () => {
     const tracker = trackerRef.current;
     const ydoc = ydocRef.current;
@@ -293,6 +309,15 @@ export function PageContentEditor({
         </div>
       ) : null}
       <div style={{ position: 'relative' }}>
+        <FormatToolbar
+          disabled={!loaded || toolbarEditor === null}
+          isActionActive={(id) =>
+            toolbarEditor === null ? false : isToolbarActionActive(toolbarEditor, id)
+          }
+          onRunAction={(id) => {
+            if (toolbarEditor !== null) runToolbarAction(toolbarEditor, id);
+          }}
+        />
         <div data-testid="content-editor" ref={hostRef} />
         {menuOpen ? (
           <div
