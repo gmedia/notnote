@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
-import { initDir, pgAdminUrl, pgPort, repoRoot } from './stack-config.ts';
+import { collabWsBaseUrl, initDir, pgAdminUrl, pgPort, repoRoot } from './stack-config.ts';
 
 function runPnpmBuild(args: string[]): void {
   execFileSync('pnpm', args, { cwd: repoRoot, stdio: 'inherit', timeout: 180_000 });
@@ -11,6 +11,7 @@ function runPnpmBuild(args: string[]): void {
 export default async function globalSetup(): Promise<() => Promise<void>> {
   const runId = randomBytes(4).toString('hex');
   const containerName = `notnote-e2e-${runId}`;
+  const previousCollabEnv = process.env.VITE_COLLAB_URL;
   let pool: Pool | undefined;
   let containerStarted = false;
   let cleaned = false;
@@ -18,6 +19,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const cleanup = async (): Promise<void> => {
     if (cleaned) return;
     cleaned = true;
+    if (previousCollabEnv === undefined) delete process.env['VITE_COLLAB_URL'];
+    else process.env['VITE_COLLAB_URL'] = previousCollabEnv;
     if (pool !== undefined) {
       await pool.end().catch(() => undefined);
       pool = undefined;
@@ -49,7 +52,9 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
 
   try {
     runPnpmBuild(['--filter', '@notnote/api...', 'build']);
+    runPnpmBuild(['--filter', '@notnote/collab...', 'build']);
     runPnpmBuild(['--filter', '@notnote/web...', 'build']);
+    process.env['VITE_COLLAB_URL'] = collabWsBaseUrl;
     runPnpmBuild(['--filter', '@notnote/web', 'build:vite']);
 
     execFileSync(

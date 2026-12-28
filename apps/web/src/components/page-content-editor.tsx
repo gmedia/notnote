@@ -6,10 +6,23 @@ import { Collaboration } from '@tiptap/extension-collaboration';
 import * as Y from 'yjs';
 import { ContentSaveTracker, createPageUpdatesClient } from '../page-content-sync.js';
 import { CONTENT_FIELD, encodeStateUpdate, loadPageContent } from '../page-content-sync.js';
+import type { PageUpdatesClient } from '../page-content-sync.js';
+import { CollabSession, buildCollabUrl, resolveCollabBaseUrl } from '../collab-client.js';
+import type { CollabStatus } from '../collab-client.js';
+import {
+  appendWithConcurrentFlush,
+  contentSaveOutbox,
+  recoverFailedContentSave,
+} from '../content-save-outbox.js';
 import { filterSlashCommands, parseSlashTrigger } from '../slash-menu.js';
 import type { SlashCommandId, SlashTrigger } from '../slash-menu.js';
 
-type Props = { readonly workspaceId: string; readonly pageId: string; readonly subject: string };
+type Props = {
+  readonly workspaceId: string;
+  readonly pageId: string;
+  readonly subject: string;
+  readonly collabUrl?: string;
+};
 type Status = 'loading' | 'ready' | 'dirty' | 'saving' | 'saved' | 'error';
 type MenuState = { readonly query: string };
 
@@ -59,11 +72,22 @@ function runSlashCommand(editor: Editor, id: SlashCommandId): void {
   }
 }
 
-export function PageContentEditor({ workspaceId, pageId, subject }: Props): ReactElement {
+export function PageContentEditor({
+  workspaceId,
+  pageId,
+  subject,
+  collabUrl,
+}: Props): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const trackerRef = useRef<ContentSaveTracker | null>(null);
+  const ydocRef = useRef<Y.Doc | null>(null);
+  const clientRef = useRef<PageUpdatesClient | null>(null);
   const [status, setStatus] = useState<Status>('loading');
+  const [collabState, setCollabState] = useState<CollabStatus>('closed');
+  const rawCollabBase = collabUrl ?? resolveCollabBaseUrl();
+  const collabTarget =
+    rawCollabBase !== undefined && rawCollabBase.trim() !== '' ? rawCollabBase.trim() : null;
   const [loaded, setLoaded] = useState(false);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -93,15 +117,23 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
   useEffect(() => {
     let cancelled = false;
     let editor: Editor | undefined;
+    let session: CollabSession | undefined;
     let removeMenuListeners: (() => void) | undefined;
     let dismissedTrigger: { readonly from: number; readonly query: string } | null = null;
     setMenu(null);
     setActiveIndex(0);
     const ydoc = new Y.Doc();
     const client = createPageUpdatesClient({ workspaceId, pageId, subject });
+    ydocRef.current = ydoc;
+    clientRef.current = client;
     const tracker = new ContentSaveTracker({
       getEncoded: () => encodeStateUpdate(ydoc),
-      append: (encoded) => client.append(encoded),
+      append: (encoded) =>
+        appendWithConcurrentFlush(
+          encoded,
+          (value) => client.append(value),
+          () => (session === undefined ? Promise.resolve() : session.flush()),
+        ),
       onChange: (next, saving) =>
         !cancelled && setStatus(next === 'dirty' && saving ? 'saving' : next),
     });
@@ -189,6 +221,25 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
         dom.removeEventListener('keydown', onKeyDown, { capture: true });
       };
       ydoc.on('update', onDocUpdate);
+      if (collabTarget !== null) {
+        setCollabState('connecting');
+        try {
+          session = new CollabSession({
+            url: buildCollabUrl(collabTarget, { workspaceId, pageId, subject }),
+            doc: ydoc,
+            onStatus: (next) => {
+              if (!cancelled) setCollabState(next);
+            },
+          });
+          session.start();
+        } catch {
+          session?.close();
+          session = undefined;
+          if (!cancelled) setCollabState('closed');
+        }
+      } else {
+        setCollabState('closed');
+      }
       if (!cancelled) {
         setLoaded(true);
         setStatus('ready');
@@ -197,7 +248,11 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
     void mount();
     return () => {
       cancelled = true;
+      session?.close();
+      session = undefined;
       trackerRef.current = null;
+      ydocRef.current = null;
+      clientRef.current = null;
       editorRef.current = null;
       ydoc.off('update', onDocUpdate);
       removeMenuListeners?.();
@@ -205,8 +260,19 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
       editor?.destroy();
       ydoc.destroy();
     };
-  }, [workspaceId, pageId, subject]);
-  const onSave = () => void trackerRef.current?.saveNow().catch(() => undefined);
+  }, [workspaceId, pageId, subject, collabTarget]);
+  const onSave = () => {
+    const tracker = trackerRef.current;
+    const ydoc = ydocRef.current;
+    const client = clientRef.current;
+    if (tracker === null || ydoc === null || client === null || ydoc.isDestroyed) return;
+    const snapshot = encodeStateUpdate(ydoc);
+    void recoverFailedContentSave({
+      save: () => tracker.saveNow(),
+      outbox: contentSaveOutbox,
+      pending: { workspaceId, pageId, subject, encoded: snapshot, client },
+    });
+  };
   const disabled = status === 'loading' || status === 'saving' || (status === 'error' && !loaded);
   const label =
     status === 'loading' || status === 'saved'
@@ -217,6 +283,15 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
       <div data-testid="content-status" role="status" data-state={status}>
         {label}
       </div>
+      {collabTarget !== null ? (
+        <div data-testid="collab-status" role="status" data-state={collabState}>
+          {collabState === 'open'
+            ? 'Live sync'
+            : collabState === 'connecting'
+              ? 'Connecting...'
+              : 'Sync offline'}
+        </div>
+      ) : null}
       <div style={{ position: 'relative' }}>
         <div data-testid="content-editor" ref={hostRef} />
         {menuOpen ? (

@@ -11,6 +11,7 @@ import {
 } from './components/page-actions.js';
 import { WorkspaceSwitcher } from './components/workspace-switcher.js';
 import { PageContentEditor } from './components/page-content-editor.js';
+import { PendingContentSaveAlert } from './components/pending-content-save-alert.js';
 import { DatabasePanel } from './components/database-panel.js';
 import { PageSharingPanel } from './components/page-sharing-panel.js';
 import { ImportPanel } from './components/import-panel.js';
@@ -33,6 +34,7 @@ export function App({ store }: { readonly store: ShellStore }) {
         <WorkspaceSwitcher state={state} store={store} />
       </aside>
       <main>
+        <PendingContentSaveAlert />
         <section aria-label="Pages">
           {state.mutationError !== null ? (
             <div role="alert" data-state="mutation-error">
