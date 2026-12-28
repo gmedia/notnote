@@ -149,3 +149,5 @@ export type {
   ResolvedPageLink,
   ResolvedRelationEdge,
 } from './reference-resolution.js';
+export { canonicalJson, diffManifests, hashCanonical, hashManifestItem } from './delta-manifest.js';
+export type { DeltaSyncPlan, ManifestHashEntry, ManifestSourceItem } from './delta-manifest.js';
