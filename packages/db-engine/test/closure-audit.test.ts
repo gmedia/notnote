@@ -1,5 +1,6 @@
 import { NotNoteError } from '@notnote/shared';
-import type { Pool, PoolClient } from 'pg';
+import { Client, Pool } from 'pg';
+import type { PoolClient, QueryArrayConfig, QueryConfig, QueryResult, Submittable } from 'pg';
 import { describe, expect, it } from 'vitest';
 import * as root from '../src/index.js';
 import {
@@ -28,7 +29,63 @@ type Responder = (
   params: readonly unknown[] | undefined,
 ) => { readonly rows: readonly Record<string, unknown>[] };
 
-class FakePool {
+function makeQueryResult(rows: Record<string, unknown>[]): QueryResult {
+  return { command: 'SELECT', rowCount: rows.length, oid: 0, fields: [], rows };
+}
+
+function queryTextAndParams(
+  queryTextOrConfig: string | QueryConfig | QueryArrayConfig,
+  values?: readonly unknown[],
+): { text: string; params: readonly unknown[] | undefined } {
+  if (typeof queryTextOrConfig === 'string') {
+    return { text: queryTextOrConfig, params: values };
+  }
+  const fromConfig: unknown = queryTextOrConfig.values;
+  return {
+    text: queryTextOrConfig.text,
+    params: values ?? (Array.isArray(fromConfig) ? fromConfig : undefined),
+  };
+}
+
+class FakePoolClient extends Client implements PoolClient {
+  constructor(private readonly owner: FakePool) {
+    super({ host: '127.0.0.1', port: 1, user: 'fake' });
+  }
+
+  override query<T extends Submittable>(queryStream: T): T;
+  override query(queryConfig: QueryConfig | QueryArrayConfig): Promise<QueryResult>;
+  override query(text: string, values?: readonly unknown[]): Promise<QueryResult>;
+  override query(
+    queryTextOrConfig: string | QueryConfig | QueryArrayConfig,
+    values?: readonly unknown[],
+  ): Promise<QueryResult> {
+    const { text, params } = queryTextAndParams(queryTextOrConfig, values);
+    const { owner } = this;
+    owner.clientQueries.push({ text, params });
+    if (text === 'BEGIN' || text === 'COMMIT' || text === 'ROLLBACK') {
+      owner.timeline.push(text);
+      return Promise.resolve(makeQueryResult([]));
+    }
+    if (text.startsWith('SELECT set_config(')) {
+      owner.timeline.push('set_config');
+      return Promise.resolve(makeQueryResult([{ set_config: params?.[0] }]));
+    }
+    owner.timeline.push(text);
+    try {
+      const result = owner.responder(text, params);
+      return Promise.resolve(makeQueryResult(result.rows.map((row) => ({ ...row }))));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  release(err?: Error | boolean): void {
+    this.owner.releaseArgs.push(typeof err === 'boolean' ? err : undefined);
+    this.owner.timeline.push('release');
+  }
+}
+
+class FakePool extends Pool {
   readonly clientQueries: RecordedQuery[] = [];
   readonly poolQueries: RecordedQuery[] = [];
   readonly timeline: string[] = [];
@@ -37,6 +94,7 @@ class FakePool {
   responder: Responder;
 
   constructor(responder?: Responder) {
+    super({ host: '127.0.0.1', port: 1, user: 'fake' });
     this.responder = responder ?? (() => ({ rows: [] }));
   }
 
@@ -51,41 +109,24 @@ class FakePool {
   }
 
   asPool(): Pool {
-    const self = this;
-    const fake = {
-      async connect(): Promise<PoolClient> {
-        self.connectCalls += 1;
-        const client = {
-          async query(
-            text: string,
-            params?: readonly unknown[],
-          ): Promise<{ rows: Record<string, unknown>[] }> {
-            self.clientQueries.push({ text, params });
-            if (text === 'BEGIN' || text === 'COMMIT' || text === 'ROLLBACK') {
-              self.timeline.push(text);
-              return { rows: [] };
-            }
-            if (text.startsWith('SELECT set_config(')) {
-              self.timeline.push('set_config');
-              return { rows: [{ set_config: params?.[0] }] };
-            }
-            self.timeline.push(text);
-            const result = self.responder(text, params);
-            return { rows: result.rows.map((row) => ({ ...row })) };
-          },
-          release(destroy?: boolean): void {
-            self.releaseArgs.push(destroy);
-            self.timeline.push('release');
-          },
-        };
-        return client as unknown as PoolClient;
-      },
-      async query(text: string, params?: readonly unknown[]): Promise<never> {
-        self.poolQueries.push({ text, params });
-        throw new Error('pool.query must never be used by closure-audit');
-      },
-    };
-    return fake as unknown as Pool;
+    return this;
+  }
+
+  override async connect(): Promise<PoolClient> {
+    this.connectCalls += 1;
+    return new FakePoolClient(this);
+  }
+
+  override query<T extends Submittable>(queryStream: T): T;
+  override query(queryConfig: QueryConfig | QueryArrayConfig): Promise<QueryResult>;
+  override query(text: string, values?: readonly unknown[]): Promise<QueryResult>;
+  override query(
+    queryTextOrConfig: string | QueryConfig | QueryArrayConfig,
+    values?: readonly unknown[],
+  ): Promise<QueryResult> {
+    const { text, params } = queryTextAndParams(queryTextOrConfig, values);
+    this.poolQueries.push({ text, params });
+    return Promise.reject(new Error('pool.query must never be used by closure-audit'));
   }
 }
 
@@ -113,6 +154,18 @@ async function captureError(promise: Promise<unknown>): Promise<unknown> {
     return error;
   }
   throw new Error('Expected promise to reject');
+}
+
+function expectErrorMessage(value: unknown, message: string): void {
+  expect(value).toBeInstanceOf(Error);
+  if (!(value instanceof Error)) throw new Error('Expected an Error instance');
+  expect(value.message).toBe(message);
+}
+
+function expectNotNoteErrorCode(value: unknown, code: string): void {
+  expect(value).toBeInstanceOf(NotNoteError);
+  if (!(value instanceof NotNoteError)) throw new Error('Expected a NotNoteError instance');
+  expect(value.code).toBe(code);
 }
 
 describe('closure-audit exports', () => {
@@ -195,8 +248,7 @@ describe('computeExpectedClosure', () => {
         { id: 'B', parentId: 'A' },
       ]),
     );
-    expect(twoCycle).toBeInstanceOf(Error);
-    expect((twoCycle as Error).message).toBe('cycle detected in page parent chain');
+    expectErrorMessage(twoCycle, 'cycle detected in page parent chain');
     expect(() =>
       computeExpectedClosure([
         { id: 'A', parentId: 'C' },
@@ -213,8 +265,7 @@ describe('computeExpectedClosure', () => {
         { id: 'A', parentId: null },
       ]),
     );
-    expect(dup).toBeInstanceOf(Error);
-    expect((dup as Error).message).toBe('duplicate page id');
+    expectErrorMessage(dup, 'duplicate page id');
     expect(() => computeExpectedClosure([{ id: '', parentId: null }])).toThrow(Error);
     expect(() => computeExpectedClosure([{ id: '   ', parentId: null }])).toThrow(Error);
   });
@@ -407,8 +458,7 @@ describe('readClosureDelta and auditWorkspaceClosure', () => {
   it('rolls back and releases client when a SELECT fails', async () => {
     const fake = makePoolWithRows(pagesRows, [], 'synthetic select failure');
     const error = await captureError(readClosureDelta(fake.asPool(), WS_UUID));
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe('synthetic select failure');
+    expectErrorMessage(error, 'synthetic select failure');
     expect(fake.timeline).toContain('ROLLBACK');
     expect(fake.timeline).not.toContain('COMMIT');
     expect(fake.timeline.at(-1)).toBe('release');
@@ -422,8 +472,7 @@ describe('readClosureDelta and auditWorkspaceClosure', () => {
     ];
     const fake = makePoolWithRows(cyclePages, []);
     const error = await captureError(readClosureDelta(fake.asPool(), WS_UUID));
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe('cycle detected in page parent chain');
+    expectErrorMessage(error, 'cycle detected in page parent chain');
     expect(fake.timeline).toContain('ROLLBACK');
     expect(fake.timeline).not.toContain('COMMIT');
     expect(fake.timeline.at(-1)).toBe('release');
@@ -440,11 +489,9 @@ describe('readClosureDelta and auditWorkspaceClosure', () => {
     for (const bad of ['not-a-uuid', '', `${WS_UUID} `, '12345']) {
       const fake = makePoolWithRows(pagesRows, cleanEdges);
       const error = await captureError(readClosureDelta(fake.asPool(), bad));
-      expect(error).toBeInstanceOf(NotNoteError);
-      expect((error as NotNoteError).code).toBe('invalid_body');
+      expectNotNoteErrorCode(error, 'invalid_body');
       const auditError = await captureError(auditWorkspaceClosure(fake.asPool(), bad));
-      expect(auditError).toBeInstanceOf(NotNoteError);
-      expect((auditError as NotNoteError).code).toBe('invalid_body');
+      expectNotNoteErrorCode(auditError, 'invalid_body');
       expect(fake.connectCalls).toBe(0);
       expect(fake.clientQueries).toHaveLength(0);
     }
