@@ -401,8 +401,8 @@ function matchRoute(pathname: string): MatchedRoute | null {
         param: w,
         secondParam: ds,
         thirdParam: v,
-        allow: 'PUT, DELETE',
-        methods: ['PUT', 'DELETE'],
+        allow: 'GET, PUT, DELETE',
+        methods: ['GET', 'PUT', 'DELETE'],
       };
   }
   const propsMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/properties$/.exec(
@@ -1054,6 +1054,20 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
         const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
         const viewId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        if (method === 'GET') {
+          request.resume();
+          const getView = databaseRowsStore.getView;
+          if (!getView) throw new NotNoteError('view_not_found', 'View not found');
+          const view = await getView.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            dataSourceId,
+            viewId,
+          );
+          sendJsonBody(response, 200, serializeDatabaseViewJson(view));
+          return;
+        }
         if (method === 'PUT') {
           const body = await readJsonObject(request);
           const updateView = databaseRowsStore.updateView;
