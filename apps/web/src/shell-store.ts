@@ -14,6 +14,7 @@ export interface ShellStore {
   createPage(input: { readonly title: string; readonly parentId: string | null }): Promise<void>;
   renamePage(pageId: string, title: string): Promise<void>;
   movePage(pageId: string, parentId: string | null): Promise<void>;
+  deletePage(pageId: string): Promise<void>;
   changeSubject(nextSubject: string): Promise<void>;
 }
 
@@ -130,6 +131,38 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
     });
   };
 
+  const deletePage = (pageId: string): Promise<void> => {
+    const workspaceId = getState().selectedWorkspaceId;
+    if (workspaceId === null) return Promise.resolve();
+
+    const execute = async (): Promise<void> => {
+      const mutationId = nextSeq();
+      send({ type: 'mutation/started', mutationId, workspaceId });
+      try {
+        const api = activeApi;
+        if (api.deletePage === undefined) throw new Error('Delete is not supported');
+        await api.deletePage(pageId);
+        send({ type: 'page/deleted', mutationId, workspaceId, pageId });
+      } catch (error) {
+        send({
+          type: 'mutation/failed',
+          mutationId,
+          workspaceId,
+          message: formatRequestError(error),
+        });
+      }
+    };
+
+    const previous = pageMutationTails.get(pageId);
+    const queued = previous === undefined ? execute() : previous.then(execute, execute);
+    pageMutationTails.set(pageId, queued);
+    return queued.finally(() => {
+      if (pageMutationTails.get(pageId) === queued) {
+        pageMutationTails.delete(pageId);
+      }
+    });
+  };
+
   return {
     getState,
     subscribe,
@@ -164,6 +197,7 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
       runPageMutation('rename', pageId, (api) => api.renamePage(pageId, title)),
     movePage: (pageId, parentId) =>
       runPageMutation('move', pageId, (api) => api.movePage(pageId, parentId)),
+    deletePage,
     changeSubject: async (nextSubject) => {
       if (!isValidStubSubject(nextSubject)) return;
       activeApi = options.createApi(nextSubject);

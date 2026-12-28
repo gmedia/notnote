@@ -10,6 +10,7 @@ export interface WorkspacePageApi {
   ): Promise<PageDto>;
   renamePage(pageId: string, title: string): Promise<PageDto>;
   movePage(pageId: string, parentId: string | null): Promise<PageDto>;
+  deletePage?(pageId: string): Promise<void>;
 }
 
 export interface HttpApiClientOptions {
@@ -111,6 +112,23 @@ export function createHttpApiClient(options: HttpApiClientOptions): WorkspacePag
     return data as T;
   };
 
+  const requestVoid = async (path: string, method: 'DELETE'): Promise<void> => {
+    const headers: Record<string, string> = {
+      accept: 'application/json',
+      authorization: `Bearer stub:${subject}`,
+    };
+    let res: Response;
+    try {
+      res = await fetchImpl(`${base}${path}`, { method, headers });
+    } catch {
+      throw new ApiClientError('Could not reach the API', 0, 'network_error');
+    }
+    if (!res.ok) {
+      const failure = await parseErrorMessage(res);
+      throw new ApiClientError(failure.message, res.status, failure.code);
+    }
+  };
+
   return {
     listWorkspaces: () => requestJson<readonly WorkspaceDto[]>('/v1/workspaces', 'GET'),
     createWorkspace: (input) =>
@@ -129,5 +147,6 @@ export function createHttpApiClient(options: HttpApiClientOptions): WorkspacePag
       requestJson<PageDto>(`/v1/pages/${encodeURIComponent(pageId)}`, 'PATCH', { title }),
     movePage: (pageId, parentId) =>
       requestJson<PageDto>(`/v1/pages/${encodeURIComponent(pageId)}`, 'PATCH', { parentId }),
+    deletePage: (pageId) => requestVoid(`/v1/pages/${encodeURIComponent(pageId)}`, 'DELETE'),
   };
 }

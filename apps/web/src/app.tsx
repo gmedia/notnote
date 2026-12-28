@@ -3,7 +3,12 @@ import { themeCss } from '@notnote/ui';
 import { SHELL_CSS } from './shell-styles.js';
 import type { ShellStore } from './shell-store.js';
 import { PageTree } from './components/page-tree.js';
-import { CreatePageForm, MoveForm, RenamePageForm } from './components/page-actions.js';
+import {
+  CreatePageForm,
+  DeletePageForm,
+  MoveForm,
+  RenamePageForm,
+} from './components/page-actions.js';
 import { WorkspaceSwitcher } from './components/workspace-switcher.js';
 import { PageContentEditor } from './components/page-content-editor.js';
 
@@ -103,6 +108,12 @@ export function App({ store }: { readonly store: ShellStore }) {
                   movingPageId={state.selectedId}
                   disabled={state.mutationStatus === 'pending'}
                   onMove={(parentId) => void store.movePage(state.selectedId ?? '', parentId)}
+                />
+              ) : null}
+              {state.selectedId !== null ? (
+                <DeletePageForm
+                  disabled={state.mutationStatus === 'pending'}
+                  onDelete={() => void store.deletePage(state.selectedId ?? '')}
                 />
               ) : null}
             </div>
