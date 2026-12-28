@@ -151,3 +151,5 @@ export type {
 } from './reference-resolution.js';
 export { canonicalJson, diffManifests, hashCanonical, hashManifestItem } from './delta-manifest.js';
 export type { DeltaSyncPlan, ManifestHashEntry, ManifestSourceItem } from './delta-manifest.js';
+export { PHONE_MIN_DIGITS, normalizeNotionPropertyValue } from './property-values.js';
+export type { NotionPropertyInput, PropertyNormalizeResult } from './property-values.js';
