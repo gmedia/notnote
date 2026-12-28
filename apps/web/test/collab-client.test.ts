@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 import {
   CollabSession,
@@ -154,6 +154,8 @@ describe('CollabSession', () => {
     const statusesB: CollabStatus[] = [];
     const sessionA = makeSession(docA, socketA, statusesA);
     const sessionB = makeSession(docB, socketB, statusesB);
+    const onSpy = vi.spyOn(docA, 'on');
+    const offSpy = vi.spyOn(docA, 'off');
 
     try {
       sessionA.start();
@@ -187,6 +189,13 @@ describe('CollabSession', () => {
 
       sessionA.close();
       expect(() => sessionA.close()).not.toThrow();
+      const updateSubscriptions = onSpy.mock.calls.filter(([event]) => event === 'update');
+      expect(updateSubscriptions).toHaveLength(1);
+      const registeredListener = updateSubscriptions[0]?.[1];
+      expect(registeredListener).toBeTypeOf('function');
+      const docOffUpdateCalls = offSpy.mock.calls.filter(([event]) => event === 'update');
+      expect(docOffUpdateCalls).toHaveLength(1);
+      expect(offSpy).toHaveBeenCalledWith('update', registeredListener);
       docA.getText('content').insert(0, 'after-close');
       await tick(20);
       expect(docB.getText('content').toString()).not.toContain('after-close');
@@ -196,6 +205,8 @@ describe('CollabSession', () => {
     } finally {
       sessionA.close();
       sessionB.close();
+      onSpy.mockRestore();
+      offSpy.mockRestore();
       docA.destroy();
       docB.destroy();
     }
@@ -352,6 +363,19 @@ describe('CollabSession', () => {
       session2.start();
       silentSocket.connect();
       await tick(5);
+      let flushedBeforeReply = false;
+      const flushWait = session2.flush().then(() => {
+        flushedBeforeReply = true;
+      });
+      await tick(30);
+      expect(flushedBeforeReply).toBe(false);
+      silentSocket.deliver({
+        data: Uint8Array.from(encodeFrame(MSG_STATE_VECTOR, Y.encodeStateVector(doc2))).buffer,
+      });
+      await tick(150);
+      expect(flushedBeforeReply).toBe(true);
+      await flushWait;
+
       const pending = session2.flush();
       session2.close();
       await pending;

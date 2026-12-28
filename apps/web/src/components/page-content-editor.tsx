@@ -9,6 +9,7 @@ import { CONTENT_FIELD, encodeStateUpdate, loadPageContent } from '../page-conte
 import type { PageUpdatesClient } from '../page-content-sync.js';
 import { CollabSession, buildCollabUrl, resolveCollabBaseUrl } from '../collab-client.js';
 import type { CollabStatus } from '../collab-client.js';
+import { contentSaveOutbox, persistContentSave } from '../content-save-outbox.js';
 import { filterSlashCommands, parseSlashTrigger } from '../slash-menu.js';
 import type { SlashCommandId, SlashTrigger } from '../slash-menu.js';
 
@@ -264,14 +265,18 @@ export function PageContentEditor({
     const snapshot = encodeStateUpdate(ydoc);
     const activeSession = sessionRef.current;
     const ready = activeSession === null ? Promise.resolve() : activeSession.flush();
-    void ready
-      .then(() => {
-        if (trackerRef.current === tracker && ydocRef.current === ydoc && !ydoc.isDestroyed) {
-          return tracker.saveNow();
-        }
-        return client.append(snapshot).then(() => undefined);
-      })
-      .catch(() => undefined);
+    void ready.then(() =>
+      persistContentSave({
+        isMounted: () =>
+          trackerRef.current === tracker && ydocRef.current === ydoc && !ydoc.isDestroyed,
+        saveMounted: () => tracker.saveNow(),
+        onMountedError: () => {
+          if (trackerRef.current === tracker) setStatus('error');
+        },
+        outbox: contentSaveOutbox,
+        pending: { workspaceId, pageId, subject, encoded: snapshot, client },
+      }),
+    );
   };
   const disabled = status === 'loading' || status === 'saving' || (status === 'error' && !loaded);
   const label =
