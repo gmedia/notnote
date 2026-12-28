@@ -134,12 +134,12 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
   const deletePage = (pageId: string): Promise<void> => {
     const workspaceId = getState().selectedWorkspaceId;
     if (workspaceId === null) return Promise.resolve();
+    const api = activeApi;
 
     const execute = async (): Promise<void> => {
       const mutationId = nextSeq();
       send({ type: 'mutation/started', mutationId, workspaceId });
       try {
-        const api = activeApi;
         if (api.deletePage === undefined) throw new Error('Delete is not supported');
         await api.deletePage(pageId);
         send({ type: 'page/deleted', mutationId, workspaceId, pageId });
