@@ -174,13 +174,15 @@ describe('createDatabaseClient', () => {
   );
   it('serializes own __proto__ and constructor keys from null-prototype values', async () => {
     const values: Record<string, string | number | boolean> = Object.create(null);
-    values['__proto__'] = 'pv';
-    values['constructor'] = 7;
+    Object.defineProperty(values, '__proto__', { value: 'pv', enumerable: true });
+    Object.defineProperty(values, 'constructor', { value: 7, enumerable: true });
     const { requests, fetchImpl } = makeFakeFetch([201, sampleRow]);
     await makeClient(fetchImpl).addRow('ds-1', values);
     const body = requests[0]?.body as { values: Record<string, unknown> };
     expect(Object.keys(body.values).sort()).toEqual(['__proto__', 'constructor']);
+    expect(Object.getPrototypeOf(body.values)).toBe(Object.prototype);
     expect(body.values['__proto__']).toBe('pv');
+    expect(body.values['constructor']).toBe(7);
   });
   it('handles non-envelope 403, non-JSON 502, network error, and invalid subjects cleanly', async () => {
     const c403 = makeClient(makeFakeFetch([403, { error: 'forbidden' }]).fetchImpl, 'w');
