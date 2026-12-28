@@ -153,3 +153,5 @@ export { canonicalJson, diffManifests, hashCanonical, hashManifestItem } from '.
 export type { DeltaSyncPlan, ManifestHashEntry, ManifestSourceItem } from './delta-manifest.js';
 export { PHONE_MIN_DIGITS, normalizeNotionPropertyValue } from './property-values.js';
 export type { NotionPropertyInput, PropertyNormalizeResult } from './property-values.js';
+export { planBlockInsertionOrder } from './block-order.js';
+export type { BlockInsertionPlan, BlockOrderNode, InvalidBlockOrderItem } from './block-order.js';
