@@ -359,6 +359,43 @@ describe('resolveRelationEdges', () => {
     ]);
   });
 
+  it('keeps distinct triples containing U+001F separators inside IDs from colliding in dedupe', () => {
+    const propertyIdByKey = new Map([
+      ['propA', 'a'],
+      ['propSep', 'a\u001fb'],
+      ['propOther', 'p\u001fq'],
+    ]);
+    const rowIdByKey = new Map([
+      ['srcB', 'b\u001fc'],
+      ['srcC', 'c'],
+      ['dstD', 'd'],
+      ['srcXy', 'x\u001fy'],
+      ['srcX', 'x'],
+      ['dstZ', 'z'],
+      ['dstYz', 'y\u001fz'],
+    ]);
+    const relations = [
+      { propertyKey: 'propA', sourceRowKey: 'srcB', targetRowKey: 'dstD' },
+      { propertyKey: 'propSep', sourceRowKey: 'srcC', targetRowKey: 'dstD' },
+      { propertyKey: 'propA', sourceRowKey: 'srcB', targetRowKey: 'dstD' },
+      { propertyKey: 'propOther', sourceRowKey: 'srcXy', targetRowKey: 'dstZ' },
+      { propertyKey: 'propOther', sourceRowKey: 'srcX', targetRowKey: 'dstYz' },
+    ];
+
+    const result = resolveRelationEdges({ relations, propertyIdByKey, rowIdByKey });
+
+    expect(result.relationsTotal).toBe(5);
+    expect(result.relationsValid).toBe(5);
+    expect(result.unresolved).toEqual([]);
+    expect(result.edges).toHaveLength(4);
+    expect(result.edges).toEqual([
+      { propertyId: 'a', sourceRowId: 'b\u001fc', targetRowId: 'd' },
+      { propertyId: 'a\u001fb', sourceRowId: 'c', targetRowId: 'd' },
+      { propertyId: 'p\u001fq', sourceRowId: 'x\u001fy', targetRowId: 'z' },
+      { propertyId: 'p\u001fq', sourceRowId: 'x', targetRowId: 'y\u001fz' },
+    ]);
+  });
+
   it('handles empty relations and returns structural non-Map ReadonlyMap lookups', () => {
     const empty = resolveRelationEdges({
       relations: [],

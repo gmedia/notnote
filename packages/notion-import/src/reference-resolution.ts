@@ -36,8 +36,6 @@ export interface RelationResolution {
   readonly unresolved: readonly RelationTripleInput[];
 }
 
-const EDGE_KEY_SEPARATOR = '\u001f';
-
 /**
  * Looks up a non-blank source key and returns a non-blank mapped ID verbatim (never trimmed).
  * Empty or whitespace-only keys return `null` even if the map holds an entry for them; mapped
@@ -104,8 +102,9 @@ export function resolvePageLinks(
  * all resolved to non-blank mapped IDs, so `relationsValid + unresolved.length === relationsTotal`
  * and `relationIntegrity = relationsTotal === 0 ? 1 : relationsValid / relationsTotal` reflects
  * source reference fidelity rather than deduplicated DB row count. `edges` holds only unique
- * `(propertyId, sourceRowId, targetRowId)` triples (dedupe key separated by U+001F) in first-seen
- * input order, making `edges` safe to insert without `relations_edge_uq` violations and guaranteeing
+ * `(propertyId, sourceRowId, targetRowId)` triples (dedupe key `JSON.stringify` of the ID tuple,
+ * collision-free for arbitrary non-blank string IDs including embedded control characters) in
+ * first-seen input order, making `edges` safe to insert without `relations_edge_uq` violations and guaranteeing
  * `edges.length <= relationsValid`. Unresolved triples are never given guessed or fallback targets,
  * never counted in `relationsValid`, and never touch `edges` or the dedupe set.
  */
@@ -129,7 +128,7 @@ export function resolveRelationEdges(input: {
 
     if (propertyId !== null && sourceRowId !== null && targetRowId !== null) {
       relationsValid += 1;
-      const dedupeKey = `${propertyId}${EDGE_KEY_SEPARATOR}${sourceRowId}${EDGE_KEY_SEPARATOR}${targetRowId}`;
+      const dedupeKey = JSON.stringify([propertyId, sourceRowId, targetRowId]);
       if (!seen.has(dedupeKey)) {
         seen.add(dedupeKey);
         edges.push({ propertyId, sourceRowId, targetRowId });
