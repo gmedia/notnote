@@ -6,17 +6,97 @@ import { Collaboration } from '@tiptap/extension-collaboration';
 import * as Y from 'yjs';
 import { ContentSaveTracker, createPageUpdatesClient } from '../page-content-sync.js';
 import { CONTENT_FIELD, encodeStateUpdate, loadPageContent } from '../page-content-sync.js';
+import { filterSlashCommands, parseSlashTrigger } from '../slash-menu.js';
+import type { SlashCommandId, SlashTrigger } from '../slash-menu.js';
 
 type Props = { readonly workspaceId: string; readonly pageId: string; readonly subject: string };
 type Status = 'loading' | 'ready' | 'dirty' | 'saving' | 'saved' | 'error';
+type MenuState = { readonly query: string };
+
+function readTrigger(editor: Editor): SlashTrigger {
+  const { $from, empty } = editor.state.selection;
+  if (!empty) return { active: false, query: '', triggerLength: 0 };
+  const text = editor.state.doc.textBetween($from.start(), $from.pos, undefined, '\ufffc');
+  return parseSlashTrigger(text);
+}
+
+function runSlashCommand(editor: Editor, id: SlashCommandId): void {
+  const trig = readTrigger(editor);
+  const { $from } = editor.state.selection;
+  const cursorPos = $from.pos;
+  const from = Math.max($from.start(), cursorPos - trig.triggerLength);
+  const chain = trig.active
+    ? editor.chain().focus().deleteRange({ from, to: cursorPos })
+    : editor.chain().focus();
+  switch (id) {
+    case 'paragraph':
+      chain.setParagraph().run();
+      return;
+    case 'heading1':
+      chain.toggleHeading({ level: 1 }).run();
+      return;
+    case 'heading2':
+      chain.toggleHeading({ level: 2 }).run();
+      return;
+    case 'heading3':
+      chain.toggleHeading({ level: 3 }).run();
+      return;
+    case 'bulletList':
+      chain.toggleBulletList().run();
+      return;
+    case 'orderedList':
+      chain.toggleOrderedList().run();
+      return;
+    case 'blockquote':
+      chain.toggleBlockquote().run();
+      return;
+    case 'codeBlock':
+      chain.toggleCodeBlock().run();
+      return;
+    case 'horizontalRule':
+      chain.setHorizontalRule().run();
+      return;
+  }
+}
+
 export function PageContentEditor({ workspaceId, pageId, subject }: Props): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<Editor | null>(null);
   const trackerRef = useRef<ContentSaveTracker | null>(null);
   const [status, setStatus] = useState<Status>('loading');
   const [loaded, setLoaded] = useState(false);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const menuQuery = menu?.query;
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [menuQuery]);
+  const filtered = menu === null ? [] : filterSlashCommands(menu.query);
+  const menuOpen = menu !== null && filtered.length > 0;
+  const currentIndex = menuOpen && activeIndex < filtered.length ? activeIndex : 0;
+  const menuOpenRef = useRef(false);
+  const activeIndexRef = useRef(0);
+  menuOpenRef.current = menuOpen;
+  activeIndexRef.current = currentIndex;
+
+  const closeMenu = (): void => {
+    menuOpenRef.current = false;
+    setMenu(null);
+  };
+  const applyCommand = (id: SlashCommandId): void => {
+    const ed = editorRef.current;
+    if (ed === null || ed.isDestroyed) return;
+    runSlashCommand(ed, id);
+    closeMenu();
+  };
+
   useEffect(() => {
     let cancelled = false;
     let editor: Editor | undefined;
+    let removeMenuListeners: (() => void) | undefined;
+    let dismissedTrigger: { readonly from: number; readonly query: string } | null = null;
+    setMenu(null);
+    setActiveIndex(0);
     const ydoc = new Y.Doc();
     const client = createPageUpdatesClient({ workspaceId, pageId, subject });
     const tracker = new ContentSaveTracker({
@@ -38,6 +118,76 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
       const collab = Collaboration.configure({ document: ydoc, field: CONTENT_FIELD });
       const extensions = [StarterKit.configure({ undoRedo: false }), collab];
       editor = new Editor({ element: hostRef.current, extensions });
+      editorRef.current = editor;
+      const instance = editor;
+      const dom = instance.view.dom;
+      const syncMenu = (): void => {
+        if (cancelled || instance.isDestroyed) return;
+        const trig = readTrigger(instance);
+        if (!trig.active) {
+          dismissedTrigger = null;
+          setMenu(null);
+          return;
+        }
+        const fromPos = instance.state.selection.from - trig.triggerLength;
+        if (
+          dismissedTrigger !== null &&
+          dismissedTrigger.from === fromPos &&
+          dismissedTrigger.query === trig.query
+        ) {
+          setMenu(null);
+          return;
+        }
+        dismissedTrigger = null;
+        setMenu((prev) =>
+          prev !== null && prev.query === trig.query ? prev : { query: trig.query },
+        );
+      };
+      const onKeyDown = (event: KeyboardEvent): void => {
+        if (!menuOpenRef.current || instance.isDestroyed) return;
+        if (event.key === 'Escape') {
+          const trig = readTrigger(instance);
+          if (trig.active) {
+            dismissedTrigger = {
+              from: instance.state.selection.from - trig.triggerLength,
+              query: trig.query,
+            };
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          menuOpenRef.current = false;
+          setMenu(null);
+          return;
+        }
+        const trig = readTrigger(instance);
+        const items = trig.active ? filterSlashCommands(trig.query) : [];
+        if (items.length === 0) return;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          event.stopPropagation();
+          const len = items.length;
+          setActiveIndex((idx) =>
+            event.key === 'ArrowDown' ? (idx + 1) % len : (idx - 1 + len) % len,
+          );
+          return;
+        }
+        if (event.key === 'Enter') {
+          const idx = activeIndexRef.current < items.length ? activeIndexRef.current : 0;
+          const item = items[idx];
+          if (item === undefined) return;
+          event.preventDefault();
+          event.stopPropagation();
+          runSlashCommand(instance, item.id);
+          menuOpenRef.current = false;
+          setMenu(null);
+        }
+      };
+      instance.on('transaction', syncMenu);
+      dom.addEventListener('keydown', onKeyDown, { capture: true });
+      removeMenuListeners = () => {
+        instance.off('transaction', syncMenu);
+        dom.removeEventListener('keydown', onKeyDown, { capture: true });
+      };
       ydoc.on('update', onDocUpdate);
       if (!cancelled) {
         setLoaded(true);
@@ -48,7 +198,10 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
     return () => {
       cancelled = true;
       trackerRef.current = null;
+      editorRef.current = null;
       ydoc.off('update', onDocUpdate);
+      removeMenuListeners?.();
+      removeMenuListeners = undefined;
       editor?.destroy();
       ydoc.destroy();
     };
@@ -64,7 +217,47 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
       <div data-testid="content-status" role="status" data-state={status}>
         {label}
       </div>
-      <div data-testid="content-editor" ref={hostRef} />
+      <div style={{ position: 'relative' }}>
+        <div data-testid="content-editor" ref={hostRef} />
+        {menuOpen ? (
+          <div
+            data-testid="slash-menu"
+            role="menu"
+            aria-label="Insert block"
+            style={{
+              position: 'absolute',
+              top: '100%',
+              left: 0,
+              zIndex: 20,
+              minWidth: 200,
+              background: 'var(--nn-surface, #ffffff)',
+              border: '1px solid var(--nn-border, #cccccc)',
+              borderRadius: 4,
+            }}
+          >
+            {filtered.map((cmd, i) => (
+              <button
+                key={cmd.id}
+                type="button"
+                role="menuitem"
+                data-command={cmd.id}
+                data-highlighted={i === currentIndex ? 'true' : 'false'}
+                style={{
+                  display: 'block',
+                  width: '100%',
+                  margin: 0,
+                  textAlign: 'left',
+                  fontWeight: i === currentIndex ? 600 : 400,
+                }}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => applyCommand(cmd.id)}
+              >
+                {cmd.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
       <button type="button" disabled={disabled} onClick={onSave}>
         Save content
       </button>

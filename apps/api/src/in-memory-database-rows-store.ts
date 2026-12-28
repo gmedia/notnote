@@ -1,19 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { NotNoteError } from '@notnote/shared';
 import { isPlainObject, validateCreateDatabaseInput } from './database-rows.js';
-import { validateListRowsQuery, validateRowValues } from './database-rows.js';
+import {
+  matchesValidatedFilter,
+  validateListRowsQuery,
+  validateRowValues,
+} from './database-rows.js';
 import type {
   CreatedDatabaseDto,
   DatabasePropertyDto,
   DatabaseRowDto,
   DatabaseRowsStore,
 } from './database-rows.js';
-import type {
-  ListRowsQuery,
-  ListRowsSort,
-  RowValues,
-  ValidatedListRowsFilter,
-} from './database-rows.js';
+import type { ListRowsQuery, ListRowsSort, RowValues } from './database-rows.js';
 import { isUuid } from './repository.js';
 
 export type DatabaseRowsMembershipChecker = (userId: string, wsId: string) => Promise<void> | void;
@@ -53,28 +52,27 @@ const toRowDto = (r: RowRec): DatabaseRowDto => ({
   values: structuredClone(r.values),
 });
 
-function matchesFilter(values: RowValues, filter: ValidatedListRowsFilter): boolean {
-  if (!Object.hasOwn(values, filter.prop)) return false;
-  const v: unknown = values[filter.prop];
-  if (filter.kind === 'text_eq') return typeof v === 'string' && v === filter.value;
-  if (filter.kind === 'text_contains') {
-    return typeof v === 'string' && v.toLowerCase().includes(String(filter.value).toLowerCase());
-  }
-  if (filter.kind === 'boolean_eq')
-    return typeof v === 'boolean' && (v ? 'true' : 'false') === filter.value;
-  if (typeof v !== 'number' || !Number.isFinite(v)) return false;
-  const num = Number(filter.value);
-  if (filter.kind === 'number_eq') return v === num;
-  if (filter.kind === 'number_gt') return v > num;
-  return v < num;
-}
 function sortText(values: RowValues, prop: string): string | null {
   const v: unknown = Object.hasOwn(values, prop) ? values[prop] : undefined;
   return typeof v === 'string' ? v : null;
 }
 
+function sortNumber(values: RowValues, prop: string): number | null {
+  const v: unknown = Object.hasOwn(values, prop) ? values[prop] : undefined;
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
 function compareRows(a: RowRec, b: RowRec, sort: ListRowsSort | undefined): number {
   if (sort === undefined) return cmp(a.id, b.id);
+  if (sort.type === 'number') {
+    const an = sortNumber(a.values, sort.prop);
+    const bn = sortNumber(b.values, sort.prop);
+    if (an === null && bn === null) return cmp(a.id, b.id);
+    if (an === null) return 1;
+    if (bn === null) return -1;
+    const nc = an < bn ? -1 : an > bn ? 1 : 0;
+    return nc !== 0 ? (sort.order === 'desc' ? -nc : nc) : cmp(a.id, b.id);
+  }
   const av = sortText(a.values, sort.prop);
   const bv = sortText(b.values, sort.prop);
   if (av === null && bv === null) return cmp(a.id, b.id);
@@ -182,7 +180,7 @@ export function createInMemoryDatabaseRowsStore(
         (r) =>
           r.workspaceId === ws &&
           r.dataSourceId === ds &&
-          (!filter || matchesFilter(r.values, filter)),
+          (!filter || matchesValidatedFilter(r.values, filter)),
       );
       matched.sort((a, b) => compareRows(a, b, sort));
       return { rows: matched.slice(0, 200).map(toRowDto) };

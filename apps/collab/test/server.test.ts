@@ -519,6 +519,203 @@ describe('collab WebSocket sync over injected ports', () => {
     expect(peer.socket.readyState).toBe(WebSocket.OPEN);
     expect(peer.errors).toEqual([]);
   });
+
+  it('skips queued dependent type 2 frames from a sender after its first insert fails with 4511', async () => {
+    const committed: Uint8Array[] = [];
+    const attemptedAfterReady: Uint8Array[] = [];
+    let persistCalls = 0;
+    let persistCompleted = 0;
+    let trackSender = false;
+    let signalFirstInsertStarted: (() => void) | undefined;
+    const firstInsertStarted = new Promise<void>((resolve) => {
+      signalFirstInsertStarted = resolve;
+    });
+    let releaseFirstInsert: (() => void) | undefined;
+    const firstInsertGate = new Promise<void>((resolve) => {
+      releaseFirstInsert = resolve;
+    });
+    const persistUpdate = vi.fn(
+      async (_workspaceId: string, _pageId: string, update: Uint8Array): Promise<void> => {
+        persistCalls += 1;
+        if (trackSender) {
+          attemptedAfterReady.push(Uint8Array.from(update));
+          if (attemptedAfterReady.length === 1) {
+            signalFirstInsertStarted?.();
+            await firstInsertGate;
+            throw new Error('simulated first insert failure');
+          }
+        }
+        committed.push(Uint8Array.from(update));
+        persistCompleted += 1;
+      },
+    );
+    const loadPageUpdates = vi.fn(async () => committed.map((update) => Uint8Array.from(update)));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const server = await startTracked({
+      port: 0,
+      authorize: async () => undefined,
+      persistUpdate,
+      loadPageUpdates,
+    });
+
+    const senderDoc = new Y.Doc();
+    const sentUpdates: Uint8Array[] = [];
+    senderDoc.on('update', (update: Uint8Array) => {
+      sentUpdates.push(Uint8Array.from(update));
+    });
+    senderDoc.getText('content').insert(0, 'alpha');
+    senderDoc.getText('content').insert(5, '-beta');
+    senderDoc.destroy();
+    const firstUpdate = sentUpdates[0];
+    const secondUpdate = sentUpdates[1];
+    if (firstUpdate === undefined || secondUpdate === undefined) {
+      throw new Error('Expected two incremental sender updates');
+    }
+
+    const peer = makeClient(server.port, { subject: 'bob' });
+    await waitForInitialSync([peer]);
+    await vi.waitFor(() => {
+      expect(persistCalls).toBe(peer.sentType2Count);
+      expect(persistCompleted).toBe(persistCalls);
+    });
+    const committedBaseline = committed.length;
+    const peerBaselineType2 = peer.receivedType2Count;
+
+    const query = new URLSearchParams({
+      workspaceId: WS_A,
+      pageId: PAGE_A,
+      subject: 'alice',
+    }).toString();
+    const senderSocket = await openRaw(server.port, query);
+    const senderClosed = new Promise<number>((resolve) => {
+      senderSocket.once('close', resolve);
+    });
+    trackSender = true;
+    senderSocket.send(encodeFrame(MSG_SYNC_UPDATE, firstUpdate));
+    senderSocket.send(encodeFrame(MSG_SYNC_UPDATE, secondUpdate));
+    await firstInsertStarted;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(attemptedAfterReady).toHaveLength(1);
+
+    releaseFirstInsert?.();
+    expect(await senderClosed).toBe(4511);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(attemptedAfterReady).toHaveLength(1);
+    expect(Array.from(attemptedAfterReady[0] ?? [])).toEqual(Array.from(firstUpdate));
+    expect(committed).toHaveLength(committedBaseline);
+    trackSender = false;
+    expect(errorSpy).toHaveBeenCalled();
+    expect(peer.doc.getText('content').toString()).toBe('');
+    expect(peer.receivedType2Count).toBe(peerBaselineType2);
+    expect(peer.socket.readyState).toBe(WebSocket.OPEN);
+
+    const fresh = makeClient(server.port, { subject: 'fresh' });
+    await fresh.opened;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fresh.doc.getText('content').toString()).toBe('');
+    expect(fresh.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('skips already-queued type 2 frames after a fatal invalid frame from the same socket', async () => {
+    const committed: Uint8Array[] = [];
+    let persistCalls = 0;
+    let persistCompleted = 0;
+    let gateFirstInsert = false;
+    let signalFirstInsertStarted: (() => void) | undefined;
+    const firstInsertStarted = new Promise<void>((resolve) => {
+      signalFirstInsertStarted = resolve;
+    });
+    let releaseFirstInsert: (() => void) | undefined;
+    const firstInsertGate = new Promise<void>((resolve) => {
+      releaseFirstInsert = resolve;
+    });
+    const persistUpdate = vi.fn(
+      async (_workspaceId: string, _pageId: string, update: Uint8Array): Promise<void> => {
+        persistCalls += 1;
+        if (gateFirstInsert) {
+          gateFirstInsert = false;
+          signalFirstInsertStarted?.();
+          await firstInsertGate;
+        }
+        committed.push(Uint8Array.from(update));
+        persistCompleted += 1;
+      },
+    );
+    const loadPageUpdates = vi.fn(async () => committed.map((update) => Uint8Array.from(update)));
+    const server = await startTracked({
+      port: 0,
+      authorize: async () => undefined,
+      persistUpdate,
+      loadPageUpdates,
+    });
+
+    const senderDoc = new Y.Doc();
+    const sentUpdates: Uint8Array[] = [];
+    senderDoc.on('update', (update: Uint8Array) => {
+      sentUpdates.push(Uint8Array.from(update));
+    });
+    senderDoc.getText('content').insert(0, 'alpha');
+    senderDoc.getText('content').insert(5, '-beta');
+    senderDoc.destroy();
+    const firstUpdate = sentUpdates[0];
+    const secondUpdate = sentUpdates[1];
+    if (firstUpdate === undefined || secondUpdate === undefined) {
+      throw new Error('Expected two incremental sender updates');
+    }
+
+    const peer = makeClient(server.port, { subject: 'bob' });
+    await waitForInitialSync([peer]);
+    await vi.waitFor(() => {
+      expect(persistCalls).toBe(peer.sentType2Count);
+      expect(persistCompleted).toBe(persistCalls);
+    });
+    const committedBaseline = committed.length;
+
+    const query = new URLSearchParams({
+      workspaceId: WS_A,
+      pageId: PAGE_A,
+      subject: 'alice',
+    }).toString();
+    const senderSocket = await openRaw(server.port, query);
+    const senderClosed = new Promise<number>((resolve) => {
+      senderSocket.once('close', resolve);
+    });
+    gateFirstInsert = true;
+    senderSocket.send(encodeFrame(MSG_SYNC_UPDATE, firstUpdate));
+    senderSocket.send(encodeFrame(MSG_SYNC_UPDATE, Uint8Array.from([9, 1, 2])));
+    senderSocket.send(encodeFrame(MSG_SYNC_UPDATE, secondUpdate));
+    await firstInsertStarted;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    releaseFirstInsert?.();
+    expect(await senderClosed).toBe(4400);
+    await vi.waitFor(() => expect(peer.doc.getText('content').toString()).toBe('alpha'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(committed).toHaveLength(committedBaseline + 1);
+    expect(Array.from(committed[committedBaseline] ?? [])).toEqual(Array.from(firstUpdate));
+    expect(peer.doc.getText('content').toString()).toBe('alpha');
+    expect(peer.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('logs a concise server error and closes clients with 1011 when room load fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const server = await startTracked({
+      port: 0,
+      authorize: async () => undefined,
+      persistUpdate: async () => undefined,
+      loadPageUpdates: async () => {
+        throw new Error('simulated doc_updates read failure');
+      },
+    });
+    const client = makeClient(server.port, { subject: 'alice' });
+    expect(await client.closed).toBe(1011);
+    expect(client.receivedFrames).toEqual([]);
+    expect(errorSpy).toHaveBeenCalled();
+    const health = await fetch(`http://127.0.0.1:${server.port}/health`);
+    expect(health.status).toBe(200);
+  });
 });
 
 describe('collab close codes and malformed input resilience', () => {

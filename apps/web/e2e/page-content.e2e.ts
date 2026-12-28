@@ -38,6 +38,14 @@ async function openEditor(page: Page, wsId: string, pageId: string) {
 test('page content persists and stays isolated', async ({ page, request }) => {
   const runId = randomBytes(4).toString('hex');
   const sentence = `Konten persisten ${runId} alpha beta`;
+  const seedSlug = `ws-seed-pc-${runId}`;
+  const seeded = await request.post('/v1/workspaces', {
+    headers: { authorization: 'Bearer stub:alice' },
+    data: { name: seedSlug, slug: seedSlug },
+  });
+  if (seeded.status() !== 201) {
+    throw new Error(`Seed workspace failed with status ${seeded.status()}`);
+  }
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
   await page.getByLabel('Stub user subject').fill('alice');

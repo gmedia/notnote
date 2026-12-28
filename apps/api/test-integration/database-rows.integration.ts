@@ -448,3 +448,281 @@ test('database listing on Postgres RLS', { timeout: 120_000 }, async () => {
     }
   }
 });
+
+test(
+  'expanded property types and filter sort matrix over Postgres RLS',
+  { timeout: 180_000 },
+  async () => {
+    const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+    const appBase = process.env['DATABASE_URL'] ?? '';
+    assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+    const testDb = 'notnote_api_exp_it_' + randomBytes(6).toString('hex');
+    const urlForDb = (base: string, db: string) =>
+      Object.assign(new URL(base), { pathname: `/${db}` }).href;
+    const maint = new Pool({ connectionString: adminBase, max: 1 });
+    const adminPool = new Pool({ connectionString: urlForDb(adminBase, testDb), max: 4 });
+    const appPool = new Pool({ connectionString: urlForDb(appBase, testDb), max: 2 });
+    const poolErrors: Error[] = [];
+    for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+    const signals = new EventEmitter();
+    let done: Promise<number> | undefined;
+    let createdDb = false;
+    const out: string[] = [];
+    const errs: string[] = [];
+    const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          pr,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+            timer.unref();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+    try {
+      await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+      createdDb = true;
+      const applied = await applyMigrations(adminPool);
+      assert.ok(applied.includes('0001') && applied.includes('0002'), '0001 and 0002 applied');
+      const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
+      for (const u of ['ex-alice', 'ex-outsider']) {
+        const uid = resolveStubUserId(u);
+        await aq('INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)', [
+          uid,
+          'stub:' + u,
+          u,
+        ]);
+      }
+      const wsM = randomUUID();
+      await aq(WS_SQL, [wsM, 'ExpandWS', 'itx-' + wsM.slice(0, 8)]);
+      await aq(MEM_SQL, [wsM, resolveStubUserId('ex-alice')]);
+      const env = {
+        API_PORT: '0',
+        DATABASE_URL: urlForDb(appBase, testDb),
+        DATABASE_ADMIN_URL: urlForDb(adminBase, testDb),
+      };
+      const running = runServer({
+        env,
+        signals,
+        stdout: {
+          write: (s: string) => {
+            out.push(s);
+          },
+        },
+        stderr: {
+          write: (s: string) => {
+            errs.push(s);
+          },
+        },
+        stopLimitMs: 2_000,
+      });
+      done = running;
+      for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
+        await new Promise((r) => setTimeout(r, 25));
+      const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
+      assert.ok(url !== '');
+      const call = async (m: string, pth: string, subj: string, b?: unknown) => {
+        const headers: Record<string, string> = { authorization: 'Bearer stub:' + subj };
+        if (b !== undefined) headers['content-type'] = 'application/json';
+        const payload = b !== undefined && m !== 'GET' ? JSON.stringify(b) : undefined;
+        const init = { method: m, headers, ...(payload === undefined ? {} : { body: payload }) };
+        const res = await fetch(url + pth, init);
+        const text = await res.text();
+        const json: unknown = text === '' ? undefined : JSON.parse(text);
+        return { status: res.status, text, json };
+      };
+      const codeOf = (j: unknown) => (j as { error?: { code?: string } }).error?.code ?? '';
+      const allProps = [
+        p('Name', 'title'),
+        p('Notes', 'text'),
+        p('Score', 'number'),
+        p('Done', 'checkbox'),
+        p('Color', 'select'),
+        p('Tags', 'multi_select'),
+        p('Stage', 'status'),
+        p('Due', 'date'),
+        p('Site', 'url'),
+        p('Contact', 'email'),
+        p('Phone', 'phone'),
+      ];
+      const cd = await call('POST', dbP(wsM), 'ex-alice', {
+        title: 'Expanded',
+        properties: allProps,
+      });
+      assert.equal(cd.status, 201, cd.text);
+      const dsId = (cd.json as { dataSourceId: string }).dataSourceId;
+      assert.deepEqual(
+        (cd.json as { properties: Array<{ position: number }> }).properties.map((x) => x.position),
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      );
+      const rpM = rp(wsM, dsId);
+      const baseVals = {
+        Done: true,
+        Site: 'https://example.com/item',
+        Contact: 'person@example.com',
+        Phone: '+62 811 12345',
+      };
+      const inputs: Array<Record<string, unknown>> = [
+        {
+          ...baseVals,
+          Name: 'RowA',
+          Notes: '100%',
+          Score: 2,
+          Color: 'red',
+          Tags: [],
+          Stage: 'Todo',
+          Due: '2028-02-29',
+        },
+        {
+          ...baseVals,
+          Name: 'RowB',
+          Notes: '1000',
+          Score: 10,
+          Color: 'blue',
+          Tags: ['a'],
+          Stage: 'Doing',
+          Due: '2026-05-01',
+        },
+        {
+          ...baseVals,
+          Name: 'RowC',
+          Notes: 'plain',
+          Score: 30,
+          Color: 'red',
+          Tags: ['a', 'b'],
+          Stage: 'Done',
+          Due: '2026-12-31',
+        },
+        { Name: 'RowD', Notes: 'other' },
+      ];
+      const rowIds: string[] = [];
+      for (const [i, values] of inputs.entries()) {
+        const ar = await call('POST', rpM, 'ex-alice', { values });
+        assert.equal(ar.status, 201, ar.text);
+        const row = ar.json as RowDto;
+        assert.deepEqual(row.values, values);
+        rowIds.push(row.id);
+        const saved = (await aq('SELECT values FROM rows WHERE id = $1', [row.id])).rows[0]
+          ?.values as Record<string, unknown>;
+        assert.deepEqual(saved, values);
+        assert.equal(saved['Name'], inputs[i]?.['Name']);
+      }
+      const rowCountSql = CNT + 'rows WHERE workspace_id = $1';
+      const pageCountSql = CNT + "pages WHERE workspace_id = $1 AND kind = 'database_row'";
+      const rowsBeforeBad = await countSql(adminPool, rowCountSql, [wsM]);
+      const pagesBeforeBad = await countSql(adminPool, pageCountSql, [wsM]);
+      assert.equal(rowsBeforeBad, 4);
+      const badInserts: Array<Record<string, unknown>> = [
+        { ...baseVals, Name: 'Bad1', Site: 'javascript:alert(1)' },
+        { ...baseVals, Name: 'Bad2', Due: '2026-02-30' },
+        { ...baseVals, Name: 'Bad3', Contact: 'bad@@x' },
+        { ...baseVals, Name: 'Bad4', Tags: ['dup', 'dup'] },
+        { ...baseVals, Name: 'Bad5', Color: '   ' },
+      ];
+      for (const values of badInserts) {
+        const r = await call('POST', rpM, 'ex-alice', { values });
+        assert.equal(r.status, 400, r.text);
+        assert.equal(codeOf(r.json), 'invalid_body');
+      }
+      assert.equal(await countSql(adminPool, rowCountSql, [wsM]), rowsBeforeBad);
+      assert.equal(await countSql(adminPool, pageCountSql, [wsM]), pagesBeforeBad);
+
+      const getRows = async (search: string) => {
+        const r = await call('GET', rpM + search, 'ex-alice');
+        assert.equal(r.status, 200, r.text);
+        return rowsOf(r.json);
+      };
+      const scoresOf = (rs: RowDto[]) => rs.map((r) => r.values['Score']);
+      const qGte5 = new URLSearchParams({
+        filterProp: 'Score',
+        op: 'gte',
+        value: '5',
+        sortProp: 'Score',
+        order: 'asc',
+      }).toString();
+      const gte5 = await getRows('?' + qGte5);
+      assert.deepEqual(scoresOf(gte5), [10, 30]);
+      for (const r of gte5) assert.equal(typeof r.values['Score'], 'number');
+
+      const qGte2 = new URLSearchParams({
+        filterProp: 'Score',
+        op: 'gte',
+        value: '2',
+        sortProp: 'Score',
+        order: 'asc',
+      }).toString();
+      assert.deepEqual(scoresOf(await getRows('?' + qGte2)), [2, 10, 30]);
+      const qSortDesc = new URLSearchParams({ sortProp: 'Score', order: 'desc' }).toString();
+      assert.deepEqual(scoresOf(await getRows('?' + qSortDesc)), [30, 10, 2, undefined]);
+      const qSortAscNoFilter = new URLSearchParams({ sortProp: 'Score', order: 'asc' }).toString();
+      assert.deepEqual(scoresOf(await getRows('?' + qSortAscNoFilter)), [2, 10, 30, undefined]);
+
+      const pctRows = await getRows(
+        '?filterProp=Notes&op=contains&value=' + encodeURIComponent('100%'),
+      );
+      assert.deepEqual(
+        pctRows.map((r) => r.values['Notes']),
+        ['100%'],
+      );
+      assert.equal(pctRows[0]?.id, rowIds[0]);
+
+      const stageEq = await getRows('?filterProp=Stage&op=eq&value=' + encodeURIComponent('Todo'));
+      assert.deepEqual(
+        stageEq.map((r) => r.values['Stage']),
+        ['Todo'],
+      );
+      assert.equal(stageEq[0]?.id, rowIds[0]);
+
+      const stageBad = await call(
+        'GET',
+        rpM + '?filterProp=Stage&op=contains&value=To',
+        'ex-alice',
+      );
+      assert.equal(stageBad.status, 400, stageBad.text);
+      assert.equal(codeOf(stageBad.json), 'invalid_query');
+
+      const tagsEmpty = await getRows('?filterProp=Tags&op=is_empty');
+      assert.deepEqual(tagsEmpty.map((r) => r.id).sort(), [rowIds[0], rowIds[3]].sort());
+      const tagsNotEmpty = await getRows('?filterProp=Tags&op=is_not_empty');
+      assert.deepEqual(tagsNotEmpty.map((r) => r.id).sort(), [rowIds[1], rowIds[2]].sort());
+
+      const literalInj = await getRows(
+        '?filterProp=Notes&op=contains&value=' + encodeURIComponent("x' OR '1'='1"),
+      );
+      assert.deepEqual(literalInj, []);
+
+      const outsider = await call('GET', rpM + '?' + qGte5, 'ex-outsider');
+      assert.ok(outsider.status < 200 || outsider.status >= 300);
+      assert.equal(outsider.status, 404);
+      for (const id of rowIds) assert.equal(outsider.text.includes(id), false);
+
+      signals.emit('SIGTERM');
+      assert.equal(await bounded(running, 15_000), 0);
+      done = undefined;
+      assert.deepEqual(errs, []);
+      assert.deepEqual(poolErrors, []);
+    } finally {
+      if (done !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        await bounded(done, 15_000).catch(() => undefined);
+      }
+      await Promise.allSettled([appPool.end(), adminPool.end()]);
+      try {
+        if (createdDb) {
+          await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+        }
+      } finally {
+        assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+        assert.equal(
+          await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]),
+          0,
+        );
+        await maint.end();
+      }
+    }
+  },
+);

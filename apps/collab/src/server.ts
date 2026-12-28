@@ -40,6 +40,7 @@ interface SocketContext {
   readonly senderOrigin: symbol;
   room: Room | null;
   removed: boolean;
+  terminal: boolean;
 }
 
 const CLOSE_GOING_AWAY = 1001;
@@ -75,6 +76,11 @@ function closeSocket(socket: WebSocket, code: number): void {
       // Socket is already unusable.
     }
   }
+}
+
+function failSocket(ctx: SocketContext, code: number): void {
+  ctx.terminal = true;
+  closeSocket(ctx.socket, code);
 }
 
 function sendOpenSocket(socket: WebSocket, data: Uint8Array): boolean {
@@ -210,11 +216,11 @@ export async function createCollabServer(
     bytes: Uint8Array,
     isBinary: boolean,
   ): Promise<void> => {
-    if (closing || room.destroyed) {
+    if (ctx.terminal || closing || room.destroyed) {
       return;
     }
     if (!isBinary) {
-      closeSocket(ctx.socket, CLOSE_INVALID_FRAME);
+      failSocket(ctx, CLOSE_INVALID_FRAME);
       return;
     }
     let frameType: number;
@@ -224,29 +230,40 @@ export async function createCollabServer(
       frameType = frame.type;
       payload = frame.payload;
     } catch {
-      closeSocket(ctx.socket, CLOSE_INVALID_FRAME);
+      failSocket(ctx, CLOSE_INVALID_FRAME);
       return;
     }
 
     if (frameType === MSG_STATE_VECTOR) {
+      let updateFrame: Uint8Array;
+      let vectorFrame: Uint8Array;
       try {
-        const updateFrame = encodeFrame(MSG_SYNC_UPDATE, Y.encodeStateAsUpdate(room.doc, payload));
-        const vectorFrame = encodeFrame(MSG_STATE_VECTOR, Y.encodeStateVector(room.doc));
-        if (sendOpenSocket(ctx.socket, updateFrame)) {
-          sendOpenSocket(ctx.socket, vectorFrame);
-        }
+        updateFrame = encodeFrame(MSG_SYNC_UPDATE, Y.encodeStateAsUpdate(room.doc, payload));
+        vectorFrame = encodeFrame(MSG_STATE_VECTOR, Y.encodeStateVector(room.doc));
       } catch {
-        closeSocket(ctx.socket, CLOSE_INVALID_FRAME);
+        failSocket(ctx, CLOSE_INVALID_FRAME);
+        return;
+      }
+      const sentUpdate = sendOpenSocket(ctx.socket, updateFrame);
+      const sentVector = sentUpdate && sendOpenSocket(ctx.socket, vectorFrame);
+      if ((!sentUpdate || !sentVector) && ctx.socket.readyState === WebSocket.OPEN) {
+        console.error('[collab] failed to send handshake sync frames');
+        failSocket(ctx, CLOSE_INTERNAL_ERROR);
+        try {
+          ctx.socket.terminate();
+        } catch {
+          // Socket is already closed.
+        }
       }
       return;
     }
 
     if (frameType !== MSG_SYNC_UPDATE) {
-      closeSocket(ctx.socket, CLOSE_INVALID_FRAME);
+      failSocket(ctx, CLOSE_INVALID_FRAME);
       return;
     }
     if (!isDecodableUpdate(payload)) {
-      closeSocket(ctx.socket, CLOSE_INVALID_FRAME);
+      failSocket(ctx, CLOSE_INVALID_FRAME);
       return;
     }
 
@@ -254,7 +271,7 @@ export async function createCollabServer(
       await persistUpdate(room.workspaceId, room.pageId, payload);
     } catch {
       console.error('[collab] failed to persist document update');
-      closeSocket(ctx.socket, CLOSE_PERSIST_FAILED);
+      failSocket(ctx, CLOSE_PERSIST_FAILED);
       return;
     }
     if (closing || room.destroyed) {
@@ -263,7 +280,7 @@ export async function createCollabServer(
     try {
       Y.applyUpdate(room.doc, payload, ctx.senderOrigin);
     } catch {
-      closeSocket(ctx.socket, CLOSE_INVALID_FRAME);
+      failSocket(ctx, CLOSE_INVALID_FRAME);
       return;
     }
     const broadcast = encodeFrame(MSG_SYNC_UPDATE, payload);
@@ -295,7 +312,8 @@ export async function createCollabServer(
     room.clients.add(ctx.socket);
     try {
       await room.ready;
-    } catch {
+    } catch (error) {
+      console.error(`[collab] failed to load room updates: ${conciseErrorMessage(error)}`);
       removeSocket(ctx);
       closeSocket(ctx.socket, CLOSE_INTERNAL_ERROR);
       return null;
@@ -315,6 +333,7 @@ export async function createCollabServer(
       senderOrigin: Symbol('collab-sender'),
       room: null,
       removed: false,
+      terminal: false,
     };
     let joinPromise: Promise<Room | null> | undefined;
 
@@ -338,19 +357,19 @@ export async function createCollabServer(
       try {
         bytes = rawDataToUint8Array(data);
       } catch {
-        closeSocket(socket, CLOSE_INVALID_FRAME);
+        failSocket(ctx, CLOSE_INVALID_FRAME);
         return;
       }
       void pendingJoin
         .then((room) => {
-          if (room === null || closing) {
+          if (room === null || closing || ctx.terminal) {
             return undefined;
           }
           return enqueueRoomTask(room, () => handleFrame(ctx, room, bytes, isBinary));
         })
         .catch(() => {
           console.error('[collab] failed to process collaboration frame');
-          closeSocket(socket, CLOSE_INTERNAL_ERROR);
+          failSocket(ctx, CLOSE_INTERNAL_ERROR);
         });
     });
 
