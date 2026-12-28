@@ -96,6 +96,7 @@ type RouteShape =
   | 'dataSourceProperties'
   | 'views'
   | 'view'
+  | 'viewDuplicate'
   | 'import-synthetic'
   | 'page';
 
@@ -388,6 +389,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
         secondParam: ds,
         allow: 'GET, POST',
         methods: ['GET', 'POST'],
+      };
+  }
+  const viewDuplicateMatch =
+    /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/views\/([^/]+)\/duplicate$/.exec(pathname);
+  if (viewDuplicateMatch !== null) {
+    const [, w, ds, v] = viewDuplicateMatch;
+    if (w !== undefined && ds !== undefined && v !== undefined)
+      return {
+        shape: 'viewDuplicate',
+        param: w,
+        secondParam: ds,
+        thirdParam: v,
+        allow: 'POST',
+        methods: ['POST'],
       };
   }
   const viewMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/views\/([^/]+)$/.exec(
@@ -1047,6 +1062,25 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           body,
         );
         sendJsonBody(response, 201, serializeDatabaseViewJson(created));
+        return;
+      }
+
+      if (route.shape === 'viewDuplicate') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const viewId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        const body = await readJsonObject(request);
+        const duplicateView = databaseRowsStore.duplicateView;
+        if (!duplicateView) throw new Error('database views unsupported');
+        const duplicated = await duplicateView.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          viewId,
+          body,
+        );
+        sendJsonBody(response, 201, serializeDatabaseViewJson(duplicated));
         return;
       }
 

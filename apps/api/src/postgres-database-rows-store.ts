@@ -477,6 +477,43 @@ export function createPostgresDatabaseRowsStore(
       });
     },
 
+    async duplicateView(userId, wsId, dsId, viewId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'name')) {
+        throw new NotNoteError('invalid_body', 'Body must be an object with only name');
+      }
+      const parsed = parseViewBody(body);
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const src = await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, vid]);
+        const srcRow = src.rows[0];
+        if (srcRow === undefined) throw new NotNoteError('view_not_found', 'View not found');
+        readStoredViewConfig(srcRow.config);
+        const rawConfigText =
+          typeof srcRow.config_text === 'string'
+            ? srcRow.config_text
+            : (JSON.stringify(srcRow.config) ?? '{}');
+        const dup = await client.query(VIEW_NAME_CONFLICT_SQL, [ws, ds, parsed.name]);
+        if (dup.rows.length > 0)
+          throw new NotNoteError('view_name_conflict', 'View name already exists in data source');
+        const nextPos = await client.query<DbRow>(NEXT_VIEW_POSITION_SQL, [ws, ds]);
+        const position = Number(nextPos.rows[0]?.position);
+        if (!Number.isInteger(position) || position < 0) throw new Error('Bad view position');
+        const ins = await client.query<DbRow>(INSERT_VIEW_SQL, [
+          ws,
+          ds,
+          parsed.name,
+          rawConfigText,
+          position,
+        ]);
+        return toViewDto(ins.rows[0]);
+      });
+    },
+
     async updateView(userId, wsId, dsId, viewId, body: unknown) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');

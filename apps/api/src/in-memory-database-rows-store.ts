@@ -443,6 +443,39 @@ export function createInMemoryDatabaseRowsStore(
       return toViewDto(rec);
     },
 
+    async duplicateView(userId, wsId, dsId, viewId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const source = views.get(key(ws, vid));
+      if (source === undefined || source.workspaceId !== ws || source.dataSourceId !== ds)
+        throw new NotNoteError('view_not_found', 'View not found');
+      if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'name')) {
+        throw new NotNoteError('invalid_body', 'Body must be an object with only name');
+      }
+      const parsed = parseViewBody(body);
+      let maxPosition = -1;
+      for (const v of views.values()) {
+        if (v.workspaceId !== ws || v.dataSourceId !== ds) continue;
+        if (v.name === parsed.name)
+          throw new NotNoteError('view_name_conflict', 'View name already exists in data source');
+        if (v.position > maxPosition) maxPosition = v.position;
+      }
+      const id = nextId((x) => views.has(key(ws, x)));
+      const rec: ViewRec = {
+        id,
+        workspaceId: ws,
+        dataSourceId: ds,
+        name: parsed.name,
+        config: structuredClone(source.config),
+        position: maxPosition + 1,
+      };
+      views.set(key(ws, id), rec);
+      return toViewDto(rec);
+    },
+
     async updateView(userId, wsId, dsId, viewId, body: unknown) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
