@@ -2181,3 +2181,273 @@ test('database detail get and rename over Postgres RLS', { timeout: 120_000 }, a
     }
   }
 });
+
+test('bulk row creation atomicity over Postgres RLS', { timeout: 120_000 }, async () => {
+  type BulkDbShape = { id: string; dataSourceId: string };
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_bulkrows_it_' + randomBytes(6).toString('hex');
+  const urlForDb = (base: string, db: string) =>
+    Object.assign(new URL(base), { pathname: '/' + db }).href;
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: urlForDb(adminBase, testDb), max: 4 });
+  const appPool = new Pool({ connectionString: urlForDb(appBase, testDb), max: 2 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  let done: Promise<number> | undefined;
+  let createdDb = false;
+  const out: string[] = [];
+  const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    createdDb = true;
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    const roleRes = await appPool.query(
+      'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
+    );
+    assert.deepEqual(roleRes.rows[0], { u: 'notnote_app', rolsuper: false, rolbypassrls: false });
+    const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
+    for (const subj of ['alice', 'bob', 'carol']) {
+      const uid = resolveStubUserId(subj);
+      await aq('INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)', [
+        uid,
+        'stub:' + subj,
+        subj,
+      ]);
+    }
+    const wsA = randomUUID();
+    const wsB = randomUUID();
+    await aq(WS_SQL, [wsA, 'BulkWsA', 'itbrwa-' + wsA.slice(0, 8)]);
+    await aq(WS_SQL, [wsB, 'BulkWsB', 'itbrwb-' + wsB.slice(0, 8)]);
+    await aq(MEM_SQL, [wsA, resolveStubUserId('alice')]);
+    await aq(MEM_SQL, [wsB, resolveStubUserId('bob')]);
+
+    const env = {
+      API_PORT: '0',
+      DATABASE_URL: urlForDb(appBase, testDb),
+      DATABASE_ADMIN_URL: urlForDb(adminBase, testDb),
+    };
+    const running = runServer({
+      env,
+      signals,
+      stdout: {
+        write: (s: string) => {
+          out.push(s);
+        },
+      },
+      stderr: {
+        write: (s: string) => {
+          errs.push(s);
+        },
+      },
+      stopLimitMs: 2_000,
+    });
+    done = running;
+    for (let i = 0; i < 200 && out.join('').indexOf('Listening on http://') === -1; i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const logText = out.join('');
+    const marker = 'Listening on http://';
+    const markerAt = logText.indexOf(marker);
+    const url =
+      markerAt === -1
+        ? ''
+        : (logText
+            .slice(markerAt + 'Listening on '.length)
+            .split('\n')[0]
+            ?.trim() ?? '');
+    assert.ok(url.startsWith('http://'), 'server listening URL not found: ' + logText);
+    const call = async (m: string, pth: string, subj?: string, b?: unknown) => {
+      const headers: Record<string, string> = {};
+      if (subj !== undefined) headers['authorization'] = 'Bearer stub:' + subj;
+      if (b !== undefined) headers['content-type'] = 'application/json';
+      const payload = b !== undefined && m !== 'GET' ? JSON.stringify(b) : undefined;
+      const init = { method: m, headers, ...(payload === undefined ? {} : { body: payload }) };
+      const res = await fetch(url + pth, init);
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, headers: res.headers, text, json };
+    };
+    const codeOf = (j: unknown) => (j as { error?: { code?: string } }).error?.code ?? '';
+    const bulkPath = (ws: string, dsId: string) =>
+      '/v1/workspaces/' + ws + '/data-sources/' + dsId + '/bulk-rows';
+
+    const props = [p('Name', 'title'), p('Score', 'number')];
+    const cdA = await call('POST', dbP(wsA), 'alice', { title: 'Bulk tasks', properties: props });
+    assert.equal(cdA.status, 201, cdA.text);
+    const ds = (cdA.json as BulkDbShape).dataSourceId;
+    const cdB = await call('POST', dbP(wsB), 'bob', { title: 'Other ws tasks', properties: props });
+    assert.equal(cdB.status, 201, cdB.text);
+    const dsB = (cdB.json as BulkDbShape).dataSourceId;
+
+    assert.equal(await countSql(appPool, CNT + 'rows', []), 0);
+    const rowsCountSql =
+      'SELECT count(*)::int AS c FROM rows WHERE workspace_id=$1 AND data_source_id=$2';
+    const pagesCountSql =
+      "SELECT count(*)::int AS c FROM pages WHERE workspace_id=$1 AND kind='database_row'";
+    const joinCountSql =
+      "SELECT count(*)::int AS c FROM rows r JOIN pages p ON p.workspace_id=r.workspace_id AND p.id=r.page_id WHERE r.workspace_id=$1 AND r.data_source_id=$2 AND p.kind='database_row' AND p.title = (r.values->>'Name')";
+    const rowCount = () => countSql(adminPool, rowsCountSql, [wsA, ds]);
+    const pageCount = () => countSql(adminPool, pagesCountSql, [wsA]);
+    const joinCount = () => countSql(adminPool, joinCountSql, [wsA, ds]);
+
+    const baseRows = await rowCount();
+    const basePages = await pageCount();
+    const baseJoin = await joinCount();
+    assert.deepEqual([baseRows, basePages, baseJoin], [0, 0, 0]);
+
+    const fiveItems = Array.from({ length: 5 }, (_, i) => ({
+      values: { Name: 'Bulk ' + i, Score: 10 + i },
+    }));
+    const ok5 = await call('POST', bulkPath(wsA, ds), 'alice', { items: fiveItems });
+    assert.equal(ok5.status, 201, ok5.text);
+    assert.deepEqual(Object.keys(ok5.json as object), ['rows']);
+    const created5 = rowsOf(ok5.json);
+    assert.equal(created5.length, 5);
+    assert.equal(new Set(created5.map((r) => r.id)).size, 5);
+    assert.equal(new Set(created5.map((r) => r.pageId)).size, 5);
+    for (let i = 0; i < fiveItems.length; i += 1) {
+      const item = created5[i];
+      assert.ok(item !== undefined);
+      assert.deepEqual(item.values, fiveItems[i]?.values);
+      assert.deepEqual(Object.keys(item).sort(), ['id', 'pageId', 'values']);
+      assert.ok(item.id !== '' && item.pageId !== '');
+      const savedRow = await aq('SELECT page_id, values FROM rows WHERE id = $1', [item.id]);
+      assert.equal(savedRow.rows[0]?.page_id, item.pageId);
+      assert.deepEqual(savedRow.rows[0]?.values, item.values);
+      const savedPage = await aq('SELECT title, kind FROM pages WHERE id = $1', [item.pageId]);
+      assert.deepEqual(savedPage.rows[0], { title: 'Bulk ' + i, kind: 'database_row' });
+    }
+    assert.equal(await rowCount(), baseRows + 5);
+    assert.equal(await pageCount(), basePages + 5);
+    assert.equal(await joinCount(), baseJoin + 5);
+
+    const beforeFailRows = await rowCount();
+    const beforeFailPages = await pageCount();
+    const failTypeBatch = [
+      { values: { Name: 'Valid 1', Score: 101 } },
+      { values: { Name: 'Valid 2', Score: 102 } },
+      { values: { Name: 'Valid 3', Score: 103 } },
+      { values: { Name: 'Bad 4', Score: 'not-a-number' } },
+      { values: { Name: 'Valid 5', Score: 105 } },
+      { values: { Name: 'Valid 6', Score: 106 } },
+    ];
+    const badType = await call('POST', bulkPath(wsA, ds), 'alice', { items: failTypeBatch });
+    assert.equal(badType.status, 400, badType.text);
+    assert.equal(codeOf(badType.json), 'invalid_body');
+    assert.equal(await rowCount(), beforeFailRows);
+    assert.equal(await pageCount(), beforeFailPages);
+
+    const failUnknownBatch = [
+      { values: { Name: 'Valid a', Score: 201 } },
+      { values: { Name: 'Valid b', Score: 202 } },
+      { values: { Name: 'Valid c', Score: 203 } },
+      { values: { Name: 'Valid d', Score: 204 } },
+      { values: { Name: 'Bad last', Score: 205, UnknownProp: 'x' } },
+    ];
+    const badUnknown = await call('POST', bulkPath(wsA, ds), 'alice', {
+      items: failUnknownBatch,
+    });
+    assert.equal(badUnknown.status, 400, badUnknown.text);
+    assert.equal(codeOf(badUnknown.json), 'invalid_body');
+    assert.equal(await rowCount(), beforeFailRows);
+    assert.equal(await pageCount(), beforeFailPages);
+
+    const nonMember = await call('POST', bulkPath(wsA, ds), 'carol', {
+      items: [{ values: { Name: 'outsider', Score: 1 } }],
+    });
+    assert.equal(nonMember.status, 404);
+    assert.equal(codeOf(nonMember.json), 'workspace_not_found');
+    const unauth = await call('POST', bulkPath(wsA, ds), undefined, {
+      items: [{ values: { Name: 'noauth', Score: 1 } }],
+    });
+    assert.equal(unauth.status, 401);
+    const wrongMethod = await call('GET', bulkPath(wsA, ds), 'alice');
+    assert.equal(wrongMethod.status, 405);
+    assert.equal(wrongMethod.headers.get('allow'), 'POST');
+    assert.equal(await rowCount(), beforeFailRows);
+    assert.equal(await pageCount(), beforeFailPages);
+
+    const batchA = Array.from({ length: 10 }, (_, i) => ({
+      values: { Name: 'ParA ' + i, Score: 1000 + i },
+    }));
+    const batchB = Array.from({ length: 10 }, (_, i) => ({
+      values: { Name: 'ParB ' + i, Score: 2000 + i },
+    }));
+    const [pa, pb] = await Promise.all([
+      call('POST', bulkPath(wsA, ds), 'alice', { items: batchA }),
+      call('POST', bulkPath(wsA, ds), 'alice', { items: batchB }),
+    ]);
+    assert.equal(pa.status, 201, pa.text);
+    assert.equal(pb.status, 201, pb.text);
+    const rowsA = rowsOf(pa.json);
+    const rowsB = rowsOf(pb.json);
+    assert.equal(rowsA.length, 10);
+    assert.equal(rowsB.length, 10);
+    for (let i = 0; i < 10; i += 1) {
+      assert.deepEqual(rowsA[i]?.values, batchA[i]?.values);
+      assert.deepEqual(rowsB[i]?.values, batchB[i]?.values);
+    }
+    assert.equal(await rowCount(), beforeFailRows + 20);
+    assert.equal(await pageCount(), beforeFailPages + 20);
+
+    const crossDs = await call('POST', bulkPath(wsA, dsB), 'alice', {
+      items: [{ values: { Name: 'cross', Score: 1 } }],
+    });
+    assert.equal(crossDs.status, 404, crossDs.text);
+    assert.equal(codeOf(crossDs.json), 'data_source_not_found');
+    const missingDs = await call('POST', bulkPath(wsA, randomUUID()), 'alice', {
+      items: [{ values: { Name: 'missing', Score: 1 } }],
+    });
+    assert.equal(missingDs.status, 404, missingDs.text);
+    assert.equal(codeOf(missingDs.json), 'data_source_not_found');
+    assert.equal(await rowCount(), beforeFailRows + 20);
+    assert.equal(await pageCount(), beforeFailPages + 20);
+    assert.equal(await countSql(adminPool, rowsCountSql, [wsB, dsB]), 0);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(running, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    try {
+      if (done !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(done, 15_000), 0);
+      }
+    } finally {
+      try {
+        await Promise.all([appPool, adminPool].map((pl) => pl.end()));
+      } finally {
+        try {
+          if (createdDb) {
+            await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+          }
+          assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+          assert.equal(
+            await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]),
+            0,
+          );
+        } finally {
+          await maint.end();
+        }
+      }
+    }
+  }
+});

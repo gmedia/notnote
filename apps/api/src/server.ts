@@ -91,6 +91,7 @@ type RouteShape =
   | 'databaseGrants'
   | 'databaseGrant'
   | 'dataSourceRows'
+  | 'dataSourceBulkRows'
   | 'dataSourceRow'
   | 'dataSourceProperties'
   | 'views'
@@ -336,6 +337,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
         thirdParam: u,
         allow: 'PUT',
         methods: ['PUT'],
+      };
+  }
+  const bulkRowsMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/bulk-rows$/.exec(
+    pathname,
+  );
+  if (bulkRowsMatch !== null) {
+    const [, w, ds] = bulkRowsMatch;
+    if (w !== undefined && ds !== undefined)
+      return {
+        shape: 'dataSourceBulkRows',
+        param: w,
+        secondParam: ds,
+        allow: 'POST',
+        methods: ['POST'],
       };
   }
   const rsm = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows$/.exec(pathname);
@@ -962,6 +977,30 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         sendErrorEnvelope(response, 405, 'method_not_allowed', 'Method not allowed', {
           allow: 'PUT',
         });
+        return;
+      }
+
+      if (route.shape === 'dataSourceBulkRows') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        if (method !== 'POST') {
+          request.resume();
+          sendErrorEnvelope(response, 405, 'method_not_allowed', 'Method not allowed', {
+            allow: 'POST',
+          });
+          return;
+        }
+        const body = await readJsonObject(request);
+        const bulkAddRows = databaseRowsStore.bulkAddRows;
+        if (!bulkAddRows) throw new NotNoteError('data_source_not_found', 'Not found');
+        const created = await bulkAddRows.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          body,
+        );
+        sendJson(response, 201, { rows: created });
         return;
       }
 
