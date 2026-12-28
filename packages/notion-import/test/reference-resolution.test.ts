@@ -359,7 +359,7 @@ describe('resolveRelationEdges', () => {
     ]);
   });
 
-  it('dedupes edges strictly by the AC-mandated U+001F template-literal key', () => {
+  it('dedupes edges by collision-free JSON tuple key without U+001F collisions', () => {
     const propertyIdByKey = new Map([
       ['propA', 'a'],
       ['propSep', 'a\u001fb'],
@@ -380,14 +380,13 @@ describe('resolveRelationEdges', () => {
 
     const result = resolveRelationEdges({ relations, propertyIdByKey, rowIdByKey });
 
-    // Literal AC key contract: entries 0 and 1 share `${propId}\u001f${srcId}\u001f${dstId}`
-    // (`a\u001fb\u001fc\u001fd`), so they dedupe to one edge while both count in relationsValid.
     expect(result.relationsTotal).toBe(4);
     expect(result.relationsValid).toBe(4);
     expect(result.unresolved).toEqual([]);
-    expect(result.edges).toHaveLength(2);
+    expect(result.edges).toHaveLength(3);
     expect(result.edges).toEqual([
       { propertyId: 'a', sourceRowId: 'b\u001fc', targetRowId: 'd' },
+      { propertyId: 'a\u001fb', sourceRowId: 'c', targetRowId: 'd' },
       { propertyId: 'p\u001fq', sourceRowId: 'c', targetRowId: 'plain' },
     ]);
     expect(result.edges.length).toBeLessThanOrEqual(result.relationsValid);

@@ -102,10 +102,10 @@ export function resolvePageLinks(
  * all resolved to non-blank mapped IDs, so `relationsValid + unresolved.length === relationsTotal`
  * and `relationIntegrity = relationsTotal === 0 ? 1 : relationsValid / relationsTotal` reflects
  * source reference fidelity rather than deduplicated DB row count. `edges` holds unique
- * `(propertyId, sourceRowId, targetRowId)` triples deduplicated only when the AC-mandated key
- * `${propertyId}\u001f${sourceRowId}\u001f${targetRowId}` has not been seen in the local `seen`
- * set (with the AC-mandated caveat that IDs themselves containing U+001F can share that exact
- * key string), appended in first-seen input order and guaranteeing `edges.length <= relationsValid`.
+ * `(propertyId, sourceRowId, targetRowId)` triples deduplicated by collision-free tuple key
+ * `JSON.stringify([propertyId, sourceRowId, targetRowId])` against the local `seen` set, appended
+ * in first-seen input order and guaranteeing `edges.length <= relationsValid` (collision-free even
+ * when mapped IDs themselves contain U+001F or other delimiter characters).
  * Unresolved triples are never given guessed or fallback targets, never counted in `relationsValid`,
  * and never touch `edges` or the dedupe set.
  */
@@ -129,7 +129,7 @@ export function resolveRelationEdges(input: {
 
     if (propertyId !== null && sourceRowId !== null && targetRowId !== null) {
       relationsValid += 1;
-      const dedupeKey = `${propertyId}\u001f${sourceRowId}\u001f${targetRowId}`;
+      const dedupeKey = JSON.stringify([propertyId, sourceRowId, targetRowId]);
       if (!seen.has(dedupeKey)) {
         seen.add(dedupeKey);
         edges.push({ propertyId, sourceRowId, targetRowId });
