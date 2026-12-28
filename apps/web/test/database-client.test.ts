@@ -1,24 +1,12 @@
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import {
-  ApiClientError,
-  DatabasePanel,
-  buildCreateDatabaseInput,
-  buildRowsQuery,
-  createDatabaseClient,
-  renderCellValue,
-} from '../src/index.js';
-import type {
-  CreateDatabaseRequest,
-  DatabaseItemDto,
-  DatabasePropertyDto,
-  DatabaseRowDto,
-  DatabaseType,
-  RowFilterParams,
-} from '../src/index.js';
+import { ApiClientError, DatabasePanel, buildCreateDatabaseInput } from '../src/index.js';
+import { buildRowsQuery, createDatabaseClient, renderCellValue } from '../src/index.js';
+import type { CreateDatabaseRequest, DatabaseItemDto, DatabasePropertyDto } from '../src/index.js';
+import type { DatabaseRowDto, DatabaseType, RowFilterParams } from '../src/index.js';
 type Req = { url: string; method: string | undefined; headers: Headers; body: unknown };
-function makeFakeFetch(...queue: Array<[number, unknown]>) {
+function makeFakeFetch(...queue: ReadonlyArray<readonly [number, unknown]>) {
   const requests: Req[] = [];
   const fetchImpl: typeof fetch = (input, init) => {
     const headers = new Headers(init?.headers);
@@ -26,10 +14,7 @@ function makeFakeFetch(...queue: Array<[number, unknown]>) {
     requests.push({ url: String(input), method: init?.method, headers, body });
     const next = queue.shift();
     if (next === undefined) return Promise.reject(new Error('Unexpected extra fetch call'));
-    const resHeaders = { 'content-type': 'application/json' };
-    return Promise.resolve(
-      new Response(JSON.stringify(next[1]), { status: next[0], headers: resHeaders }),
-    );
+    return Promise.resolve(new Response(JSON.stringify(next[1]), { status: next[0] }));
   };
   return { requests, fetchImpl };
 }
@@ -52,20 +37,17 @@ const sampleDb: DatabaseItemDto = {
   ],
 };
 const sampleRow: DatabaseRowDto = { id: 'r1', pageId: 'p1', values: { Name: 'Alpha' } };
-async function expectApiError(
-  p: Promise<unknown>,
-  status: number,
-  code: string | null,
-  msg?: string,
-) {
+const createReq = buildCreateDatabaseInput('T', {});
+async function expectApiError(p: Promise<unknown>, st: number, code: string | null, msg?: string) {
   const err: unknown = await p.catch((e: unknown) => e);
   expect(err).toBeInstanceOf(ApiClientError);
   if (!(err instanceof ApiClientError)) return;
-  expect(err.status).toBe(status);
+  expect(err.status).toBe(st);
   expect(err.code).toBe(code);
   if (msg !== undefined) expect(err.message).toBe(msg);
 }
 
+const queryOf = (p: RowFilterParams): URLSearchParams => new URLSearchParams(buildRowsQuery(p));
 describe('buildRowsQuery', () => {
   it.each([
     ['undefined', undefined, ''],
@@ -79,21 +61,15 @@ describe('buildRowsQuery', () => {
     expect(buildRowsQuery(params)).toBe(expected);
   });
   it('never emits filter keys with sort-only, includes value=, and round-trips %_ and spaces', () => {
-    const sortOnly = new URLSearchParams(buildRowsQuery({ sortProp: 'Name', order: 'desc' }));
+    const sortOnly = queryOf({ sortProp: 'Name', order: 'desc' });
     for (const key of ['filterProp', 'op', 'value']) expect(sortOnly.has(key)).toBe(false);
-    expect(
-      new URLSearchParams(buildRowsQuery({ filterProp: 'Notes', value: '' })).has('value'),
-    ).toBe(true);
+    expect(queryOf({ filterProp: 'Notes', value: '' }).has('value')).toBe(true);
     const qs = buildRowsQuery({ filterProp: 'Notes', value: '50%_ a b' });
     expect(qs.startsWith('?')).toBe(false);
     expect(qs).toContain('50%25_');
-    const sp = new URLSearchParams(qs);
-    expect(sp.get('op')).toBe('eq');
-    expect(sp.get('value')).toBe('50%_ a b');
-    const literal = new URLSearchParams(
-      buildRowsQuery({ filterProp: 'Notes', op: 'contains', value: '%_' }),
-    );
-    expect(literal.get('value')).toBe('%_');
+    expect(queryOf({ filterProp: 'Notes', value: '50%_ a b' }).get('value')).toBe('50%_ a b');
+    expect(new URLSearchParams(qs).get('op')).toBe('eq');
+    expect(queryOf({ filterProp: 'Notes', op: 'contains', value: '%_' }).get('value')).toBe('%_');
   });
 });
 
@@ -116,11 +92,8 @@ describe('renderCellValue and buildCreateDatabaseInput', () => {
     expect(rendered).not.toContain('[object Object]');
   });
   it('trims names on ends only, skips blanks, fixed order, one Name title first', () => {
-    const input: CreateDatabaseRequest = buildCreateDatabaseInput('Tasks', {
-      text: ' My Notes ',
-      number: '   ',
-      checkbox: ' Done ',
-    });
+    const opts = { text: ' My Notes ', number: '   ', checkbox: ' Done ' };
+    const input: CreateDatabaseRequest = buildCreateDatabaseInput('Tasks', opts);
     expect(input.title).toBe('Tasks');
     expect(input.properties.map((p) => p.name)).toEqual(['Name', 'My Notes', 'Done']);
     expect(input.properties.map((p) => p.type)).toEqual(['title', 'text', 'checkbox']);
@@ -133,14 +106,12 @@ describe('renderCellValue and buildCreateDatabaseInput', () => {
 });
 
 describe('createDatabaseClient', () => {
-  const bearer = (r: Req, value = 'Bearer stub:alice') =>
-    expect(r.headers.get('authorization')).toBe(value);
+  const bearer = (r: Req) => expect(r.headers.get('authorization')).toBe('Bearer stub:alice');
   it('listDatabases GETs encoded path with headers and unwraps list (default and custom baseUrl)', async () => {
     const { requests, fetchImpl } = makeFakeFetch([200, { databases: [sampleDb] }]);
     expect(await makeClient(fetchImpl, 'ws/1').listDatabases()).toEqual([sampleDb]);
-    expect(requests.map((r) => [r.url, r.method])).toEqual([
-      ['/v1/workspaces/ws%2F1/databases', 'GET'],
-    ]);
+    expect(requests.map((r) => r.url)).toEqual(['/v1/workspaces/ws%2F1/databases']);
+    expect(requests[0]?.method).toBe('GET');
     expect(requests[0]?.headers.get('accept')).toBe('application/json');
     expect(requests[0]?.headers.get('content-type')).toBeNull();
     for (const r of requests) bearer(r);
@@ -156,10 +127,7 @@ describe('createDatabaseClient', () => {
   it('createDatabase and addRow POST JSON bodies to encoded paths and return single objects', async () => {
     const { requests, fetchImpl } = makeFakeFetch([201, sampleDb], [201, sampleRow]);
     const client = makeClient(fetchImpl);
-    const input: CreateDatabaseRequest = {
-      title: 'Tasks',
-      properties: [{ name: 'Name', type: 'title' }],
-    };
+    const input = { title: 'Tasks', properties: [{ name: 'Name', type: 'title' as const }] };
     expect(await client.createDatabase(input)).toEqual(sampleDb);
     const values = { Name: 'Alpha', Score: 2, Done: false };
     expect(await client.addRow('ds/1', values)).toEqual(sampleRow);
@@ -175,17 +143,13 @@ describe('createDatabaseClient', () => {
   });
   it('listRows uses buildRowsQuery string and bare /rows when empty', async () => {
     const params: RowFilterParams = { filterProp: 'Score', op: 'gt', value: '2' };
-    const { requests, fetchImpl } = makeFakeFetch(
-      [200, { rows: [sampleRow] }],
-      [200, { rows: [sampleRow] }],
-    );
+    const oneRow = { rows: [sampleRow] };
+    const { requests, fetchImpl } = makeFakeFetch([200, oneRow], [200, oneRow]);
+    const base = '/v1/workspaces/ws%2F1/data-sources/ds-1/rows';
     const client = makeClient(fetchImpl, 'ws/1');
     expect(await client.listRows('ds-1', params)).toEqual([sampleRow]);
     expect(await client.listRows('ds-1')).toEqual([sampleRow]);
-    expect(requests.map((r) => r.url)).toEqual([
-      `/v1/workspaces/ws%2F1/data-sources/ds-1/rows?${buildRowsQuery(params)}`,
-      '/v1/workspaces/ws%2F1/data-sources/ds-1/rows',
-    ]);
+    expect(requests.map((r) => r.url)).toEqual([`${base}?${buildRowsQuery(params)}`, base]);
     expect(requests[0]?.method).toBe('GET');
     expect(requests[0]?.headers.get('content-type')).toBeNull();
     for (const r of requests) bearer(r);
@@ -199,40 +163,37 @@ describe('createDatabaseClient', () => {
     async (status, code, message) => {
       const body = { error: { code, message } };
       const { fetchImpl } = makeFakeFetch(
-        ...Array.from({ length: 4 }, () => [status, body] as [number, unknown]),
+        ...Array.from({ length: 4 }, () => [status, body] as const),
       );
       const client = makeClient(fetchImpl);
-      const calls = [
-        client.listDatabases(),
-        client.createDatabase(buildCreateDatabaseInput('T', {})),
-        client.addRow('ds-1', { Name: 'A' }),
-        client.listRows('ds-1'),
-      ];
-      for (const call of calls) await expectApiError(call, status, code, message);
+      await expectApiError(client.listDatabases(), status, code, message);
+      await expectApiError(client.createDatabase(createReq), status, code, message);
+      await expectApiError(client.addRow('ds-1', { Name: 'A' }), status, code, message);
+      await expectApiError(client.listRows('ds-1'), status, code, message);
     },
   );
+  it('serializes own __proto__ and constructor keys from null-prototype values', async () => {
+    const values: Record<string, string | number | boolean> = Object.create(null);
+    values['__proto__'] = 'pv';
+    values['constructor'] = 7;
+    const { requests, fetchImpl } = makeFakeFetch([201, sampleRow]);
+    await makeClient(fetchImpl).addRow('ds-1', values);
+    const body = requests[0]?.body as { values: Record<string, unknown> };
+    expect(Object.keys(body.values).sort()).toEqual(['__proto__', 'constructor']);
+    expect(body.values['__proto__']).toBe('pv');
+  });
   it('handles non-envelope 403, non-JSON 502, network error, and invalid subjects cleanly', async () => {
-    await expectApiError(
-      makeClient(makeFakeFetch([403, { error: 'forbidden' }]).fetchImpl, 'w').listDatabases(),
-      403,
-      null,
-      'Request failed with status 403',
-    );
-    const gwImpl: typeof fetch = () =>
-      Promise.resolve(new Response('bad gateway', { status: 502 }));
-    await expectApiError(
-      makeClient(gwImpl, 'w').listRows('ds-1'),
-      502,
-      null,
-      'Request failed with status 502',
-    );
-    const netImpl: typeof fetch = () => Promise.reject(new TypeError('network down'));
-    await expectApiError(makeClient(netImpl, 'w').listDatabases(), 0, 'network_error');
+    const c403 = makeClient(makeFakeFetch([403, { error: 'forbidden' }]).fetchImpl, 'w');
+    await expectApiError(c403.listDatabases(), 403, null, 'Request failed with status 403');
+    const gw: typeof fetch = () => Promise.resolve(new Response('bad gateway', { status: 502 }));
+    const gwClient = makeClient(gw, 'w');
+    await expectApiError(gwClient.listRows('ds-1'), 502, null, 'Request failed with status 502');
+    const net: typeof fetch = () => Promise.reject(new TypeError('network down'));
+    await expectApiError(makeClient(net, 'w').listDatabases(), 0, 'network_error');
     for (const subject of ['', 'a b', 'stub:alice']) {
       const fake = makeFakeFetch([]);
-      expect(() =>
-        createDatabaseClient({ workspaceId: 'w', subject, fetchImpl: fake.fetchImpl }),
-      ).toThrow('Invalid stub subject');
+      const opts = { workspaceId: 'w', subject, fetchImpl: fake.fetchImpl };
+      expect(() => createDatabaseClient(opts)).toThrow('Invalid stub subject');
       expect(fake.requests).toHaveLength(0);
     }
     expect(makeClient()).toBeDefined();

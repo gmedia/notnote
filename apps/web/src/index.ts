@@ -49,18 +49,8 @@ export {
   MovePageForm,
   RenamePageForm,
 } from './components/page-actions.js';
-export {
-  buildCreateDatabaseInput,
-  buildRowsQuery,
-  createDatabaseClient,
-  renderCellValue,
-} from './database-client.js';
-export type {
-  CreateDatabaseRequest,
-  DatabaseItemDto,
-  DatabasePropertyDto,
-  DatabaseRowDto,
-  DatabaseType,
-  RowFilterParams,
-} from './database-client.js';
+export { buildCreateDatabaseInput, buildRowsQuery } from './database-client.js';
+export { createDatabaseClient, renderCellValue } from './database-client.js';
+export type { DatabaseItemDto, DatabasePropertyDto, DatabaseRowDto } from './database-client.js';
+export type { CreateDatabaseRequest, DatabaseType, RowFilterParams } from './database-client.js';
 export { DatabasePanel } from './components/database-panel.js';
