@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildUpdateValues, initialEditDrafts } from '../src/row-edit-model.js';
+import { buildUpdateValues, findClearError, initialEditDrafts } from '../src/row-edit-model.js';
 import type { RowEditProperty } from '../src/row-edit-model.js';
 
 const props: readonly RowEditProperty[] = [
@@ -82,6 +82,17 @@ describe('buildUpdateValues', () => {
     expect(result).toEqual({ ok: true, values: { Name: 'Alpha', Active: false } });
   });
 
+  it('sends cleared text and multi_select fields so the server replaces the stored value', () => {
+    const row = { values: { Name: 'Alpha', Notes: 'old', Tags: ['a', 'b'], Active: true } };
+    const drafts = initialEditDrafts(row, props);
+    drafts.set('Notes', '');
+    drafts.set('Tags', ' , ');
+    expect(buildUpdateValues(props, drafts)).toEqual({
+      ok: true,
+      values: { Name: 'Alpha', Notes: '', Tags: [], Active: true },
+    });
+  });
+
   it('rejects invalid number and blank title', () => {
     const badNumber = buildUpdateValues(
       props,
@@ -130,5 +141,29 @@ describe('buildUpdateValues', () => {
     if (!result.ok) return;
     expect(Object.getPrototypeOf(result.values)).toBe(Object.prototype);
     expect(Object.hasOwn(result.values, 'Extra')).toBe(false);
+  });
+});
+
+describe('findClearError', () => {
+  const optionalTypes = ['number', 'date', 'select', 'status', 'url', 'email', 'phone'];
+
+  it('reports a stored value that the server cannot clear', () => {
+    for (const type of optionalTypes) {
+      const field = [{ name: 'Field', type }];
+      const row = { values: { Field: type === 'number' ? 0 : 'stored' } };
+      expect(findClearError(row, field, new Map([['Field', ' ']]))).toBe(
+        'Row Field cannot be cleared; enter a value or cancel',
+      );
+      expect(findClearError(row, field, new Map([['Field', '7']]))).toBeNull();
+    }
+  });
+
+  it('allows blank fields that were already empty and clearable types', () => {
+    const row = { values: { Name: 'Alpha', Notes: 'old', Tags: ['a'], Active: true } };
+    const drafts = initialEditDrafts(row, props);
+    drafts.set('Notes', '');
+    drafts.set('Tags', '');
+    drafts.set('Active', false);
+    expect(findClearError(row, props, drafts)).toBeNull();
   });
 });

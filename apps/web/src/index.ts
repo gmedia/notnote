@@ -62,7 +62,7 @@ export type {
   RowFilterParams,
   RowValues,
 } from './database-client.js';
-export { buildUpdateValues, initialEditDrafts } from './row-edit-model.js';
+export { buildUpdateValues, findClearError, initialEditDrafts } from './row-edit-model.js';
 export type {
   BuildUpdateValuesResult,
   RowEditDraft,

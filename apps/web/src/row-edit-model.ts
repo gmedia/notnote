@@ -53,6 +53,24 @@ function parseMultiSelect(raw: string): string[] {
   return out;
 }
 
+export function findClearError(
+  row: RowEditSource,
+  props: readonly RowEditProperty[],
+  drafts: ReadonlyMap<string, RowEditDraft>,
+): string | null {
+  const stored = initialEditDrafts(row, props);
+  for (const p of props) {
+    if (['title', 'checkbox', 'text', 'multi_select'].includes(p.type)) continue;
+    const before = stored.get(p.name);
+    const draft = drafts.get(p.name);
+    if (typeof before !== 'string' || before.trim() === '') continue;
+    if (typeof draft === 'string' && draft.trim() === '') {
+      return `Row ${p.name} cannot be cleared; enter a value or cancel`;
+    }
+  }
+  return null;
+}
+
 export function buildUpdateValues(
   props: readonly RowEditProperty[],
   drafts: ReadonlyMap<string, RowEditDraft>,
@@ -82,13 +100,12 @@ export function buildUpdateValues(
       continue;
     }
     if (p.type === 'multi_select') {
-      const tags = parseMultiSelect(raw);
-      if (tags.length === 0) continue;
-      entries.push([p.name, tags]);
+      if (draft === undefined) continue;
+      entries.push([p.name, parseMultiSelect(raw)]);
       continue;
     }
     if (p.type === 'text') {
-      if (raw.trim() === '') continue;
+      if (draft === undefined) continue;
       entries.push([p.name, raw]);
       continue;
     }

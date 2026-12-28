@@ -3,6 +3,7 @@ import { withWorkspaceTransaction } from '@notnote/db-engine';
 import { atLeast, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
+import { validateRenameWorkspaceName } from './database-rows.js';
 import {
   canWriteUnderParent,
   effectivePageAccess,
@@ -30,6 +31,8 @@ export const MEMBERSHIP_SQL = 'SELECT 1 FROM memberships WHERE workspace_id = $1
 export const WORKSPACE_BY_ID_SQL =
   'SELECT id, name, slug, created_at FROM workspaces WHERE id = $1';
 export const LOCK_WORKSPACE_SQL = 'SELECT id FROM workspaces WHERE id = $1 FOR UPDATE';
+export const RENAME_WORKSPACE_SQL =
+  'UPDATE workspaces SET name = $2, updated_at = now() WHERE id = $1 RETURNING id, name, slug, created_at';
 export const INSERT_WORKSPACE_SQL =
   'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3) RETURNING id, name, slug, created_at';
 export const INSERT_MEMBERSHIP_SQL =
@@ -328,6 +331,47 @@ export function createPostgresWorkspacePageStore(
       }
 
       return created;
+    },
+
+    async getWorkspace(userId: string, workspaceId: string): Promise<WorkspaceDto> {
+      const uid = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, uid))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const result = await client.query<WorkspaceRow>(WORKSPACE_BY_ID_SQL, [wsId]);
+        const row = result.rows[0];
+        if (row === undefined) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        return toWorkspaceDto(row);
+      });
+    },
+
+    async renameWorkspace(
+      userId: string,
+      workspaceId: string,
+      body: unknown,
+    ): Promise<WorkspaceDto> {
+      const uid = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, uid))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const locked = await client.query(LOCK_WORKSPACE_SQL, [wsId]);
+        if (locked.rows.length === 0) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const name = validateRenameWorkspaceName(body);
+        const result = await client.query<WorkspaceRow>(RENAME_WORKSPACE_SQL, [wsId, name]);
+        const row = result.rows[0];
+        if (row === undefined) {
+          throw new Error('Workspace update returned no row');
+        }
+        return toWorkspaceDto(row);
+      });
     },
 
     async listPages(userId: string, workspaceId: string): Promise<readonly PageDto[]> {

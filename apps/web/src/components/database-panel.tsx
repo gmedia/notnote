@@ -15,7 +15,7 @@ import type {
 } from '../database-client.js';
 import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
 import type { BoardRowLike } from '../board-model.js';
-import { buildUpdateValues, initialEditDrafts } from '../row-edit-model.js';
+import { buildUpdateValues, findClearError, initialEditDrafts } from '../row-edit-model.js';
 import type { RowEditDraft } from '../row-edit-model.js';
 
 type Props = { readonly workspaceId: string; readonly subject: string };
@@ -419,14 +419,19 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   };
   const handleSaveEdit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (mutationBusy || editingRowId === null || selectedDs === '') return;
-    const rowId = editingRowId;
+    if (mutationBusy || editingRow === undefined || selectedDs === '') return;
+    const rowId = editingRow.id;
     const dsId = selectedDs;
     const capturedScope = scopeKey;
     const capturedEpoch = scopeEpochRef.current;
     const result = buildUpdateValues(orderedProps, editDrafts);
     if (!result.ok) {
       setMutationErrorState({ key: capturedScope, message: result.message });
+      return;
+    }
+    const clearError = findClearError(editingRow, orderedProps, editDrafts);
+    if (clearError !== null) {
+      setMutationErrorState({ key: capturedScope, message: clearError });
       return;
     }
     setMutationErrorState(null);

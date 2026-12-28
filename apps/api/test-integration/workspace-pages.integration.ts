@@ -1990,3 +1990,150 @@ test('page breadcrumbs ACL and ordering over Postgres RLS', { timeout: 120_000 }
     }
   }
 });
+
+test('workspace detail and rename over Postgres RLS', { timeout: 120_000 }, async () => {
+  const baseAppUrl = requireEnv('DATABASE_URL');
+  const baseAdminUrl = requireEnv('DATABASE_ADMIN_URL');
+  const testDb = `notnote_api_wd_it_${randomBytes(6).toString('hex')}`;
+  assert.match(testDb, /^notnote_api_wd_it_[0-9a-f]{12}$/);
+  const adminTestUrl = withDatabaseName(baseAdminUrl, testDb);
+  const appTestUrl = withDatabaseName(baseAppUrl, testDb);
+
+  const maintenancePool = new Pool({ connectionString: baseAdminUrl, max: 1 });
+  const adminPool = new Pool({ connectionString: adminTestUrl, max: 2 });
+  const poolErrors: Error[] = [];
+  for (const p of [maintenancePool, adminPool]) {
+    p.on('error', (err: Error) => poolErrors.push(err));
+  }
+
+  const signals = new EventEmitter();
+  const outChunks: string[] = [];
+  const errChunks: string[] = [];
+  let createdDb = false;
+  let srvDone: Promise<number> | undefined;
+
+  try {
+    await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+    createdDb = true;
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+
+    srvDone = runServer({
+      env: {
+        API_HOST: '127.0.0.1',
+        API_PORT: '0',
+        DATABASE_URL: appTestUrl,
+        DATABASE_ADMIN_URL: adminTestUrl,
+      },
+      signals,
+      stdout: { write: (chunk: string) => outChunks.push(chunk) },
+      stderr: { write: (chunk: string) => errChunks.push(chunk) },
+      stopLimitMs: 2_000,
+    });
+
+    let baseUrl = '';
+    for (let i = 0; i < 200 && baseUrl === ''; i += 1) {
+      const line = outChunks
+        .join('')
+        .split('\n')
+        .find((l) => l.startsWith('Listening on http://'));
+      baseUrl = line === undefined ? '' : line.slice('Listening on '.length).trim();
+      if (baseUrl === '') await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.notEqual(baseUrl, '', 'runServer must print Listening URL');
+
+    const tokenA = tokenFor(randomUUID());
+    const tokenB = tokenFor(randomUUID());
+    const createAs = async (token: string, name: string, slug: string) => {
+      const res = await requestJson(baseUrl, token, 'POST', '/v1/workspaces', { name, slug });
+      assert.equal(res.status, 201, res.text);
+      return res.json as WorkspaceShape;
+    };
+    const listItem = async (token: string, id: string) => {
+      const res = await requestJson(baseUrl, token, 'GET', '/v1/workspaces');
+      assert.equal(res.status, 200, res.text);
+      return (res.json as WorkspaceShape[]).find((item) => item.id === id);
+    };
+    const allRows = async () => {
+      const res = await adminPool.query<{ id: string; name: string; slug: string; upd: string }>(
+        'SELECT id, name, slug, updated_at::text AS upd FROM workspaces ORDER BY slug',
+      );
+      return res.rows;
+    };
+    const errCodeOf = (body: unknown) => (body as { error: { code: string } }).error.code;
+
+    const wsA = await createAs(tokenA, 'Detail A', 'detail-a');
+    const wsB = await createAs(tokenB, 'Detail B', 'detail-b');
+    const pathA = `/v1/workspaces/${wsA.id}`;
+    const created = await allRows();
+
+    const detail = await requestJson(baseUrl, tokenA, 'GET', pathA);
+    assert.equal(detail.status, 200, detail.text);
+    assert.deepEqual(detail.json, wsA);
+    assert.deepEqual(detail.json, await listItem(tokenA, wsA.id));
+
+    const renamed = await requestJson(baseUrl, tokenA, 'PATCH', pathA, { name: '  Renamed A  ' });
+    assert.equal(renamed.status, 200, renamed.text);
+    assert.deepEqual(renamed.json, { ...wsA, name: 'Renamed A' });
+    assert.deepEqual(await listItem(tokenA, wsA.id), renamed.json);
+    const row = await adminPool.query<{ name: string; slug: string }>(
+      'SELECT name, slug FROM workspaces WHERE id = $1',
+      [wsA.id],
+    );
+    assert.deepEqual(row.rows, [{ name: 'Renamed A', slug: 'detail-a' }]);
+
+    const settled = await allRows();
+    assert.notEqual(settled[0]?.upd, created[0]?.upd, 'rename bumps updated_at');
+    assert.deepEqual(settled[1], created[1], 'other workspace is untouched');
+
+    for (const body of [
+      { name: 'ok', slug: 'hijack' },
+      { name: '   ' },
+      { name: 'x'.repeat(500) },
+      {},
+    ]) {
+      const invalid = await requestJson(baseUrl, tokenA, 'PATCH', pathA, body);
+      assert.equal(invalid.status, 400, invalid.text);
+      assert.equal(errCodeOf(invalid.json), 'invalid_body');
+    }
+    assert.deepEqual(await allRows(), settled, 'invalid bodies change zero rows');
+
+    const tokenOutsider = tokenFor(randomUUID());
+    for (const token of [tokenB, tokenOutsider]) {
+      const pages = await requestJson(baseUrl, token, 'GET', `${pathA}/pages`);
+      assert.equal(pages.status, 404, pages.text);
+      assert.equal(errCodeOf(pages.json), 'workspace_not_found');
+      for (const denied of [
+        await requestJson(baseUrl, token, 'GET', pathA),
+        await requestJson(baseUrl, token, 'PATCH', pathA, { name: 'Hijacked' }),
+      ]) {
+        assert.equal(denied.status, pages.status, denied.text);
+        assert.deepEqual(denied.json, pages.json);
+      }
+    }
+    assert.deepEqual(await allRows(), settled, 'denied callers change zero rows');
+    assert.deepEqual(await listItem(tokenB, wsB.id), wsB);
+
+    const missing = await requestJson(baseUrl, tokenA, 'GET', `/v1/workspaces/${randomUUID()}`);
+    assert.equal(missing.status, 404, missing.text);
+    assert.equal(errCodeOf(missing.json), 'workspace_not_found');
+
+    assert.deepEqual(poolErrors, []);
+    assert.equal(errChunks.join(''), '');
+  } finally {
+    try {
+      if (srvDone !== undefined) {
+        signals.emit('SIGTERM');
+        assert.equal(await srvDone, 0);
+      }
+    } finally {
+      try {
+        await adminPool.end();
+        if (createdDb) {
+          await maintenancePool.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+        }
+      } finally {
+        await maintenancePool.end();
+      }
+    }
+  }
+});
