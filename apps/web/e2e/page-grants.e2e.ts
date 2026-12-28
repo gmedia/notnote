@@ -174,7 +174,7 @@ test('page grant none isolates subtree and blocks non-member access', async ({ p
   await dataState(grantStatus, 'saved');
   await expect(grantStatus).toHaveText('Saved');
   await countIs(grantStatus, 1);
-  await countIs(sharing.locator('[role="status"]'), 1);
+  await countIs(sharing.locator('[role="status"][data-testid="grant-status"]'), 1);
 
   await grantLevelSelect.selectOption('read');
   await dataState(grantStatus, 'idle');

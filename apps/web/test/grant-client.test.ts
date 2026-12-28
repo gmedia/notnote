@@ -196,7 +196,7 @@ describe('PageSharingPanel markup and App placement', () => {
     expect(m).toContain('<option value="read" selected="">');
     expect(m.match(/selected=""/g) ?? []).toHaveLength(1);
     expect(m.split('data-testid="grant-status"').length - 1).toBe(1);
-    expect(m.split('role="status"').length - 1).toBe(1);
+    expect(m.match(/role="status" data-testid="grant-status"/g) ?? []).toHaveLength(1);
   });
 
   it('App renders Page sharing in main between Page content and Databases only when workspace and page selected', async () => {

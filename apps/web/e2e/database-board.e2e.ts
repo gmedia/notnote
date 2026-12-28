@@ -611,7 +611,7 @@ test('database board scopes database metadata and title prop across delayed work
     await dbSelect.selectOption(dsB);
     await expect(dbSelect).toHaveValue(dsB);
     await expectLoadingEmptyBoard(board, aTexts);
-    await expect(groupSelect.locator('option')).toHaveText(['BTitle']);
+    await expect(groupSelect.locator('option')).toHaveText(['BTitle', 'BStage']);
     await expectAbsentGroupOptions(groupSelect, ['BCount', ...aGroupNames]);
 
     wsBRowsGate.resolve();

@@ -80,6 +80,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
 
 type RouteShape =
   | 'workspaces'
+  | 'workspaceDetail'
   | 'workspacePages'
   | 'search'
   | 'pageUpdates'
@@ -95,6 +96,7 @@ type RouteShape =
   | 'dataSourceRow'
   | 'dataSourceProperties'
   | 'views'
+  | 'dataSourceViewsOrder'
   | 'view'
   | 'viewDuplicate'
   | 'import-synthetic'
@@ -220,6 +222,15 @@ function readCorsOrigin(raw: string | undefined): string | undefined {
 function matchRoute(pathname: string): MatchedRoute | null {
   if (/^\/v1\/workspaces$/.test(pathname)) {
     return { shape: 'workspaces', allow: 'GET, POST', methods: ['GET', 'POST'] };
+  }
+  const workspaceMatch = /^\/v1\/workspaces\/([^/]+)$/.exec(pathname);
+  if (workspaceMatch?.[1] !== undefined) {
+    return {
+      shape: 'workspaceDetail',
+      param: workspaceMatch[1],
+      allow: 'GET, PATCH',
+      methods: ['GET', 'PATCH'],
+    };
   }
   const pagesMatch = /^\/v1\/workspaces\/([^/]+)\/pages$/.exec(pathname);
   if (pagesMatch?.[1] !== undefined) {
@@ -389,6 +400,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
         secondParam: ds,
         allow: 'GET, POST',
         methods: ['GET', 'POST'],
+      };
+  }
+  const viewsOrderMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/views-order$/.exec(
+    pathname,
+  );
+  if (viewsOrderMatch !== null) {
+    const [, w, ds] = viewsOrderMatch;
+    if (w !== undefined && ds !== undefined)
+      return {
+        shape: 'dataSourceViewsOrder',
+        param: w,
+        secondParam: ds,
+        allow: 'PUT',
+        methods: ['PUT'],
       };
   }
   const viewDuplicateMatch =
@@ -809,6 +834,26 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         return;
       }
 
+      if (route.shape === 'workspaceDetail') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        if (method === 'GET') {
+          request.resume();
+          const getWorkspace = store.getWorkspace;
+          if (getWorkspace === undefined) {
+            throw new NotNoteError('workspace_not_found', 'Workspace not found');
+          }
+          sendJson(response, 200, await getWorkspace.call(store, userId, workspaceId));
+          return;
+        }
+        const body = await readJsonObject(request);
+        const renameWorkspace = store.renameWorkspace;
+        if (renameWorkspace === undefined) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        sendJson(response, 200, await renameWorkspace.call(store, userId, workspaceId, body));
+        return;
+      }
+
       if (route.shape === 'workspacePages') {
         const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
         if (method === 'GET') {
@@ -1062,6 +1107,23 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           body,
         );
         sendJsonBody(response, 201, serializeDatabaseViewJson(created));
+        return;
+      }
+
+      if (route.shape === 'dataSourceViewsOrder') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const body = await readJsonObject(request);
+        const reorderViews = databaseRowsStore.reorderViews;
+        if (!reorderViews) throw new NotNoteError('data_source_not_found', 'Not found');
+        const views = await reorderViews.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          body,
+        );
+        sendJsonBody(response, 200, serializeDatabaseViewListJson(views));
         return;
       }
 

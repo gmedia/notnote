@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { atLeast, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
+import { validateRenameWorkspaceName } from './database-rows.js';
 import {
   canWriteUnderParent,
   effectivePageAccess,
@@ -55,7 +56,7 @@ export interface InMemoryStoreOptions {
 
 interface MemoryWorkspace {
   readonly id: string;
-  readonly name: string;
+  name: string;
   readonly slug: string;
   readonly createdAt: string;
   readonly members: Set<string>;
@@ -281,6 +282,26 @@ export function createInMemoryWorkspacePageStore(
       };
       workspaces.set(id, workspace);
       slugsInUse.add(input.slug);
+      return toWorkspaceDto(workspace);
+    },
+
+    async getWorkspace(userId: string, workspaceId: string): Promise<WorkspaceDto> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      return toWorkspaceDto(requireMembership(userId, workspaceId.toLowerCase()));
+    },
+
+    async renameWorkspace(
+      userId: string,
+      workspaceId: string,
+      body: unknown,
+    ): Promise<WorkspaceDto> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      const workspace = requireMembership(userId, workspaceId.toLowerCase());
+      workspace.name = validateRenameWorkspaceName(body);
       return toWorkspaceDto(workspace);
     },
 
