@@ -8,6 +8,7 @@ import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import {
   createApiServer,
+  createPostgresSyntheticImportService,
   createPostgresWorkspacePageStore,
   resolveStubUserId,
   runServer,
@@ -1274,6 +1275,163 @@ test(
           }
         },
       );
+
+      await t.test('synthetic Notion import and fidelity report over RLS', async () => {
+        const ownerSubject = `f5-owner-${randomUUID()}`;
+        const outsiderSubject = `f5-outsider-${randomUUID()}`;
+        const ownerUserId = resolveStubUserId(ownerSubject);
+        const outsiderUserId = resolveStubUserId(outsiderSubject);
+        await insertUser(adminPool!, ownerUserId, `stub:${ownerSubject}`, 'F5 Owner');
+        await insertUser(adminPool!, outsiderUserId, `stub:${outsiderSubject}`, 'F5 Outsider');
+        const importWsId = randomUUID();
+        await seedWorkspace(
+          adminPool!,
+          importWsId,
+          'F5 Import WS',
+          `f5-${importWsId.slice(0, 8)}`,
+          [ownerUserId],
+        );
+
+        const importServer = createApiServer({
+          store: mainStore,
+          syntheticImportService: createPostgresSyntheticImportService({ pool: appPool! }),
+        });
+        httpServers.push(importServer);
+        const importBaseUrl = await listenOnLoopback(importServer);
+        const importPath = `/v1/workspaces/${importWsId}/imports/synthetic`;
+
+        const countPages = async (): Promise<number> => {
+          const result = await adminPool!.query<{ n: number }>(
+            'SELECT count(*)::int AS n FROM pages WHERE workspace_id=$1',
+            [importWsId],
+          );
+          return result.rows[0]?.n ?? -1;
+        };
+
+        const pagesBeforeOwner = await countPages();
+        const created = await requestJson(
+          importBaseUrl,
+          tokenFor(ownerSubject),
+          'POST',
+          importPath,
+          { fixtureId: 'phase1-sample' },
+        );
+        assert.equal(created.status, 201);
+        assert.ok(typeof created.json === 'object' && created.json !== null);
+        assert.deepEqual(Object.keys(created.json).sort(), [
+          'metrics',
+          'pageIds',
+          'report',
+          'unmigratable',
+        ]);
+        const body = created.json as {
+          pageIds: string[];
+          report: Record<string, unknown>;
+          metrics: Record<string, unknown>;
+          unmigratable: string[];
+        };
+        assert.equal(body.pageIds.length, 1);
+        const pageId = body.pageIds[0]!;
+        assert.match(pageId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+        assert.deepEqual(Object.keys(body.report).sort(), [
+          'blocksNative',
+          'blocksPlaceholder',
+          'blocksTotal',
+          'generatedAt',
+          'linksResolved',
+          'linksTotal',
+          'pagesImported',
+          'pagesTotal',
+          'relationsTotal',
+          'relationsValid',
+          'unsupported',
+        ]);
+        const { generatedAt, ...reportCounts } = body.report;
+        assert.equal(typeof generatedAt, 'string');
+        assert.equal(new Date(generatedAt as string).toISOString(), generatedAt);
+        assert.deepEqual(reportCounts, {
+          pagesTotal: 1,
+          pagesImported: 1,
+          blocksTotal: 10,
+          blocksNative: 8,
+          blocksPlaceholder: 2,
+          linksTotal: 1,
+          linksResolved: 1,
+          relationsTotal: 0,
+          relationsValid: 0,
+          unsupported: ['callout', 'to_do'],
+        });
+        assert.deepEqual(body.metrics, {
+          pageCoverage: 1,
+          nativeBlockCoverage: 0.8,
+          placeholderRate: 0.2,
+          linkResolution: 1,
+          relationIntegrity: 1,
+        });
+        assert.deepEqual(body.unmigratable, [
+          'page history',
+          'permissions',
+          'backlinks',
+          'notifications',
+        ]);
+        assert.equal(await countPages(), pagesBeforeOwner + 1);
+
+        const blockRows = await adminPool!.query<{ type: string }>(
+          'SELECT type FROM blocks WHERE workspace_id=$1 AND page_id=$2 ORDER BY position ASC',
+          [importWsId, pageId],
+        );
+        assert.deepEqual(
+          blockRows.rows.map((row) => row.type),
+          [
+            'paragraph',
+            'heading1',
+            'heading2',
+            'bulleted_list_item',
+            'bulleted_list_item',
+            'numbered_list_item',
+            'quote',
+            'code',
+            'unsupported',
+            'unsupported',
+          ],
+        );
+        const pageRows = await adminPool!.query<{ title: string; kind: string }>(
+          'SELECT title, kind FROM pages WHERE workspace_id=$1 AND id=$2',
+          [importWsId, pageId],
+        );
+        assert.equal(pageRows.rows.length, 1);
+        assert.equal(pageRows.rows[0]?.title, 'Synthetic launch plan');
+        assert.equal(pageRows.rows[0]?.kind, 'page');
+
+        const pagesBeforeNonMember = await countPages();
+        const denied = await requestJson(
+          importBaseUrl,
+          tokenFor(outsiderSubject),
+          'POST',
+          importPath,
+          { fixtureId: 'phase1-sample' },
+        );
+        assert.equal(denied.status, 404);
+        assert.deepEqual(denied.json, {
+          error: { code: 'workspace_not_found', message: 'Workspace not found' },
+        });
+        assert.equal(await countPages(), pagesBeforeNonMember);
+        const blockCountAfterDeny = await adminPool!.query<{ n: number }>(
+          'SELECT count(*)::int AS n FROM blocks WHERE workspace_id=$1',
+          [importWsId],
+        );
+        assert.equal(blockCountAfterDeny.rows[0]?.n, 10);
+
+        const badFixture = await requestJson(
+          importBaseUrl,
+          tokenFor(ownerSubject),
+          'POST',
+          importPath,
+          { fixtureId: 'real-export' },
+        );
+        assert.equal(badFixture.status, 400);
+        assert.equal(await countPages(), pagesBeforeNonMember);
+      });
 
       await t.test(
         'runtime left schema v0 ledger and object set untouched with no API DDL artifacts',

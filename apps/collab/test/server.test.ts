@@ -1,6 +1,5 @@
 import type { Pool } from 'pg';
 import WebSocket from 'ws';
-import * as Y from 'yjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_FRAME_BYTES,

@@ -58,3 +58,24 @@ export { createInMemoryDatabaseRowsStore } from './in-memory-database-rows-store
 export type { InMemoryDatabaseRowsStoreOptions } from './in-memory-database-rows-store.js';
 export { createPostgresDatabaseRowsStore } from './postgres-database-rows-store.js';
 export type { PostgresDatabaseRowsStoreOptions } from './postgres-database-rows-store.js';
+export {
+  UNMIGRATABLE_DISCLOSURE,
+  buildImportMetrics,
+  buildSyntheticImportPlan,
+  createInMemorySyntheticImportService,
+  createPostgresSyntheticImportService,
+  phase1SamplePages,
+} from './import-synthetic.js';
+export type {
+  ImportMetricsInput,
+  InMemorySyntheticImportOptions,
+  PostgresSyntheticImportOptions,
+  SyntheticBlock,
+  SyntheticImportMetrics,
+  SyntheticImportPlan,
+  SyntheticImportResponse,
+  SyntheticImportService,
+  SyntheticPage,
+  SyntheticPlannedBlock,
+  SyntheticPlannedPage,
+} from './import-synthetic.js';
