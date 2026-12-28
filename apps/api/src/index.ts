@@ -51,6 +51,7 @@ export { DATABASE_PROPERTY_TYPES, ROW_FILTER_OPS, buildListRowsSql } from './dat
 export { isDatabasePropertyType, isPlainObject, isRowFilterOp } from './database-rows.js';
 export { parseListRowsQueryParams, validateCreateDatabaseInput } from './database-rows.js';
 export { validateListRowsQuery, validateRowValues } from './database-rows.js';
+export { isIsoCalendarDate, matchesValidatedFilter } from './database-rows.js';
 export type { CreateDatabaseInput, CreatedDatabaseDto } from './database-rows.js';
 export type { DatabasePropertyType, DatabaseRowDto, DatabaseRowsStore } from './database-rows.js';
 export type { ListRowsQuery, ListRowsResult } from './database-rows.js';

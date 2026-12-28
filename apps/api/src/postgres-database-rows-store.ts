@@ -1,7 +1,7 @@
 import { withWorkspaceTransaction } from '@notnote/db-engine';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
-import { buildListRowsSql, isDatabasePropertyType, isPlainObject } from './database-rows.js';
+import { buildListRowsSql, isPlainObject } from './database-rows.js';
 import {
   validateCreateDatabaseInput,
   validateListRowsQuery,
@@ -10,6 +10,7 @@ import {
 import type {
   CreatedDatabaseDto,
   DatabasePropertyDto,
+  DatabasePropertyType,
   DatabaseRowDto,
   DatabaseRowsStore,
   RowValues,
@@ -66,6 +67,12 @@ function toRowDto(row: DbRow | undefined): DatabaseRowDto {
   const id = String(row.id).toLowerCase();
   const pageId = String(row.page_id).toLowerCase();
   return { id, pageId, values: structuredClone(row.values) };
+}
+
+const LISTED_PROPERTY_TYPES: ReadonlySet<string> = new Set(['title', 'text', 'number', 'checkbox']);
+
+function isListedPropertyType(value: unknown): value is DatabasePropertyType {
+  return typeof value === 'string' && LISTED_PROPERTY_TYPES.has(value);
 }
 
 export function createPostgresDatabaseRowsStore(
@@ -149,7 +156,7 @@ export function createPostgresDatabaseRowsStore(
         const propsByDs = new Map<string, DatabasePropertyDto[]>();
         for (const r of propRes.rows) {
           const type = r.type;
-          if (!isDatabasePropertyType(type)) continue;
+          if (!isListedPropertyType(type)) continue;
           const dsId = String(r.data_source_id).toLowerCase();
           const dto: DatabasePropertyDto = {
             name: String(r.name),
