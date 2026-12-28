@@ -39,6 +39,7 @@ export function PageSharingPanel({
   const [level, setLevel] = useState<GrantLevel>('read');
   const [status, setStatus] = useState<GrantStatus>('idle');
   const [message, setMessage] = useState('');
+  const [pending, setPending] = useState(false);
   const inFlightRef = useRef(false);
   const seqRef = useRef(0);
 
@@ -55,6 +56,7 @@ export function PageSharingPanel({
     event.preventDefault();
     if (inFlightRef.current) return;
     inFlightRef.current = true;
+    setPending(true);
     const seq = ++seqRef.current;
     setStatus('saving');
     setMessage('');
@@ -70,6 +72,7 @@ export function PageSharingPanel({
       }
     } finally {
       inFlightRef.current = false;
+      setPending(false);
     }
   }
 
@@ -98,7 +101,7 @@ export function PageSharingPanel({
             </option>
           ))}
         </select>
-        <button type="submit" disabled={status === 'saving'}>
+        <button type="submit" disabled={pending}>
           Save grant
         </button>
       </form>

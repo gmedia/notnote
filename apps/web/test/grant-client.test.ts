@@ -1,6 +1,6 @@
-import { createElement as h } from 'react';
+import { createElement as h, isValidElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ApiClientError,
   App,
@@ -14,6 +14,10 @@ import type { GrantLevel, PageDto, WorkspaceDto, WorkspacePageApi } from '../src
 import { runGrantSave } from '../src/components/page-sharing-panel.js';
 
 type Req = { url: string; method: string | undefined; headers: Headers; body: string | undefined };
+
+function isRecordProps(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 function makeFakeFetch(...queue: Array<readonly [number, unknown]>) {
   const requests: Req[] = [];
@@ -287,6 +291,106 @@ describe('PageSharingPanel markup and App placement', () => {
     expect(html).toContain('Set page grant');
     expect(factoryOpts).toHaveLength(0);
     expect(fake.requests).toHaveLength(0);
+  });
+
+  it('keeps Save grant disabled when inputs are edited during pending save', async () => {
+    const slots: unknown[] = [];
+    let cursor = 0;
+    const resolvers: Array<(v: { pageId: string; userId: string; level: GrantLevel }) => void> = [];
+    let calls = 0;
+    const createClient = () => ({
+      setPageGrant: (pageId: string, userId: string) =>
+        new Promise<{ pageId: string; userId: string; level: GrantLevel }>((resolve) => {
+          calls += 1;
+          resolvers.push(resolve);
+        }),
+    });
+    vi.resetModules();
+    vi.doMock('react', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('react')>();
+      return {
+        ...actual,
+        useState: (initial: unknown) => {
+          const i = cursor++;
+          if (slots.length <= i) slots.push(initial);
+          const setState = (next: unknown): void => {
+            slots[i] =
+              typeof next === 'function' ? Reflect.apply(next, undefined, [slots[i]]) : next;
+          };
+          return [slots[i], setState];
+        },
+        useRef: (initial: unknown) => {
+          const i = cursor++;
+          if (slots.length <= i) slots.push({ current: initial });
+          return slots[i];
+        },
+      };
+    });
+    const propsOf = (node: unknown) => {
+      if (!isValidElement(node) || !isRecordProps(node.props)) throw new Error('Bad element');
+      return { type: node.type, props: node.props };
+    };
+    const callProp = (props: Record<string, unknown>, key: string, arg: unknown): void => {
+      const fn = props[key];
+      if (typeof fn !== 'function') throw new Error(`Missing handler ${key}`);
+      Reflect.apply(fn, undefined, [arg]);
+    };
+    try {
+      const { PageSharingPanel: DynamicPanel } =
+        await import('../src/components/page-sharing-panel.js');
+      const view = () => {
+        cursor = 0;
+        const root = propsOf(
+          DynamicPanel({ workspaceId: 'ws-1', pageId: 'p-1', subject: 'alice', createClient }),
+        );
+        if (!Array.isArray(root.props.children)) throw new Error('No root children');
+        const [formNode, statusNode] = root.props.children;
+        const form = propsOf(formNode);
+        const status = propsOf(statusNode);
+        if (!Array.isArray(form.props.children)) throw new Error('No form children');
+        const fields = form.props.children.map(propsOf);
+        const input = fields.find((f) => f.props['aria-label'] === 'Grant user ID');
+        const select = fields.find((f) => f.props['aria-label'] === 'Grant level');
+        const button = fields.find((f) => f.type === 'button');
+        if (!input || !select || !button) throw new Error('Missing form controls');
+        return { form, status, input, select, button };
+      };
+      const submit = () =>
+        callProp(view().form.props, 'onSubmit', { preventDefault: () => undefined });
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      expect(view().button.props['disabled']).toBe(false);
+      submit();
+      expect(calls).toBe(1);
+      expect(view().button.props['disabled']).toBe(true);
+      expect(view().status.props['data-state']).toBe('saving');
+      submit();
+      expect(calls).toBe(1);
+      callProp(view().input.props, 'onChange', { currentTarget: { value: 'user-next' } });
+      expect(view().input.props['value']).toBe('user-next');
+      expect(view().button.props['disabled']).toBe(true);
+      callProp(view().select.props, 'onChange', { currentTarget: { value: 'edit' } });
+      expect(view().select.props['value']).toBe('edit');
+      expect(view().button.props['disabled']).toBe(true);
+      const first = resolvers.shift();
+      if (!first) throw new Error('Missing first resolver');
+      first({ pageId: 'p-1', userId: 'user-1', level: 'none' });
+      await settle();
+      expect(view().button.props['disabled']).toBe(false);
+      expect(view().status.props['data-state']).toBe('idle');
+      submit();
+      expect(calls).toBe(2);
+      expect(view().button.props['disabled']).toBe(true);
+      const second = resolvers.shift();
+      if (!second) throw new Error('Missing second resolver');
+      second({ pageId: 'p-1', userId: 'user-next', level: 'edit' });
+      await settle();
+      expect(view().button.props['disabled']).toBe(false);
+      expect(view().status.props['data-state']).toBe('saved');
+      expect(view().status.props['children']).toBe('Saved');
+    } finally {
+      vi.doUnmock('react');
+      vi.resetModules();
+    }
   });
 });
 
