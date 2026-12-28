@@ -15,6 +15,8 @@ import type {
 } from '../database-client.js';
 import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
 import type { BoardRowLike } from '../board-model.js';
+import { buildUpdateValues, findClearError, initialEditDrafts } from '../row-edit-model.js';
+import type { RowEditDraft } from '../row-edit-model.js';
 
 type Props = { readonly workspaceId: string; readonly subject: string };
 type FilterState = Required<RowFilterParams>;
@@ -28,6 +30,16 @@ type BoardData = {
   readonly status: BoardStatus;
   readonly error: string | null;
 };
+type ScopedRowState = { readonly key: string; readonly rowId: string };
+type ScopedErrorState = {
+  readonly key: string;
+  readonly message: string;
+  readonly reloadFailed?: boolean;
+};
+type RowsLoadResult =
+  | { readonly status: 'loaded' | 'superseded' }
+  | { readonly status: 'failed'; readonly message: string };
+type ScopedBusyState = { readonly key: string; readonly busy: boolean };
 const INIT_FILTER = { filterProp: '', op: 'eq', value: '', sortProp: '', order: 'asc' as const };
 const INIT_COLUMN = { key: '', name: '', type: 'text', error: null as string | null };
 const INPUT_TYPE = {
@@ -66,6 +78,12 @@ function selectElement(...[id, label, value, options, onChange]: SelectArgs): Re
       {options.map(([v, l]) => h('option', { key: v, value: v }, l))}
     </select>
   );
+}
+
+function editInputType(type: string): 'number' | 'date' | 'text' {
+  if (type === 'number') return 'number';
+  if (type === 'date') return 'date';
+  return 'text';
 }
 
 const cell = (name: string, v: unknown): ReactElement =>
@@ -120,6 +138,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   }>({ scope: identity, dsId: '' });
   const databases = databasesState.scope === identity ? databasesState.items : [];
   const selectedDs = selectedDsState.scope === identity ? selectedDsState.dsId : '';
+  const scopeKey = JSON.stringify([subject, workspaceId, selectedDs]);
   const setDatabases = (items: readonly DatabaseItemDto[]): void => {
     setDatabasesState({ scope: identity, items });
   };
@@ -147,33 +166,57 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     error: null,
   });
   const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
+  const [editState, setEditState] = useState<ScopedRowState | null>(null);
+  const [deleteState, setDeleteState] = useState<ScopedRowState | null>(null);
+  const [mutationErrorState, setMutationErrorState] = useState<ScopedErrorState | null>(null);
+  const [mutationBusyState, setMutationBusyState] = useState<ScopedBusyState | null>(null);
+  const [editDrafts, setEditDrafts] = useState<ReadonlyMap<string, RowEditDraft>>(new Map());
   const [columnDraft, setColumnDraft] = useState(INIT_COLUMN);
   const [pendingColumnScopes, setPendingColumnScopes] = useState<ReadonlySet<string>>(new Set());
   const mountedRef = useRef(true);
-  const scopeRef = useRef('');
   const rowsParamsRef = useRef<RowFilterParams | undefined>(undefined);
   const rowsSeqRef = useRef(0);
   const errorSeqRef = useRef(0);
   const viewRef = useRef({ dsId: '', filter: INIT_FILTER as FilterState });
+  const scopeRef = useRef(scopeKey);
+  const scopeEpochRef = useRef(0);
+  const lastScopeKeyRef = useRef(scopeKey);
+  if (lastScopeKeyRef.current !== scopeKey) {
+    lastScopeKeyRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+  }
+  scopeRef.current = scopeKey;
   useEffect(() => {
     viewRef.current = { dsId: selectedDs, filter };
   });
-  const runListRows = async (dataSourceId: string, params?: RowFilterParams): Promise<boolean> => {
+  useEffect(() => {
+    setEditState(null);
+    setDeleteState(null);
+    setMutationErrorState(null);
+    setMutationBusyState(null);
+    setEditDrafts(new Map());
+  }, [scopeKey]);
+  const runListRows = async (
+    dataSourceId: string,
+    params?: RowFilterParams,
+    options?: { readonly keepRowsOnError?: boolean },
+  ): Promise<RowsLoadResult> => {
     const seq = ++rowsSeqRef.current;
     const errSeq = ++errorSeqRef.current;
     rowsParamsRef.current = params;
     setError(null);
     try {
       const loaded = await api.listRows(dataSourceId, params);
-      if (!mountedRef.current || seq !== rowsSeqRef.current) return false;
+      if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
       setRows(loaded);
       if (errSeq === errorSeqRef.current) setError(null);
-      return true;
+      return { status: 'loaded' };
     } catch (err) {
-      if (!mountedRef.current || seq !== rowsSeqRef.current) return false;
-      setRows([]);
-      if (errSeq === errorSeqRef.current) setError(formatRequestError(err));
-      return false;
+      if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
+      if (options?.keepRowsOnError !== true) setRows([]);
+      const message = formatRequestError(err);
+      if (errSeq === errorSeqRef.current) setError(message);
+      return { status: 'failed', message };
     }
   };
   useEffect(() => {
@@ -207,8 +250,6 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       rowsSeqRef.current += 1;
     };
   }, [api]);
-  const scopeKey = JSON.stringify([subject, workspaceId, selectedDs]);
-  scopeRef.current = scopeKey;
   useEffect(() => {
     if (viewMode !== 'board') return;
     if (selectedDs === '') {
@@ -241,10 +282,39 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     setTextDrafts(new Map());
     setCbDrafts(new Map());
     setFilter(INIT_FILTER);
+    setEditState(null);
+    setDeleteState(null);
+    setMutationErrorState(null);
+    setMutationBusyState(null);
+    setEditDrafts(new Map());
     setColumnDraft(INIT_COLUMN);
   };
   const selDb = databases.find((d) => d.dataSourceId === selectedDs);
   const orderedProps = [...(selDb?.properties ?? [])].sort((a, b) => a.position - b.position);
+  const editingRowId = editState !== null && editState.key === scopeKey ? editState.rowId : null;
+  const editingRow = editingRowId === null ? undefined : rows.find((r) => r.id === editingRowId);
+  const deleteTargetId =
+    deleteState !== null && deleteState.key === scopeKey ? deleteState.rowId : null;
+  const deleteTargetRow =
+    deleteTargetId === null ? undefined : rows.find((r) => r.id === deleteTargetId);
+  const mutationError =
+    mutationErrorState !== null && mutationErrorState.key === scopeKey
+      ? mutationErrorState.message
+      : null;
+  const mutationBusy =
+    mutationBusyState !== null && mutationBusyState.key === scopeKey && mutationBusyState.busy;
+  useEffect(() => {
+    if (editingRowId !== null && !rows.some((r) => r.id === editingRowId)) {
+      setEditState((prev) => (prev !== null && prev.rowId === editingRowId ? null : prev));
+      setEditDrafts(new Map());
+    }
+    if (deleteTargetId !== null && !rows.some((r) => r.id === deleteTargetId)) {
+      setDeleteState((prev) => (prev !== null && prev.rowId === deleteTargetId ? null : prev));
+    }
+  }, [editingRowId, deleteTargetId, rows]);
+  useEffect(() => {
+    setMutationErrorState((prev) => (prev?.reloadFailed === true ? null : prev));
+  }, [rows]);
   const filterPropDto = orderedProps.find((p) => p.name === filter.filterProp);
   const allowedOps = allowedOpsForType(filterPropDto ? filterPropDto.type : null);
   const selectDb = (nextDataSourceId: string): void => {
@@ -291,8 +361,8 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       resetViewControls();
       setRows([]);
       replaceDbUrlParam(created.dataSourceId);
-      const ok = await runListRows(created.dataSourceId);
-      if (mountedRef.current && ok) for (const f of createFields) f[2]('');
+      const { status } = await runListRows(created.dataSourceId);
+      if (mountedRef.current && status === 'loaded') for (const f of createFields) f[2]('');
     } catch (err) {
       if (mountedRef.current && errSeq === errorSeqRef.current) setError(formatRequestError(err));
     } finally {
@@ -331,6 +401,156 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       if (mountedRef.current && errSeq === errorSeqRef.current) setError(formatRequestError(err));
     } finally {
       if (mountedRef.current) setRowPending(false);
+    }
+  };
+  const setEditDraft = (name: string, value: RowEditDraft): void => {
+    setEditDrafts((prev) => new Map(prev).set(name, value));
+  };
+  const startEdit = (row: DatabaseRowDto): void => {
+    setDeleteState(null);
+    setMutationErrorState(null);
+    setEditState({ key: scopeKey, rowId: row.id });
+    setEditDrafts(initialEditDrafts(row, orderedProps));
+  };
+  const cancelEdit = (): void => {
+    setEditState(null);
+    setEditDrafts(new Map());
+    setMutationErrorState(null);
+  };
+  const handleSaveEdit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    if (mutationBusy || editingRow === undefined || selectedDs === '') return;
+    const rowId = editingRow.id;
+    const dsId = selectedDs;
+    const capturedScope = scopeKey;
+    const capturedEpoch = scopeEpochRef.current;
+    const result = buildUpdateValues(orderedProps, editDrafts);
+    if (!result.ok) {
+      setMutationErrorState({ key: capturedScope, message: result.message });
+      return;
+    }
+    const clearError = findClearError(editingRow, orderedProps, editDrafts);
+    if (clearError !== null) {
+      setMutationErrorState({ key: capturedScope, message: clearError });
+      return;
+    }
+    setMutationErrorState(null);
+    setMutationBusyState({ key: capturedScope, busy: true });
+    try {
+      await api.updateRow(dsId, rowId, result.values);
+      if (
+        !mountedRef.current ||
+        scopeEpochRef.current !== capturedEpoch ||
+        scopeRef.current !== capturedScope
+      )
+        return;
+      const refreshed = await runListRows(dsId, rowsParamsRef.current, { keepRowsOnError: true });
+      if (
+        !mountedRef.current ||
+        scopeEpochRef.current !== capturedEpoch ||
+        scopeRef.current !== capturedScope
+      )
+        return;
+      if (refreshed.status === 'failed') {
+        setMutationErrorState({
+          key: capturedScope,
+          message: `Row saved, but the table could not be reloaded: ${refreshed.message}`,
+          reloadFailed: true,
+        });
+      } else {
+        setEditState((prev) =>
+          prev !== null && prev.key === capturedScope && prev.rowId === rowId ? null : prev,
+        );
+        setEditDrafts(new Map());
+        setMutationErrorState((prev) =>
+          prev !== null && prev.key === capturedScope ? null : prev,
+        );
+      }
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        scopeEpochRef.current !== capturedEpoch ||
+        scopeRef.current !== capturedScope
+      )
+        return;
+      setMutationErrorState({
+        key: capturedScope,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (
+        mountedRef.current &&
+        scopeEpochRef.current === capturedEpoch &&
+        scopeRef.current === capturedScope
+      ) {
+        setMutationBusyState((prev) =>
+          prev !== null && prev.key === capturedScope ? { key: capturedScope, busy: false } : prev,
+        );
+      }
+    }
+  };
+  const startDelete = (row: DatabaseRowDto): void => {
+    setDeleteState({ key: scopeKey, rowId: row.id });
+    setMutationErrorState(null);
+  };
+  const cancelDelete = (): void => {
+    setDeleteState(null);
+    setMutationErrorState(null);
+  };
+  const handleConfirmDelete = async (): Promise<void> => {
+    if (mutationBusy || deleteTargetId === null || selectedDs === '') return;
+    const rowId = deleteTargetId;
+    const dsId = selectedDs;
+    const capturedScope = scopeKey;
+    const capturedEpoch = scopeEpochRef.current;
+    setMutationErrorState(null);
+    setMutationBusyState({ key: capturedScope, busy: true });
+    try {
+      await api.deleteRow(dsId, rowId);
+      if (
+        !mountedRef.current ||
+        scopeEpochRef.current !== capturedEpoch ||
+        scopeRef.current !== capturedScope
+      )
+        return;
+      const refreshed = await runListRows(dsId, rowsParamsRef.current, { keepRowsOnError: true });
+      if (
+        !mountedRef.current ||
+        scopeEpochRef.current !== capturedEpoch ||
+        scopeRef.current !== capturedScope
+      )
+        return;
+      setDeleteState((prev) =>
+        prev !== null && prev.key === capturedScope && prev.rowId === rowId ? null : prev,
+      );
+      if (refreshed.status === 'failed') {
+        setMutationErrorState({
+          key: capturedScope,
+          message: `Row deleted, but the table could not be reloaded: ${refreshed.message}`,
+          reloadFailed: true,
+        });
+      }
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        scopeEpochRef.current !== capturedEpoch ||
+        scopeRef.current !== capturedScope
+      )
+        return;
+      setMutationErrorState({
+        key: capturedScope,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (
+        mountedRef.current &&
+        scopeEpochRef.current === capturedEpoch &&
+        scopeRef.current === capturedScope
+      ) {
+        setMutationBusyState((prev) =>
+          prev !== null && prev.key === capturedScope ? { key: capturedScope, busy: false } : prev,
+        );
+      }
     }
   };
   const columnForm = columnDraft.key === scopeKey ? columnDraft : INIT_COLUMN;
@@ -392,7 +612,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const filterNames = orderedProps.filter((p) => p.type !== 'multi_select').map((p) => p.name);
   const filterPropOptions = withEmpty('No filter', pairOf(filterNames));
   const sortNames = orderedProps
-    .filter((p) => p.type === 'title' || p.type === 'text')
+    .filter((p) => p.type === 'title' || p.type === 'text' || p.type === 'number')
     .map((p) => p.name);
   const sortPropOptions = withEmpty('No sort', pairOf(sortNames));
   const busy = createPending || listDatabasesPending;
@@ -599,16 +819,101 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
           ) : null}
           <table aria-label="Database rows">
             <thead>
-              <tr>{orderedProps.map((p) => h('th', { key: p.name }, p.name))}</tr>
+              <tr>
+                {orderedProps.map((p) => h('th', { key: p.name }, p.name))}
+                <th>Actions</th>
+              </tr>
             </thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id} data-row-id={r.id}>
                   {orderedProps.map((p) => cell(p.name, r.values[p.name]))}
+                  <td data-column="actions">
+                    <button
+                      type="button"
+                      data-testid="edit-row-button"
+                      data-row-id={r.id}
+                      aria-label={'Edit row ' + r.id}
+                      disabled={mutationBusy}
+                      onClick={() => startEdit(r)}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="delete-row-button"
+                      data-row-id={r.id}
+                      aria-label={'Delete row ' + r.id}
+                      disabled={mutationBusy}
+                      onClick={() => startDelete(r)}
+                    >
+                      Delete
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          {mutationError !== null ? (
+            <div role="alert" data-testid="row-mutation-error">
+              {mutationError}
+            </div>
+          ) : null}
+          {deleteTargetRow !== undefined ? (
+            <div role="region" aria-label="Confirm delete row" data-testid="delete-confirm-bar">
+              <span>Delete row {deleteTargetRow.id}?</span>
+              <button
+                type="button"
+                data-testid="confirm-delete-row"
+                disabled={mutationBusy}
+                onClick={() => void handleConfirmDelete()}
+              >
+                Confirm delete row
+              </button>
+              <button type="button" data-testid="cancel-delete-row" onClick={cancelDelete}>
+                Cancel
+              </button>
+            </div>
+          ) : null}
+          {editingRow !== undefined ? (
+            <form
+              aria-label="Edit row"
+              data-testid="edit-row-form"
+              onSubmit={(e) => void handleSaveEdit(e)}
+            >
+              {orderedProps.map((p) => (
+                <label key={p.name}>
+                  {p.name}
+                  {p.type === 'checkbox' ? (
+                    <input
+                      type="checkbox"
+                      aria-label={'Edit ' + p.name}
+                      data-testid="edit-row-field"
+                      data-property-name={p.name}
+                      checked={editDrafts.get(p.name) === true}
+                      onChange={(e) => setEditDraft(p.name, e.currentTarget.checked)}
+                    />
+                  ) : (
+                    <input
+                      type={editInputType(p.type)}
+                      step={p.type === 'number' ? 'any' : undefined}
+                      aria-label={'Edit ' + p.name}
+                      data-testid="edit-row-field"
+                      data-property-name={p.name}
+                      value={String(editDrafts.get(p.name) ?? '')}
+                      onChange={(e) => setEditDraft(p.name, e.currentTarget.value)}
+                    />
+                  )}
+                </label>
+              ))}
+              <button type="submit" data-testid="save-row-edit-button" disabled={mutationBusy}>
+                Save row changes
+              </button>
+              <button type="button" data-testid="cancel-row-edit-button" onClick={cancelEdit}>
+                Cancel
+              </button>
+            </form>
+          ) : null}
         </div>
       ) : null}
     </section>
