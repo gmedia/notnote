@@ -44,6 +44,7 @@ export type { PageTreeProps } from './components/page-tree.js';
 export { WorkspaceSwitcher } from './components/workspace-switcher.js';
 export {
   CreatePageForm,
+  DeletePageForm,
   MoveForm,
   MovePageForm,
   RenamePageForm,

@@ -97,6 +97,12 @@ export type ShellEvent =
       readonly page: PageDto;
     }
   | {
+      readonly type: 'page/deleted';
+      readonly mutationId: number;
+      readonly workspaceId: string;
+      readonly pageId: string;
+    }
+  | {
       readonly type: 'mutation/failed';
       readonly mutationId: number;
       readonly workspaceId: string | null;
@@ -326,6 +332,28 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
           event.page.parentId !== null
             ? withExpanded(next.expandedIds, event.page.parentId)
             : next.expandedIds,
+      };
+    }
+    case 'page/deleted': {
+      if (event.mutationId !== state.activeMutationId) return state;
+      const settled: ShellState = {
+        ...state,
+        mutationStatus: 'idle',
+        activeMutationId: null,
+        mutationError: null,
+      };
+      if (event.workspaceId !== state.selectedWorkspaceId) return settled;
+      const wasSelected = state.selectedId === event.pageId;
+      const pages = state.pages.filter((p) => p.id !== event.pageId);
+      if (!wasSelected) {
+        return { ...settled, pages };
+      }
+      return {
+        ...settled,
+        pages,
+        selectedId: null,
+        focusedId: null,
+        renameDraft: '',
       };
     }
     case 'mutation/failed': {
