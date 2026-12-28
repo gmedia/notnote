@@ -23,6 +23,7 @@ export function PageSearchPanel({
   const [errorMessage, setErrorMessage] = useState('');
   const reqIdRef = useRef(0);
   const mountedRef = useRef(true);
+  const [viewOwner, setViewOwner] = useState({ workspaceId, client });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -32,13 +33,14 @@ export function PageSearchPanel({
     };
   }, []);
 
-  useEffect(() => {
+  if (viewOwner.workspaceId !== workspaceId || viewOwner.client !== client) {
     reqIdRef.current += 1;
+    setViewOwner({ workspaceId, client });
     setDraft('');
     setResults([]);
     setStatus('idle');
     setErrorMessage('');
-  }, [workspaceId, client]);
+  }
 
   async function runSearch(): Promise<void> {
     if (draft.trim() === '') {

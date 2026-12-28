@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { APIRequestContext, Page } from '@playwright/test';
+import type { APIRequestContext, Page, Route } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
@@ -154,6 +154,7 @@ test('workspace page search selects visible pages and hides none-granted titles 
   await searchSection.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(results).toContainText('PublicRoadmapPage', { timeout: 15_000 });
   await expect(results).not.toContainText(secretTitle);
+  await expect(page.locator('section[aria-label="Page content"]')).toHaveCount(0);
 
   const resultButton = results.locator(`button[data-page-id="${publicPageId}"]`);
   await expect(resultButton).toHaveCount(1);
@@ -203,4 +204,158 @@ test('workspace page search selects visible pages and hides none-granted titles 
   await input.press('Enter');
   await expect(status).toHaveAttribute('data-state', 'idle');
   await expect(results).toHaveText('');
+});
+
+test('switching workspace clears search synchronously and ignores late prior-workspace responses', async ({
+  page,
+  request,
+}) => {
+  const runId = randomBytes(4).toString('hex');
+  const subjectA = randomUUID().toLowerCase();
+  const titleOne = `AlphaOnlyTitle${runId}`;
+  const titleTwo = `BetaOnlyTitle${runId}`;
+
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
+  await switchUser(page, subjectA);
+  await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
+
+  const workspaceOneId = await createWorkspace(page, `ws-a-${runId}`, `ws-a-${runId}`);
+  const pageOneId = await createPageViaApi(request, workspaceOneId, subjectA, titleOne);
+  const workspaceTwoId = await createWorkspace(page, `ws-b-${runId}`, `ws-b-${runId}`);
+  await createPageViaApi(request, workspaceTwoId, subjectA, titleTwo);
+
+  const switcher = page.locator('#workspace-switcher');
+  await expect(switcher.locator(`option[value="${workspaceOneId}"]`)).toHaveCount(1);
+  await expect(switcher.locator(`option[value="${workspaceTwoId}"]`)).toHaveCount(1);
+  await selectWorkspace(page, workspaceOneId);
+  await expect(page.locator(`#treeitem-${pageOneId}`)).toBeVisible({ timeout: 15_000 });
+
+  const searchSection = page.locator('section[aria-label="Page search"]');
+  const input = page.getByTestId('page-search-input');
+  const status = page.getByTestId('page-search-status');
+  const results = page.getByTestId('page-search-results');
+
+  await input.fill('AlphaOnly');
+  await searchSection.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(status).toHaveAttribute('data-state', 'done', { timeout: 15_000 });
+  await expect(results).toContainText(titleOne);
+  await expect(input).toHaveValue('AlphaOnly');
+
+  // Observe every DOM mutation before paint to catch even a transient prior-workspace commit.
+  await page.evaluate(
+    ({ wsTwo, forbiddenTitle }) => {
+      const leaks: string[] = [];
+      const audit = (): void => {
+        const currentSwitcher = document.querySelector<HTMLSelectElement>('#workspace-switcher');
+        const currentResults = document.querySelector('[data-testid="page-search-results"]');
+        const currentInput = document.querySelector<HTMLInputElement>(
+          '[data-testid="page-search-input"]',
+        );
+        if (currentSwitcher === null || currentSwitcher.value !== wsTwo) return;
+        if (
+          currentResults !== null &&
+          currentResults.textContent !== null &&
+          currentResults.textContent.includes(forbiddenTitle)
+        ) {
+          leaks.push(`results: ${currentResults.textContent}`);
+        }
+        if (currentInput !== null && currentInput.value !== '') {
+          leaks.push(`draft: ${currentInput.value}`);
+        }
+      };
+      const observer = new MutationObserver(audit);
+      observer.observe(document.body, {
+        attributes: true,
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+      Reflect.set(globalThis, 'searchSwitchLeakAudit', {
+        leaks,
+        stop: () => observer.disconnect(),
+      });
+      audit();
+    },
+    { wsTwo: workspaceTwoId, forbiddenTitle: titleOne },
+  );
+
+  await switcher.selectOption(workspaceTwoId);
+  await expect(switcher).toHaveValue(workspaceTwoId);
+  await expect(input).toHaveValue('');
+  await expect(results).toHaveText('');
+  await expect(status).toHaveAttribute('data-state', 'idle');
+  await expect(searchSection).not.toContainText(titleOne);
+
+  const leaks = await page.evaluate(() => {
+    const audit: unknown = Reflect.get(globalThis, 'searchSwitchLeakAudit');
+    if (typeof audit !== 'object' || audit === null || !('leaks' in audit) || !('stop' in audit)) {
+      return ['audit-missing'];
+    }
+    const { leaks: recorded, stop } = audit;
+    if (typeof stop === 'function') stop();
+    return Array.isArray(recorded)
+      ? recorded.filter((item): item is string => typeof item === 'string')
+      : ['bad-leaks'];
+  });
+  expect(leaks).toEqual([]);
+
+  // Start a search in workspace A whose HTTP response is held until after switching to workspace B.
+  await selectWorkspace(page, workspaceOneId);
+  await expect(page.locator(`#treeitem-${pageOneId}`)).toBeVisible({ timeout: 15_000 });
+  await expect(input).toHaveValue('');
+
+  const searchPath = `/v1/workspaces/${workspaceOneId}/search`;
+  let releaseRoute: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releaseRoute = resolve;
+  });
+  let markArrived: () => void = () => {};
+  const arrived = new Promise<void>((resolve) => {
+    markArrived = resolve;
+  });
+  const routeHandler = async (route: Route): Promise<void> => {
+    markArrived();
+    await gate;
+    await route.continue();
+  };
+  await page.route((url) => url.pathname === searchPath, routeHandler);
+
+  try {
+    await input.fill('AlphaOnly');
+    await searchSection.getByRole('button', { name: 'Search', exact: true }).click();
+    await arrived;
+    await expect(status).toHaveAttribute('data-state', 'loading');
+
+    await switcher.selectOption(workspaceTwoId);
+    await expect(switcher).toHaveValue(workspaceTwoId);
+    await expect(input).toHaveValue('');
+    await expect(results).toHaveText('');
+    await expect(status).toHaveAttribute('data-state', 'idle');
+
+    const lateResponsePromise = page.waitForResponse(
+      (res) => res.request().method() === 'GET' && new URL(res.url()).pathname === searchPath,
+      { timeout: 15_000 },
+    );
+    releaseRoute();
+    const lateResponse = await lateResponsePromise;
+    expect(lateResponse.status()).toBe(200);
+    const lateBody: unknown = await lateResponse.json();
+    expect(JSON.stringify(lateBody)).toContain(titleOne);
+
+    await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+    await expect(status).toHaveAttribute('data-state', 'idle');
+    await expect(results).toHaveText('');
+    await expect(input).toHaveValue('');
+    await expect(searchSection).not.toContainText(titleOne);
+
+    await input.fill('BetaOnly');
+    await input.press('Enter');
+    await expect(status).toHaveAttribute('data-state', 'done', { timeout: 15_000 });
+    await expect(results).toContainText(titleTwo);
+    await expect(results).not.toContainText(titleOne);
+  } finally {
+    releaseRoute();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
 });
