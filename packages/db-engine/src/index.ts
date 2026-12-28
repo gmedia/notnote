@@ -455,3 +455,5 @@ export type {
   ClosureEdge,
   ClosurePageNode,
 } from './closure-audit.js';
+export { compareAndDeletePageSnapshotPointer, listPageSnapshotPointers } from './snapshot-prune.js';
+export type { DeleteSnapshotPointerResult, ListedSnapshotPointer } from './snapshot-prune.js';
