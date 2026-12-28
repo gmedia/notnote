@@ -583,4 +583,5 @@ it('Postgres store queries page_ancestors root-first under RLS with listPages vi
     'ROLLBACK',
   ]);
   expect(f.releases.every((d) => d === false)).toBe(true);
+  expect(f.releases.length).toBeGreaterThan(0);
 });

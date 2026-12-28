@@ -1709,6 +1709,7 @@ test('page breadcrumbs ACL and ordering over Postgres RLS', { timeout: 120_000 }
     },
   };
   let createdDb = false;
+  let bodyFailed = false;
   let srvDone: Promise<number> | undefined;
 
   try {
@@ -1842,7 +1843,13 @@ test('page breadcrumbs ACL and ordering over Postgres RLS', { timeout: 120_000 }
       parentId: root2.id,
     });
     assert.equal(moveRes.status, 200, moveRes.text);
-    assertBreadcrumbList(await getBreadcrumbs(tokenA, wsA, grandchild.id), [root2.id]);
+    const movedCrumb = assertBreadcrumbList(await getBreadcrumbs(tokenA, wsA, grandchild.id), [
+      root2.id,
+    ]);
+    assert.deepEqual(
+      movedCrumb.map((p) => p.title),
+      [root2Title],
+    );
 
     const movedAnc = await adminPool.query<{ ancestor_id: string }>(
       'SELECT ancestor_id FROM page_ancestors WHERE workspace_id=$1 AND page_id=$2',
@@ -1925,9 +1932,17 @@ test('page breadcrumbs ACL and ordering over Postgres RLS', { timeout: 120_000 }
 
     assert.deepEqual(poolErrors, []);
     assert.equal(errChunks.join(''), '');
+  } catch (error) {
+    bodyFailed = true;
+    throw error;
   } finally {
+    const cleanupErrors: unknown[] = [];
     if (srvDone !== undefined) {
-      if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+      try {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const code = await Promise.race([
@@ -1937,29 +1952,41 @@ test('page breadcrumbs ACL and ordering over Postgres RLS', { timeout: 120_000 }
           }),
         ]);
         assert.equal(code, 0);
+      } catch (error) {
+        cleanupErrors.push(error);
       } finally {
         if (timer !== undefined) clearTimeout(timer);
       }
     }
     try {
       await adminPool.end();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+    try {
+      if (createdDb) {
+        await maintenancePool.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+        assert.equal(
+          await countFor(
+            maintenancePool,
+            'SELECT count(*)::int AS count FROM pg_database WHERE datname = $1',
+            [testDb],
+          ),
+          0,
+          'temporary breadcrumbs test database must be dropped',
+        );
+      }
+    } catch (error) {
+      cleanupErrors.push(error);
     } finally {
       try {
-        if (createdDb) {
-          await maintenancePool.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
-          assert.equal(
-            await countFor(
-              maintenancePool,
-              'SELECT count(*)::int AS count FROM pg_database WHERE datname = $1',
-              [testDb],
-            ),
-            0,
-            'temporary breadcrumbs test database must be dropped',
-          );
-        }
-      } finally {
         await maintenancePool.end();
+      } catch (error) {
+        cleanupErrors.push(error);
       }
+    }
+    if (!bodyFailed && cleanupErrors.length > 0) {
+      throw new AggregateError(cleanupErrors, 'Integration cleanup failed');
     }
   }
 });
