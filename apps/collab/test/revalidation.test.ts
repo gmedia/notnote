@@ -396,9 +396,11 @@ describe('revalidateIntervalMs validation and scheduling options', () => {
         joined.push(makeClient(server.port, subject));
       }
       await vi.waitFor(() => expect(scheduler.entries).toHaveLength(joined.length));
-      for (const client of joined) {
-        expect(client.socket.readyState).toBe(WebSocket.OPEN);
-      }
+      await vi.waitFor(() => {
+        for (const client of joined) {
+          expect(client.socket.readyState).toBe(WebSocket.OPEN);
+        }
+      });
       await server.close();
       for (const client of joined) {
         expect(await withTimeout(client.closed)).toBe(1001);
@@ -430,6 +432,7 @@ describe('live revalidation authorization outcomes', () => {
         expect(scheduler.entries).toHaveLength(1);
         expect(authorize).toHaveBeenCalledTimes(1);
       });
+      await vi.waitFor(() => expect(a.socket.readyState).toBe(WebSocket.OPEN));
       await runTick(scheduler.entries[0]);
       await runTick(scheduler.entries[0]);
       expect(authorize.mock.calls.filter(([info]) => info.subject === 'alice')).toHaveLength(3);
@@ -494,6 +497,7 @@ describe('live revalidation authorization outcomes', () => {
     try {
       const a = makeClient(server.port, 'alice');
       await vi.waitFor(() => expect(scheduler.entries).toHaveLength(1));
+      await vi.waitFor(() => expect(a.socket.readyState).toBe(WebSocket.OPEN));
       await runTick(scheduler.entries[0]);
       expect(authorize).toHaveBeenCalledTimes(2);
       expect(a.socket.readyState).toBe(WebSocket.OPEN);
@@ -557,6 +561,7 @@ describe('transient revalidation error tolerance and staleness bound', () => {
     try {
       const client = makeClient(server.port, 'alice');
       await vi.waitFor(() => expect(scheduler.entries).toHaveLength(1));
+      await vi.waitFor(() => expect(client.socket.readyState).toBe(WebSocket.OPEN));
       mode.set('alice', 'boom');
       clock = 1_001_500;
       await runTick(scheduler.entries[0]);
@@ -608,6 +613,10 @@ describe('transient revalidation error tolerance and staleness bound', () => {
       await vi.waitFor(() => expect(scheduler.entries).toHaveLength(1));
       const b = makeClient(server.port, 'bob');
       await vi.waitFor(() => expect(scheduler.entries).toHaveLength(2));
+      await vi.waitFor(() => {
+        expect(a.socket.readyState).toBe(WebSocket.OPEN);
+        expect(b.socket.readyState).toBe(WebSocket.OPEN);
+      });
       expect(requiredEntry(scheduler.entries[0]).intervalMs).toBe(3000);
 
       clock = 503_000;
@@ -667,6 +676,7 @@ describe('transient revalidation error tolerance and staleness bound', () => {
     try {
       const client = makeClient(server.port, 'alice');
       await vi.waitFor(() => expect(scheduler.entries).toHaveLength(1));
+      await vi.waitFor(() => expect(client.socket.readyState).toBe(WebSocket.OPEN));
       const entry = requiredEntry(scheduler.entries[0]);
 
       clock = 13_000;
@@ -705,6 +715,7 @@ describe('transient revalidation error tolerance and staleness bound', () => {
     try {
       const client = makeClient(server.port, 'alice');
       await vi.waitFor(() => expect(scheduler.entries).toHaveLength(1));
+      await vi.waitFor(() => expect(client.socket.readyState).toBe(WebSocket.OPEN));
       mode.set('alice', 'boom');
       clock = 51_500;
       await runTick(scheduler.entries[0]);
@@ -752,6 +763,10 @@ describe('revalidation teardown, serialization, and stale-async safety', () => {
       const a = makeClient(server.port, 'alice');
       const b = makeClient(server.port, 'bob');
       await vi.waitFor(() => expect(scheduler.entries).toHaveLength(2));
+      await vi.waitFor(() => {
+        expect(a.socket.readyState).toBe(WebSocket.OPEN);
+        expect(b.socket.readyState).toBe(WebSocket.OPEN);
+      });
       const tickA = requiredEntry(scheduler.entries[0]).fn;
       const tickB = requiredEntry(scheduler.entries[1]).fn;
       await a.close();
@@ -817,8 +832,10 @@ describe('revalidation teardown, serialization, and stale-async safety', () => {
       const b = makeClient(server.port, 'bob');
       await vi.waitFor(() => expect(scheduler.entries).toHaveLength(2));
       const bobEntry = requiredEntry(scheduler.entries[1]);
-      expect(a.socket.readyState).toBe(WebSocket.OPEN);
-      expect(b.socket.readyState).toBe(WebSocket.OPEN);
+      await vi.waitFor(() => {
+        expect(a.socket.readyState).toBe(WebSocket.OPEN);
+        expect(b.socket.readyState).toBe(WebSocket.OPEN);
+      });
 
       const initialAliceCalls = authorize.mock.calls.filter(
         ([info]) => info.subject === 'alice',
@@ -845,6 +862,7 @@ describe('revalidation teardown, serialization, and stale-async safety', () => {
       gates.delete('alice');
       const d = makeClient(server.port, 'dave');
       await vi.waitFor(() => expect(scheduler.entries).toHaveLength(3));
+      await vi.waitFor(() => expect(d.socket.readyState).toBe(WebSocket.OPEN));
       const daveEntry = requiredEntry(scheduler.entries[2]);
       gates.set('bob', gateB);
       bobEntry.fn();
