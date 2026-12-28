@@ -1,5 +1,6 @@
 import { ACCESS_LEVELS, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
+import { isUuid } from './repository.js';
 
 export const DATABASE_PROPERTY_TYPES = [
   'title',
@@ -106,6 +107,12 @@ export interface DatabaseRowsStore {
     body: unknown,
   ): Promise<CreatedDatabaseDto>;
   listViews?(userId: string, ws: string, ds: string): Promise<readonly DatabaseViewDto[]>;
+  reorderViews?(
+    userId: string,
+    ws: string,
+    ds: string,
+    body: unknown,
+  ): Promise<readonly DatabaseViewDto[]>;
   getView?(userId: string, ws: string, ds: string, viewId: string): Promise<DatabaseViewDto>;
   createView?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabaseViewDto>;
   duplicateView?(
@@ -284,6 +291,16 @@ export function validateRenameDatabaseTitle(body: unknown): string {
   if (storedTitle.length < 1 || storedTitle.length > 200)
     return bad('invalid_body', 'Invalid title');
   return storedTitle;
+}
+
+export function validateRenameWorkspaceName(body: unknown): string {
+  if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'name'))
+    return bad('invalid_body', 'Body must be an object with only name');
+  const name = body['name'];
+  if (!isCleanLength(name, 1, 200)) return bad('invalid_body', 'Invalid name');
+  const storedName = name.trim();
+  if (storedName.length < 1) return bad('invalid_body', 'Invalid name');
+  return storedName;
 }
 
 export function isIsoCalendarDate(v: unknown): v is string {
@@ -581,6 +598,22 @@ export function validateViewConfigForTypes(
     sorts.push(sortDto);
   }
   return { filters, sorts };
+}
+
+export function parseViewOrderBody(input: unknown): string[] {
+  if (!isPlainObject(input) || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'viewIds'))
+    return bad('invalid_body', 'Body must be an object with only viewIds');
+  const rawIds: unknown = input['viewIds'];
+  if (!Array.isArray(rawIds)) return bad('invalid_body', 'viewIds must be an array');
+  const items: readonly unknown[] = rawIds;
+  const viewIds: string[] = [];
+  for (const item of items) {
+    if (!isUuid(item)) return bad('invalid_body', 'viewIds must contain UUID strings');
+    viewIds.push(item.toLowerCase());
+  }
+  if (new Set(viewIds).size !== viewIds.length)
+    return bad('invalid_body', 'viewIds must not contain duplicates');
+  return viewIds;
 }
 
 export function parseViewBody(input: unknown): ParsedViewBody {
