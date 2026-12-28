@@ -1079,6 +1079,42 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
     assert.deepEqual(listedLegacy.find((v) => v.id === legacyId1)?.config, legacyConfig1);
     assert.deepEqual(listedLegacy.find((v) => v.id === legacyId2)?.config, legacyConfig2);
 
+    const rawLargeNumberConfig =
+      '{"filters":[{"prop":"Score","op":"gt","value":123456789012345678901234567890}],"sorts":[],"huge":1e400}';
+    const insLarge = await aq(
+      'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id',
+      [ws, dsA, 'Large number view', rawLargeNumberConfig, 52],
+    );
+    const largeId = String(insLarge.rows[0]?.id).toLowerCase();
+    const beforeLargeRaw = (
+      await aq('SELECT config::text AS raw FROM views WHERE id = $1', [largeId])
+    ).rows[0]?.raw as string;
+    const jsParsedLarge = JSON.parse(beforeLargeRaw) as {
+      huge: number;
+      filters: Array<{ value: number }>;
+    };
+    assert.equal(jsParsedLarge.huge, Infinity);
+    assert.equal(jsParsedLarge.filters[0]?.value, 1.2345678901234568e29);
+    const buggyReserializedRaw = (
+      await aq('SELECT $1::jsonb::text AS raw', [JSON.stringify(jsParsedLarge)])
+    ).rows[0]?.raw as string;
+    assert.notEqual(beforeLargeRaw, buggyReserializedRaw);
+
+    const uLarge = await call('PUT', vpOne(dsA, largeId), 'vw-alice', {
+      name: 'Large number renamed',
+    });
+    assert.equal(uLarge.status, 200, uLarge.text);
+    assert.equal((uLarge.json as ViewShape).name, 'Large number renamed');
+    const afterLarge = (
+      await aq(
+        'SELECT config::text AS raw, config = $2::jsonb AS unchanged FROM views WHERE id = $1',
+        [largeId, rawLargeNumberConfig],
+      )
+    ).rows[0];
+    assert.equal(afterLarge?.unchanged, true);
+    assert.equal(afterLarge?.raw, beforeLargeRaw);
+    assert.notEqual(afterLarge?.raw, buggyReserializedRaw);
+
     signals.emit('SIGTERM');
     assert.equal(await bounded(running, 15_000), 0);
     done = undefined;

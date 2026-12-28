@@ -23,6 +23,7 @@ import {
   NEXT_VIEW_POSITION_SQL,
   SELECT_VIEW_SQL,
   UPDATE_VIEW_NAME_CONFLICT_SQL,
+  UPDATE_VIEW_NAME_SQL,
   UPDATE_VIEW_SQL,
   VIEW_NAME_CONFLICT_SQL,
 } from '../src/postgres-database-rows-store';
@@ -591,6 +592,21 @@ function fakePgPool(
           ],
         };
       }
+      if (sql === UPDATE_VIEW_NAME_SQL) {
+        if (opts.updateRows !== undefined) return { rows: opts.updateRows };
+        const stored = opts.selectRows?.[0];
+        return {
+          rows: [
+            {
+              id: params[2],
+              data_source_id: params[1],
+              name: params[3],
+              config: structuredClone(stored?.['config'] ?? { filters: [], sorts: [] }),
+              position: Number(stored?.['position'] ?? 2),
+            },
+          ],
+        };
+      }
       if (sql === DELETE_VIEW_SQL) return { rows: [{ id: params[2] }] };
       return { rows: [] };
     },
@@ -654,8 +670,9 @@ describe('postgres database views store transactions', () => {
     const updated = await store.updateView!('u1', ws, ds, vid, { name: 'New name' });
     expect(updated.name).toBe('New name');
     expect(updated.config).toEqual(existingCfg);
-    const upd = f.queries.find((q) => q.sql === UPDATE_VIEW_SQL);
-    expect(upd?.params).toEqual([ws, ds, vid, 'New name', JSON.stringify(existingCfg)]);
+    const upd = f.queries.find((q) => q.sql === UPDATE_VIEW_NAME_SQL);
+    expect(upd?.params).toEqual([ws, ds, vid, 'New name']);
+    expect(f.queries.some((q) => q.sql === UPDATE_VIEW_SQL)).toBe(false);
 
     const missing = fakePgPool({ selectRows: [] });
     const s2 = createPostgresDatabaseRowsStore({ pool: missing.pool });
@@ -694,9 +711,9 @@ describe('postgres database views store transactions', () => {
       expect(updated.config).toEqual(legacyConfig);
       expect(updated.config).not.toBe(legacyConfig);
       expect(legacyConfig).toEqual(snapshot);
-      const upd = f.queries.find((q) => q.sql === UPDATE_VIEW_SQL);
-      expect(typeof upd?.params[4]).toBe('string');
-      expect(JSON.parse(String(upd?.params[4]))).toEqual(legacyConfig);
+      const upd = f.queries.find((q) => q.sql === UPDATE_VIEW_NAME_SQL);
+      expect(upd?.params).toEqual([ws, ds, vid, 'Renamed legacy']);
+      expect(f.queries.some((q) => q.sql === UPDATE_VIEW_SQL)).toBe(false);
       expect(f.queries.at(-1)?.sql).toBe('COMMIT');
     }
 
@@ -713,9 +730,48 @@ describe('postgres database views store transactions', () => {
       await expect(store.updateView!('u1', ws, ds, vid, { name: 'Nope' })).rejects.toMatchObject({
         code: 'invalid_body',
       });
+      expect(f.queries.some((q) => q.sql === UPDATE_VIEW_NAME_SQL)).toBe(false);
       expect(f.queries.some((q) => q.sql === UPDATE_VIEW_SQL)).toBe(false);
       expect(f.queries.at(-1)?.sql).toBe('ROLLBACK');
     }
+  });
+
+  it('leaves config untouched in SQL on omitted PUT even when pg number parsing loses precision', async () => {
+    const ws = uuid();
+    const ds = uuid();
+    const vid = uuid();
+    const rawJson =
+      '{"filters":[{"prop":"Score","op":"gt","value":123456789012345678901234567890}],"sorts":[],"huge":1e400}';
+    const parsedByPg = JSON.parse(rawJson) as RawRow;
+    expect((parsedByPg['filters'] as RawRow[])[0]?.['value']).toBe(1.2345678901234568e29);
+    expect(parsedByPg['huge']).toBe(Infinity);
+
+    const f = fakePgPool({
+      selectRows: [{ id: vid, data_source_id: ds, name: 'Old', config: parsedByPg, position: 2 }],
+    });
+    const store = createPostgresDatabaseRowsStore({ pool: f.pool });
+    const renamed = await store.updateView!('u1', ws, ds, vid, { name: 'Large number kept' });
+    expect(renamed.name).toBe('Large number kept');
+    expect(UPDATE_VIEW_NAME_SQL).not.toContain('config =');
+    const nameOnly = f.queries.find((q) => q.sql === UPDATE_VIEW_NAME_SQL);
+    expect(nameOnly?.params).toEqual([ws, ds, vid, 'Large number kept']);
+    expect(f.queries.some((q) => q.sql === UPDATE_VIEW_SQL)).toBe(false);
+    expect(f.queries.at(-1)?.sql).toBe('COMMIT');
+
+    const replaced = await store.updateView!('u1', ws, ds, vid, {
+      name: 'Replaced config',
+      config: { filters: [{ prop: 'Score', op: 'gt', value: '10' }] },
+    });
+    expect(replaced.name).toBe('Replaced config');
+    const full = f.queries.filter((q) => q.sql === UPDATE_VIEW_SQL);
+    expect(full).toHaveLength(1);
+    expect(full[0]?.params).toEqual([
+      ws,
+      ds,
+      vid,
+      'Replaced config',
+      JSON.stringify({ filters: [{ prop: 'Score', op: 'gt', value: '10' }], sorts: [] }),
+    ]);
   });
 
   it('maps zero-row UPDATE result to view_not_found rather than a generic error', async () => {
@@ -738,7 +794,8 @@ describe('postgres database views store transactions', () => {
     await expect(store.updateView!('u1', ws, ds, vid, { name: 'Gone' })).rejects.toMatchObject({
       code: 'view_not_found',
     });
-    expect(f.queries.some((q) => q.sql === UPDATE_VIEW_SQL)).toBe(true);
+    expect(f.queries.some((q) => q.sql === UPDATE_VIEW_NAME_SQL)).toBe(true);
+    expect(f.queries.some((q) => q.sql === UPDATE_VIEW_SQL)).toBe(false);
     expect(f.queries.at(-1)?.sql).toBe('ROLLBACK');
   });
 });

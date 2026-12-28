@@ -54,6 +54,8 @@ export const INSERT_VIEW_SQL =
   'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id, data_source_id, name, config, position';
 export const UPDATE_VIEW_SQL =
   'UPDATE views SET name = $4, config = $5::jsonb, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, position';
+export const UPDATE_VIEW_NAME_SQL =
+  'UPDATE views SET name = $4, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, position';
 export const DELETE_VIEW_SQL =
   'DELETE FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id';
 
@@ -263,19 +265,23 @@ export function createPostgresDatabaseRowsStore(
         const current = existing.rows[0];
         if (current === undefined) throw new NotNoteError('view_not_found', 'View not found');
         const parsed = parseViewBody(body);
+        if (!parsed.hasConfig) readStoredViewConfig(current.config);
         const config = parsed.hasConfig
           ? validateViewConfigForTypes(types, parsed.config)
-          : readStoredViewConfig(current.config);
+          : undefined;
         const dup = await client.query(UPDATE_VIEW_NAME_CONFLICT_SQL, [ws, ds, parsed.name, vid]);
         if (dup.rows.length > 0)
           throw new NotNoteError('view_name_conflict', 'View name already exists in data source');
-        const upd = await client.query<DbRow>(UPDATE_VIEW_SQL, [
-          ws,
-          ds,
-          vid,
-          parsed.name,
-          JSON.stringify(config),
-        ]);
+        const upd =
+          config === undefined
+            ? await client.query<DbRow>(UPDATE_VIEW_NAME_SQL, [ws, ds, vid, parsed.name])
+            : await client.query<DbRow>(UPDATE_VIEW_SQL, [
+                ws,
+                ds,
+                vid,
+                parsed.name,
+                JSON.stringify(config),
+              ]);
         if (upd.rows.length === 0) throw new NotNoteError('view_not_found', 'View not found');
         return toViewDto(upd.rows[0]);
       });
