@@ -14,6 +14,12 @@ import {
   createPostgresPersistUpdate,
 } from './postgres-ports.js';
 import type { AuthorizePort, LoadPageUpdatesPort, PersistUpdatePort } from './postgres-ports.js';
+import {
+  createRevalidationManager,
+  isEditAuthorized,
+  parseRevalidateInterval,
+} from './revalidation.js';
+import type { RevalidationHandle, ScheduleRevalidation } from './revalidation.js';
 import { createRoomRegistry, enqueueRoomTask } from './room.js';
 import type { Room } from './room.js';
 import { parseJoinParams } from './subject.js';
@@ -26,9 +32,12 @@ export interface CollabServerOptions {
   readonly port: number;
   readonly databaseUrl?: string;
   readonly appPool?: Pool;
-  readonly authorize?: AuthorizePort;
+  readonly authorize?: AuthorizePort | ((info: JoinInfo) => Promise<unknown>);
   readonly persistUpdate?: PersistUpdatePort;
   readonly loadPageUpdates?: LoadPageUpdatesPort;
+  readonly revalidateIntervalMs?: number;
+  readonly scheduleRevalidation?: ScheduleRevalidation;
+  readonly now?: () => number;
 }
 
 export interface CollabServerHandle {
@@ -42,6 +51,7 @@ interface SocketContext {
   room: Room | null;
   removed: boolean;
   terminal: boolean;
+  revalidation: RevalidationHandle | null;
 }
 
 const CLOSE_GOING_AWAY = 1001;
@@ -220,6 +230,7 @@ function isDecodableUpdate(payload: Uint8Array): boolean {
 export async function createCollabServer(
   options: CollabServerOptions,
 ): Promise<CollabServerHandle> {
+  const revalidateIntervalMs = parseRevalidateInterval(options.revalidateIntervalMs);
   if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
     throw new Error('Collab port must be an integer from 0 to 65535');
   }
@@ -252,11 +263,19 @@ export async function createCollabServer(
     });
   }
 
-  const authorize: AuthorizePort = options.authorize ?? createPostgresAuthorize(pool);
+  const authorize = options.authorize ?? createPostgresAuthorize(pool);
   const persistUpdate: PersistUpdatePort =
     options.persistUpdate ?? createPostgresPersistUpdate(pool);
   const loadPageUpdates: LoadPageUpdatesPort =
     options.loadPageUpdates ?? createPostgresLoadPageUpdates(pool);
+  const revalidation = createRevalidationManager({
+    authorize,
+    intervalMs: revalidateIntervalMs,
+    ...(options.scheduleRevalidation !== undefined
+      ? { scheduleRevalidation: options.scheduleRevalidation }
+      : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  });
 
   const rooms = createRoomRegistry();
   const allSockets = new Set<WebSocket>();
@@ -267,6 +286,8 @@ export async function createCollabServer(
 
   const removeSocket = (ctx: SocketContext): void => {
     ctx.removed = true;
+    ctx.revalidation?.stop();
+    ctx.revalidation = null;
     allSockets.delete(ctx.socket);
     if (ctx.room !== null) {
       const room = ctx.room;
@@ -364,7 +385,10 @@ export async function createCollabServer(
 
   const joinClient = async (ctx: SocketContext, info: JoinInfo): Promise<Room | null> => {
     try {
-      await authorize(info);
+      if (!isEditAuthorized(await authorize(info))) {
+        closeSocket(ctx.socket, CLOSE_FORBIDDEN);
+        return null;
+      }
     } catch {
       closeSocket(ctx.socket, CLOSE_FORBIDDEN);
       return null;
@@ -387,6 +411,13 @@ export async function createCollabServer(
       removeSocket(ctx);
       return null;
     }
+    ctx.revalidation = revalidation.start(
+      { workspaceId: info.workspaceId, pageId: info.pageId, subject: info.subject },
+      () => {
+        removeSocket(ctx);
+        failSocket(ctx, CLOSE_FORBIDDEN);
+      },
+    );
     return room;
   };
 
@@ -399,6 +430,7 @@ export async function createCollabServer(
       room: null,
       removed: false,
       terminal: false,
+      revalidation: null,
     };
     let joinPromise: Promise<Room | null> | undefined;
 
@@ -518,6 +550,7 @@ export async function createCollabServer(
 
   const shutdown = async (): Promise<void> => {
     closing = true;
+    revalidation.stopAll();
     const sockets = new Set<WebSocket>([...allSockets, ...wss.clients]);
     for (const socket of sockets) {
       if (socket.readyState === WebSocket.OPEN) {
