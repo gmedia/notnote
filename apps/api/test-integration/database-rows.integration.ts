@@ -1914,3 +1914,270 @@ test('database property column add over Postgres RLS', { timeout: 120_000 }, asy
     }
   }
 });
+
+test('database detail get and rename over Postgres RLS', { timeout: 120_000 }, async () => {
+  type DbShape = {
+    id: string;
+    dataSourceId: string;
+    title: string;
+    properties: { name: string; type: string; position: number }[];
+  };
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_dbdetail_it_' + randomBytes(6).toString('hex');
+  const urlForDb = (base: string, db: string) =>
+    Object.assign(new URL(base), { pathname: `/${db}` }).href;
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: urlForDb(adminBase, testDb), max: 4 });
+  const appPool = new Pool({ connectionString: urlForDb(appBase, testDb), max: 2 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  let done: Promise<number> | undefined;
+  let createdDb = false;
+  const out: string[] = [];
+  const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    createdDb = true;
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    const roleRes = await appPool.query(
+      'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
+    );
+    assert.deepEqual(roleRes.rows[0], { u: 'notnote_app', rolsuper: false, rolbypassrls: false });
+    const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
+    for (const subj of ['alice', 'bob', 'carol']) {
+      const uid = resolveStubUserId(subj);
+      await aq('INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)', [
+        uid,
+        'stub:' + subj,
+        subj,
+      ]);
+    }
+    const wsA = randomUUID();
+    const wsB = randomUUID();
+    await aq(WS_SQL, [wsA, 'DetailWsA', 'itdba-' + wsA.slice(0, 8)]);
+    await aq(WS_SQL, [wsB, 'DetailWsB', 'itdbb-' + wsB.slice(0, 8)]);
+    await aq(MEM_SQL, [wsA, resolveStubUserId('alice')]);
+    await aq(MEM_SQL, [wsB, resolveStubUserId('bob')]);
+
+    const env = {
+      API_PORT: '0',
+      DATABASE_URL: urlForDb(appBase, testDb),
+      DATABASE_ADMIN_URL: urlForDb(adminBase, testDb),
+    };
+    const running = runServer({
+      env,
+      signals,
+      stdout: {
+        write: (s: string) => {
+          out.push(s);
+        },
+      },
+      stderr: {
+        write: (s: string) => {
+          errs.push(s);
+        },
+      },
+      stopLimitMs: 2_000,
+    });
+    done = running;
+    for (let i = 0; i < 200 && out.join('').indexOf('Listening on http://') === -1; i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const logText = out.join('');
+    const marker = 'Listening on http://';
+    const markerAt = logText.indexOf(marker);
+    const url =
+      markerAt === -1
+        ? ''
+        : (logText
+            .slice(markerAt + 'Listening on '.length)
+            .split('\n')[0]
+            ?.trim() ?? '');
+    assert.ok(url.startsWith('http://'), 'server listening URL not found: ' + logText);
+    const call = async (m: string, pth: string, subj?: string, b?: unknown) => {
+      const headers: Record<string, string> = {};
+      if (subj !== undefined) headers['authorization'] = 'Bearer stub:' + subj;
+      if (b !== undefined) headers['content-type'] = 'application/json';
+      const payload = b !== undefined && m !== 'GET' ? JSON.stringify(b) : undefined;
+      const init = { method: m, headers, ...(payload === undefined ? {} : { body: payload }) };
+      const res = await fetch(url + pth, init);
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, text, json };
+    };
+    const codeOf = (j: unknown) => (j as { error?: { code?: string } }).error?.code ?? '';
+    const dbItem = (ws: string, id: string) => `${dbP(ws)}/${id}`;
+
+    const cd = await call('POST', dbP(wsA), 'alice', {
+      title: 'Launch plan',
+      properties: [p('Name', 'title'), p('Notes', 'text')],
+    });
+    assert.equal(cd.status, 201, cd.text);
+    const created = cd.json as DbShape;
+    const databaseId = created.id;
+    const ds = created.dataSourceId;
+
+    const addRow = await call('POST', rp(wsA, ds), 'alice', {
+      values: { Name: 'Row one', Notes: 'Persisted cell' },
+    });
+    assert.equal(addRow.status, 201, addRow.text);
+
+    const dbRowSql =
+      'SELECT title, created_at, updated_at FROM databases WHERE workspace_id = $1 AND id = $2';
+    const readDbRow = async () => {
+      const r = await aq(dbRowSql, [wsA, databaseId]);
+      assert.equal(r.rows.length, 1);
+      return r.rows[0] as { title: string; created_at: Date; updated_at: Date };
+    };
+    const propCountSql =
+      'SELECT count(*)::int AS c FROM properties WHERE workspace_id = $1 AND data_source_id = $2';
+    const propsBefore = await countSql(adminPool, propCountSql, [wsA, ds]);
+    assert.equal(propsBefore, 2);
+
+    const listRes = await call('GET', dbP(wsA), 'alice');
+    assert.equal(listRes.status, 200, listRes.text);
+    const listDbs = (listRes.json as { databases: DbShape[] }).databases;
+    const listItem = listDbs.find((d) => d.id === databaseId);
+    assert.ok(listItem !== undefined);
+
+    const singleGet = await call('GET', dbItem(wsA, databaseId), 'alice');
+    assert.equal(singleGet.status, 200, singleGet.text);
+    assert.deepEqual(singleGet.json, listItem);
+    assert.deepEqual(Object.keys(singleGet.json as DbShape).sort(), [
+      'dataSourceId',
+      'id',
+      'properties',
+      'title',
+    ]);
+    assert.equal(await countSql(appPool, CNT + 'databases', []), 0);
+
+    const beforeRow = await readDbRow();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const patched = await call('PATCH', dbItem(wsA, databaseId), 'alice', {
+      title: 'Launch plan v2',
+    });
+    assert.equal(patched.status, 200, patched.text);
+    const patchedDto = patched.json as DbShape;
+    assert.equal(patchedDto.title, 'Launch plan v2');
+    assert.equal(patchedDto.id, databaseId);
+    assert.equal(patchedDto.dataSourceId, ds);
+    assert.deepEqual(patchedDto.properties, listItem.properties);
+    const afterRenameRow = await readDbRow();
+    assert.equal(afterRenameRow.title, 'Launch plan v2');
+    assert.ok(
+      new Date(afterRenameRow.updated_at).getTime() > new Date(beforeRow.updated_at).getTime(),
+    );
+    assert.equal(
+      new Date(afterRenameRow.created_at).getTime(),
+      new Date(beforeRow.created_at).getTime(),
+    );
+    assert.equal(await countSql(adminPool, propCountSql, [wsA, ds]), propsBefore);
+
+    const listAfterRename = await call('GET', dbP(wsA), 'alice');
+    assert.equal(listAfterRename.status, 200, listAfterRename.text);
+    const renamedListItem = (listAfterRename.json as { databases: DbShape[] }).databases.find(
+      (d) => d.id === databaseId,
+    );
+    assert.ok(renamedListItem !== undefined);
+    assert.equal(renamedListItem.title, 'Launch plan v2');
+    assert.deepEqual(renamedListItem, patchedDto);
+
+    const racePatch = await Promise.all([
+      call('PATCH', dbItem(wsA, databaseId), 'alice', { title: 'First' }),
+      call('PATCH', dbItem(wsA, databaseId), 'alice', { title: 'Second' }),
+    ]);
+    for (const r of racePatch) assert.equal(r.status, 200, r.text);
+    const rowAfterRace = await readDbRow();
+    assert.ok(['First', 'Second'].includes(rowAfterRace.title));
+    const latestGet = await call('GET', dbItem(wsA, databaseId), 'alice');
+    assert.equal(latestGet.status, 200, latestGet.text);
+    assert.equal((latestGet.json as DbShape).title, rowAfterRace.title);
+
+    const titleBeforeInvalid = rowAfterRace.title;
+    for (const badBody of [
+      { title: '' },
+      { title: '   ' },
+      { title: 'x'.repeat(1000) },
+      { title: 'Ok', extra: 1 },
+      {},
+    ]) {
+      const bad = await call('PATCH', dbItem(wsA, databaseId), 'alice', badBody);
+      assert.equal(bad.status, 400, bad.text);
+      assert.equal(codeOf(bad.json), 'invalid_body');
+    }
+    assert.equal((await readDbRow()).title, titleBeforeInvalid);
+
+    const crossGetB = await call('GET', dbItem(wsB, databaseId), 'bob');
+    assert.equal(crossGetB.status, 404, crossGetB.text);
+    assert.equal(codeOf(crossGetB.json), 'database_not_found');
+    const crossPatchB = await call('PATCH', dbItem(wsB, databaseId), 'bob', {
+      title: 'CrossWsSteal',
+    });
+    assert.equal(crossPatchB.status, 404, crossPatchB.text);
+    assert.equal(codeOf(crossPatchB.json), 'database_not_found');
+    for (const r of [crossGetB, crossPatchB]) {
+      assert.equal(r.text.includes(titleBeforeInvalid), false);
+      assert.equal(r.text.includes(ds), false);
+    }
+    assert.equal((await readDbRow()).title, titleBeforeInvalid);
+
+    const nonMemberList = await call('GET', dbP(wsA), 'carol');
+    assert.equal(nonMemberList.status, 404);
+    assert.equal(codeOf(nonMemberList.json), 'workspace_not_found');
+    const nonMemberGet = await call('GET', dbItem(wsA, databaseId), 'carol');
+    const nonMemberPatch = await call('PATCH', dbItem(wsA, databaseId), 'carol', {
+      title: 'NonMem',
+    });
+    for (const r of [nonMemberGet, nonMemberPatch]) {
+      assert.equal(r.status, nonMemberList.status);
+      assert.equal(codeOf(r.json), codeOf(nonMemberList.json));
+    }
+    assert.equal((await readDbRow()).title, titleBeforeInvalid);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(running, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    try {
+      if (done !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(done, 15_000), 0);
+      }
+    } finally {
+      try {
+        await Promise.all([appPool, adminPool].map((pl) => pl.end()));
+      } finally {
+        try {
+          if (createdDb) {
+            await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+          }
+          assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+          assert.equal(
+            await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]),
+            0,
+          );
+        } finally {
+          await maint.end();
+        }
+      }
+    }
+  }
+});
