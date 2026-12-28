@@ -11,6 +11,7 @@ import {
 } from './components/page-actions.js';
 import { WorkspaceSwitcher } from './components/workspace-switcher.js';
 import { PageContentEditor } from './components/page-content-editor.js';
+import { DatabasePanel } from './components/database-panel.js';
 
 export function App({ store }: { readonly store: ShellStore }) {
   const state = useSyncExternalStore(
@@ -129,6 +130,13 @@ export function App({ store }: { readonly store: ShellStore }) {
               subject={state.subject}
             />
           </section>
+        ) : null}
+        {state.selectedWorkspaceId !== null ? (
+          <DatabasePanel
+            key={state.selectedWorkspaceId + ':' + state.subject}
+            workspaceId={state.selectedWorkspaceId}
+            subject={state.subject}
+          />
         ) : null}
       </main>
     </div>
