@@ -59,3 +59,11 @@ export { DatabasePanel } from './components/database-panel.js';
 export { GRANT_LEVELS, createGrantClient, isGrantLevel } from './grant-client.js';
 export type { GrantLevel } from './grant-client.js';
 export { PageSharingPanel } from './components/page-sharing-panel.js';
+export { createHttpImportClient } from './import-client.js';
+export type {
+  HttpImportClientOptions,
+  SyntheticImportMetrics,
+  SyntheticImportResponse,
+} from './import-client.js';
+export { ImportPanel } from './components/import-panel.js';
+export type { ImportPanelProps } from './components/import-panel.js';
