@@ -1,0 +1,221 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { randomBytes } from 'node:crypto';
+import { Pool } from 'pg';
+import { apiOrigin, pgAdminUrl } from './stack-config.ts';
+
+const SUBJECT = 'alice';
+const AUTH_HEADERS = {
+  authorization: `Bearer stub:${SUBJECT}`,
+  'content-type': 'application/json',
+};
+const workspacesToClean: string[] = [];
+
+interface ApiRow {
+  readonly id: string;
+  readonly pageId: string;
+  readonly values: Record<string, unknown>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readStringField(value: unknown, key: string): string {
+  if (!isRecord(value)) throw new Error('Expected JSON object response');
+  const field = value[key];
+  if (typeof field !== 'string' || field === '') throw new Error(`Missing string field: ${key}`);
+  return field;
+}
+
+function parseRows(value: unknown): ApiRow[] {
+  if (!isRecord(value) || !Array.isArray(value['rows'])) {
+    throw new Error('Expected rows array response');
+  }
+  return value['rows'].map((item) => {
+    if (!isRecord(item)) throw new Error('Expected row object');
+    const values = item['values'];
+    return {
+      id: readStringField(item, 'id'),
+      pageId: readStringField(item, 'pageId'),
+      values: isRecord(values) ? values : {},
+    };
+  });
+}
+
+function findRowByTitle(rows: readonly ApiRow[], title: string): ApiRow {
+  const found = rows.find((row) => row.values['Name'] === title);
+  if (found === undefined) throw new Error(`Missing row titled ${title}`);
+  return found;
+}
+
+async function seedPost(path: string, body: unknown): Promise<unknown> {
+  const res = await fetch(`${apiOrigin}${path}`, {
+    method: 'POST',
+    headers: AUTH_HEADERS,
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  expect(res.status, `${path} -> ${res.status}: ${text}`).toBe(201);
+  return JSON.parse(text) as unknown;
+}
+
+async function apiGet(path: string): Promise<unknown> {
+  const res = await fetch(`${apiOrigin}${path}`, {
+    headers: { authorization: `Bearer stub:${SUBJECT}` },
+  });
+  const text = await res.text();
+  expect(res.status, `${path} -> ${res.status}: ${text}`).toBe(200);
+  return JSON.parse(text) as unknown;
+}
+
+async function switchToAlice(page: Page): Promise<void> {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
+  await page.getByLabel('Stub user subject').fill(SUBJECT);
+  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
+  await expect(
+    page.locator('[data-state="workspaces-empty"], #workspace-switcher').first(),
+  ).toBeVisible();
+}
+
+async function selectWorkspace(page: Page, workspaceId: string): Promise<void> {
+  const switcher = page.locator('#workspace-switcher');
+  await expect(switcher).toBeVisible();
+  await switcher.selectOption(workspaceId);
+  await expect(switcher).toHaveValue(workspaceId);
+  await expect(page.locator('[data-state="pages-loading"]')).toHaveCount(0);
+  await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
+}
+
+test.afterEach(async () => {
+  const workspaceIds = workspacesToClean.splice(0);
+  if (workspaceIds.length === 0) return;
+  const pool = new Pool({ connectionString: pgAdminUrl, max: 1 });
+  try {
+    for (const id of workspaceIds) {
+      await pool.query('DELETE FROM workspaces WHERE id = $1', [id]);
+    }
+  } finally {
+    await pool.end();
+  }
+});
+
+test('database table edits and deletes rows from server truth and reports conflicts honestly', async ({
+  page,
+}) => {
+  const runId = randomBytes(4).toString('hex');
+  const workspaceName = `ws-row-mut-${runId}`;
+  const workspace = await seedPost('/v1/workspaces', {
+    name: workspaceName,
+    slug: workspaceName,
+  });
+  const wsId = readStringField(workspace, 'id');
+  workspacesToClean.push(wsId);
+  const encWs = encodeURIComponent(wsId);
+
+  const createdDb = await seedPost(`/v1/workspaces/${encWs}/databases`, {
+    title: `Rows ${runId}`,
+    properties: [
+      { name: 'Name', type: 'title' },
+      { name: 'Points', type: 'number' },
+    ],
+  });
+  const dsId = readStringField(createdDb, 'dataSourceId');
+  const rowsPath = `/v1/workspaces/${encWs}/data-sources/${encodeURIComponent(dsId)}/rows`;
+  await seedPost(rowsPath, { values: { Name: 'RowA', Points: 10 } });
+  await seedPost(rowsPath, { values: { Name: 'RowB', Points: 20 } });
+
+  const seededRows = parseRows(await apiGet(rowsPath));
+  const rowA = findRowByTitle(seededRows, 'RowA');
+  const rowB = findRowByTitle(seededRows, 'RowB');
+  expect(rowA.id).not.toBe(rowB.id);
+
+  await switchToAlice(page);
+  await selectWorkspace(page, wsId);
+
+  const panel = page.locator('section[aria-label="Databases"]');
+  const dbSelect = panel.locator('#database-select');
+  const rowsTable = panel.locator('table[aria-label="Database rows"]');
+  await expect(panel).toBeVisible();
+  await expect(dbSelect.locator(`option[value="${dsId}"]`)).toHaveCount(1);
+  await dbSelect.selectOption(dsId);
+  await expect(dbSelect).toHaveValue(dsId);
+  await expect(rowsTable).toContainText('RowA');
+  await expect(rowsTable).toContainText('RowB');
+  await expect(panel.getByTestId('db-rows-count')).toHaveText('2');
+
+  const rowALocator = rowsTable.locator(`tbody tr[data-row-id="${rowA.id}"]`);
+  const rowBLocator = rowsTable.locator(`tbody tr[data-row-id="${rowB.id}"]`);
+  await expect(rowALocator).toHaveCount(1);
+  await expect(rowBLocator).toHaveCount(1);
+
+  await panel.locator(`[data-testid="edit-row-button"][data-row-id="${rowA.id}"]`).click();
+  await expect(panel.getByTestId('edit-row-form')).toBeVisible();
+  await expect(panel.getByLabel('Edit Name')).toHaveValue('RowA');
+  await expect(panel.getByLabel('Edit Points')).toHaveValue('10');
+  await panel.getByLabel('Edit Points').fill('5');
+  await panel.getByRole('button', { name: 'Save row changes', exact: true }).click();
+  await expect(panel.getByTestId('edit-row-form')).toHaveCount(0);
+  await expect(rowALocator.locator('td[data-column="Points"]')).toHaveText('5');
+  await expect(panel.getByTestId('row-mutation-error')).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
+  await selectWorkspace(page, wsId);
+  await expect(dbSelect).toHaveValue(dsId);
+  await expect(rowsTable).toContainText('RowA');
+  await expect(rowsTable).toContainText('RowB');
+  await expect(
+    rowsTable.locator(`tbody tr[data-row-id="${rowA.id}"] td[data-column="Points"]`),
+  ).toHaveText('5');
+
+  await panel.getByLabel('Sort property').selectOption('Points');
+  await panel.getByLabel('Sort order').selectOption('desc');
+  await panel.getByRole('button', { name: 'Apply filter and sort', exact: true }).click();
+  const sortedRows = rowsTable.locator('tbody tr');
+  await expect(sortedRows).toHaveCount(2);
+  await expect(sortedRows.nth(0)).toContainText('RowB');
+  await expect(sortedRows.nth(1)).toContainText('RowA');
+
+  await panel.getByLabel('Sort property').selectOption('');
+  await panel.getByRole('button', { name: 'Apply filter and sort', exact: true }).click();
+  await expect(rowsTable.locator('tbody tr')).toHaveCount(2);
+
+  await panel.locator(`[data-testid="delete-row-button"][data-row-id="${rowA.id}"]`).click();
+  await expect(panel.getByTestId('delete-confirm-bar')).toBeVisible();
+  await panel.getByTestId('confirm-delete-row').click();
+  await expect(rowsTable.locator(`tbody tr[data-row-id="${rowA.id}"]`)).toHaveCount(0);
+  await expect(rowsTable).not.toContainText('RowA');
+  await expect(rowsTable).toContainText('RowB');
+  await expect(panel.getByTestId('db-rows-count')).toHaveText('1');
+
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
+  await selectWorkspace(page, wsId);
+  await expect(dbSelect).toHaveValue(dsId);
+  await expect(rowsTable).toContainText('RowB');
+  await expect(rowsTable).not.toContainText('RowA');
+  await expect(panel.getByTestId('db-rows-count')).toHaveText('1');
+
+  await seedPost(`/v1/workspaces/${encWs}/pages`, {
+    title: 'ChildOfRowB',
+    parentId: rowB.pageId,
+  });
+  await panel.locator(`[data-testid="delete-row-button"][data-row-id="${rowB.id}"]`).click();
+  await expect(panel.getByTestId('delete-confirm-bar')).toBeVisible();
+  await panel.getByTestId('confirm-delete-row').click();
+  await expect(panel.getByTestId('row-mutation-error')).toBeVisible();
+  await expect(panel.getByTestId('row-mutation-error')).toContainText('Page has child pages');
+  await expect(rowsTable.locator(`tbody tr[data-row-id="${rowB.id}"]`)).toHaveCount(1);
+  await expect(rowsTable).toContainText('RowB');
+
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
+  await selectWorkspace(page, wsId);
+  await expect(dbSelect).toHaveValue(dsId);
+  await expect(rowsTable).toContainText('RowB');
+  await expect(rowsTable.locator(`tbody tr[data-row-id="${rowB.id}"]`)).toHaveCount(1);
+  await expect(panel.getByTestId('db-rows-count')).toHaveText('1');
+});
