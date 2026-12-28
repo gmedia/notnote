@@ -91,7 +91,7 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   t.after(async () => {
     try {
       if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
-      await Promise.allSettled([bounded(srvDone, 10_000)]);
+      await bounded(srvDone, 10_000);
       await Promise.allSettled(httpServers.map((srv) => closeHttp(srv)));
       await Promise.allSettled([appPool.end(), adminPool.end()]);
       await maint.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
