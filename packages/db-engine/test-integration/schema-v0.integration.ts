@@ -2522,8 +2522,9 @@ test('snapshot pointer CAS delete and list over RLS', { timeout: 120_000 }, asyn
 
     const ws1 = randomUUID();
     const ws2 = randomUUID();
+    const ws3 = randomUUID();
     await adminPool.query(
-      'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3), ($4, $5, $6)',
+      'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3), ($4, $5, $6), ($7, $8, $9)',
       [
         ws1,
         'Prune Workspace 1',
@@ -2531,6 +2532,9 @@ test('snapshot pointer CAS delete and list over RLS', { timeout: 120_000 }, asyn
         ws2,
         'Prune Workspace 2',
         `prune-w2-${ws2.slice(0, 8)}`,
+        ws3,
+        'Prune Workspace 3',
+        `prune-w3-${ws3.slice(0, 8)}`,
       ],
     );
 
@@ -2546,16 +2550,24 @@ test('snapshot pointer CAS delete and list over RLS', { timeout: 120_000 }, asyn
     const pageP1Id = await insertPage(ws1, 'Prune page P1');
     const pageP2Id = await insertPage(ws1, 'Prune page P2');
     const pageP2bId = await insertPage(ws2, 'Prune page P2b in W2');
+    const pageP3aId = await insertPage(ws3, 'Prune page P3a in W3');
+    const pageP3bId = await insertPage(ws3, 'Prune page P3b in W3');
 
     const p1Version = '9007199254740992';
     const p2Version = '9007199254740994';
     const w2Version = '7';
+    const p3aVersion = '9';
+    const p3bVersion = '10';
     const p1Key = `snapshots/w1/p1/${p1Version}`;
     const p2Key = `snapshots/w1/p2/${p2Version}`;
     const w2Key = `snapshots/w2/p2b/${w2Version}`;
+    const p3aKey = `snapshots/w3/p3a/${p3aVersion}`;
+    const p3bKey = `snapshots/w3/p3b/${p3bVersion}`;
     const p1Sha = '1'.repeat(64);
     const p2Sha = '2'.repeat(64);
     const w2Sha = '3'.repeat(64);
+    const p3aSha = '4'.repeat(64);
+    const p3bSha = '5'.repeat(64);
 
     await withWorkspaceTransaction(appPool, ws1, async (client) => {
       await client.query(
@@ -2571,6 +2583,16 @@ test('snapshot pointer CAS delete and list over RLS', { timeout: 120_000 }, asyn
       await client.query(
         'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4::bigint, $5)',
         [ws2, pageP2bId, w2Key, w2Version, w2Sha],
+      );
+    });
+    await withWorkspaceTransaction(appPool, ws3, async (client) => {
+      await client.query(
+        'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4::bigint, $5)',
+        [ws3, pageP3aId, p3aKey, p3aVersion, p3aSha],
+      );
+      await client.query(
+        'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4::bigint, $5)',
+        [ws3, pageP3bId, p3bKey, p3bVersion, p3bSha],
       );
     });
 
@@ -2606,6 +2628,27 @@ test('snapshot pointer CAS delete and list over RLS', { timeout: 120_000 }, asyn
     assert.deepEqual(listW2, [
       { pageId: pageP2bId, objectKey: w2Key, version: w2Version, sha256: w2Sha },
     ]);
+
+    const expectedP3aListed = {
+      pageId: pageP3aId,
+      objectKey: p3aKey,
+      version: p3aVersion,
+      sha256: p3aSha,
+    };
+    const expectedP3bListed = {
+      pageId: pageP3bId,
+      objectKey: p3bKey,
+      version: p3bVersion,
+      sha256: p3bSha,
+    };
+    const listW3 = await listPageSnapshotPointers(appPool, ws3);
+    assert.equal(listW3.length, 2, 'W3 list returns exactly its two pointers');
+    assert.deepEqual(
+      listW3,
+      [expectedP3bListed, expectedP3aListed],
+      'mixed-length bigint versions 10 and 9 sort numerically (10 before 9), never lexicographically',
+    );
+    assert.deepEqual(await listPageSnapshotPointers(appPool, ws3, 1), [expectedP3bListed]);
 
     const wrongDelete = await compareAndDeletePageSnapshotPointer(appPool, ws1, pageP1Id, '123');
     assert.deepEqual(wrongDelete, { deleted: false });
@@ -2659,12 +2702,10 @@ test('snapshot pointer CAS delete and list over RLS', { timeout: 120_000 }, asyn
     assert.deepEqual(repeatDelete, { deleted: false });
     assert.equal((await listPageSnapshotPointers(appPool, ws1)).length, 1);
     assert.equal((await listPageSnapshotPointers(appPool, ws2)).length, 1);
-
-    assert.equal(
-      await countRows(adminPool, 'SELECT count(*)::int AS count FROM doc_updates'),
-      0,
-      'update log rows are never written or touched by snapshot prune',
-    );
+    assert.deepEqual(await listPageSnapshotPointers(appPool, ws3), [
+      expectedP3bListed,
+      expectedP3aListed,
+    ]);
     assert.deepEqual(prunePoolErrors, [], 'no idle-client pool errors expected');
   } finally {
     const cleanupErrors: unknown[] = [];

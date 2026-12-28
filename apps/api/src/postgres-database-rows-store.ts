@@ -436,6 +436,20 @@ export function createPostgresDatabaseRowsStore(
       });
     },
 
+    async getView(userId, wsId, dsId, viewId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        const existing = await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, vid]);
+        if (existing.rows[0] === undefined)
+          throw new NotNoteError('view_not_found', 'View not found');
+        return toViewDto(existing.rows[0]);
+      });
+    },
+
     async createView(userId, wsId, dsId, body: unknown) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');

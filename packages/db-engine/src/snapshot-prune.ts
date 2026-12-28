@@ -20,7 +20,7 @@ const MIN_LIST_LIMIT = 1;
 const MAX_LIST_LIMIT = 500;
 
 const LIST_SNAPSHOT_POINTERS_SQL =
-  'SELECT page_id::text AS page_id, object_key, version::text AS version, sha256 FROM page_snapshots WHERE workspace_id = $1 ORDER BY version DESC, page_id ASC LIMIT $2';
+  'SELECT page_id::text AS page_id, object_key, version::text AS version, sha256 FROM page_snapshots WHERE workspace_id = $1 ORDER BY page_snapshots.version DESC, page_snapshots.page_id ASC LIMIT $2';
 const DELETE_SNAPSHOT_POINTER_SQL =
   'DELETE FROM page_snapshots WHERE workspace_id = $1 AND page_id = $2 AND version = $3::bigint RETURNING page_id';
 
@@ -45,6 +45,8 @@ function requireTextField(value: unknown, field: string): string {
 /**
  * Lists current snapshot pointers for a workspace ordered by numeric `version DESC`
  * (`page_id ASC` tie-break), projected with exact `version::text` strings under tenant RLS.
+ * `ORDER BY` qualifies `page_snapshots.version` so the `version::text` output alias never
+ * shadows the bigint column (which would sort lexicographically).
  */
 export async function listPageSnapshotPointers(
   pool: Pool,

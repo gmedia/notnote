@@ -401,6 +401,18 @@ export function createInMemoryDatabaseRowsStore(
         .map(toViewDto);
     },
 
+    async getView(userId, wsId, dsId, viewId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const existing = views.get(key(ws, vid));
+      if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
+        throw new NotNoteError('view_not_found', 'View not found');
+      return toViewDto(existing);
+    },
+
     async createView(userId, wsId, dsId, body: unknown) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');

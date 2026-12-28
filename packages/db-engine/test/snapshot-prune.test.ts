@@ -155,7 +155,8 @@ describe('listPageSnapshotPointers', () => {
     const call = calls[0];
     if (!call) throw new Error('expected one list query');
     expect(call.params).toEqual([WS_A, 100]);
-    expect(call.text).toContain('ORDER BY version DESC');
+    expect(call.text).toContain('ORDER BY page_snapshots.version DESC');
+    expect(call.text).not.toContain('ORDER BY version DESC');
     expect(call.text).not.toContain('version::text DESC');
     expect(call.text).toContain('version::text AS version');
     expect(call.text).toContain('LIMIT $2');
