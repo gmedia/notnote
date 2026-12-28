@@ -19,6 +19,11 @@ function portFromEnv(name: string, fallback: number): number {
 export const pgPort = portFromEnv('E2E_PG_PORT', 55432);
 export const apiPort = portFromEnv('E2E_API_PORT', 40174);
 export const webPort = portFromEnv('E2E_WEB_PORT', 41732);
+export const collabPort = portFromEnv('E2E_COLLAB_PORT', 43177);
+export const collabHttpOrigin = `http://127.0.0.1:${collabPort}`;
+export const collabWsBaseUrl = `ws://127.0.0.1:${collabPort}/collab`;
+export const collabMainJs = join(repoRoot, 'apps/collab/dist/server.js');
+export const collabHealthUrl = `${collabHttpOrigin}/health`;
 
 export const pgAdminUrl = `postgresql://notnote:notnote@127.0.0.1:${pgPort}/notnote`;
 export const pgAppUrl = `postgresql://notnote_app:notnote_app@127.0.0.1:${pgPort}/notnote`;

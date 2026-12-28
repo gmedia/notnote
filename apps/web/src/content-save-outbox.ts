@@ -1,0 +1,213 @@
+import type { PageUpdatesClient } from './page-content-sync.js';
+
+export type ContentSaveResult =
+  { readonly state: 'saved' } | { readonly state: 'error'; readonly message: string };
+
+export interface PendingContentSaveInput {
+  readonly workspaceId: string;
+  readonly pageId: string;
+  readonly subject: string;
+  readonly encoded: string;
+  readonly client: PageUpdatesClient;
+}
+
+export interface FailedContentSave {
+  readonly key: string;
+  readonly workspaceId: string;
+  readonly pageId: string;
+  readonly subject: string;
+  readonly message: string;
+}
+
+export interface ContentSaveOutboxOptions {
+  readonly retryDelaysMs?: readonly number[];
+  readonly onFailure?: (failure: FailedContentSave) => void;
+}
+
+interface StoredFailure {
+  readonly input: PendingContentSaveInput;
+  message: string;
+}
+
+const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1_000];
+
+function describeError(error: unknown): string {
+  return error instanceof Error && error.message !== '' ? error.message : 'Request failed';
+}
+
+function defaultLogFailure(failure: FailedContentSave): void {
+  console.error(`Content save failed after retries: ${failure.message}`);
+}
+
+export function contentSaveKey(
+  input: Pick<PendingContentSaveInput, 'workspaceId' | 'pageId' | 'subject'>,
+): string {
+  return `${input.workspaceId}:${input.pageId}:${input.subject}`;
+}
+
+export class ContentSaveOutbox {
+  private readonly retryDelaysMs: readonly number[];
+  private readonly onFailure: (failure: FailedContentSave) => void;
+  private readonly chains = new Map<string, Promise<void>>();
+  private readonly failed = new Map<string, StoredFailure[]>();
+  private readonly listeners = new Set<() => void>();
+  private failedSnapshot: readonly FailedContentSave[] = [];
+
+  constructor(options: ContentSaveOutboxOptions = {}) {
+    this.retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+    this.onFailure = options.onFailure ?? defaultLogFailure;
+  }
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  readonly getFailed = (): readonly FailedContentSave[] => this.failedSnapshot;
+
+  enqueue(input: PendingContentSaveInput): Promise<ContentSaveResult> {
+    const key = contentSaveKey(input);
+    return this.schedule(key, () => this.runNew(key, input));
+  }
+
+  retry(key: string): Promise<ContentSaveResult> {
+    if (!this.failed.has(key)) return Promise.resolve({ state: 'saved' });
+    return this.schedule(key, async () => {
+      const queued = [...(this.failed.get(key) ?? [])];
+      let firstError: string | null = null;
+      for (const entry of queued) {
+        const result = await this.runWithRetries(entry.input);
+        if (result.state === 'saved') {
+          if (this.removeEntry(key, entry)) {
+            this.rebuildSnapshot();
+            this.notify();
+          }
+          continue;
+        }
+        if (firstError === null) firstError = result.message;
+        const messageChanged = entry.message !== result.message;
+        entry.message = result.message;
+        if (messageChanged) {
+          this.rebuildSnapshot();
+          this.notify();
+        }
+        this.onFailure(this.toFailedSave(key, entry));
+      }
+      return firstError === null ? { state: 'saved' } : { state: 'error', message: firstError };
+    });
+  }
+
+  async retryAll(): Promise<void> {
+    const keys = [...this.failed.keys()];
+    await Promise.all(keys.map((key) => this.retry(key)));
+  }
+
+  private async runWithRetries(input: PendingContentSaveInput): Promise<ContentSaveResult> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await input.client.append(input.encoded);
+        return { state: 'saved' };
+      } catch (error) {
+        const message = describeError(error);
+        const delay = this.retryDelaysMs[attempt];
+        if (delay === undefined) return { state: 'error', message };
+        await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      }
+    }
+  }
+
+  private schedule(
+    key: string,
+    task: () => Promise<ContentSaveResult>,
+  ): Promise<ContentSaveResult> {
+    const prev = this.chains.get(key) ?? Promise.resolve();
+    const run = prev.then(task);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.chains.set(key, tail);
+    void tail.then(() => {
+      if (this.chains.get(key) === tail) this.chains.delete(key);
+    });
+    return run;
+  }
+
+  private async runNew(key: string, input: PendingContentSaveInput): Promise<ContentSaveResult> {
+    const result = await this.runWithRetries(input);
+    if (result.state === 'saved') return result;
+    const entry: StoredFailure = { input, message: result.message };
+    const queue = this.failed.get(key);
+    if (queue === undefined) this.failed.set(key, [entry]);
+    else queue.push(entry);
+    this.rebuildSnapshot();
+    this.notify();
+    this.onFailure(this.toFailedSave(key, entry));
+    return result;
+  }
+
+  private removeEntry(key: string, entry: StoredFailure): boolean {
+    const queue = this.failed.get(key);
+    if (queue === undefined) return false;
+    const index = queue.indexOf(entry);
+    if (index === -1) return false;
+    queue.splice(index, 1);
+    if (queue.length === 0) this.failed.delete(key);
+    return true;
+  }
+
+  private rebuildSnapshot(): void {
+    const items: FailedContentSave[] = [];
+    for (const [key, entries] of this.failed) {
+      for (const entry of entries) {
+        items.push(this.toFailedSave(key, entry));
+      }
+    }
+    this.failedSnapshot = items;
+  }
+
+  private toFailedSave(key: string, entry: StoredFailure): FailedContentSave {
+    return {
+      key,
+      workspaceId: entry.input.workspaceId,
+      pageId: entry.input.pageId,
+      subject: entry.input.subject,
+      message: entry.message,
+    };
+  }
+
+  private notify(): void {
+    for (const listener of [...this.listeners]) listener();
+  }
+}
+
+export const contentSaveOutbox = new ContentSaveOutbox();
+
+export function appendWithConcurrentFlush<T>(
+  encoded: string,
+  append: (encoded: string) => Promise<T>,
+  flush: () => Promise<void>,
+): Promise<T> {
+  const appended = append(encoded);
+  const flushed = flush();
+  return Promise.all([appended, flushed]).then(([result]) => result);
+}
+
+export interface RecoverFailedContentSaveOptions {
+  readonly save: () => Promise<void>;
+  readonly outbox: ContentSaveOutbox;
+  readonly pending: PendingContentSaveInput;
+}
+
+export async function recoverFailedContentSave(
+  options: RecoverFailedContentSaveOptions,
+): Promise<ContentSaveResult> {
+  try {
+    await options.save();
+    return { state: 'saved' };
+  } catch {
+    return options.outbox.enqueue(options.pending);
+  }
+}

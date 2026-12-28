@@ -4,6 +4,9 @@ import {
   apiMainJs,
   apiOrigin,
   apiPort,
+  collabHealthUrl,
+  collabMainJs,
+  collabPort,
   mergeEnv,
   pgAdminUrl,
   pgAppUrl,
@@ -43,6 +46,18 @@ const webServers = [
     cwd: webDir,
     url: webOrigin,
     env: mergeEnv({ API_PROXY_TARGET: apiOrigin }),
+  },
+  {
+    ...commonServer,
+    name: 'collab',
+    command: `node "${collabMainJs}"`,
+    cwd: repoRoot,
+    url: collabHealthUrl,
+    env: mergeEnv({
+      COLLAB_HOST: '127.0.0.1',
+      COLLAB_PORT: String(collabPort),
+      DATABASE_URL: pgAppUrl,
+    }),
   },
 ];
 
