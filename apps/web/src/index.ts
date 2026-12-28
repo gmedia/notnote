@@ -74,3 +74,7 @@ export { createHttpSearchClient } from './search-client.js';
 export type { HttpSearchClientOptions } from './search-client.js';
 export { PageSearchPanel } from './components/page-search-panel.js';
 export type { PageSearchPanelProps } from './components/page-search-panel.js';
+export { TOOLBAR_ACTIONS, isToolbarActionActive, runToolbarAction } from './format-toolbar.js';
+export type { ToolbarActionId, ToolbarActionMeta } from './format-toolbar.js';
+export { FormatToolbar } from './components/format-toolbar.js';
+export type { FormatToolbarProps } from './components/format-toolbar.js';
