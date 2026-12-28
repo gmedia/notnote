@@ -70,6 +70,14 @@ export type {
 } from './import-client.js';
 export { ImportPanel } from './components/import-panel.js';
 export type { ImportPanelProps } from './components/import-panel.js';
+export { createBreadcrumbsClient } from './breadcrumbs-client.js';
+export type {
+  BreadcrumbItem,
+  BreadcrumbsClient,
+  BreadcrumbsClientOptions,
+} from './breadcrumbs-client.js';
+export { PageBreadcrumbs } from './components/page-breadcrumbs.js';
+export type { PageBreadcrumbsProps } from './components/page-breadcrumbs.js';
 export { createHttpSearchClient } from './search-client.js';
 export type { HttpSearchClientOptions } from './search-client.js';
 export { PageSearchPanel } from './components/page-search-panel.js';
