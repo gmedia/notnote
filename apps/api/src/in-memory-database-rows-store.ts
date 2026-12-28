@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { NotNoteError } from '@notnote/shared';
 import {
   firstTitleProperty,
+  isDatabaseGrantLevel,
   isPlainObject,
   parseRowPatchBody,
   parseViewBody,
@@ -18,6 +19,7 @@ import {
 } from './database-rows.js';
 import type {
   CreatedDatabaseDto,
+  DatabaseGrantDto,
   DatabasePropertyDto,
   DatabaseRowDto,
   DatabaseRowsStore,
@@ -46,6 +48,7 @@ type ViewRec = Rec & {
   config: DatabaseViewConfigDto;
   position: number;
 };
+type DbGrantRec = DatabaseGrantDto & { workspaceId: string };
 
 export type InMemoryDatabaseRowsSnapshot = {
   databases: DbRec[];
@@ -121,7 +124,10 @@ export function createInMemoryDatabaseRowsStore(
   const pages = new Map<string, PageRec>();
   const rows = new Map<string, RowRec>();
   const views = new Map<string, ViewRec>();
+  const databaseGrants = new Map<string, DbGrantRec>();
   const key = (wsId: string, id: string): string => `${wsId}:${id}`;
+  const grantKey = (wsId: string, dbId: string, targetId: string): string =>
+    `dbgrant:${wsId}:${dbId}:${targetId}`;
 
   async function requireMembership(userId: string, wsId: string): Promise<void> {
     if (options.checkMembership !== undefined) {
@@ -142,6 +148,31 @@ export function createInMemoryDatabaseRowsStore(
   function requireDs(wsId: string, dsId: string): void {
     if (!dataSources.has(key(wsId, dsId))) {
       throw new NotNoteError('data_source_not_found', 'Data source not found');
+    }
+  }
+
+  function requireDatabase(wsId: string, dbId: string): void {
+    const rec = databases.get(key(wsId, dbId));
+    if (rec === undefined || rec.workspaceId !== wsId) {
+      throw new NotNoteError('database_not_found', 'Database not found');
+    }
+  }
+
+  async function requireTargetMembership(wsId: string, targetId: string): Promise<void> {
+    const fail = (): never => {
+      throw new NotNoteError('invalid_body', 'Target user must be a member of this workspace');
+    };
+    if (options.checkMembership !== undefined) {
+      try {
+        await options.checkMembership(targetId, wsId);
+      } catch (error) {
+        if (error instanceof NotNoteError && error.code === 'workspace_not_found') return fail();
+        throw error;
+      }
+      return;
+    }
+    if (options.workspaces !== undefined && !membersByWs.get(wsId)?.has(targetId)) {
+      fail();
     }
   }
 
@@ -410,6 +441,31 @@ export function createInMemoryDatabaseRowsStore(
       };
       propsByDs.set(key(ws, ds), [...list, rec]);
       return { name: rec.name, type: rec.type, position: rec.position };
+    },
+
+    async putDatabaseGrant(userId, wsId, databaseId, targetUserId, level) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      const targetId = requireUuid(targetUserId, 'invalid_body', 'userId');
+      if (!isDatabaseGrantLevel(level))
+        throw new NotNoteError('invalid_body', 'level must be none, read, comment, edit, manage');
+      await requireMembership(userId, ws);
+      requireDatabase(ws, dbId);
+      await requireTargetMembership(ws, targetId);
+      const rec: DbGrantRec = { workspaceId: ws, databaseId: dbId, userId: targetId, level };
+      databaseGrants.set(grantKey(ws, dbId, targetId), rec);
+      return { databaseId: rec.databaseId, userId: rec.userId, level: rec.level };
+    },
+
+    async listDatabaseGrants(userId, wsId, databaseId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      await requireMembership(userId, ws);
+      requireDatabase(ws, dbId);
+      return [...databaseGrants.values()]
+        .filter((g) => g.workspaceId === ws && g.databaseId === dbId)
+        .sort((a, b) => cmp(a.userId, b.userId))
+        .map((g) => ({ databaseId: g.databaseId, userId: g.userId, level: g.level }));
     },
 
     snapshot() {

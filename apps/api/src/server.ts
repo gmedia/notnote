@@ -88,6 +88,8 @@ type RouteShape =
   | 'pageGrant'
   | 'workspaceDatabases'
   | 'workspaceDatabase'
+  | 'databaseGrants'
+  | 'databaseGrant'
   | 'dataSourceRows'
   | 'dataSourceRow'
   | 'dataSourceProperties'
@@ -307,6 +309,33 @@ function matchRoute(pathname: string): MatchedRoute | null {
         secondParam: d,
         allow: 'GET, PATCH',
         methods: ['GET', 'PATCH'],
+      };
+  }
+  const dbGrantsMatch = /^\/v1\/workspaces\/([^/]+)\/databases\/([^/]+)\/grants$/.exec(pathname);
+  if (dbGrantsMatch !== null) {
+    const [, w, db] = dbGrantsMatch;
+    if (w !== undefined && db !== undefined)
+      return {
+        shape: 'databaseGrants',
+        param: w,
+        secondParam: db,
+        allow: 'GET',
+        methods: ['GET'],
+      };
+  }
+  const dbGrantMatch = /^\/v1\/workspaces\/([^/]+)\/databases\/([^/]+)\/grants\/([^/]+)$/.exec(
+    pathname,
+  );
+  if (dbGrantMatch !== null) {
+    const [, w, db, u] = dbGrantMatch;
+    if (w !== undefined && db !== undefined && u !== undefined)
+      return {
+        shape: 'databaseGrant',
+        param: w,
+        secondParam: db,
+        thirdParam: u,
+        allow: 'PUT',
+        methods: ['PUT'],
       };
   }
   const rsm = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows$/.exec(pathname);
@@ -871,6 +900,68 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           body,
         );
         sendJson(response, 200, updated);
+        return;
+      }
+
+      if (route.shape === 'databaseGrants') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const databaseId = decodeRouteParam(route.secondParam ?? '', 'invalid_body');
+        if (method === 'GET') {
+          request.resume();
+          const listDatabaseGrants = databaseRowsStore.listDatabaseGrants;
+          if (!listDatabaseGrants)
+            throw new NotNoteError('database_not_found', 'Database not found');
+          const grants = await listDatabaseGrants.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            databaseId,
+          );
+          sendJson(response, 200, { grants: [...grants] });
+          return;
+        }
+        request.resume();
+        sendErrorEnvelope(response, 405, 'method_not_allowed', 'Method not allowed', {
+          allow: 'GET',
+        });
+        return;
+      }
+
+      if (route.shape === 'databaseGrant') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const databaseId = decodeRouteParam(route.secondParam ?? '', 'invalid_body');
+        const targetUserId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        if (method === 'PUT') {
+          const body = await readJsonObject(request);
+          const level: unknown = body['level'];
+          if (
+            !isPlainObject(body) ||
+            Object.keys(body).length !== 1 ||
+            !Object.hasOwn(body, 'level') ||
+            !isAccessLevel(level)
+          ) {
+            throw new NotNoteError(
+              'invalid_body',
+              'Body must be an object with only a valid level',
+            );
+          }
+          const putDatabaseGrant = databaseRowsStore.putDatabaseGrant;
+          if (!putDatabaseGrant) throw new NotNoteError('database_not_found', 'Database not found');
+          const granted = await putDatabaseGrant.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            databaseId,
+            targetUserId,
+            level,
+          );
+          sendJson(response, 200, granted);
+          return;
+        }
+        request.resume();
+        sendErrorEnvelope(response, 405, 'method_not_allowed', 'Method not allowed', {
+          allow: 'PUT',
+        });
         return;
       }
 
