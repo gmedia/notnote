@@ -14,7 +14,11 @@ import {
   createPostgresPersistUpdate,
 } from './postgres-ports.js';
 import type { AuthorizePort, LoadPageUpdatesPort, PersistUpdatePort } from './postgres-ports.js';
-import { createRevalidationManager, parseRevalidateInterval } from './revalidation.js';
+import {
+  createRevalidationManager,
+  isEditAuthorized,
+  parseRevalidateInterval,
+} from './revalidation.js';
 import type { RevalidationHandle, ScheduleRevalidation } from './revalidation.js';
 import { createRoomRegistry, enqueueRoomTask } from './room.js';
 import type { Room } from './room.js';
@@ -381,7 +385,10 @@ export async function createCollabServer(
 
   const joinClient = async (ctx: SocketContext, info: JoinInfo): Promise<Room | null> => {
     try {
-      await authorize(info);
+      if (!isEditAuthorized(await authorize(info))) {
+        closeSocket(ctx.socket, CLOSE_FORBIDDEN);
+        return null;
+      }
     } catch {
       closeSocket(ctx.socket, CLOSE_FORBIDDEN);
       return null;

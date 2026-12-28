@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { parseRevalidateInterval, resolveStubUserId } from '../src/index';
+import { createRevalidationManager } from '../src/revalidation';
 import { createCollabServer, startCollabServer } from '../src/server';
 import type { CollabServerHandle, CollabServerOptions, JoinInfo } from '../src/server';
 import { connectTestClient, createFakeAppPool } from './helpers';
@@ -255,21 +256,154 @@ describe('revalidateIntervalMs validation and scheduling options', () => {
     }
   });
 
-  it('works with default real interval scheduler when scheduleRevalidation is omitted', async () => {
+  it('runs default real interval ticks to revoke with 4403 when scheduleRevalidation is omitted', async () => {
+    const mode = new Map<string, string>();
+    const authorize = modeAuthorize(mode);
     const ports = memoryPorts();
     const server = await startServer({
       port: 0,
       appPool: createFakeAppPool().pool,
-      authorize: async () => undefined,
+      authorize,
       persistUpdate: ports.persistUpdate,
       loadPageUpdates: ports.loadPageUpdates,
     });
     try {
+      const startedAt = Date.now();
       const client = makeClient(server.port, 'alice');
       await vi.waitFor(() => expect(client.receivedFrames.length).toBeGreaterThanOrEqual(2));
       expect(client.socket.readyState).toBe(WebSocket.OPEN);
+      expect(authorize).toHaveBeenCalledTimes(1);
+
+      mode.set('alice', 'false');
+      expect(await withTimeout(client.closed, 5000)).toBe(CLOSE_FORBIDDEN);
+      const elapsed = Date.now() - startedAt;
+      expect(elapsed).toBeGreaterThanOrEqual(1800);
+      expect(elapsed).toBeLessThan(5000);
+      expect(authorize).toHaveBeenCalledTimes(2);
+      expect(client.socket.readyState).toBe(WebSocket.CLOSED);
       await server.close();
-      expect(await withTimeout(client.closed)).toBe(1001);
+    } finally {
+      await server.close();
+    }
+  }, 10_000);
+
+  it('denies join with 4403 before room load or timer scheduling for non-edit verdicts', async () => {
+    for (const verdict of [false, 'read', 'comment', 'none'] as const) {
+      const scheduler = createFakeScheduler();
+      const ports = memoryPorts();
+      const authorize = vi.fn(async (info: JoinInfo): Promise<unknown> => {
+        return info.subject === 'mallory' ? verdict : 'edit';
+      });
+      const server = await startServer({
+        port: 0,
+        appPool: createFakeAppPool().pool,
+        authorize,
+        persistUpdate: ports.persistUpdate,
+        loadPageUpdates: ports.loadPageUpdates,
+        scheduleRevalidation: scheduler.scheduleRevalidation,
+      });
+      try {
+        const denied = makeClient(server.port, 'mallory');
+        expect(await withTimeout(denied.closed)).toBe(CLOSE_FORBIDDEN);
+        await flush();
+        expect(authorize).toHaveBeenCalledTimes(1);
+        expect(denied.receivedFrames).toEqual([]);
+        expect(denied.errors).toEqual([]);
+        expect(ports.loadPageUpdates).not.toHaveBeenCalled();
+        expect(ports.persistUpdate).not.toHaveBeenCalled();
+        expect(scheduler.scheduleRevalidation).not.toHaveBeenCalled();
+        expect(scheduler.activeCount()).toBe(0);
+
+        const allowed = makeClient(server.port, 'bob');
+        await withTimeout(allowed.opened);
+        await vi.waitFor(() => expect(scheduler.entries).toHaveLength(1));
+        expect(allowed.socket.readyState).toBe(WebSocket.OPEN);
+        expect(ports.loadPageUpdates).toHaveBeenCalledTimes(1);
+        await runTick(scheduler.entries[0]);
+        expect(allowed.socket.readyState).toBe(WebSocket.OPEN);
+        expect(denied.socket.readyState).toBe(WebSocket.CLOSED);
+      } finally {
+        await server.close();
+      }
+    }
+  });
+
+  it('drops frames sent during pending join when join verdict resolves denial', async () => {
+    const gate = deferred<unknown>();
+    const authorize = vi.fn(async (info: JoinInfo): Promise<unknown> => {
+      if (info.subject === 'slow-deny') {
+        return gate.promise;
+      }
+      return 'edit';
+    });
+    const scheduler = createFakeScheduler();
+    const ports = memoryPorts();
+    const server = await startServer({
+      port: 0,
+      appPool: createFakeAppPool().pool,
+      authorize,
+      persistUpdate: ports.persistUpdate,
+      loadPageUpdates: ports.loadPageUpdates,
+      scheduleRevalidation: scheduler.scheduleRevalidation,
+    });
+    try {
+      const peer = makeClient(server.port, 'peer');
+      await withTimeout(peer.opened);
+      await vi.waitFor(() => expect(scheduler.entries).toHaveLength(1));
+      await vi.waitFor(() => expect(peer.receivedFrames.length).toBeGreaterThanOrEqual(2));
+      const persistCallsBefore = ports.persistUpdate.mock.calls.length;
+
+      const denied = makeClient(server.port, 'slow-deny');
+      await withTimeout(denied.opened);
+      denied.doc.getText('content').insert(0, 'unauthorized-edit');
+      gate.resolve(false);
+
+      expect(await withTimeout(denied.closed)).toBe(CLOSE_FORBIDDEN);
+      await flush(40);
+      expect(peer.doc.getText('content').toString()).toBe('');
+      expect(denied.receivedFrames).toEqual([]);
+      expect(denied.errors).toEqual([]);
+      expect(ports.persistUpdate).toHaveBeenCalledTimes(persistCallsBefore);
+      expect(ports.loadPageUpdates).toHaveBeenCalledTimes(1);
+      expect(scheduler.entries).toHaveLength(1);
+      expect(peer.socket.readyState).toBe(WebSocket.OPEN);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('admits join for undefined, true, edit, and manage verdicts', async () => {
+    const verdicts = new Map<string, unknown>([
+      ['user-undefined', undefined],
+      ['user-true', true],
+      ['user-edit', 'edit'],
+      ['user-manage', 'manage'],
+    ]);
+    const authorize = vi.fn(async (info: JoinInfo): Promise<unknown> => verdicts.get(info.subject));
+    const scheduler = createFakeScheduler();
+    const ports = memoryPorts();
+    const server = await startServer({
+      port: 0,
+      appPool: createFakeAppPool().pool,
+      authorize,
+      persistUpdate: ports.persistUpdate,
+      loadPageUpdates: ports.loadPageUpdates,
+      scheduleRevalidation: scheduler.scheduleRevalidation,
+    });
+    try {
+      const joined: TestClient[] = [];
+      for (const subject of verdicts.keys()) {
+        joined.push(makeClient(server.port, subject));
+      }
+      await vi.waitFor(() => expect(scheduler.entries).toHaveLength(joined.length));
+      for (const client of joined) {
+        expect(client.socket.readyState).toBe(WebSocket.OPEN);
+      }
+      await server.close();
+      for (const client of joined) {
+        expect(await withTimeout(client.closed)).toBe(1001);
+      }
+      expect(scheduler.activeCount()).toBe(0);
     } finally {
       await server.close();
     }
@@ -431,7 +565,123 @@ describe('transient revalidation error tolerance and staleness bound', () => {
       clock = 1_004_500;
       await runTick(scheduler.entries[0]);
       expect(await withTimeout(client.closed)).toBe(CLOSE_FORBIDDEN);
-      expect(authorize).toHaveBeenCalledTimes(3);
+      expect(authorize).toHaveBeenCalledTimes(2);
+      expect(scheduler.activeCount()).toBe(0);
+      expect(requiredEntry(scheduler.entries[0]).disposeCalls).toBe(1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('closes 4403 before starting a slow second check once stale at 3000ms interval', async () => {
+    let clock = 500_000;
+    const slowSecond = deferred<unknown>();
+    void slowSecond.promise.catch(() => undefined);
+    let aliceCalls = 0;
+    const authorize = vi.fn(async (info: JoinInfo): Promise<unknown> => {
+      if (info.subject !== 'alice') {
+        return undefined;
+      }
+      aliceCalls += 1;
+      if (aliceCalls === 1) {
+        return undefined;
+      }
+      if (aliceCalls === 2) {
+        throw new Error('db timeout');
+      }
+      return slowSecond.promise;
+    });
+    const scheduler = createFakeScheduler();
+    const ports = memoryPorts();
+    const server = await startServer({
+      port: 0,
+      appPool: createFakeAppPool().pool,
+      authorize,
+      persistUpdate: ports.persistUpdate,
+      loadPageUpdates: ports.loadPageUpdates,
+      revalidateIntervalMs: 3000,
+      scheduleRevalidation: scheduler.scheduleRevalidation,
+      now: () => clock,
+    });
+    try {
+      const a = makeClient(server.port, 'alice');
+      await vi.waitFor(() => expect(scheduler.entries).toHaveLength(1));
+      const b = makeClient(server.port, 'bob');
+      await vi.waitFor(() => expect(scheduler.entries).toHaveLength(2));
+      expect(requiredEntry(scheduler.entries[0]).intervalMs).toBe(3000);
+
+      clock = 503_000;
+      await runTick(scheduler.entries[0]);
+      await runTick(scheduler.entries[1]);
+      expect(a.socket.readyState).toBe(WebSocket.OPEN);
+      expect(b.socket.readyState).toBe(WebSocket.OPEN);
+      expect(aliceCalls).toBe(2);
+      expect(scheduler.activeCount()).toBe(2);
+
+      clock = 506_000;
+      requiredEntry(scheduler.entries[0]).fn();
+      expect(await withTimeout(a.closed, 1000)).toBe(CLOSE_FORBIDDEN);
+      expect(aliceCalls).toBe(2);
+      expect(a.socket.readyState).toBe(WebSocket.CLOSED);
+      expect(requiredEntry(scheduler.entries[0]).disposeCalls).toBe(1);
+      expect(scheduler.activeCount()).toBe(1);
+      expect(b.socket.readyState).toBe(WebSocket.OPEN);
+
+      slowSecond.reject(new Error('late db timeout'));
+      await flush(30);
+      expect(requiredEntry(scheduler.entries[0]).disposeCalls).toBe(1);
+      expect(b.socket.readyState).toBe(WebSocket.OPEN);
+      expect(b.errors).toEqual([]);
+      await runTick(scheduler.entries[1]);
+      expect(b.socket.readyState).toBe(WebSocket.OPEN);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('closes 4403 when a check started within budget settles transiently after 4000ms staleness', async () => {
+    let clock = 10_000;
+    const slowGate = deferred<unknown>();
+    let aliceCalls = 0;
+    const authorize = vi.fn(async (info: JoinInfo): Promise<unknown> => {
+      if (info.subject !== 'alice') {
+        return undefined;
+      }
+      aliceCalls += 1;
+      if (aliceCalls === 1) {
+        return undefined;
+      }
+      return slowGate.promise;
+    });
+    const scheduler = createFakeScheduler();
+    const ports = memoryPorts();
+    const server = await startServer({
+      port: 0,
+      appPool: createFakeAppPool().pool,
+      authorize,
+      persistUpdate: ports.persistUpdate,
+      loadPageUpdates: ports.loadPageUpdates,
+      scheduleRevalidation: scheduler.scheduleRevalidation,
+      now: () => clock,
+    });
+    try {
+      const client = makeClient(server.port, 'alice');
+      await vi.waitFor(() => expect(scheduler.entries).toHaveLength(1));
+      const entry = requiredEntry(scheduler.entries[0]);
+
+      clock = 13_000;
+      entry.fn();
+      entry.fn();
+      await flush(10);
+      expect(aliceCalls).toBe(2);
+      expect(client.socket.readyState).toBe(WebSocket.OPEN);
+
+      clock = 14_500;
+      slowGate.reject(new Error('db timeout'));
+      expect(await withTimeout(client.closed, 1000)).toBe(CLOSE_FORBIDDEN);
+      expect(aliceCalls).toBe(2);
+      expect(entry.disposeCalls).toBe(1);
+      expect(scheduler.activeCount()).toBe(0);
     } finally {
       await server.close();
     }
@@ -622,4 +872,46 @@ describe('revalidation teardown, serialization, and stale-async safety', () => {
       await server.close();
     }
   });
+
+  it.each(['resolve-denial', 'reject-forbidden', 'reject-stale-transient'] as const)(
+    'manager ignores late %s settling after stop without calling onDenied',
+    async (settleMode) => {
+      let clock = 10_000;
+      const gate = deferred<unknown>();
+      const authorize = vi.fn(() => gate.promise);
+      const scheduler = createFakeScheduler();
+      const onDenied = vi.fn();
+      const manager = createRevalidationManager({
+        authorize,
+        intervalMs: 2000,
+        scheduleRevalidation: scheduler.scheduleRevalidation,
+        now: () => clock,
+      });
+      const handle = manager.start(
+        { workspaceId: WS_A, pageId: PAGE_A, subject: 'alice' },
+        onDenied,
+      );
+      const entry = requiredEntry(scheduler.entries[0]);
+      entry.fn();
+      expect(authorize).toHaveBeenCalledTimes(1);
+
+      handle.stop();
+      if (settleMode === 'resolve-denial') {
+        gate.resolve(false);
+      } else if (settleMode === 'reject-forbidden') {
+        gate.reject(new NotNoteError('forbidden', 'late denial'));
+      } else {
+        clock = 20_000;
+        gate.reject(new Error('late db timeout'));
+      }
+      await flush(30);
+
+      expect(onDenied).not.toHaveBeenCalled();
+      expect(entry.disposeCalls).toBe(1);
+      expect(scheduler.activeCount()).toBe(0);
+      entry.fn();
+      await flush(10);
+      expect(authorize).toHaveBeenCalledTimes(1);
+    },
+  );
 });

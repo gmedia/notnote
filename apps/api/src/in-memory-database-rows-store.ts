@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { NotNoteError } from '@notnote/shared';
-import { isPlainObject, validateCreateDatabaseInput } from './database-rows.js';
+import {
+  isPlainObject,
+  parseViewBody,
+  readStoredViewConfig,
+  validateCreateDatabaseInput,
+  validateViewConfigForTypes,
+} from './database-rows.js';
 import {
   matchesValidatedFilter,
   validateListRowsQuery,
@@ -11,6 +17,8 @@ import type {
   DatabasePropertyDto,
   DatabaseRowDto,
   DatabaseRowsStore,
+  DatabaseViewConfigDto,
+  DatabaseViewDto,
 } from './database-rows.js';
 import type { ListRowsQuery, ListRowsSort, RowValues } from './database-rows.js';
 import { isUuid } from './repository.js';
@@ -28,6 +36,12 @@ type DsRec = Rec & { databaseId: string; title: string };
 type PropRec = DatabasePropertyDto & { workspaceId: string; dataSourceId: string };
 type PageRec = Rec & { title: string; parentId: null; kind: 'database_row' };
 type RowRec = Rec & { dataSourceId: string; pageId: string; values: RowValues };
+type ViewRec = Rec & {
+  dataSourceId: string;
+  name: string;
+  config: DatabaseViewConfigDto;
+  position: number;
+};
 
 export type InMemoryDatabaseRowsSnapshot = {
   databases: DbRec[];
@@ -50,6 +64,13 @@ const toRowDto = (r: RowRec): DatabaseRowDto => ({
   id: r.id,
   pageId: r.pageId,
   values: structuredClone(r.values),
+});
+const toViewDto = (v: ViewRec): DatabaseViewDto => ({
+  id: v.id,
+  dataSourceId: v.dataSourceId,
+  name: v.name,
+  config: readStoredViewConfig(v.config),
+  position: v.position,
 });
 
 function sortText(values: RowValues, prop: string): string | null {
@@ -95,6 +116,7 @@ export function createInMemoryDatabaseRowsStore(
   const propsByDs = new Map<string, PropRec[]>();
   const pages = new Map<string, PageRec>();
   const rows = new Map<string, RowRec>();
+  const views = new Map<string, ViewRec>();
   const key = (wsId: string, id: string): string => `${wsId}:${id}`;
 
   async function requireMembership(userId: string, wsId: string): Promise<void> {
@@ -206,6 +228,82 @@ export function createInMemoryDatabaseRowsStore(
         out.push({ id: d.id, dataSourceId, title: d.title, properties });
       }
       return out;
+    },
+
+    async listViews(userId, wsId, dsId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      return [...views.values()]
+        .filter((v) => v.workspaceId === ws && v.dataSourceId === ds)
+        .sort((a, b) => (a.position !== b.position ? a.position - b.position : cmp(a.id, b.id)))
+        .map(toViewDto);
+    },
+
+    async createView(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const parsed = parseViewBody(body);
+      const config = validateViewConfigForTypes(
+        typeMap(ws, ds),
+        parsed.hasConfig ? parsed.config : {},
+      );
+      let maxPosition = -1;
+      for (const v of views.values()) {
+        if (v.workspaceId !== ws || v.dataSourceId !== ds) continue;
+        if (v.name === parsed.name)
+          throw new NotNoteError('view_name_conflict', 'View name already exists in data source');
+        if (v.position > maxPosition) maxPosition = v.position;
+      }
+      const id = nextId((x) => views.has(key(ws, x)));
+      const rec: ViewRec = {
+        id,
+        workspaceId: ws,
+        dataSourceId: ds,
+        name: parsed.name,
+        config,
+        position: maxPosition + 1,
+      };
+      views.set(key(ws, id), rec);
+      return toViewDto(rec);
+    },
+
+    async updateView(userId, wsId, dsId, viewId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const existing = views.get(key(ws, vid));
+      if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
+        throw new NotNoteError('view_not_found', 'View not found');
+      const parsed = parseViewBody(body);
+      const config = parsed.hasConfig
+        ? validateViewConfigForTypes(typeMap(ws, ds), parsed.config)
+        : readStoredViewConfig(existing.config);
+      for (const v of views.values()) {
+        if (v.workspaceId !== ws || v.dataSourceId !== ds || v.id === vid) continue;
+        if (v.name === parsed.name)
+          throw new NotNoteError('view_name_conflict', 'View name already exists in data source');
+      }
+      const updated: ViewRec = { ...existing, name: parsed.name, config };
+      views.set(key(ws, vid), updated);
+      return toViewDto(updated);
+    },
+
+    async deleteView(userId, wsId, dsId, viewId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const existing = views.get(key(ws, vid));
+      if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
+        throw new NotNoteError('view_not_found', 'View not found');
+      views.delete(key(ws, vid));
     },
 
     snapshot() {

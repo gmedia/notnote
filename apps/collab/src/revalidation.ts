@@ -58,7 +58,7 @@ function isAccessLevel(value: string): value is AccessLevel {
   return ACCESS_LEVELS.some((level) => level === value);
 }
 
-function isEditAuthorized(result: unknown): boolean {
+export function isEditAuthorized(result: unknown): boolean {
   if (result === undefined || result === true) {
     return true;
   }
@@ -100,8 +100,15 @@ export function createRevalidationManager(
         active.delete(handle);
       };
 
+      const isStale = (): boolean => now() - lastAuthorizedAt > MAX_REVALIDATION_STALENESS_MS;
+
       const runTick = async (): Promise<void> => {
         try {
+          if (isStale()) {
+            stop();
+            onDenied();
+            return;
+          }
           const result = await authorize({
             workspaceId: identity.workspaceId,
             pageId: identity.pageId,
@@ -121,7 +128,7 @@ export function createRevalidationManager(
           if (stopped) {
             return;
           }
-          if (isExplicitDenial(error) || now() - lastAuthorizedAt > MAX_REVALIDATION_STALENESS_MS) {
+          if (isExplicitDenial(error) || isStale()) {
             stop();
             onDenied();
           }
