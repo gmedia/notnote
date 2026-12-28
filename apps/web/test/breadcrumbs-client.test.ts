@@ -176,6 +176,46 @@ describe('createBreadcrumbsClient', () => {
     ).rejects.toThrow('Invalid breadcrumbs response');
   });
 
+  it('reports a connection lost while reading the body instead of a malformed response', async () => {
+    const interrupted =
+      (status: number): typeof fetch =>
+      () =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new TypeError('terminated'));
+              },
+            }),
+            { status },
+          ),
+        );
+    const listWith = (status: number): Promise<unknown> =>
+      captureError(
+        createBreadcrumbsClient({
+          workspaceId: ws,
+          subject: 'alice',
+          fetchImpl: interrupted(status),
+        }).listBreadcrumbs(pageId),
+      );
+
+    const lost = await listWith(200);
+    expect(lost).toBeInstanceOf(ApiClientError);
+    if (!(lost instanceof ApiClientError)) throw new Error('Expected ApiClientError');
+    expect(lost.status).toBe(0);
+    expect(lost.code).toBe('network_error');
+    expect(lost.message).toBe('Lost the connection to the API');
+
+    const unreadable = await listWith(503);
+    expect(unreadable).toBeInstanceOf(ApiClientError);
+    if (!(unreadable instanceof ApiClientError)) throw new Error('Expected ApiClientError');
+    expect(unreadable.status).toBe(503);
+    expect(unreadable.code).toBeNull();
+    expect(unreadable.message).toBe(
+      'Request failed with status 503 and the error details could not be read',
+    );
+  });
+
   it('maps transport failures to network_error and validates stub subject', async () => {
     const throwingFetch: typeof fetch = () =>
       Promise.reject(new TypeError('ECONNREFUSED 127.0.0.1:1'));

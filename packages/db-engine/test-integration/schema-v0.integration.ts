@@ -9,6 +9,7 @@ import {
   getPageSnapshotPointer,
   loadMigrations,
   readClosureDelta,
+  readPageUpdatesByByteBudget,
   readPageUpdatesSince,
   rollbackMigrations,
   runMigrations,
@@ -2750,6 +2751,198 @@ test('snapshot pointer CAS delete and list over RLS', { timeout: 120_000 }, asyn
     }
     if (cleanupErrors.length > 0) {
       throw new AggregateError(cleanupErrors, 'snapshot prune integration cleanup failed');
+    }
+  }
+});
+
+test('byte budget doc_updates reader over RLS', { timeout: 120_000 }, async () => {
+  const budgetDb = `notnote_it_${randomBytes(6).toString('hex')}`;
+  assert.match(budgetDb, /^notnote_it_[0-9a-f]{12}$/);
+  const budgetAdminUrl = withDatabaseName(adminBaseUrl, budgetDb);
+  const budgetAppUrl = withDatabaseName(appBaseUrl, budgetDb);
+  const budgetPoolErrors: Error[] = [];
+  const budgetOpenPools: Pool[] = [];
+  const trackBudgetPool = (config: { connectionString: string; max: number }): Pool => {
+    const pool = new Pool(config);
+    pool.on('error', (error: Error) => {
+      budgetPoolErrors.push(error);
+    });
+    budgetOpenPools.push(pool);
+    return pool;
+  };
+
+  const budgetMaintenancePool = new Pool({ connectionString: adminBaseUrl, max: 1 });
+  budgetMaintenancePool.on('error', (error: Error) => {
+    budgetPoolErrors.push(error);
+  });
+  let createdBudgetDb = false;
+
+  try {
+    await withDeadline(
+      budgetMaintenancePool.query(`CREATE DATABASE "${budgetDb}" TEMPLATE template0`),
+      30_000,
+      'create byte budget temporary database',
+    );
+    createdBudgetDb = true;
+
+    const adminPool = trackBudgetPool({ connectionString: budgetAdminUrl, max: 2 });
+    const appPool = trackBudgetPool({ connectionString: budgetAppUrl, max: 4 });
+    assert.deepEqual(
+      await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on budget DB'),
+      ['0001', '0002'],
+    );
+
+    const w1 = randomUUID();
+    const w2 = randomUUID();
+    const p1 = randomUUID();
+    const p2 = randomUUID();
+    await adminPool.query(
+      'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3), ($4, $5, $6)',
+      [
+        w1,
+        'Byte Budget Workspace 1',
+        `budget-w1-${w1.slice(0, 8)}`,
+        w2,
+        'Byte Budget Workspace 2',
+        `budget-w2-${w2.slice(0, 8)}`,
+      ],
+    );
+    await adminPool.query(
+      "INSERT INTO pages (workspace_id, id, title, kind) VALUES ($1, $2, $3, 'page'), ($4, $5, $6, 'page')",
+      [w1, p1, 'Byte budget page P1', w2, p2, 'Byte budget page P2'],
+    );
+
+    await withWorkspaceTransaction(appPool, w1, async (client) => {
+      for (let i = 1; i <= 12; i += 1) {
+        const payload = new Uint8Array(50).fill(i);
+        await client.query(
+          'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3)',
+          [w1, p1, payload],
+        );
+      }
+    });
+    await withWorkspaceTransaction(appPool, w2, async (client) => {
+      const payload = new Uint8Array(50).fill(99);
+      await client.query(
+        'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3)',
+        [w2, p2, payload],
+      );
+    });
+
+    const assertPayload = (data: Uint8Array | undefined, fill: number): void => {
+      assert.ok(data, 'chunk data must exist');
+      assert.equal(data.byteLength, 50);
+      assert.deepEqual(
+        Array.from(data),
+        Array.from({ length: 50 }, () => fill),
+      );
+    };
+
+    const first = await readPageUpdatesByByteBudget(appPool, w1, p1, 0, 120);
+    assert.deepEqual(
+      first.updates.map((item) => item.seq),
+      ['1', '2'],
+    );
+    assert.equal(first.updates.length, 2);
+    assert.equal(first.totalBytes, 100);
+    assert.equal(first.nextAfterSeq, '2');
+    assert.equal(first.scannedCount, 12);
+    assert.equal(first.remainingInScanCount, 10);
+    assert.equal(first.remainingInScanCount, first.scannedCount - 2);
+    for (const item of first.updates) {
+      assert.equal(item.byteLength, 50);
+      assertPayload(item.data, Number(item.seq));
+    }
+
+    const second = await readPageUpdatesByByteBudget(appPool, w1, p1, '2', 1000);
+    assert.deepEqual(
+      second.updates.map((item) => item.seq),
+      ['3', '4', '5', '6', '7', '8', '9', '10', '11', '12'],
+    );
+    assert.equal(second.totalBytes, 500);
+    assert.equal(second.nextAfterSeq, '12');
+    assert.equal(second.scannedCount, 10);
+    assert.equal(second.remainingInScanCount, 0);
+    for (const item of second.updates) {
+      assert.equal(item.byteLength, 50);
+      assertPayload(item.data, Number(item.seq));
+    }
+
+    const oversized = await readPageUpdatesByByteBudget(appPool, w1, p1, 0, 10);
+    assert.deepEqual(oversized.updates, []);
+    assert.equal(oversized.totalBytes, 0);
+    assert.equal(oversized.nextAfterSeq, null);
+    assert.equal(oversized.scannedCount, 12);
+    assert.equal(oversized.remainingInScanCount, 12);
+
+    const crossWorkspace = await readPageUpdatesByByteBudget(appPool, w2, p1, 0, 1000);
+    assert.deepEqual(crossWorkspace.updates, []);
+    assert.equal(crossWorkspace.totalBytes, 0);
+    assert.equal(crossWorkspace.nextAfterSeq, null);
+    assert.equal(crossWorkspace.scannedCount, 0);
+    assert.equal(crossWorkspace.remainingInScanCount, 0);
+
+    const w2Batch = await readPageUpdatesByByteBudget(appPool, w2, p2, 0, 1000);
+    assert.deepEqual(
+      w2Batch.updates.map((item) => item.seq),
+      ['1'],
+    );
+    assert.equal(w2Batch.totalBytes, 50);
+    assert.equal(w2Batch.nextAfterSeq, '1');
+
+    assert.equal(
+      await countRows(
+        adminPool,
+        'SELECT count(*)::int AS count FROM doc_updates WHERE page_id = $1',
+        [p1],
+      ),
+      12,
+      'reader is strictly read-only and never inserts into doc_updates',
+    );
+    assert.deepEqual(budgetPoolErrors, [], 'no idle-client pool errors expected');
+  } finally {
+    const cleanupErrors: unknown[] = [];
+    for (const pool of [...budgetOpenPools].reverse()) {
+      try {
+        await withDeadline(pool.end(), 10_000, 'close byte budget pool');
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    budgetOpenPools.length = 0;
+    try {
+      if (createdBudgetDb) {
+        await withDeadline(
+          waitForZeroBackends(budgetMaintenancePool, budgetDb),
+          15_000,
+          'zero backends on byte budget DB before drop',
+        );
+        await withDeadline(
+          budgetMaintenancePool.query(`DROP DATABASE IF EXISTS "${budgetDb}" WITH (FORCE)`),
+          30_000,
+          'drop byte budget temp database',
+        );
+        const remaining = await budgetMaintenancePool.query<{ count: number }>(
+          'SELECT count(*)::int AS count FROM pg_database WHERE datname = $1',
+          [budgetDb],
+        );
+        assert.equal(remaining.rows[0]?.count, 0, 'byte budget temp database must be dropped');
+      }
+    } catch (error) {
+      cleanupErrors.push(error);
+    } finally {
+      try {
+        await withDeadline(
+          budgetMaintenancePool.end(),
+          10_000,
+          'close byte budget maintenance pool',
+        );
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(cleanupErrors, 'byte budget integration cleanup failed');
     }
   }
 });

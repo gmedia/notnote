@@ -46,7 +46,6 @@ export function App({ store }: { readonly store: ShellStore }) {
   useEffect(() => {
     if (selectedWorkspaceId === null || selectedPageId === null || scopeKey === null) return;
     let cancelled = false;
-    setBreadcrumbsState({ key: scopeKey, status: 'loading', items: [], error: null });
     const client = createBreadcrumbsClient({ workspaceId: selectedWorkspaceId, subject });
     void client.listBreadcrumbs(selectedPageId).then(
       (items) => {

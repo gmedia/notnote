@@ -53,7 +53,15 @@ function parseBreadcrumbsResponse(value: unknown): readonly BreadcrumbItem[] | n
 }
 
 async function parseErrorMessage(res: Response): Promise<{ message: string; code: string | null }> {
-  const text = await res.text().catch(() => '');
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    return {
+      message: `Request failed with status ${res.status} and the error details could not be read`,
+      code: null,
+    };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
@@ -109,7 +117,18 @@ export function createBreadcrumbsClient(options: BreadcrumbsClientOptions): Brea
         const failure = await parseErrorMessage(res);
         throw new ApiClientError(failure.message, res.status, failure.code);
       }
-      const data: unknown = await res.json().catch(() => null);
+      let text: string;
+      try {
+        text = await res.text();
+      } catch {
+        throw new ApiClientError('Lost the connection to the API', 0, 'network_error');
+      }
+      let data: unknown;
+      try {
+        data = JSON.parse(text) as unknown;
+      } catch {
+        throw new Error('Invalid breadcrumbs response');
+      }
       const ancestors = parseBreadcrumbsResponse(data);
       if (ancestors === null) {
         throw new Error('Invalid breadcrumbs response');
