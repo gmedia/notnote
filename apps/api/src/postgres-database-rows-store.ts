@@ -1,4 +1,5 @@
 import { withWorkspaceTransaction } from '@notnote/db-engine';
+import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -6,6 +7,7 @@ import {
   attachRawViewConfigJson,
   buildListRowsSql,
   firstTitleProperty,
+  isDatabaseGrantLevel,
   isPlainObject,
   parseRowPatchBody,
   readStoredViewConfig,
@@ -21,6 +23,7 @@ import {
 } from './database-rows.js';
 import type {
   CreatedDatabaseDto,
+  DatabaseGrantDto,
   DatabasePropertyDto,
   DatabasePropertyType,
   DatabaseRowDto,
@@ -95,6 +98,14 @@ export const NEXT_PROPERTY_POSITION_SQL =
   'SELECT COALESCE((SELECT max(position) + 1 FROM properties WHERE workspace_id = $1 AND data_source_id = $2), 0)::int AS position';
 export const INSERT_PROPERTY_COLUMN_SQL =
   'INSERT INTO properties (workspace_id, data_source_id, name, type, position) VALUES ($1, $2, $3, $4, $5) RETURNING name, type, position';
+export const SELECT_DATABASE_ID_SQL =
+  'SELECT id FROM databases WHERE workspace_id = $1 AND id = $2';
+export const DATABASE_TARGET_MEMBERSHIP_SQL =
+  'SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2';
+export const UPSERT_DATABASE_GRANT_SQL =
+  'INSERT INTO grants (workspace_id, database_id, user_id, level) VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, database_id, user_id) WHERE database_id IS NOT NULL AND user_id IS NOT NULL DO UPDATE SET level = EXCLUDED.level, updated_at = now() RETURNING database_id, user_id, level';
+export const LIST_DATABASE_GRANTS_SQL =
+  'SELECT database_id, user_id, level FROM grants WHERE workspace_id = $1 AND database_id = $2 AND user_id IS NOT NULL ORDER BY user_id ASC';
 
 export type PostgresDatabaseRowsStoreOptions = { readonly pool: Pool };
 type DbRow = {
@@ -109,6 +120,8 @@ type DbRow = {
   position?: unknown;
   config?: unknown;
   config_text?: unknown;
+  user_id?: unknown;
+  level?: unknown;
 };
 
 function requireUuid(value: unknown, code: string, label: string): string {
@@ -127,6 +140,22 @@ function toRowDto(row: DbRow | undefined): DatabaseRowDto {
   const id = String(row.id).toLowerCase();
   const pageId = String(row.page_id).toLowerCase();
   return { id, pageId, values: structuredClone(row.values) };
+}
+
+function parseDatabaseGrantLevel(value: unknown): AccessLevel {
+  if (!isDatabaseGrantLevel(value)) throw new Error('Unexpected grant level in database row');
+  return value;
+}
+
+function toDatabaseGrantDto(row: DbRow | undefined): DatabaseGrantDto {
+  if (row === undefined || typeof row.database_id !== 'string' || typeof row.user_id !== 'string') {
+    throw new Error('Unexpected database grant row');
+  }
+  return {
+    databaseId: row.database_id.toLowerCase(),
+    userId: row.user_id.toLowerCase(),
+    level: parseDatabaseGrantLevel(row.level),
+  };
 }
 
 function toViewDto(row: DbRow | undefined): DatabaseViewDto {
@@ -479,6 +508,47 @@ export function createPostgresDatabaseRowsStore(
         if (!Number.isInteger(insertedPosition) || insertedPosition < 0)
           throw new Error('Bad inserted property position');
         return { name: row.name, type: row.type, position: insertedPosition };
+      });
+    },
+
+    async putDatabaseGrant(userId, wsId, databaseId, targetUserId, level) {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const db = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      const target = requireUuid(targetUserId, 'invalid_body', 'userId');
+      if (!isDatabaseGrantLevel(level))
+        throw new NotNoteError('invalid_body', 'level must be none, read, comment, edit, manage');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, callerId);
+        const found = await client.query(SELECT_DATABASE_ID_SQL, [ws, db]);
+        if (found.rows.length === 0)
+          throw new NotNoteError('database_not_found', 'Database not found');
+        const targetMembership = await client.query(DATABASE_TARGET_MEMBERSHIP_SQL, [ws, target]);
+        if (targetMembership.rows.length === 0)
+          throw new NotNoteError('invalid_body', 'Target user must be a member of this workspace');
+        const upserted = await client.query<DbRow>(UPSERT_DATABASE_GRANT_SQL, [
+          ws,
+          db,
+          target,
+          level,
+        ]);
+        const row = upserted.rows[0];
+        if (row === undefined) throw new Error('Grant upsert returned no row');
+        return toDatabaseGrantDto(row);
+      });
+    },
+
+    async listDatabaseGrants(userId, wsId, databaseId) {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const db = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, callerId);
+        const found = await client.query(SELECT_DATABASE_ID_SQL, [ws, db]);
+        if (found.rows.length === 0)
+          throw new NotNoteError('database_not_found', 'Database not found');
+        const listed = await client.query<DbRow>(LIST_DATABASE_GRANTS_SQL, [ws, db]);
+        return listed.rows.map((row) => toDatabaseGrantDto(row));
       });
     },
   };
