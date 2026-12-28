@@ -31,7 +31,10 @@ describe('database engine contract', () => {
     expect(FILTER_OPERATORS).toContain('within');
   });
 
-  it('does not silently compile before Phase 2', () => {
-    expect(() => compileView({ filters: [], sorts: [] })).toThrow(/Phase 2/);
+  it('compiles an empty view config to WHERE TRUE', () => {
+    expect(compileView({ filters: [], sorts: [] })).toEqual({
+      sql: 'WHERE TRUE',
+      parameters: [],
+    });
   });
 });
