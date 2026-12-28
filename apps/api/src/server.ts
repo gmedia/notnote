@@ -415,8 +415,8 @@ function matchRoute(pathname: string): MatchedRoute | null {
         shape: 'dataSourceProperties',
         param: w,
         secondParam: ds,
-        allow: 'POST',
-        methods: ['POST'],
+        allow: 'GET, POST',
+        methods: ['GET', 'POST'],
       };
   }
   const importMatch = /^\/v1\/workspaces\/([^/]+)\/imports\/synthetic$/.exec(pathname);
@@ -1096,6 +1096,14 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
       if (route.shape === 'dataSourceProperties') {
         const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
         const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        if (method === 'GET') {
+          request.resume();
+          const listFn = databaseRowsStore.listDataSourceProperties;
+          if (!listFn) throw new NotNoteError('data_source_not_found', 'Not found');
+          const list = await listFn.call(databaseRowsStore, userId, workspaceId, dataSourceId);
+          sendJson(response, 200, { properties: list });
+          return;
+        }
         const body = await readJsonObject(request);
         const addProperty = databaseRowsStore.addProperty;
         if (!addProperty) throw new NotNoteError('data_source_not_found', 'Not found');

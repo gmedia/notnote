@@ -2873,3 +2873,227 @@ test('get single database view over Postgres RLS', { timeout: 120_000 }, async (
     }
   }
 });
+
+test('data source properties list over Postgres RLS', { timeout: 120_000 }, async () => {
+  type PropShape = { name: string; type: string; position: number };
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_dsplist_it_' + randomBytes(6).toString('hex');
+  const urlForDb = (base: string, db: string) =>
+    Object.assign(new URL(base), { pathname: `/${db}` }).href;
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: urlForDb(adminBase, testDb), max: 4 });
+  const appPool = new Pool({ connectionString: urlForDb(appBase, testDb), max: 2 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  let done: Promise<number> | undefined;
+  let createdDb = false;
+  const out: string[] = [];
+  const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    createdDb = true;
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    const roleRes = await appPool.query(
+      'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
+    );
+    assert.deepEqual(roleRes.rows[0], { u: 'notnote_app', rolsuper: false, rolbypassrls: false });
+    const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
+    for (const subj of ['dpl-alice', 'dpl-bob']) {
+      const uid = resolveStubUserId(subj);
+      await aq('INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)', [
+        uid,
+        'stub:' + subj,
+        subj,
+      ]);
+    }
+    const wsA = randomUUID();
+    const wsB = randomUUID();
+    for (const [ws, label] of [
+      [wsA, 'A'],
+      [wsB, 'B'],
+    ] as const) {
+      await aq(WS_SQL, [ws, 'DplWs' + label, 'itdpl' + label.toLowerCase() + '-' + ws.slice(0, 8)]);
+    }
+    await aq(MEM_SQL, [wsA, resolveStubUserId('dpl-alice')]);
+    await aq(MEM_SQL, [wsB, resolveStubUserId('dpl-alice')]);
+    await aq(MEM_SQL, [wsB, resolveStubUserId('dpl-bob')]);
+
+    const running = runServer({
+      env: {
+        API_PORT: '0',
+        DATABASE_URL: urlForDb(appBase, testDb),
+        DATABASE_ADMIN_URL: urlForDb(adminBase, testDb),
+      },
+      signals,
+      stdout: {
+        write: (s: string) => {
+          out.push(s);
+        },
+      },
+      stderr: {
+        write: (s: string) => {
+          errs.push(s);
+        },
+      },
+      stopLimitMs: 2_000,
+    });
+    done = running;
+    for (let i = 0; i < 200 && out.join('').indexOf('Listening on http://') === -1; i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const logText = out.join('');
+    const marker = 'Listening on http://';
+    const markerAt = logText.indexOf(marker);
+    const url =
+      markerAt === -1
+        ? ''
+        : (logText
+            .slice(markerAt + 'Listening on '.length)
+            .split('\n')[0]
+            ?.trim() ?? '');
+    assert.ok(url.startsWith('http://'), 'server listening URL not found: ' + logText);
+    const call = async (m: string, pth: string, subj?: string, b?: unknown) => {
+      const headers: Record<string, string> = {};
+      if (subj !== undefined) headers['authorization'] = 'Bearer stub:' + subj;
+      if (b !== undefined) headers['content-type'] = 'application/json';
+      const payload = b !== undefined && m !== 'GET' ? JSON.stringify(b) : undefined;
+      const init = { method: m, headers, ...(payload === undefined ? {} : { body: payload }) };
+      const res = await fetch(url + pth, init);
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, headers: res.headers, text, json };
+    };
+    const codeOf = (j: unknown) => (j as { error?: { code?: string } }).error?.code ?? '';
+    const propUrl = (wsId: string, dsId: string) =>
+      `/v1/workspaces/${wsId}/data-sources/${dsId}/properties`;
+    const sqlRows = async (wsId: string, dsId: string): Promise<PropShape[]> => {
+      const r = await adminPool.query<PropShape>(
+        'SELECT name, type, position FROM properties WHERE workspace_id=$1 AND data_source_id=$2 ORDER BY position ASC',
+        [wsId, dsId],
+      );
+      return r.rows.map((row) => ({ name: row.name, type: row.type, position: row.position }));
+    };
+
+    const dbA = await call('POST', dbP(wsA), 'dpl-alice', {
+      title: 'PropList DB A',
+      properties: [
+        p('Name', 'title'),
+        p('Notes', 'text'),
+        p('Score', 'number'),
+        p('Stage', 'select'),
+        p('Due', 'date'),
+      ],
+    });
+    assert.equal(dbA.status, 201, dbA.text);
+    const dsA = (dbA.json as { dataSourceId: string }).dataSourceId;
+    const dbB = await call('POST', dbP(wsB), 'dpl-bob', {
+      title: 'PropList DB B',
+      properties: [p('Name', 'title')],
+    });
+    assert.equal(dbB.status, 201, dbB.text);
+    const dsB = (dbB.json as { dataSourceId: string }).dataSourceId;
+
+    const got1 = await call('GET', propUrl(wsA, dsA), 'dpl-alice');
+    assert.equal(got1.status, 200, got1.text);
+    assert.deepEqual(Object.keys(got1.json as object), ['properties']);
+    const list1 = (got1.json as { properties: PropShape[] }).properties;
+    assert.equal(list1.length, 5);
+    assert.deepEqual(
+      list1.map((item) => item.type),
+      ['title', 'text', 'number', 'select', 'date'],
+    );
+    assert.deepEqual(
+      list1.map((item) => item.position),
+      [0, 1, 2, 3, 4],
+    );
+    for (const item of list1) {
+      assert.deepEqual(Object.keys(item).sort(), ['name', 'position', 'type']);
+    }
+    assert.deepEqual(list1, await sqlRows(wsA, dsA));
+
+    assert.equal(await countSql(appPool, CNT + 'properties', []), 0);
+
+    const totalPropsBefore = await countSql(adminPool, CNT + 'properties', []);
+    const wsAPropsBefore = await countSql(adminPool, CNT + 'properties WHERE workspace_id = $1', [
+      wsA,
+    ]);
+    for (const subj of ['dpl-alice', 'dpl-bob']) {
+      const cross = await call('GET', propUrl(wsB, dsA), subj);
+      assert.equal(cross.status, 404, cross.text);
+      assert.equal(codeOf(cross.json), 'data_source_not_found');
+      assert.equal(cross.text.includes('Stage'), false);
+      assert.equal(cross.text.includes(dsA), false);
+    }
+    const nonMember = await call('GET', propUrl(wsA, dsA), 'dpl-bob');
+    assert.equal(nonMember.status, 404, nonMember.text);
+    assert.equal(codeOf(nonMember.json), 'workspace_not_found');
+    const nonMemberPost = await call('POST', propUrl(wsA, dsA), 'dpl-bob', p('X', 'text'));
+    assert.equal(nonMemberPost.status, nonMember.status);
+    assert.equal(await countSql(adminPool, CNT + 'properties', []), totalPropsBefore);
+    assert.equal(
+      await countSql(adminPool, CNT + 'properties WHERE workspace_id = $1', [wsA]),
+      wsAPropsBefore,
+    );
+
+    const added = await call('POST', propUrl(wsA, dsA), 'dpl-alice', p('Workflow', 'status'));
+    assert.equal(added.status, 201, added.text);
+    assert.deepEqual(added.json, { name: 'Workflow', type: 'status', position: 5 });
+
+    const got2 = await call('GET', propUrl(wsA, dsA), 'dpl-alice');
+    assert.equal(got2.status, 200, got2.text);
+    const list2 = (got2.json as { properties: PropShape[] }).properties;
+    assert.equal(list2.length, list1.length + 1);
+    assert.deepEqual(
+      list2.map((item) => item.type),
+      ['title', 'text', 'number', 'select', 'date', 'status'],
+    );
+    assert.deepEqual(list2, await sqlRows(wsA, dsA));
+    assert.notEqual(dsA, dsB);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(running, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    try {
+      if (done !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(done, 15_000), 0);
+      }
+    } finally {
+      try {
+        await Promise.all([appPool, adminPool].map((pl) => pl.end()));
+      } finally {
+        try {
+          if (createdDb) {
+            await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+          }
+          assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+          assert.equal(
+            await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]),
+            0,
+          );
+        } finally {
+          await maint.end();
+        }
+      }
+    }
+  }
+});

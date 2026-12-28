@@ -69,6 +69,8 @@ export const LIST_DATA_SOURCES_SQL =
   'SELECT id, database_id FROM data_sources WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
 export const LIST_PROPERTIES_SQL =
   'SELECT data_source_id, name, type, position FROM properties WHERE workspace_id = $1 ORDER BY position ASC';
+export const LIST_DATA_SOURCE_PROPERTIES_SQL =
+  'SELECT name, type, position FROM properties WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC, id ASC';
 export const SELECT_DATABASE_SQL =
   'SELECT id, title FROM databases WHERE workspace_id = $1 AND id = $2';
 export const SELECT_DATABASE_FOR_UPDATE_SQL =
@@ -558,6 +560,24 @@ export function createPostgresDatabaseRowsStore(
         if (!Number.isInteger(insertedPosition) || insertedPosition < 0)
           throw new Error('Bad inserted property position');
         return { name: row.name, type: row.type, position: insertedPosition };
+      });
+    },
+
+    async listDataSourceProperties(userId, wsId, dsId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        const res = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
+        const out: DatabasePropertyDto[] = [];
+        for (const row of res.rows) {
+          const { name, type, position } = row;
+          if (typeof name !== 'string' || !isDatabasePropertyType(type)) continue;
+          if (typeof position !== 'number' || !Number.isInteger(position)) continue;
+          out.push({ name, type, position });
+        }
+        return out;
       });
     },
 
