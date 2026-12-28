@@ -1,6 +1,6 @@
-import { createElement as h } from 'react';
+import { createElement as h, isValidElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ApiClientError } from '../src/api.js';
 import {
   createGrantClient,
@@ -37,7 +37,7 @@ function makeFakeFetch(steps: ReadonlyArray<Step | Response>) {
 
 function makeClient(fetchImpl: typeof fetch, workspaceId = 'ws-1', baseUrl?: string) {
   return createGrantClient({
-    baseUrl,
+    ...(baseUrl === undefined ? {} : { baseUrl }),
     subject: 'alice',
     workspaceId,
     fetchImpl,
@@ -50,11 +50,11 @@ function requireRequest(requests: readonly Req[], index: number): Req {
   return req;
 }
 
+const RESOLVED_WITHOUT_ERROR: unique symbol = Symbol('Expected promise to reject');
+
 async function captureError(promise: Promise<unknown>): Promise<unknown> {
   return promise.then(
-    () => {
-      throw new Error('Expected promise to reject');
-    },
+    () => Promise.reject(RESOLVED_WITHOUT_ERROR),
     (error: unknown) => error,
   );
 }
@@ -262,5 +262,222 @@ describe('PageSharingPanel Current grants initial markup', () => {
     expect(html).not.toContain('data-testid="page-grant-row"');
     expect(html).not.toContain('data-testid="page-grants-empty"');
     expect(html).not.toContain('data-testid="grant-list-error"');
+  });
+});
+
+function isRecordProps(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function propsOfElement(node: unknown): Record<string, unknown> {
+  if (!isValidElement(node) || !isRecordProps(node.props)) {
+    throw new Error('Expected React element with object props');
+  }
+  return node.props;
+}
+
+describe('PageSharingPanel per-user revoke state', () => {
+  it('runs concurrent revokes on different rows, blocks same-row duplicates, and keeps rows on failed revoke', async () => {
+    const pageId = 'p-1';
+    const grantB: PageGrantItem = { pageId, userId: 'user-b', level: 'read' };
+    const grantC: PageGrantItem = { pageId, userId: 'user-c', level: 'edit' };
+    let serverItems: readonly PageGrantItem[] = [grantB, grantC];
+    const pendingDeletes: Array<{ userId: string; finish: (ok: boolean) => void }> = [];
+
+    const fetchImpl: typeof fetch = (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'DELETE') {
+        const userId = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1));
+        return new Promise<Response>((resolve) => {
+          pendingDeletes.push({
+            userId,
+            finish: (ok: boolean) => {
+              if (ok) {
+                serverItems = serverItems.filter((g) => g.userId !== userId);
+                resolve(new Response(null, { status: 204 }));
+              } else {
+                resolve(
+                  new Response(
+                    JSON.stringify({ error: { code: 'forbidden', message: 'Forbidden' } }),
+                    { status: 403 },
+                  ),
+                );
+              }
+            },
+          });
+        });
+      }
+      if (method === 'GET') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ grants: serverItems }), { status: 200 }),
+        );
+      }
+      return Promise.reject(new Error('Unexpected fetch method ' + method));
+    };
+
+    const st: unknown[] = [];
+    const effectDeps = new Map<number, readonly unknown[]>();
+    const effectCleanups = new Map<number, () => void>();
+    let cursor = 0;
+    let pendingEffects: Array<() => void> = [];
+
+    vi.resetModules();
+    vi.doMock('react', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('react')>();
+      return {
+        ...actual,
+        useState: (initial: unknown) => {
+          const i = cursor++;
+          if (st.length <= i) st.push(initial);
+          const setState = (next: unknown): void => {
+            st[i] = typeof next === 'function' ? Reflect.apply(next, undefined, [st[i]]) : next;
+          };
+          return [st[i], setState];
+        },
+        useRef: (initial: unknown) => {
+          const i = cursor++;
+          if (st.length <= i) st.push({ current: initial });
+          return st[i];
+        },
+        useEffect: (create: () => void | (() => void), deps: readonly unknown[] = []) => {
+          const i = cursor++;
+          const prevDeps = effectDeps.get(i);
+          const changed =
+            prevDeps === undefined ||
+            prevDeps.length !== deps.length ||
+            prevDeps.some((d, idx) => !Object.is(d, deps[idx]));
+          if (!changed) return;
+          pendingEffects.push(() => {
+            const prevCleanup = effectCleanups.get(i);
+            if (prevCleanup !== undefined) prevCleanup();
+            const cleanup = create();
+            if (typeof cleanup === 'function') effectCleanups.set(i, cleanup);
+            else effectCleanups.delete(i);
+            effectDeps.set(i, deps);
+          });
+        },
+      };
+    });
+
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    try {
+      const Panel = (await import('../src/components/page-sharing-panel.js')).PageSharingPanel;
+      const createClient = (opts: { workspaceId: string; subject: string }) =>
+        createGrantClient({ workspaceId: opts.workspaceId, subject: opts.subject, fetchImpl });
+
+      const renderListView = () => {
+        cursor = 0;
+        pendingEffects = [];
+        const rootProps = propsOfElement(
+          Panel({ workspaceId: 'ws-1', pageId, subject: 'alice', createClient }),
+        );
+        const rootKids = rootProps['children'];
+        if (!Array.isArray(rootKids)) throw new Error('Expected panel children');
+        const listElement = rootKids[2];
+        if (!isValidElement(listElement) || typeof listElement.type !== 'function') {
+          throw new Error('Expected CurrentGrantsList element');
+        }
+        const innerStart = cursor;
+        Reflect.apply(listElement.type, undefined, [listElement.props]);
+        const toRun = pendingEffects;
+        pendingEffects = [];
+        for (const run of toRun) run();
+        cursor = innerStart;
+        const sectionProps = propsOfElement(
+          Reflect.apply(listElement.type, undefined, [listElement.props]),
+        );
+        const sectionKids = sectionProps['children'];
+        if (!Array.isArray(sectionKids)) throw new Error('Expected section children');
+        const statusProps = propsOfElement(sectionKids[1]);
+        const alertNode = sectionKids[2];
+        const ulProps = propsOfElement(sectionKids[3]);
+        const liNodes = ulProps['children'];
+        if (!Array.isArray(liNodes)) throw new Error('Expected list children');
+        const rows = liNodes.map((liNode) => {
+          const liKids = propsOfElement(liNode)['children'];
+          if (!Array.isArray(liKids)) throw new Error('Expected row children');
+          const btnProps = propsOfElement(liKids[2]);
+          const onClick = btnProps['onClick'];
+          if (typeof onClick !== 'function') throw new Error('Expected button onClick');
+          const userId = String(propsOfElement(liNode)['data-user-id']);
+          return {
+            userId,
+            disabled: btnProps['disabled'] === true,
+            click: () => {
+              Reflect.apply(onClick, undefined, []);
+            },
+          };
+        });
+        const alertMessage = isValidElement(alertNode)
+          ? String(propsOfElement(alertNode)['children'])
+          : null;
+        return { state: statusProps['data-state'], alertMessage, rows };
+      };
+
+      type RowView = { userId: string; disabled: boolean; click: () => void };
+      const rowForId = (rows: readonly RowView[], id: string): RowView => {
+        const found = rows.find((r) => r.userId === id);
+        if (found === undefined) throw new Error('Missing row for ' + id);
+        return found;
+      };
+      const finishDelete = (userId: string, ok: boolean): void => {
+        const idx = pendingDeletes.findIndex((d) => d.userId === userId);
+        const entry = idx === -1 ? undefined : pendingDeletes[idx];
+        if (entry === undefined) throw new Error('No pending DELETE for ' + userId);
+        pendingDeletes.splice(idx, 1);
+        entry.finish(ok);
+      };
+
+      expect(renderListView().state).toBe('loading');
+      await settle();
+      let v = renderListView();
+      expect(v.state).toBe('ready');
+      expect(v.rows.map((r) => r.userId)).toEqual(['user-b', 'user-c']);
+      expect(v.rows.map((r) => r.disabled)).toEqual([false, false]);
+
+      rowForId(v.rows, 'user-b').click();
+      v = renderListView();
+      expect(rowForId(v.rows, 'user-b').disabled).toBe(true);
+      expect(rowForId(v.rows, 'user-c').disabled).toBe(false);
+      expect(pendingDeletes.map((d) => d.userId)).toEqual(['user-b']);
+
+      rowForId(v.rows, 'user-b').click();
+      expect(pendingDeletes).toHaveLength(1);
+
+      rowForId(v.rows, 'user-c').click();
+      v = renderListView();
+      expect(rowForId(v.rows, 'user-b').disabled).toBe(true);
+      expect(rowForId(v.rows, 'user-c').disabled).toBe(true);
+      expect(pendingDeletes.map((d) => d.userId)).toEqual(['user-b', 'user-c']);
+
+      finishDelete('user-c', false);
+      await settle();
+      v = renderListView();
+      expect(v.alertMessage).toBe('Forbidden');
+      expect(v.rows).toHaveLength(2);
+      expect(rowForId(v.rows, 'user-c').disabled).toBe(false);
+      expect(rowForId(v.rows, 'user-b').disabled).toBe(true);
+
+      finishDelete('user-b', true);
+      await settle();
+      v = renderListView();
+      expect(v.rows.map((r) => r.userId)).toEqual(['user-c']);
+      expect(rowForId(v.rows, 'user-c').disabled).toBe(false);
+
+      rowForId(v.rows, 'user-c').click();
+      finishDelete('user-c', true);
+      await settle();
+      v = renderListView();
+      expect(v.state).toBe('ready');
+      expect(v.rows).toHaveLength(0);
+      expect(pendingDeletes).toHaveLength(0);
+    } finally {
+      for (const cleanup of Array.from(effectCleanups.values()).reverse()) cleanup();
+      effectCleanups.clear();
+      vi.doUnmock('react');
+      vi.resetModules();
+    }
   });
 });

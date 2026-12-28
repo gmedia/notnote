@@ -23,6 +23,10 @@ async function switchUser(page: Page, subject: string) {
   await page.getByLabel('Stub user subject').fill(subject);
   await page.getByRole('button', { name: 'Switch user', exact: true }).click();
   await expect(page.getByLabel('Stub user subject')).toHaveValue(subject);
+  await countIs(page.locator('[data-state="workspaces-loading"]'), 0);
+  await countIs(page.locator('[data-state="workspaces-error"]'), 0);
+  await visible(page.locator('[data-state="workspaces-empty"], #workspace-switcher').first());
+  await countIs(page.locator('[data-state="pages-loading"]'), 0);
 }
 
 async function switchToAlice(page: Page) {
@@ -145,6 +149,9 @@ test('page grant list shows, persists, revokes, isolates scope, and hides rows o
   const userBId = randomUUID().toLowerCase();
   const userCId = randomUUID().toLowerCase();
   expect(userBId).not.toBe(userCId);
+  // UUID oidc_subject values resolve via resolveStubUserId to these exact lowercase user IDs.
+  const subjectB = userBId;
+  const subjectC = userCId;
   const page1Title = `Grants page one ${runId}`;
   const page2Title = `Grants page two ${runId}`;
 
@@ -159,14 +166,7 @@ test('page grant list shows, persists, revokes, isolates scope, and hides rows o
   const pool = new Pool({ connectionString: pgAdminUrl });
   try {
     const sqlU = 'INSERT INTO users(id, oidc_subject, display_name) VALUES($1,$2,$3),($4,$5,$6)';
-    await pool.query(sqlU, [
-      userBId,
-      'b-seed-' + runId,
-      'B ' + runId,
-      userCId,
-      'c-seed-' + runId,
-      'C ' + runId,
-    ]);
+    await pool.query(sqlU, [userBId, subjectB, 'B ' + runId, userCId, subjectC, 'C ' + runId]);
     const sqlM = 'INSERT INTO memberships(workspace_id,user_id) VALUES($1,$2),($3,$4)';
     await pool.query(sqlM, [workspaceId, userBId, workspaceId, userCId]);
     const mem = await pool.query(
@@ -264,7 +264,8 @@ test('page grant list shows, persists, revokes, isolates scope, and hides rows o
   );
   await expect(rowFor(page, userCId)).toHaveCount(0);
 
-  await switchUser(page, userCId);
+  await switchUser(page, subjectC);
+  await expect(switcher.locator('option[value="' + workspaceId + '"]')).toHaveCount(1);
   await openPageGrantsPanel(page, workspaceId, page1Id, 'error');
   const errorAlert = page.getByTestId('grant-list-error');
   await visible(errorAlert);

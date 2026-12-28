@@ -52,9 +52,10 @@ function CurrentGrantsList({
   const [listState, setListState] = useState<GrantsListState>('loading');
   const [listData, setListData] = useState<GrantsListData | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [revokingUserId, setRevokingUserId] = useState<string | null>(null);
+  const [revokingUserIds, setRevokingUserIds] = useState<readonly string[]>([]);
   const mountedRef = useRef(true);
-  const revokingRef = useRef<string | null>(null);
+  const revokingRef = useRef<Set<string>>(new Set());
+  const listFetchSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -65,17 +66,18 @@ function CurrentGrantsList({
 
   useEffect(() => {
     let cancelled = false;
+    const fetchSeq = ++listFetchSeqRef.current;
     setListState('loading');
     setErrorMessage(null);
     const load = async (): Promise<void> => {
       try {
         const items = await createClient({ workspaceId, subject }).listPageGrants(pageId);
-        if (cancelled) return;
+        if (cancelled || fetchSeq !== listFetchSeqRef.current) return;
         setListData({ key: scopeKey, items });
         setListState('ready');
         setErrorMessage(null);
       } catch (error) {
-        if (cancelled) return;
+        if (cancelled || fetchSeq !== listFetchSeqRef.current) return;
         setListData(null);
         setListState('error');
         setErrorMessage(formatErrorMessage(error));
@@ -88,14 +90,15 @@ function CurrentGrantsList({
   }, [scopeKey, reloadToken]);
 
   async function handleRevoke(targetUserId: string): Promise<void> {
-    if (revokingRef.current !== null) return;
-    revokingRef.current = targetUserId;
-    setRevokingUserId(targetUserId);
+    if (revokingRef.current.has(targetUserId)) return;
+    revokingRef.current.add(targetUserId);
+    setRevokingUserIds(Array.from(revokingRef.current));
     try {
       const client = createClient({ workspaceId, subject });
       await client.deletePageGrant(pageId, targetUserId);
+      const fetchSeq = ++listFetchSeqRef.current;
       const items = await client.listPageGrants(pageId);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || fetchSeq !== listFetchSeqRef.current) return;
       setListData({ key: scopeKey, items });
       setListState('ready');
       setErrorMessage(null);
@@ -104,8 +107,8 @@ function CurrentGrantsList({
       setListState('error');
       setErrorMessage(formatErrorMessage(error));
     } finally {
-      revokingRef.current = null;
-      if (mountedRef.current) setRevokingUserId(null);
+      revokingRef.current.delete(targetUserId);
+      if (mountedRef.current) setRevokingUserIds(Array.from(revokingRef.current));
     }
   }
 
@@ -132,7 +135,7 @@ function CurrentGrantsList({
               aria-label={'Revoke grant for ' + g.userId}
               data-testid="revoke-grant-button"
               data-user-id={g.userId}
-              disabled={revokingUserId === g.userId}
+              disabled={revokingUserIds.includes(g.userId)}
               onClick={() => void handleRevoke(g.userId)}
             >
               Revoke

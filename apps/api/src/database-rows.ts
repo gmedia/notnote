@@ -108,6 +108,13 @@ export interface DatabaseRowsStore {
   listViews?(userId: string, ws: string, ds: string): Promise<readonly DatabaseViewDto[]>;
   getView?(userId: string, ws: string, ds: string, viewId: string): Promise<DatabaseViewDto>;
   createView?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabaseViewDto>;
+  duplicateView?(
+    userId: string,
+    ws: string,
+    ds: string,
+    viewId: string,
+    body: unknown,
+  ): Promise<DatabaseViewDto>;
   updateView?(
     userId: string,
     ws: string,
