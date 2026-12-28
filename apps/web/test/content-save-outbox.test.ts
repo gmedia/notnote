@@ -155,6 +155,94 @@ describe('ContentSaveOutbox', () => {
     expect(seenB[seenB.length - 1]).toBe('snap-B');
   });
 
+  test('retains two failed snapshots for the same key and removes only each exact snapshot that persists', async () => {
+    const blocked = new Set(['snap-1', 'snap-2']);
+    const seen: string[] = [];
+    const append = async (encoded: string) => {
+      seen.push(encoded);
+      if (blocked.has(encoded)) throw new Error(`offline:${encoded}`);
+      return { seq: '1', createdAt: 'now' };
+    };
+    const reported: FailedContentSave[] = [];
+    const outbox = new ContentSaveOutbox({
+      retryDelaysMs: [],
+      onFailure: (failure) => reported.push(failure),
+    });
+    const key = contentSaveKey({ workspaceId: 'ws-1', pageId: 'page-1', subject: 'alice' });
+
+    const first = await outbox.enqueue(makeInput('snap-1', append));
+    expect(first).toEqual({ state: 'error', message: 'offline:snap-1' });
+    expect(outbox.getFailed()).toHaveLength(1);
+
+    const second = await outbox.enqueue(makeInput('snap-2', append));
+    expect(second).toEqual({ state: 'error', message: 'offline:snap-2' });
+    expect(outbox.getFailed()).toHaveLength(2);
+    expect(outbox.getFailed().map((f) => f.message)).toEqual(['offline:snap-1', 'offline:snap-2']);
+    expect(reported).toEqual(outbox.getFailed());
+
+    seen.length = 0;
+    await outbox.retryAll();
+    expect(seen).toEqual(['snap-1', 'snap-2']);
+    expect(outbox.getFailed()).toHaveLength(2);
+
+    blocked.delete('snap-2');
+    seen.length = 0;
+    const partialRetry = await outbox.retry(key);
+    expect(partialRetry).toEqual({ state: 'error', message: 'offline:snap-1' });
+    expect(seen).toEqual(['snap-1', 'snap-2']);
+    expect(outbox.getFailed()).toHaveLength(1);
+    expect(outbox.getFailed()[0]?.message).toBe('offline:snap-1');
+
+    const freshLater = await outbox.enqueue(makeInput('snap-3-later', append));
+    expect(freshLater).toEqual({ state: 'saved' });
+    expect(outbox.getFailed()).toHaveLength(1);
+    expect(outbox.getFailed()[0]?.message).toBe('offline:snap-1');
+
+    blocked.delete('snap-1');
+    seen.length = 0;
+    await expect(outbox.retry(key)).resolves.toEqual({ state: 'saved' });
+    expect(seen).toEqual(['snap-1']);
+    expect(outbox.getFailed()).toEqual([]);
+    await expect(outbox.retry(key)).resolves.toEqual({ state: 'saved' });
+  });
+
+  test('retries each queued snapshot through its own original client after two failures', async () => {
+    const seenFirstClient: string[] = [];
+    const seenSecondClient: string[] = [];
+    let firstClientOffline = true;
+    const input1: PendingContentSaveInput = {
+      workspaceId: 'ws-1',
+      pageId: 'page-1',
+      subject: 'alice',
+      encoded: 'encoded-from-client-1',
+      client: makeClient(async (encoded) => {
+        seenFirstClient.push(encoded);
+        if (firstClientOffline) throw new Error('client-1 offline');
+        return { seq: '1', createdAt: 'now' };
+      }),
+    };
+    const input2: PendingContentSaveInput = {
+      workspaceId: 'ws-1',
+      pageId: 'page-1',
+      subject: 'alice',
+      encoded: 'encoded-from-client-2',
+      client: makeClient(async (encoded) => {
+        seenSecondClient.push(encoded);
+        throw new Error('client-2 still offline');
+      }),
+    };
+    const outbox = new ContentSaveOutbox({ retryDelaysMs: [], onFailure: () => {} });
+    await outbox.enqueue(input1);
+    await outbox.enqueue(input2);
+    expect(outbox.getFailed()).toHaveLength(2);
+
+    firstClientOffline = false;
+    await outbox.retryAll();
+    expect(seenFirstClient).toEqual(['encoded-from-client-1', 'encoded-from-client-1']);
+    expect(seenSecondClient).toEqual(['encoded-from-client-2', 'encoded-from-client-2']);
+    expect(outbox.getFailed()).toHaveLength(1);
+  });
+
   test('serializes saves per page key and isolates saves on different pages', async () => {
     const gate = deferred<{ seq: string; createdAt: string }>();
     const page1Seen: string[] = [];
