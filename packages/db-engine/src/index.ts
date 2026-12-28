@@ -422,3 +422,10 @@ export type {
   SqlMigration,
 } from './migrations.js';
 export { withWorkspaceTransaction } from './tenant-transaction.js';
+export { groupRowsByProperty, validateViewConfig } from './view-config.js';
+export type {
+  ValidatedViewConfig,
+  ValidatedViewFilter,
+  ValidatedViewSort,
+  ViewRowGroup,
+} from './view-config.js';
