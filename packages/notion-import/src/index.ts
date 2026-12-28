@@ -155,3 +155,5 @@ export { PHONE_MIN_DIGITS, normalizeNotionPropertyValue } from './property-value
 export type { NotionPropertyInput, PropertyNormalizeResult } from './property-values.js';
 export { assessAssetUrl, assessAssetUrls, parseAmzDateToIsoMs } from './asset-url-expiry.js';
 export type { AssetUrlAssessment } from './asset-url-expiry.js';
+export { planBlockInsertionOrder } from './block-order.js';
+export type { BlockInsertionPlan, BlockOrderNode, InvalidBlockOrderItem } from './block-order.js';
