@@ -10,5 +10,8 @@ export const SHELL_CSS = `
 .nn-treeitem-row { display: flex; align-items: center; gap: 6px; padding-top: 4px; padding-bottom: 4px; border-radius: 4px; }
 [role='treeitem'][aria-selected='true'] > .nn-treeitem-row { background: var(--nn-surface); font-weight: 600; }
 [role='treeitem']:focus { outline: 1px solid var(--nn-accent); }
-.nn-form-error, [data-state='mutation-error'], [data-state='pages-error'], [data-state='workspaces-error'] { color: var(--nn-danger); }
+[data-testid='page-breadcrumbs'] ol { display: flex; flex-wrap: wrap; align-items: center; margin: 0 0 8px; padding: 0; list-style: none; }
+[data-testid='page-breadcrumbs'] li { white-space: pre; }
+[data-testid='page-breadcrumbs'] button { margin: 0; }
+.nn-form-error, [data-testid='breadcrumbs-error'], [data-state='mutation-error'], [data-state='pages-error'], [data-state='workspaces-error'] { color: var(--nn-danger); }
 `;

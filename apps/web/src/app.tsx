@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { themeCss } from '@notnote/ui';
 import { SHELL_CSS } from './shell-styles.js';
 import type { ShellStore } from './shell-store.js';
@@ -16,6 +16,16 @@ import { DatabasePanel } from './components/database-panel.js';
 import { PageSharingPanel } from './components/page-sharing-panel.js';
 import { ImportPanel } from './components/import-panel.js';
 import { PageSearchPanel } from './components/page-search-panel.js';
+import { PageBreadcrumbs } from './components/page-breadcrumbs.js';
+import { createBreadcrumbsClient } from './breadcrumbs-client.js';
+import type { BreadcrumbItem } from './breadcrumbs-client.js';
+
+interface BreadcrumbsState {
+  readonly key: string;
+  readonly status: 'loading' | 'ready' | 'error';
+  readonly items: readonly BreadcrumbItem[];
+  readonly error: string | null;
+}
 
 export function App({ store }: { readonly store: ShellStore }) {
   const state = useSyncExternalStore(
@@ -23,6 +33,45 @@ export function App({ store }: { readonly store: ShellStore }) {
     () => store.getState(),
     () => store.getState(),
   );
+  const selectedWorkspaceId = state.selectedWorkspaceId;
+  const selectedPageId = state.selectedId;
+  const subject = state.subject;
+  const selectedPage = state.pages.find((page) => page.id === selectedPageId);
+  const scopeKey =
+    selectedWorkspaceId !== null && selectedPageId !== null
+      ? `${selectedWorkspaceId}:${selectedPageId}:${subject}:${selectedPage?.parentId ?? ''}`
+      : null;
+  const [breadcrumbsState, setBreadcrumbsState] = useState<BreadcrumbsState | null>(null);
+
+  useEffect(() => {
+    if (selectedWorkspaceId === null || selectedPageId === null || scopeKey === null) return;
+    let cancelled = false;
+    const client = createBreadcrumbsClient({ workspaceId: selectedWorkspaceId, subject });
+    void client.listBreadcrumbs(selectedPageId).then(
+      (items) => {
+        if (cancelled) return;
+        setBreadcrumbsState({ key: scopeKey, status: 'ready', items, error: null });
+      },
+      (error: unknown) => {
+        if (cancelled) return;
+        setBreadcrumbsState({
+          key: scopeKey,
+          status: 'error',
+          items: [],
+          error: error instanceof Error && error.message !== '' ? error.message : 'Request failed',
+        });
+      },
+    );
+    return () => {
+      cancelled = true;
+      setBreadcrumbsState(null);
+    };
+  }, [selectedWorkspaceId, selectedPageId, subject, scopeKey]);
+
+  const breadcrumbs: BreadcrumbsState =
+    scopeKey !== null && breadcrumbsState !== null && breadcrumbsState.key === scopeKey
+      ? breadcrumbsState
+      : { key: scopeKey ?? '', status: 'loading', items: [], error: null };
 
   return (
     <div className="nn-shell">
@@ -146,6 +195,13 @@ export function App({ store }: { readonly store: ShellStore }) {
         ) : null}
         {state.selectedWorkspaceId !== null && state.selectedId !== null ? (
           <section aria-label="Page content">
+            <PageBreadcrumbs
+              ancestors={breadcrumbs.items}
+              currentTitle={selectedPage?.title ?? ''}
+              status={breadcrumbs.status}
+              errorMessage={breadcrumbs.error}
+              onSelectAncestor={(pageId) => store.send({ type: 'node/selected', pageId })}
+            />
             <PageContentEditor
               key={`${state.selectedWorkspaceId}:${state.selectedId}:${state.subject}`}
               workspaceId={state.selectedWorkspaceId}
