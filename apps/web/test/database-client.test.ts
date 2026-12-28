@@ -172,10 +172,12 @@ describe('createDatabaseClient', () => {
       await expectApiError(client.listRows('ds-1'), status, code, message);
     },
   );
-  it('serializes own __proto__ and constructor keys from null-prototype values', async () => {
-    const values: Record<string, string | number | boolean> = Object.create(null);
-    Object.defineProperty(values, '__proto__', { value: 'pv', enumerable: true });
-    Object.defineProperty(values, 'constructor', { value: 7, enumerable: true });
+  it('serializes own __proto__ and constructor keys without setting prototype', async () => {
+    const values: Record<string, string | number | boolean> = {
+      ['__proto__']: 'pv',
+      constructor: 7,
+    };
+    expect(Object.getPrototypeOf(values)).toBe(Object.prototype);
     const { requests, fetchImpl } = makeFakeFetch([201, sampleRow]);
     await makeClient(fetchImpl).addRow('ds-1', values);
     const body = requests[0]?.body as { values: Record<string, unknown> };
