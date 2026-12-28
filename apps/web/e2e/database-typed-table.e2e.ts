@@ -190,3 +190,89 @@ test('typed database table uses listDatabases schema and exact filter/sort matri
     }
   }
 });
+
+test('create rejects merged duplicates and retries failed post-create list refresh without duplicating', async ({
+  page,
+}) => {
+  const runId = randomBytes(4).toString('hex');
+  const pool = new Pool({ connectionString: pgAdminUrl, max: 1 });
+  const workspaceIds: string[] = [];
+  try {
+    await switchToSubject(page, 'alice');
+    const wsId = await createWorkspace(page, `ws-cr-${runId}`, `ws-cr-${runId}`);
+    workspaceIds.push(wsId);
+    await selectWorkspace(page, wsId);
+
+    const p = page.locator('section[aria-label="Databases"]');
+    const createBtn = p.getByRole('button', { name: 'Create database', exact: true });
+    const retryBtn = p.getByRole('button', { name: 'Retry', exact: true });
+    const createError = p.getByTestId('create-error');
+    const dbSelect = p.locator('#database-select');
+    const routePattern = `**/v1/workspaces/${wsId}/databases`;
+    let postCount = 0;
+    let failedLists = 0;
+    let listsToFail = 0;
+    await page.route(routePattern, async (route) => {
+      if (route.request().method() === 'POST') postCount += 1;
+      else if (listsToFail > 0) {
+        listsToFail -= 1;
+        failedLists += 1;
+        return route.fulfill({ status: 503, json: { error: { message: 'list unavailable' } } });
+      }
+      return route.continue();
+    });
+
+    await p.getByLabel('New database title').fill(`Retry ${runId}`);
+    await p.getByTestId('new-column-name').fill('Foo');
+    await p.getByTestId('add-column-button').click();
+    for (const dup of ['Foo', 'Name']) {
+      await p.getByLabel('Text property name').fill(dup);
+      await createBtn.click();
+      await expect(createError).toHaveText(`Duplicate column name: ${dup}`);
+      expect(postCount).toBe(0);
+      await expect(p.getByTestId('pending-column')).toHaveCount(1);
+    }
+
+    await p.getByLabel('Text property name').fill('Extra');
+    listsToFail = 2;
+    await createBtn.click();
+    const partialMsg = 'Database created, but refreshing list failed. Retry loading databases.';
+    await expect(createError).toHaveText(partialMsg);
+    expect(postCount).toBe(1);
+    await expect(createBtn).toBeDisabled();
+    await expect(dbSelect).toHaveValue('');
+
+    await retryBtn.click();
+    await expect.poll(() => failedLists).toBe(2);
+    await expect(retryBtn).toBeEnabled();
+    await expect(createError).toHaveText(partialMsg);
+    await expect(createBtn).toBeDisabled();
+    await expect(p.getByLabel('New database title')).toHaveValue(`Retry ${runId}`);
+    await expect(p.getByLabel('Text property name')).toHaveValue('Extra');
+    await expect(p.getByTestId('pending-column')).toHaveText('Foo (text)');
+
+    await retryBtn.click();
+    await expect(createError).toHaveCount(0);
+    await expect(p.getByTestId('db-error')).toHaveCount(0);
+    await expect(createBtn).toBeEnabled();
+    await expect(dbSelect).not.toHaveValue('');
+    const dsId = await dbSelect.inputValue();
+    expect(new URL(page.url()).searchParams.get('db')).toBe(dsId);
+    await expect(p.locator('table[aria-label="Database rows"] th')).toHaveText([
+      'Name',
+      'Extra',
+      'Foo',
+    ]);
+    await expect(p.getByLabel('New database title')).toHaveValue('');
+    await expect(p.getByLabel('Text property name')).toHaveValue('');
+    await expect(p.getByTestId('new-column-name')).toHaveValue('');
+    await expect(p.getByTestId('pending-column')).toHaveCount(0);
+    expect(postCount).toBe(1);
+  } finally {
+    try {
+      for (const id of workspaceIds) await pool.query('DELETE FROM workspaces WHERE id = $1', [id]);
+    } finally {
+      await pool.end();
+    }
+  }
+});

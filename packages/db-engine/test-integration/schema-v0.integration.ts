@@ -5,8 +5,10 @@ import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import {
   applyMigrations,
+  auditWorkspaceClosure,
   getPageSnapshotPointer,
   loadMigrations,
+  readClosureDelta,
   readPageUpdatesSince,
   rollbackMigrations,
   runMigrations,
@@ -2235,6 +2237,245 @@ test('snapshot log reader and snapshot pointer CAS over RLS', { timeout: 120_000
     }
     if (cleanupErrors.length > 0) {
       throw new AggregateError(cleanupErrors, 'snapshot integration cleanup failed');
+    }
+  }
+});
+
+test('page_ancestors closure audit over RLS', { timeout: 120_000 }, async () => {
+  const closureDb = `notnote_it_${randomBytes(6).toString('hex')}`;
+  assert.match(closureDb, /^notnote_it_[0-9a-f]{12}$/);
+  const closureAdminUrl = withDatabaseName(adminBaseUrl, closureDb);
+  const closureAppUrl = withDatabaseName(appBaseUrl, closureDb);
+  const closurePoolErrors: Error[] = [];
+  const closureOpenPools: Pool[] = [];
+  const trackClosurePool = (config: { connectionString: string; max: number }): Pool => {
+    const pool = new Pool(config);
+    pool.on('error', (error: Error) => {
+      closurePoolErrors.push(error);
+    });
+    closureOpenPools.push(pool);
+    return pool;
+  };
+
+  const closureMaintenancePool = new Pool({ connectionString: adminBaseUrl, max: 1 });
+  closureMaintenancePool.on('error', (error: Error) => {
+    closurePoolErrors.push(error);
+  });
+  let createdClosureDb = false;
+
+  try {
+    await withDeadline(
+      closureMaintenancePool.query(`CREATE DATABASE "${closureDb}" TEMPLATE template0`),
+      30_000,
+      'create closure audit temporary database',
+    );
+    createdClosureDb = true;
+
+    const adminPool = trackClosurePool({ connectionString: closureAdminUrl, max: 2 });
+    const appPool = trackClosurePool({ connectionString: closureAppUrl, max: 4 });
+    assert.deepEqual(
+      await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on closure DB'),
+      ['0001', '0002'],
+    );
+
+    const roleRow = await appPool.query<{ current_user: string }>('SELECT current_user');
+    assert.equal(roleRow.rows[0]?.current_user, 'notnote_app');
+
+    const ws1 = randomUUID();
+    const ws2 = randomUUID();
+    await adminPool.query(
+      'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3), ($4, $5, $6)',
+      [
+        ws1,
+        'Closure Workspace 1',
+        `cl-w1-${ws1.slice(0, 8)}`,
+        ws2,
+        'Closure Workspace 2',
+        `cl-w2-${ws2.slice(0, 8)}`,
+      ],
+    );
+
+    const insertRootPage = async (ws: string, title: string): Promise<string> => {
+      const res = await adminPool.query<{ id: string }>(
+        "INSERT INTO pages (workspace_id, title, kind) VALUES ($1, $2, 'page') RETURNING id",
+        [ws, title],
+      );
+      const id = res.rows[0]?.id;
+      assert.ok(id, `${title} id must be returned`);
+      return id;
+    };
+    const insertChildPage = async (
+      ws: string,
+      title: string,
+      parentId: string,
+    ): Promise<string> => {
+      const res = await adminPool.query<{ id: string }>(
+        "INSERT INTO pages (workspace_id, title, kind, parent_id) VALUES ($1, $2, 'page', $3) RETURNING id",
+        [ws, title, parentId],
+      );
+      const id = res.rows[0]?.id;
+      assert.ok(id, `${title} id must be returned`);
+      return id;
+    };
+    const insertAncestor = async (
+      ws: string,
+      pageId: string,
+      ancestorId: string,
+      depth: number,
+    ): Promise<void> => {
+      await adminPool.query(
+        'INSERT INTO page_ancestors (workspace_id, page_id, ancestor_id, depth) VALUES ($1, $2, $3, $4)',
+        [ws, pageId, ancestorId, depth],
+      );
+    };
+    const countW1Ancestors = (): Promise<number> =>
+      countRows(
+        adminPool,
+        'SELECT count(*)::int AS count FROM page_ancestors WHERE workspace_id = $1',
+        [ws1],
+      );
+
+    const aId = await insertRootPage(ws1, 'A root');
+    const bId = await insertChildPage(ws1, 'B child', aId);
+    const cId = await insertChildPage(ws1, 'C grandchild', bId);
+    const dId = await insertRootPage(ws1, 'D extra root');
+    await insertAncestor(ws1, bId, aId, 1);
+    await insertAncestor(ws1, cId, bId, 1);
+    await insertAncestor(ws1, cId, aId, 2);
+    assert.equal(await countW1Ancestors(), 3, 'seeded W1 closure row count must be 3');
+
+    const w2Root = await insertRootPage(ws2, 'W2 root');
+    const w2Child = await insertChildPage(ws2, 'W2 child', w2Root);
+    await insertAncestor(ws2, w2Child, w2Root, 1);
+
+    const cleanW1 = await auditWorkspaceClosure(appPool, ws1);
+    assert.deepEqual(cleanW1, {
+      isConsistent: true,
+      expectedCount: 3,
+      actualCount: 3,
+      missingCount: 0,
+      extraCount: 0,
+      missingSample: [],
+      extraSample: [],
+    });
+    assert.deepEqual(await readClosureDelta(appPool, ws1), {
+      expectedCount: 3,
+      actualCount: 3,
+      missing: [],
+      extra: [],
+      isConsistent: true,
+    });
+
+    const cleanW2 = await auditWorkspaceClosure(appPool, ws2);
+    assert.deepEqual(cleanW2, {
+      isConsistent: true,
+      expectedCount: 1,
+      actualCount: 1,
+      missingCount: 0,
+      extraCount: 0,
+      missingSample: [],
+      extraSample: [],
+    });
+    assert.equal(cleanW2.expectedCount, 1, 'W2 audit sees only W2 rows under RLS');
+
+    await adminPool.query(
+      'DELETE FROM page_ancestors WHERE workspace_id = $1 AND page_id = $2 AND ancestor_id = $3',
+      [ws1, cId, aId],
+    );
+    const afterDelete = await auditWorkspaceClosure(appPool, ws1);
+    assert.equal(afterDelete.isConsistent, false);
+    assert.equal(afterDelete.missingCount, 1);
+    assert.equal(afterDelete.extraCount, 0);
+    assert.deepEqual(afterDelete.missingSample[0], {
+      pageId: cId,
+      ancestorId: aId,
+      depth: 2,
+    });
+    assert.equal(
+      await countW1Ancestors(),
+      2,
+      'audit must not mutate stored rows to fix missing edges',
+    );
+    const w2DuringDelete = await auditWorkspaceClosure(appPool, ws2);
+    assert.equal(w2DuringDelete.isConsistent, true);
+    assert.equal(w2DuringDelete.expectedCount, 1);
+
+    await insertAncestor(ws1, cId, aId, 2);
+    const afterRestore = await auditWorkspaceClosure(appPool, ws1);
+    assert.equal(afterRestore.isConsistent, true);
+    assert.equal(afterRestore.missingCount, 0);
+    assert.equal(afterRestore.extraCount, 0);
+    assert.equal(await countW1Ancestors(), 3);
+
+    await insertAncestor(ws1, cId, dId, 3);
+    const afterBogusInsert = await auditWorkspaceClosure(appPool, ws1);
+    assert.equal(afterBogusInsert.isConsistent, false);
+    assert.equal(afterBogusInsert.missingCount, 0);
+    assert.equal(afterBogusInsert.extraCount, 1);
+    assert.deepEqual(afterBogusInsert.extraSample[0], {
+      pageId: cId,
+      ancestorId: dId,
+      depth: 3,
+    });
+    assert.equal(await countW1Ancestors(), 4, 'audit must not delete bogus stored rows itself');
+    const w2DuringBogus = await auditWorkspaceClosure(appPool, ws2);
+    assert.equal(w2DuringBogus.isConsistent, true);
+    assert.equal(w2DuringBogus.extraCount, 0);
+
+    await adminPool.query(
+      'DELETE FROM page_ancestors WHERE workspace_id = $1 AND page_id = $2 AND ancestor_id = $3',
+      [ws1, cId, dId],
+    );
+    const finalW1 = await auditWorkspaceClosure(appPool, ws1);
+    assert.equal(finalW1.isConsistent, true);
+    assert.equal(finalW1.expectedCount, 3);
+    assert.equal(finalW1.actualCount, 3);
+    assert.equal(finalW1.missingCount, 0);
+    assert.equal(finalW1.extraCount, 0);
+    assert.equal(await countW1Ancestors(), 3);
+    const finalW2 = await auditWorkspaceClosure(appPool, ws2);
+    assert.equal(finalW2.isConsistent, true);
+    assert.equal(finalW2.expectedCount, 1);
+    assert.deepEqual(closurePoolErrors, [], 'no idle-client pool errors expected');
+  } finally {
+    const cleanupErrors: unknown[] = [];
+    for (const pool of [...closureOpenPools].reverse()) {
+      try {
+        await withDeadline(pool.end(), 10_000, 'close closure audit pool');
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    closureOpenPools.length = 0;
+    try {
+      if (createdClosureDb) {
+        await withDeadline(
+          waitForZeroBackends(closureMaintenancePool, closureDb),
+          15_000,
+          'zero backends on closure DB before drop',
+        );
+        await withDeadline(
+          closureMaintenancePool.query(`DROP DATABASE IF EXISTS "${closureDb}" WITH (FORCE)`),
+          30_000,
+          'drop closure temporary database',
+        );
+        const remaining = await closureMaintenancePool.query<{ count: number }>(
+          'SELECT count(*)::int AS count FROM pg_database WHERE datname = $1',
+          [closureDb],
+        );
+        assert.equal(remaining.rows[0]?.count, 0, 'closure temp database must be dropped');
+      }
+    } catch (error) {
+      cleanupErrors.push(error);
+    } finally {
+      try {
+        await withDeadline(closureMaintenancePool.end(), 10_000, 'close closure maintenance pool');
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(cleanupErrors, 'closure audit integration cleanup failed');
     }
   }
 });

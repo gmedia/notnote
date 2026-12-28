@@ -5,6 +5,7 @@ import {
   buildCreateDatabaseInput,
   createDatabaseClient,
   renderCellValue,
+  validateCreatePropertyNames,
 } from '../database-client.js';
 import type { DatabaseItemDto, DatabaseRowDto, RowFilterParams } from '../database-client.js';
 import {
@@ -173,6 +174,7 @@ function DatabaseWorkspacePanel({
   const filterReqRef = useRef(0);
   const rowReqRef = useRef(0);
   const createBusyRef = useRef(false);
+  const createdDsIdRef = useRef<string | null>(null);
   const liveInScope = (scope: string): boolean =>
     shouldApplyAsyncResult(scopeRef.current, scope, mountedRef.current);
   const selDb = databases.find((d) => d.dataSourceId === selectedDs);
@@ -311,6 +313,25 @@ function DatabaseWorkspacePanel({
   const setCreateError = (message: string | null): void =>
     dispatchError({ type: 'create', message });
 
+  const applyCreatedDatabase = (dbs: readonly DatabaseItemDto[], createdDsId: string): boolean => {
+    if (!dbs.some((d) => d.dataSourceId === createdDsId)) return false;
+    setDatabases(dbs);
+    selectedDsRef.current = createdDsId;
+    setSelectedDs(createdDsId);
+    setFilter(INIT_FILTER);
+    setDrafts(new Map());
+    setRows([]);
+    dispatchError({ type: 'filter', message: null });
+    replaceDbUrlParam(createdDsId);
+    setPendingColumns([]);
+    setNewColumnName('');
+    for (const f of createFields) f[2]('');
+    createdDsIdRef.current = null;
+    setCreateRefreshFailed(false);
+    setCreateError(null);
+    return true;
+  };
+
   const handleAddColumn = (): void => {
     const name = newColumnName.trim();
     const taken = new Set<string>(['Name', ...pendingColumns.map((c) => c.name)]);
@@ -328,7 +349,18 @@ function DatabaseWorkspacePanel({
 
   const handleCreateDatabase = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (createBusyRef.current || createPending) return;
+    if (createBusyRef.current || createPending || createdDsIdRef.current !== null) return;
+    const base = buildCreateDatabaseInput(dbTitle, {
+      text: textPropName,
+      number: numberPropName,
+      checkbox: checkboxPropName,
+    });
+    const properties = [...base.properties, ...pendingColumns];
+    const namesCheck = validateCreatePropertyNames(properties);
+    if (!namesCheck.ok) {
+      setCreateError(namesCheck.message);
+      return;
+    }
     createBusyRef.current = true;
     const capturedScope = scopeRef.current;
     setCreatePending(true);
@@ -336,31 +368,17 @@ function DatabaseWorkspacePanel({
     setCreateRefreshFailed(false);
     let createdDsId: string | null = null;
     try {
-      const base = buildCreateDatabaseInput(dbTitle, {
-        text: textPropName,
-        number: numberPropName,
-        checkbox: checkboxPropName,
-      });
-      const created = await api.createDatabase({
-        title: base.title,
-        properties: [...base.properties, ...pendingColumns],
-      });
+      const created = await api.createDatabase({ title: base.title, properties });
       createdDsId = created.dataSourceId;
+      createdDsIdRef.current = createdDsId;
       if (!liveInScope(capturedScope)) return;
       const dbs = await api.listDatabases();
       if (!liveInScope(capturedScope)) return;
-      setDatabases(dbs);
-      selectedDsRef.current = createdDsId;
-      setSelectedDs(createdDsId);
-      setFilter(INIT_FILTER);
-      setDrafts(new Map());
-      setRows([]);
-      dispatchError({ type: 'filter', message: null });
-      replaceDbUrlParam(createdDsId);
-      setPendingColumns([]);
-      setNewColumnName('');
-      for (const f of createFields) f[2]('');
+      if (!applyCreatedDatabase(dbs, createdDsId)) {
+        throw new Error('Created database missing from refreshed list');
+      }
       await runListRows(createdDsId, INIT_FILTER, capturedScope, 'list');
+      if (!liveInScope(capturedScope)) return;
     } catch (err) {
       if (!liveInScope(capturedScope)) return;
       if (createdDsId !== null) {
@@ -376,17 +394,28 @@ function DatabaseWorkspacePanel({
   };
 
   const handleRetryListRefresh = async (): Promise<void> => {
+    const createdDsId = createdDsIdRef.current;
+    if (createdDsId === null || createBusyRef.current) return;
+    createBusyRef.current = true;
     const capturedScope = scopeRef.current;
+    setCreatePending(true);
     try {
       const dbs = await api.listDatabases();
       if (!liveInScope(capturedScope)) return;
-      setDatabases(dbs);
-      setCreateRefreshFailed(false);
-      setCreateError(null);
+      if (!applyCreatedDatabase(dbs, createdDsId)) {
+        throw new Error('Created database missing from refreshed list');
+      }
+      await runListRows(createdDsId, INIT_FILTER, capturedScope, 'list');
+      if (!liveInScope(capturedScope)) return;
     } catch {
       if (!liveInScope(capturedScope)) return;
       setCreateRefreshFailed(true);
       setCreateError('Database created, but refreshing list failed. Retry loading databases.');
+    } finally {
+      if (liveInScope(capturedScope)) {
+        createBusyRef.current = false;
+        setCreatePending(false);
+      }
     }
   };
 
@@ -433,7 +462,7 @@ function DatabaseWorkspacePanel({
     'No sort',
     pairOf(orderedProps.filter((p) => isSortableType(p.type)).map((p) => p.name)),
   );
-  const busy = createPending || listDatabasesPending;
+  const busy = createPending || listDatabasesPending || createRefreshFailed;
   const applyFilterSort = (): void => {
     if (selectedDs === '') return;
     const capturedScope = scopeRef.current;
@@ -546,7 +575,15 @@ function DatabaseWorkspacePanel({
     <section aria-label="Databases">
       {panelErrorAlerts(errors)}
       {createRefreshFailed
-        ? h('button', { type: 'button', onClick: () => void handleRetryListRefresh() }, 'Retry')
+        ? h(
+            'button',
+            {
+              type: 'button',
+              disabled: createPending,
+              onClick: () => void handleRetryListRefresh(),
+            },
+            'Retry',
+          )
         : null}
       {selectElement('database-select', 'Select database', selectedDs, dbOptions, selectDb)}
       <div>

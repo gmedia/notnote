@@ -81,6 +81,20 @@ export function buildCreateDatabaseInput(
   return { title, properties };
 }
 
+export function validateCreatePropertyNames(
+  properties: readonly { readonly name: string }[],
+): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+  const seen = new Set<string>();
+  for (const { name } of properties) {
+    if (name.trim() === '' || name.length > 100) {
+      return { ok: false, message: 'Column name must be 1..100 characters' };
+    }
+    if (seen.has(name)) return { ok: false, message: `Duplicate column name: ${name}` };
+    seen.add(name);
+  }
+  return { ok: true };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

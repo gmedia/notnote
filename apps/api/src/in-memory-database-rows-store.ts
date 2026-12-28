@@ -8,6 +8,7 @@ import {
   readStoredViewConfig,
   validateAddPropertyInput,
   validateCreateDatabaseInput,
+  validateRenameDatabaseTitle,
   validateViewConfigForTypes,
 } from './database-rows.js';
 import {
@@ -148,6 +149,21 @@ export function createInMemoryDatabaseRowsStore(
     return new Map((propsByDs.get(key(wsId, dsId)) ?? []).map((p) => [p.name, p.type]));
   }
 
+  function databaseDto(ws: string, d: DbRec): CreatedDatabaseDto | undefined {
+    let dataSourceId: string | undefined;
+    for (const ds of dataSources.values()) {
+      if (ds.workspaceId !== ws || ds.databaseId !== d.id) continue;
+      dataSourceId = ds.id;
+      break;
+    }
+    if (dataSourceId === undefined) return undefined;
+    const properties = (propsByDs.get(key(ws, dataSourceId)) ?? [])
+      .slice()
+      .sort((a, b) => a.position - b.position)
+      .map((p) => ({ name: p.name, type: p.type, position: p.position }));
+    return { id: d.id, dataSourceId, title: d.title, properties };
+  }
+
   return {
     async createDatabase(userId, wsId, body) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
@@ -255,23 +271,40 @@ export function createInMemoryDatabaseRowsStore(
     async listDatabases(userId, wsId) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       await requireMembership(userId, ws);
-      const dsByDb = new Map<string, string>();
-      for (const ds of dataSources.values()) {
-        if (ds.workspaceId !== ws || dsByDb.has(ds.databaseId)) continue;
-        dsByDb.set(ds.databaseId, ds.id);
-      }
       const out: CreatedDatabaseDto[] = [];
       for (const d of databases.values()) {
         if (d.workspaceId !== ws) continue;
-        const dataSourceId = dsByDb.get(d.id);
-        if (dataSourceId === undefined) continue;
-        const properties = (propsByDs.get(key(ws, dataSourceId)) ?? [])
-          .slice()
-          .sort((a, b) => a.position - b.position)
-          .map((p) => ({ name: p.name, type: p.type, position: p.position }));
-        out.push({ id: d.id, dataSourceId, title: d.title, properties });
+        const dto = databaseDto(ws, d);
+        if (dto !== undefined) out.push(dto);
       }
       return out;
+    },
+
+    async getDatabase(userId, wsId, databaseId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      await requireMembership(userId, ws);
+      const rec = databases.get(key(ws, dbId));
+      if (rec === undefined || rec.workspaceId !== ws)
+        throw new NotNoteError('database_not_found', 'Database not found');
+      const dto = databaseDto(ws, rec);
+      if (dto === undefined) throw new NotNoteError('database_not_found', 'Database not found');
+      return dto;
+    },
+
+    async renameDatabase(userId, wsId, databaseId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      await requireMembership(userId, ws);
+      const rec = databases.get(key(ws, dbId));
+      if (rec === undefined || rec.workspaceId !== ws)
+        throw new NotNoteError('database_not_found', 'Database not found');
+      const storedTitle = validateRenameDatabaseTitle(body);
+      const updated: DbRec = { ...rec, title: storedTitle };
+      databases.set(key(ws, dbId), updated);
+      const dto = databaseDto(ws, updated);
+      if (dto === undefined) throw new NotNoteError('database_not_found', 'Database not found');
+      return dto;
     },
 
     async listViews(userId, wsId, dsId) {

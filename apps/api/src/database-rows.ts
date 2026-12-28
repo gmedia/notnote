@@ -85,6 +85,13 @@ export interface DatabaseRowsStore {
   deleteRow?(userId: string, ws: string, ds: string, rowId: string): Promise<void>;
   listRows(userId: string, ws: string, ds: string, query: ListRowsQuery): Promise<ListRowsResult>;
   listDatabases?(userId: string, ws: string): Promise<readonly CreatedDatabaseDto[]>;
+  getDatabase?(userId: string, ws: string, databaseId: string): Promise<CreatedDatabaseDto>;
+  renameDatabase?(
+    userId: string,
+    ws: string,
+    databaseId: string,
+    body: unknown,
+  ): Promise<CreatedDatabaseDto>;
   listViews?(userId: string, ws: string, ds: string): Promise<readonly DatabaseViewDto[]>;
   createView?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabaseViewDto>;
   updateView?(
@@ -224,6 +231,17 @@ export function validateCreateDatabaseInput(input: unknown): CreateDatabaseInput
   if (properties.filter((p) => p.type === 'title').length !== 1)
     return bad('invalid_body', 'Need 1 title prop');
   return { title, properties };
+}
+
+export function validateRenameDatabaseTitle(body: unknown): string {
+  if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'title'))
+    return bad('invalid_body', 'Body must be an object with only title');
+  const title = body['title'];
+  if (!isCleanLength(title, 1, 200)) return bad('invalid_body', 'Invalid title');
+  const storedTitle = title.trim();
+  if (storedTitle.length < 1 || storedTitle.length > 200)
+    return bad('invalid_body', 'Invalid title');
+  return storedTitle;
 }
 
 export function isIsoCalendarDate(v: unknown): v is string {

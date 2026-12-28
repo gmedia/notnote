@@ -14,7 +14,11 @@ import {
   shouldApplyAsyncResult,
 } from '../src/database-values.js';
 import type { DatabaseType, RowFilterOpName } from '../src/database-values.js';
-import { buildCreateDatabaseInput, buildRowsQuery } from '../src/database-client.js';
+import {
+  buildCreateDatabaseInput,
+  buildRowsQuery,
+  validateCreatePropertyNames,
+} from '../src/database-client.js';
 
 const TEXT_OPS = [
   'eq',
@@ -144,6 +148,19 @@ describe('database-values helpers', () => {
     expect(buildRowsQuery({ filterProp: 'N', op: 'is_empty', value: '' })).toBe(
       'filterProp=N&op=is_empty&value=',
     );
+  });
+
+  it('validateCreatePropertyNames rejects blank and merged duplicate names', () => {
+    const base = buildCreateDatabaseInput('T', { text: 'Foo' }).properties;
+    expect(validateCreatePropertyNames(base)).toEqual({ ok: true });
+    for (const extra of ['Foo', 'Name']) {
+      expect(validateCreatePropertyNames([...base, { name: extra }]).ok).toBe(false);
+    }
+    const optDup = buildCreateDatabaseInput('T', { text: 'Foo', number: 'Foo' }).properties;
+    expect(validateCreatePropertyNames(optDup).ok).toBe(false);
+    for (const name of ['', '   ', 'x'.repeat(101)]) {
+      expect(validateCreatePropertyNames([{ name }]).ok).toBe(false);
+    }
   });
 
   it('shouldApplyAsyncResult requires mounted and unchanged scope', () => {

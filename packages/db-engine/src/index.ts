@@ -442,3 +442,16 @@ export type {
   SaveSnapshotPointerInput,
   SaveSnapshotPointerResult,
 } from './snapshot-log.js';
+export {
+  auditWorkspaceClosure,
+  computeExpectedClosure,
+  diffClosure,
+  readClosureDelta,
+  summarizeClosureDelta,
+} from './closure-audit.js';
+export type {
+  ClosureConsistencySummary,
+  ClosureDelta,
+  ClosureEdge,
+  ClosurePageNode,
+} from './closure-audit.js';
