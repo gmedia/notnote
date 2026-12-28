@@ -541,3 +541,153 @@ test('post-add listRows refresh failure uses list channel without row-add-error'
     }
   }
 });
+
+test('filter errors survive post-add refresh while newer filters still suppress stale errors', async ({
+  page,
+}) => {
+  const runId = randomBytes(4).toString('hex');
+  const pool = new Pool({ connectionString: pgAdminUrl, max: 1 });
+  const workspaceIds: string[] = [];
+  try {
+    await switchToSubject(page, 'alice');
+    const wsId = await createWorkspace(page, `ws-fo-${runId}`, `ws-fo-${runId}`);
+    workspaceIds.push(wsId);
+    await selectWorkspace(page, wsId);
+
+    const p = page.locator('section[aria-label="Databases"]');
+    const table = p.locator('table[aria-label="Database rows"]');
+    const dbSelect = p.locator('#database-select');
+    const count = p.getByTestId('db-rows-count');
+    const filterError = p.getByTestId('filter-error');
+    const listError = p.getByTestId('list-error');
+    const rowAddError = p.getByTestId('row-add-error');
+    const dbError = p.getByTestId('db-error');
+    const addBtn = p.getByRole('button', { name: 'Add row', exact: true });
+    const applyBtn = p.getByRole('button', { name: 'Apply filter and sort', exact: true });
+    const filterProp = p.getByLabel('Filter property');
+    const filterOp = p.getByLabel('Filter operator');
+    const filterVal = p.getByLabel('Filter value');
+
+    await p.getByLabel('New database title').fill(`FO ${runId}`);
+    await p.getByLabel('Number property name').fill('Points');
+    await p.getByRole('button', { name: 'Create database', exact: true }).click();
+    await expect(p.getByLabel('Row Points')).toBeVisible();
+    const dsId = await dbSelect.inputValue();
+
+    await p.getByLabel('Row Name').fill('RowAlpha');
+    await p.getByLabel('Row Points').fill('3');
+    await addBtn.click();
+    await expect(count).toHaveText('1');
+    await p.getByLabel('Row Name').fill('RowBeta');
+    await p.getByLabel('Row Points').fill('10');
+    await addBtn.click();
+    await expect(count).toHaveText('2');
+
+    await filterProp.selectOption('Points');
+    await filterOp.selectOption('gte');
+    await filterVal.fill('5');
+
+    const rowsPath = `/v1/workspaces/${wsId}/data-sources/${dsId}/rows`;
+    const rowsMatcher = (url: URL): boolean => url.pathname === rowsPath;
+    const gate1 = deferred();
+    const seen1 = deferred();
+    let hold1 = true;
+    await page.route(rowsMatcher, async (route) => {
+      const req = route.request();
+      if (req.method() === 'GET' && hold1 && new URL(req.url()).searchParams.get('value') === '5') {
+        hold1 = false;
+        seen1.resolve();
+        await gate1.promise;
+        return route.fulfill({ status: 503, json: { error: { message: `filter boom ${runId}` } } });
+      }
+      return route.continue();
+    });
+    try {
+      await applyBtn.click();
+      await seen1.promise;
+
+      await p.getByLabel('Row Name').fill('RowGamma');
+      await p.getByLabel('Row Points').fill('7');
+      await addBtn.click();
+      await expect(count).toHaveText('2');
+      await expect(table).toContainText('RowGamma');
+      await expect(table).toContainText('RowBeta');
+      await expect(filterError).toHaveCount(0);
+
+      const lateResp = page.waitForResponse(
+        (r) =>
+          r.request().method() === 'GET' &&
+          new URL(r.url()).pathname === rowsPath &&
+          new URL(r.url()).searchParams.get('value') === '5',
+      );
+      gate1.resolve();
+      expect((await lateResp).status()).toBe(503);
+      await expect(filterError).toHaveText(`filter boom ${runId}`);
+      await expect(rowAddError).toHaveCount(0);
+      await expect(listError).toHaveCount(0);
+      await expect(count).toHaveText('2');
+      await expect(table).toContainText('RowGamma');
+      await expect(table).toContainText('RowBeta');
+      await expect(table).not.toContainText('RowAlpha');
+    } finally {
+      gate1.resolve();
+      await page.unroute(rowsMatcher);
+    }
+
+    const gate2 = deferred();
+    const seen2 = deferred();
+    let hold2 = true;
+    await page.route(rowsMatcher, async (route) => {
+      const req = route.request();
+      if (
+        req.method() === 'GET' &&
+        hold2 &&
+        new URL(req.url()).searchParams.get('value') === '99'
+      ) {
+        hold2 = false;
+        seen2.resolve();
+        await gate2.promise;
+        return route.fulfill({
+          status: 503,
+          json: { error: { message: `stale filter boom ${runId}` } },
+        });
+      }
+      return route.continue();
+    });
+    try {
+      await filterVal.fill('99');
+      await applyBtn.click();
+      await seen2.promise;
+      await expect(filterError).toHaveCount(0);
+
+      await filterVal.fill('5');
+      await applyBtn.click();
+      await expect(count).toHaveText('2');
+      await expect(table).toContainText('RowBeta');
+
+      const staleResp = page.waitForResponse(
+        (r) =>
+          r.request().method() === 'GET' &&
+          new URL(r.url()).pathname === rowsPath &&
+          new URL(r.url()).searchParams.get('value') === '99',
+      );
+      gate2.resolve();
+      expect((await staleResp).status()).toBe(503);
+      await page.waitForTimeout(100);
+      await expect(filterError).toHaveCount(0);
+      await expect(dbError).toHaveCount(0);
+      await expect(count).toHaveText('2');
+      await expect(table).toContainText('RowBeta');
+      await expect(table).toContainText('RowGamma');
+    } finally {
+      gate2.resolve();
+      await page.unroute(rowsMatcher);
+    }
+  } finally {
+    try {
+      for (const id of workspaceIds) await pool.query('DELETE FROM workspaces WHERE id = $1', [id]);
+    } finally {
+      await pool.end();
+    }
+  }
+});

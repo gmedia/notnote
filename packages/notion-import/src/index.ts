@@ -140,3 +140,14 @@ export { isSafeRichTextHref, mapNotionRichText, mapSingleRichText } from './rich
 export type { NotionRichTextAnnotationsInput, NotionRichTextInput } from './rich-text.js';
 export { buildFidelityReport, evaluateFidelityTargets } from './fidelity-report.js';
 export type { FidelityEvaluation, FidelityReportInput } from './fidelity-report.js';
+export { resolvePageLinks, resolveRelationEdges } from './reference-resolution.js';
+export type {
+  PageLinkInput,
+  PageLinkResolution,
+  RelationResolution,
+  RelationTripleInput,
+  ResolvedPageLink,
+  ResolvedRelationEdge,
+} from './reference-resolution.js';
+export { canonicalJson, diffManifests, hashCanonical, hashManifestItem } from './delta-manifest.js';
+export type { DeltaSyncPlan, ManifestHashEntry, ManifestSourceItem } from './delta-manifest.js';

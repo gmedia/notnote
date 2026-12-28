@@ -12,6 +12,7 @@ import {
   parseMultiSelectDraft,
   reducePanelErrors,
   shouldApplyAsyncResult,
+  tableLoadDecision,
 } from '../src/database-values.js';
 import type { DatabaseType, RowFilterOpName } from '../src/database-values.js';
 import {
@@ -222,5 +223,48 @@ describe('database-values helpers', () => {
     expect(renderToStaticMarkup(h('div', null, ...panelErrorAlerts(clearedList)))).not.toContain(
       'role="alert"',
     );
+  });
+
+  it('tableLoadDecision keeps filter error ownership across list refreshes, drops superseded/scope changes', () => {
+    const d = tableLoadDecision;
+    expect(
+      d({ scopeMatches: true, isLatestTableLoad: false, isLatestFilter: true, channel: 'filter' }),
+    ).toEqual({ writeRows: false, writeError: true });
+    expect(
+      d({ scopeMatches: true, isLatestTableLoad: true, isLatestFilter: true, channel: 'filter' }),
+    ).toEqual({ writeRows: true, writeError: true });
+    expect(
+      d({ scopeMatches: true, isLatestTableLoad: true, isLatestFilter: false, channel: 'filter' }),
+    ).toEqual({ writeRows: false, writeError: false });
+    expect(
+      d({ scopeMatches: false, isLatestTableLoad: true, isLatestFilter: true, channel: 'filter' }),
+    ).toEqual({ writeRows: false, writeError: false });
+    expect(
+      d({ scopeMatches: true, isLatestTableLoad: false, isLatestFilter: true, channel: 'list' }),
+    ).toEqual({ writeRows: false, writeError: false });
+    expect(
+      d({ scopeMatches: true, isLatestTableLoad: true, isLatestFilter: false, channel: 'list' }),
+    ).toEqual({ writeRows: true, writeError: true });
+
+    let state = reducePanelErrors(INITIAL_PANEL_ERRORS, { type: 'row', message: 'row err' });
+    const postAddRefresh = d({
+      scopeMatches: true,
+      isLatestTableLoad: true,
+      isLatestFilter: false,
+      channel: 'list',
+    });
+    expect(postAddRefresh).toEqual({ writeRows: true, writeError: true });
+    state = reducePanelErrors(state, { type: 'list', message: null });
+    const lateFilter = d({
+      scopeMatches: true,
+      isLatestTableLoad: false,
+      isLatestFilter: true,
+      channel: 'filter',
+    });
+    if (lateFilter.writeError) {
+      state = reducePanelErrors(state, { type: 'filter', message: 'filter err' });
+    }
+    expect(state.filterError).toBe('filter err');
+    expect(state.rowError).toBe('row err');
   });
 });

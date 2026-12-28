@@ -17,6 +17,7 @@ import {
   isSortableType,
   reducePanelErrors,
   shouldApplyAsyncResult,
+  tableLoadDecision,
 } from '../database-values.js';
 import type { DatabaseType, PanelErrorState } from '../database-values.js';
 import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
@@ -207,21 +208,23 @@ function DatabaseWorkspacePanel({
     channel: 'list' | 'filter',
   ): Promise<void> => {
     const loadSeq = ++rowsLoadSeqRef.current;
-    const filterSeq = filterReqRef.current;
-    const guard = (): boolean =>
-      liveInScope(capturedScope) &&
-      selectedDsRef.current === dataSourceId &&
-      loadSeq === rowsLoadSeqRef.current &&
-      (channel !== 'filter' || filterSeq === filterReqRef.current);
+    const filterSeq = channel === 'filter' ? ++filterReqRef.current : filterReqRef.current;
+    const decide = (): { readonly writeRows: boolean; readonly writeError: boolean } =>
+      tableLoadDecision({
+        scopeMatches: liveInScope(capturedScope) && selectedDsRef.current === dataSourceId,
+        isLatestTableLoad: loadSeq === rowsLoadSeqRef.current,
+        isLatestFilter: filterSeq === filterReqRef.current,
+        channel,
+      });
     try {
       const loaded = await api.listRows(dataSourceId, params);
-      if (!guard()) return;
-      setRows(loaded);
-      dispatchError({ type: channel, message: null });
+      const d = decide();
+      if (d.writeRows) setRows(loaded);
+      if (d.writeError) dispatchError({ type: channel, message: null });
     } catch (err) {
-      if (!guard()) return;
-      setRows([]);
-      dispatchError({ type: channel, message: formatRequestError(err) });
+      const d = decide();
+      if (d.writeRows) setRows([]);
+      if (d.writeError) dispatchError({ type: channel, message: formatRequestError(err) });
     }
   };
 
@@ -324,6 +327,7 @@ function DatabaseWorkspacePanel({
     setDatabases(dbs);
     selectedDsRef.current = createdDsId;
     setSelectedDs(createdDsId);
+    filterReqRef.current += 1;
     rowReqRef.current += 1;
     rowsLoadSeqRef.current += 1;
     setFilter(INIT_FILTER);
@@ -479,7 +483,6 @@ function DatabaseWorkspacePanel({
       dispatchError({ type: 'filter', message: 'Filter value must not be empty for starts_with' });
       return;
     }
-    filterReqRef.current += 1;
     dispatchError({ type: 'filter', message: null });
     void runListRows(selectedDs, effectiveParams, capturedScope, 'filter');
   };

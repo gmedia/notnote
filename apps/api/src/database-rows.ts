@@ -81,6 +81,12 @@ export interface DatabaseRowsStore {
     body: CreateDatabaseInput,
   ): Promise<CreatedDatabaseDto>;
   addRow(userId: string, ws: string, ds: string, values: RowValues): Promise<DatabaseRowDto>;
+  bulkAddRows?(
+    userId: string,
+    ws: string,
+    ds: string,
+    body: unknown,
+  ): Promise<readonly DatabaseRowDto[]>;
   updateRow?(
     userId: string,
     ws: string,
@@ -334,6 +340,27 @@ export function parseRowPatchBody(body: unknown): RowValues {
   if (!isPlainObject(patch) || Object.keys(patch).length < 1)
     return bad('invalid_body', 'values must be a non-empty plain object');
   return patch;
+}
+
+export const BULK_ROWS_MAX_ITEMS = 50;
+
+export function validateBulkRowItems(
+  body: unknown,
+  types: ReadonlyMap<string, string>,
+): ValidatedRowValues[] {
+  if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'items'))
+    return bad('invalid_body', 'Body must be an object with only items');
+  const rawItems: unknown = body['items'];
+  if (!Array.isArray(rawItems) || rawItems.length < 1 || rawItems.length > BULK_ROWS_MAX_ITEMS)
+    return bad('invalid_body', 'items must be an array of 1..50 items');
+  const items: readonly unknown[] = rawItems;
+  const validated: ValidatedRowValues[] = [];
+  for (const item of items) {
+    if (!isPlainObject(item) || Object.keys(item).length !== 1 || !Object.hasOwn(item, 'values'))
+      return bad('invalid_body', 'Each item must be an object with only values');
+    validated.push(validateRowValues(item['values'], types));
+  }
+  return validated;
 }
 
 export function firstTitleProperty(types: ReadonlyMap<string, string>): string | undefined {

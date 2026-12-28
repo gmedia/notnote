@@ -103,6 +103,26 @@ export function reducePanelErrors(state: PanelErrorState, event: PanelErrorEvent
   return next;
 }
 
+export type TableLoadChannel = 'list' | 'filter';
+export type TableLoadDecisionInput = {
+  readonly scopeMatches: boolean;
+  readonly isLatestTableLoad: boolean;
+  readonly isLatestFilter: boolean;
+  readonly channel: TableLoadChannel;
+};
+
+export function tableLoadDecision(input: TableLoadDecisionInput): {
+  readonly writeRows: boolean;
+  readonly writeError: boolean;
+} {
+  if (input.channel === 'filter') {
+    const ownsFilter = input.scopeMatches && input.isLatestFilter;
+    return { writeRows: ownsFilter && input.isLatestTableLoad, writeError: ownsFilter };
+  }
+  const ownsList = input.scopeMatches && input.isLatestTableLoad;
+  return { writeRows: ownsList, writeError: ownsList };
+}
+
 const NUL = String.fromCharCode(0);
 
 function hasLoneSurrogate(s: string): boolean {
