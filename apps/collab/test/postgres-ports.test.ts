@@ -273,12 +273,120 @@ describe('room registry and serial queue', () => {
     room.clients.add(fakeSocket);
     registry.removeClient(room, fakeSocket);
     registry.removeClient(room, fakeSocket);
-    expect(room.destroyed).toBe(true);
+    await vi.waitFor(() => {
+      expect(room.destroyed).toBe(true);
+    });
     expect(registry.size()).toBe(0);
     const next = registry.getOrCreate(WS, PAGE, loadUpdates);
     expect(next).not.toBe(room);
     registry.remove(room);
     expect(registry.getOrCreate(WS, PAGE, loadUpdates)).toBe(next);
+    registry.closeAll();
+  });
+
+  it('defers empty-room eviction until queued tasks drain and reuses live room for rejoins', async () => {
+    const registry = createRoomRegistry();
+    const loadUpdates = vi.fn(async () => []);
+    const room = registry.getOrCreate(WS, PAGE, loadUpdates);
+    await room.ready;
+
+    const fakeSocket = {} as unknown as WebSocket;
+    const rejoinSocket = {} as unknown as WebSocket;
+    room.clients.add(fakeSocket);
+
+    let releaseTask: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseTask = resolve;
+    });
+    let signalStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      signalStarted = resolve;
+    });
+    const order: string[] = [];
+    const firstTask = enqueueRoomTask(room, async () => {
+      order.push('persist-start');
+      signalStarted?.();
+      await gate;
+      order.push('persist-commit');
+    });
+    const secondTask = enqueueRoomTask(room, () => {
+      order.push('second');
+    });
+    await started;
+
+    registry.removeClient(room, fakeSocket);
+    expect(room.destroyed).toBe(false);
+    expect(registry.size()).toBe(1);
+    expect(registry.getOrCreate(WS, PAGE, loadUpdates)).toBe(room);
+    expect(loadUpdates).toHaveBeenCalledTimes(1);
+
+    registry.removeClient(room, rejoinSocket);
+    expect(room.destroyed).toBe(false);
+
+    room.clients.add(rejoinSocket);
+    releaseTask?.();
+    await Promise.all([firstTask, secondTask]);
+    await vi.waitFor(() => {
+      expect(order).toEqual(['persist-start', 'persist-commit', 'second']);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(room.destroyed).toBe(false);
+    expect(registry.size()).toBe(1);
+
+    registry.removeClient(room, rejoinSocket);
+    await vi.waitFor(() => {
+      expect(room.destroyed).toBe(true);
+    });
+    expect(registry.size()).toBe(0);
+    registry.closeAll();
+  });
+
+  it('builds a replacement room only after the previous room tail persisted its queued work', async () => {
+    const committed: Uint8Array[] = [];
+    const loadUpdates = vi.fn(async () => committed.map((update) => Uint8Array.from(update)));
+    const source = new Y.Doc();
+    const captured: Uint8Array[] = [];
+    source.on('update', (update: Uint8Array) => {
+      captured.push(Uint8Array.from(update));
+    });
+    source.getText('content').insert(0, 'durable');
+    source.destroy();
+    const update = captured[0];
+    if (update === undefined) {
+      throw new Error('Expected a captured update');
+    }
+
+    const registry = createRoomRegistry();
+    const first = registry.getOrCreate(WS, PAGE, loadUpdates);
+    await first.ready;
+    const fakeSocket = {} as unknown as WebSocket;
+    first.clients.add(fakeSocket);
+
+    let releasePersist: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releasePersist = resolve;
+    });
+    const persistTask = enqueueRoomTask(first, async () => {
+      await gate;
+      committed.push(update);
+    });
+    registry.removeClient(first, fakeSocket);
+    expect(first.destroyed).toBe(false);
+    expect(registry.getOrCreate(WS, PAGE, loadUpdates)).toBe(first);
+    expect(loadUpdates).toHaveBeenCalledTimes(1);
+
+    releasePersist?.();
+    await persistTask;
+    await vi.waitFor(() => {
+      expect(first.destroyed).toBe(true);
+    });
+    expect(registry.size()).toBe(0);
+
+    const replacement = registry.getOrCreate(WS, PAGE, loadUpdates);
+    expect(replacement).not.toBe(first);
+    await replacement.ready;
+    expect(loadUpdates).toHaveBeenCalledTimes(2);
+    expect(replacement.doc.getText('content').toString()).toBe('durable');
     registry.closeAll();
   });
 });

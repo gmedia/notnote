@@ -56,6 +56,20 @@ export function createRoomRegistry(): RoomRegistry {
     destroyRoom(room);
   };
 
+  const scheduleEviction = (room: Room): void => {
+    const observedTail = room.tail;
+    void observedTail.then(() => {
+      if (room.destroyed || rooms.get(room.key) !== room || room.clients.size > 0) {
+        return;
+      }
+      if (room.tail !== observedTail) {
+        scheduleEviction(room);
+        return;
+      }
+      removeRoom(room);
+    });
+  };
+
   return {
     getOrCreate(workspaceId, pageId, loadUpdates) {
       const key = `${workspaceId}:${pageId}`;
@@ -82,8 +96,8 @@ export function createRoomRegistry(): RoomRegistry {
     },
     removeClient(room, socket) {
       room.clients.delete(socket);
-      if (room.clients.size === 0 && rooms.get(room.key) === room) {
-        removeRoom(room);
+      if (room.clients.size === 0 && rooms.get(room.key) === room && !room.destroyed) {
+        scheduleEviction(room);
       }
     },
     remove(room) {

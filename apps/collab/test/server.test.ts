@@ -1,11 +1,13 @@
 import type { Pool } from 'pg';
 import WebSocket from 'ws';
+import * as Y from 'yjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_FRAME_BYTES,
   MSG_STATE_VECTOR,
   MSG_SYNC_UPDATE,
   createCollabServer,
+  encodeFrame,
   rawDataToUint8Array,
   resolveStubUserId,
   startCollabServer,
@@ -429,6 +431,93 @@ describe('collab WebSocket sync over injected ports', () => {
     await vi.waitFor(() => expect(fresh.doc.getText('content').toString()).toBe(baseline), {
       timeout: 5000,
     });
+  });
+
+  it('drains in-flight and queued type 2 work after last-client close without stranding a joining peer', async () => {
+    const committed: Uint8Array[] = [];
+    let persistCalls = 0;
+    let releaseFirstCommit: (() => void) | undefined;
+    const firstCommitGate = new Promise<void>((resolve) => {
+      releaseFirstCommit = resolve;
+    });
+    let signalFirstPersistStarted: (() => void) | undefined;
+    const firstPersistStarted = new Promise<void>((resolve) => {
+      signalFirstPersistStarted = resolve;
+    });
+    const persistUpdate = vi.fn(
+      async (_workspaceId: string, _pageId: string, update: Uint8Array): Promise<void> => {
+        persistCalls += 1;
+        if (persistCalls === 1) {
+          signalFirstPersistStarted?.();
+          await firstCommitGate;
+        }
+        committed.push(Uint8Array.from(update));
+      },
+    );
+    const loadPageUpdates = vi.fn(async () => committed.map((update) => Uint8Array.from(update)));
+    const server = await startTracked({
+      port: 0,
+      authorize: async () => undefined,
+      persistUpdate,
+      loadPageUpdates,
+    });
+
+    const senderDoc = new Y.Doc();
+    const sentUpdates: Uint8Array[] = [];
+    senderDoc.on('update', (update: Uint8Array) => {
+      sentUpdates.push(Uint8Array.from(update));
+    });
+    senderDoc.getText('content').insert(0, 'alpha');
+    senderDoc.getText('content').insert(5, '-beta');
+    senderDoc.destroy();
+    const firstUpdate = sentUpdates[0];
+    const secondUpdate = sentUpdates[1];
+    if (firstUpdate === undefined || secondUpdate === undefined) {
+      throw new Error('Expected two incremental sender updates');
+    }
+
+    const query = new URLSearchParams({
+      workspaceId: WS_A,
+      pageId: PAGE_A,
+      subject: 'alice',
+    }).toString();
+    const senderSocket = await openRaw(server.port, query);
+    senderSocket.send(encodeFrame(MSG_SYNC_UPDATE, firstUpdate));
+    senderSocket.send(encodeFrame(MSG_SYNC_UPDATE, secondUpdate));
+    await firstPersistStarted;
+    expect(persistCalls).toBe(1);
+
+    const senderClosed = new Promise<void>((resolve) => {
+      senderSocket.once('close', () => resolve());
+    });
+    senderSocket.close(1000);
+    await senderClosed;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const peer = makeClient(server.port, { subject: 'bob' });
+    await peer.opened;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(loadPageUpdates).toHaveBeenCalledTimes(1);
+    expect(committed).toHaveLength(0);
+
+    releaseFirstCommit?.();
+    await vi.waitFor(
+      () => {
+        const replay = new Y.Doc();
+        try {
+          for (const update of committed) {
+            Y.applyUpdate(replay, update);
+          }
+          expect(replay.getText('content').toString()).toBe('alpha-beta');
+        } finally {
+          replay.destroy();
+        }
+        expect(peer.doc.getText('content').toString()).toBe('alpha-beta');
+      },
+      { timeout: 5000 },
+    );
+    expect(peer.socket.readyState).toBe(WebSocket.OPEN);
+    expect(peer.errors).toEqual([]);
   });
 });
 
