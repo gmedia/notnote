@@ -103,7 +103,7 @@ export function App({ store }: { readonly store: ShellStore }) {
               ) : null}
               {state.selectedId !== null ? (
                 <MoveForm
-                  key={state.selectedId}
+                  key={`move:${state.selectedId}`}
                   pages={state.pages}
                   movingPageId={state.selectedId}
                   disabled={state.mutationStatus === 'pending'}
@@ -112,6 +112,7 @@ export function App({ store }: { readonly store: ShellStore }) {
               ) : null}
               {state.selectedId !== null ? (
                 <DeletePageForm
+                  key={state.selectedId}
                   disabled={state.mutationStatus === 'pending'}
                   onDelete={() => void store.deletePage(state.selectedId ?? '')}
                 />

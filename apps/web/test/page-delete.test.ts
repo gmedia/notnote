@@ -53,6 +53,7 @@ describe('createHttpApiClient deletePage', () => {
       calls.push([
         String(input),
         init?.method,
+        h.get('accept'),
         h.get('authorization'),
         h.get('content-type'),
         body,
@@ -62,7 +63,7 @@ describe('createHttpApiClient deletePage', () => {
     const client = createHttpApiClient({ subject: 'alice', fetchImpl });
     await expect(callDelete(client, 'page one/2')).resolves.toBeUndefined();
     expect(calls).toEqual([
-      ['/v1/pages/page%20one%2F2', 'DELETE', 'Bearer stub:alice', null, null],
+      ['/v1/pages/page%20one%2F2', 'DELETE', 'application/json', 'Bearer stub:alice', null, null],
     ]);
   });
 
