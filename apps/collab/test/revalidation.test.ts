@@ -505,6 +505,7 @@ describe('revalidation teardown, serialization, and stale-async safety', () => {
       const tickA = requiredEntry(scheduler.entries[0]).fn;
       const tickB = requiredEntry(scheduler.entries[1]).fn;
       await a.close();
+      expect(b.socket.readyState).toBe(WebSocket.OPEN);
       expect(requiredEntry(scheduler.entries[0]).disposeCalls).toBe(1);
       expect(scheduler.activeCount()).toBe(1);
       const aliceCallsAfterClose = authorize.mock.calls.filter(
@@ -519,6 +520,7 @@ describe('revalidation teardown, serialization, and stale-async safety', () => {
       const startedAt = Date.now();
       await withTimeout(server.close(), 5000);
       expect(Date.now() - startedAt).toBeLessThan(5000);
+      expect(await withTimeout(b.closed)).toBe(1001);
       expect(scheduler.activeCount()).toBe(0);
       expect(requiredEntry(scheduler.entries[0]).disposeCalls).toBe(1);
       expect(requiredEntry(scheduler.entries[1]).disposeCalls).toBe(1);
