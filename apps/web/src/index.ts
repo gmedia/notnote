@@ -53,8 +53,24 @@ export {
 } from './components/page-actions.js';
 export { buildCreateDatabaseInput, buildRowsQuery } from './database-client.js';
 export { createDatabaseClient, renderCellValue } from './database-client.js';
+export {
+  DATABASE_COLUMN_TYPES,
+  buildRowValuesFromDraft,
+  filterOpsForType,
+  formatDraftInitialValue,
+  isEmptyFilterOp,
+  isSortableType,
+  parseMultiSelectDraft,
+} from './database-client.js';
 export type { DatabaseItemDto, DatabasePropertyDto, DatabaseRowDto } from './database-client.js';
-export type { CreateDatabaseRequest, DatabaseType, RowFilterParams } from './database-client.js';
+export type {
+  CreateDatabasePropertyInput,
+  CreateDatabaseRequest,
+  DatabaseType,
+  RowFilterOpName,
+  RowFilterParams,
+  RowValues,
+} from './database-client.js';
 export { DatabasePanel, boardCandidatesFor } from './components/database-panel.js';
 export type { GroupCandidate } from './components/database-panel.js';
 export { groupRowsForBoard, pickBoardGroupProperty } from './board-model.js';

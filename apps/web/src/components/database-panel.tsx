@@ -7,11 +7,20 @@ import {
   renderCellValue,
 } from '../database-client.js';
 import type {
+  CreateDatabasePropertyInput,
   DatabaseItemDto,
   DatabasePropertyDto,
   DatabaseRowDto,
   RowFilterParams,
 } from '../database-client.js';
+import {
+  DATABASE_COLUMN_TYPES,
+  buildRowValuesFromDraft,
+  filterOpsForType,
+  isEmptyFilterOp,
+  isSortableType,
+} from '../database-values.js';
+import type { DatabaseType, RowFilterOpName } from '../database-values.js';
 import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
 import type { BoardRowLike } from '../board-model.js';
 
@@ -28,15 +37,165 @@ type BoardData = {
   readonly error: string | null;
 };
 const INIT_FILTER = { filterProp: '', op: 'eq', value: '', sortProp: '', order: 'asc' as const };
-const INPUT_TYPE = { title: 'text', text: 'text', number: 'number', checkbox: 'checkbox' } as const;
+const INPUT_TYPE: Record<DatabaseType, 'text' | 'number' | 'checkbox' | 'date'> = {
+  title: 'text',
+  text: 'text',
+  number: 'number',
+  checkbox: 'checkbox',
+  select: 'text',
+  multi_select: 'text',
+  status: 'text',
+  date: 'date',
+  url: 'text',
+  email: 'text',
+  phone: 'text',
+};
 const BOARD_CANDIDATE_TYPES: ReadonlySet<string> = new Set(['select', 'status', 'text', 'title']);
 const pairOf = (vals: readonly string[]): OptionPair[] => vals.map((v) => [v, v] as const);
 const ORDER_OPTIONS = pairOf(['asc', 'desc']);
+const NUL = String.fromCharCode(0);
+const NUMBER_QUERY_PATTERN = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
-function allowedOpsForType(type: DatabasePropertyDto['type'] | null): readonly string[] {
-  if (type === 'number') return ['eq', 'gt', 'lt'];
-  if (type === 'checkbox') return ['eq'];
-  return ['eq', 'contains'];
+function isCleanColumnText(value: string, max: number): boolean {
+  return value.length >= 1 && value.length <= max && !value.includes(NUL);
+}
+
+function isValidIsoDateValue(value: string): boolean {
+  if (!ISO_DATE_PATTERN.test(value)) return false;
+  const t = Date.parse(value + 'T00:00:00Z');
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === value;
+}
+
+function effectiveOpForType(type: DatabaseType | null, op: string): RowFilterOpName {
+  const ops = filterOpsForType(type ?? 'text');
+  return ops.find((candidate) => candidate === op) ?? ops[0] ?? 'eq';
+}
+
+function effectiveSortPropFor(props: readonly DatabasePropertyDto[], sortProp: string): string {
+  return props.some((p) => p.name === sortProp && isSortableType(p.type)) ? sortProp : '';
+}
+
+type EffectiveFilterResult =
+  | { readonly ok: true; readonly params: RowFilterParams }
+  | { readonly ok: false; readonly message: string };
+
+function buildEffectiveFilterParams(
+  props: readonly DatabasePropertyDto[],
+  filter: FilterState,
+): EffectiveFilterResult {
+  const sortProp = effectiveSortPropFor(props, filter.sortProp);
+  const sortPart: RowFilterParams = sortProp === '' ? {} : { sortProp, order: filter.order };
+  const fp = props.find((item) => item.name === filter.filterProp);
+  if (fp === undefined) return { ok: true, params: { ...sortPart } };
+  const op = effectiveOpForType(fp.type, filter.op);
+  if (isEmptyFilterOp(op)) {
+    return { ok: true, params: { filterProp: fp.name, op, value: '', ...sortPart } };
+  }
+  const value =
+    fp.type === 'checkbox' ? (filter.value === 'false' ? 'false' : 'true') : filter.value;
+  if (op === 'starts_with' && value.length < 1) {
+    return { ok: false, message: `Filter value for ${fp.name} must not be empty for starts_with` };
+  }
+  if (
+    fp.type === 'number' &&
+    (!NUMBER_QUERY_PATTERN.test(value) || !Number.isFinite(Number(value)))
+  ) {
+    return { ok: false, message: `Filter value for ${fp.name} must be a finite number` };
+  }
+  if (fp.type === 'date' && !isValidIsoDateValue(value)) {
+    return { ok: false, message: `Filter value for ${fp.name} must be a valid YYYY-MM-DD date` };
+  }
+  return { ok: true, params: { filterProp: fp.name, op, value, ...sortPart } };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isDatabaseType(value: unknown): value is DatabaseType {
+  return typeof value === 'string' && (DATABASE_COLUMN_TYPES as readonly string[]).includes(value);
+}
+
+function sanitizeProperties(value: unknown): DatabasePropertyDto[] {
+  if (!Array.isArray(value)) return [];
+  const out: DatabasePropertyDto[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const name = item['name'];
+    const type = item['type'];
+    const position = item['position'];
+    if (typeof name !== 'string' || !isDatabaseType(type)) continue;
+    if (typeof position !== 'number' || !Number.isInteger(position) || position < 0) continue;
+    out.push({ name, type, position });
+  }
+  return out;
+}
+
+function mergeProperties(
+  serverProps: readonly DatabasePropertyDto[],
+  extraProps: readonly DatabasePropertyDto[],
+): DatabasePropertyDto[] {
+  const byName = new Map<string, DatabasePropertyDto>();
+  for (const p of extraProps) byName.set(p.name, p);
+  for (const p of serverProps) byName.set(p.name, p);
+  return [...byName.values()].sort((a, b) => a.position - b.position);
+}
+
+function schemaStorageKey(subject: string, workspaceId: string, dataSourceId: string): string {
+  return `notnote:db-schema:${subject}:${workspaceId}:${dataSourceId}`;
+}
+
+function readStoredSchema(
+  subject: string,
+  workspaceId: string,
+  dataSourceId: string,
+): DatabasePropertyDto[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.sessionStorage.getItem(schemaStorageKey(subject, workspaceId, dataSourceId));
+    if (raw === null) return [];
+    return sanitizeProperties(JSON.parse(raw) as unknown);
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredSchema(
+  subject: string,
+  workspaceId: string,
+  dataSourceId: string,
+  props: readonly DatabasePropertyDto[],
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(
+      schemaStorageKey(subject, workspaceId, dataSourceId),
+      JSON.stringify(props),
+    );
+  } catch {
+    return;
+  }
+}
+
+function validateNewDatabaseInput(
+  title: string,
+  properties: readonly CreateDatabasePropertyInput[],
+): string | null {
+  if (!isCleanColumnText(title, 200)) return 'Database title must be 1-200 characters';
+  if (properties.length > 30) return 'At most 30 columns are allowed';
+  if (properties.filter((p) => p.type === 'title').length !== 1) {
+    return 'Database needs exactly one title column (Name)';
+  }
+  const seen = new Set<string>();
+  for (const p of properties) {
+    if (!isCleanColumnText(p.name, 100) || p.name.trim() === '') {
+      return `Invalid column name: ${p.name}`;
+    }
+    if (seen.has(p.name)) return `Duplicate column name: ${p.name}`;
+    seen.add(p.name);
+  }
+  return null;
 }
 
 type SelectArgs = [string, string, string, OptionPair[], (v: string) => void];
@@ -109,6 +268,12 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const setDatabases = (items: readonly DatabaseItemDto[]): void => {
     setDatabasesState({ scope: identity, items });
   };
+  const enrichDatabases = (dbs: readonly DatabaseItemDto[]): DatabaseItemDto[] =>
+    dbs.map((d) => {
+      const stored = readStoredSchema(subject, workspaceId, d.dataSourceId);
+      if (stored.length === 0) return d;
+      return { ...d, properties: mergeProperties(d.properties, stored) };
+    });
   const setSelectedDs = (dsId: string): void => {
     setSelectedDsState({ scope: identity, dsId });
   };
@@ -121,9 +286,31 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const [textPropName, setTextPropName] = useState('');
   const [numberPropName, setNumberPropName] = useState('');
   const [checkboxPropName, setCheckboxPropName] = useState('');
-  const [textDrafts, setTextDrafts] = useState<ReadonlyMap<string, string>>(new Map());
-  const [cbDrafts, setCbDrafts] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [newColumnName, setNewColumnName] = useState('');
+  const [newColumnType, setNewColumnType] = useState<DatabaseType>('text');
+  const [pendingColumnsState, setPendingColumnsState] = useState<{
+    readonly scope: string;
+    readonly items: readonly CreateDatabasePropertyInput[];
+  }>({ scope: identity, items: [] });
+  const pendingColumns = pendingColumnsState.scope === identity ? pendingColumnsState.items : [];
+  const setPendingColumns = (items: readonly CreateDatabasePropertyInput[]): void => {
+    setPendingColumnsState({ scope: identity, items });
+  };
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, string | boolean>>(new Map());
   const [filter, setFilter] = useState<FilterState>(INIT_FILTER);
+  const [prevIdentity, setPrevIdentity] = useState(identity);
+  if (prevIdentity !== identity) {
+    setPrevIdentity(identity);
+    setRows([]);
+    setDrafts(new Map());
+    setFilter(INIT_FILTER);
+    setError(null);
+    setDbTitle('');
+    setTextPropName('');
+    setNumberPropName('');
+    setCheckboxPropName('');
+    setNewColumnName('');
+  }
   const [viewMode, setViewMode] = useState<ViewMode>('table');
   const [groupProp, setGroupProp] = useState('');
   const [boardData, setBoardData] = useState<BoardData>({
@@ -136,9 +323,13 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const mountedRef = useRef(true);
   const rowsSeqRef = useRef(0);
   const errorSeqRef = useRef(0);
-  const viewRef = useRef({ dsId: '', filter: INIT_FILTER as FilterState });
+  const viewRef = useRef({ dsId: '' });
+  const appliedFilterRef = useRef<{ readonly dsId: string; readonly params: RowFilterParams }>({
+    dsId: '',
+    params: {},
+  });
   useEffect(() => {
-    viewRef.current = { dsId: selectedDs, filter };
+    viewRef.current = { dsId: selectedDs };
   });
   const runListRows = async (dataSourceId: string, params?: RowFilterParams): Promise<boolean> => {
     const seq = ++rowsSeqRef.current;
@@ -160,16 +351,19 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   useEffect(() => {
     let cancelled = false;
     mountedRef.current = true;
+    viewRef.current = { dsId: '' };
+    appliedFilterRef.current = { dsId: '', params: {} };
     setListDatabasesPending(true);
     setError(null);
     const load = async (): Promise<void> => {
       try {
-        const dbs = await api.listDatabases();
+        const dbs = enrichDatabases(await api.listDatabases());
         if (cancelled) return;
         setDatabases(dbs);
         const search = typeof window === 'undefined' ? '' : window.location.search;
         const match = dbs.find((d) => d.dataSourceId === new URLSearchParams(search).get('db'));
         if (match === undefined) return;
+        viewRef.current = { dsId: match.dataSourceId };
         setSelectedDs(match.dataSourceId);
         await runListRows(match.dataSourceId);
       } catch (err) {
@@ -218,18 +412,21 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     };
   }, [viewMode, selectedDs, boardScope, boardRefreshSeq, api]);
   const resetViewControls = (): void => {
-    setTextDrafts(new Map());
-    setCbDrafts(new Map());
+    setDrafts(new Map());
     setFilter(INIT_FILTER);
   };
   const selDb = databases.find((d) => d.dataSourceId === selectedDs);
   const orderedProps = [...(selDb?.properties ?? [])].sort((a, b) => a.position - b.position);
   const filterPropDto = orderedProps.find((p) => p.name === filter.filterProp);
-  const allowedOps = allowedOpsForType(filterPropDto ? filterPropDto.type : null);
+  const selectedFilterType: DatabaseType | null = filterPropDto ? filterPropDto.type : null;
+  const allowedOps = filterOpsForType(selectedFilterType ?? 'text');
+  const effectiveOp = effectiveOpForType(selectedFilterType, filter.op);
+  const effectiveSortProp = effectiveSortPropFor(orderedProps, filter.sortProp);
   const selectDb = (nextDataSourceId: string): void => {
     setError(null);
     errorSeqRef.current += 1;
-    viewRef.current = { dsId: nextDataSourceId, filter: INIT_FILTER };
+    viewRef.current = { dsId: nextDataSourceId };
+    appliedFilterRef.current = { dsId: nextDataSourceId, params: {} };
     setSelectedDs(nextDataSourceId);
     replaceDbUrlParam(nextDataSourceId);
     resetViewControls();
@@ -240,12 +437,15 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     }
     void runListRows(nextDataSourceId);
   };
-  const changeFilterProp = (filterProp: string): void => {
-    const nextOps = allowedOpsForType(
-      orderedProps.find((p) => p.name === filterProp)?.type ?? null,
-    );
-    const op = nextOps.includes(filter.op) ? filter.op : (nextOps[0] ?? 'eq');
-    setFilter({ ...filter, filterProp, op });
+  const changeFilterProp = (nextFilterProp: string): void => {
+    const nextType = orderedProps.find((p) => p.name === nextFilterProp)?.type ?? null;
+    const nextOps = filterOpsForType(nextType ?? 'text');
+    const op = nextOps.find((candidate) => candidate === filter.op) ?? nextOps[0] ?? 'eq';
+    const value =
+      nextType === 'checkbox' && filter.value !== 'true' && filter.value !== 'false'
+        ? 'true'
+        : filter.value;
+    setFilter({ ...filter, filterProp: nextFilterProp, op, value });
   };
   const createFields = [
     ['New database title', dbTitle, setDbTitle],
@@ -253,25 +453,76 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     ['Number property name', numberPropName, setNumberPropName],
     ['Checkbox property name', checkboxPropName, setCheckboxPropName],
   ] as const;
+  const addPendingColumn = (): void => {
+    const name = newColumnName.trim();
+    const fail = (message: string): void => {
+      errorSeqRef.current += 1;
+      setError(message);
+    };
+    if (!isCleanColumnText(name, 100)) {
+      fail('Column name must be 1-100 characters');
+      return;
+    }
+    if (newColumnType === 'title') {
+      fail('Name is already the title column; choose a non-title type');
+      return;
+    }
+    const taken = new Set<string>(['Name', ...pendingColumns.map((c) => c.name)]);
+    for (const opt of [textPropName, numberPropName, checkboxPropName]) {
+      const trimmed = opt.trim();
+      if (trimmed !== '') taken.add(trimmed);
+    }
+    if (taken.has(name)) {
+      fail(`Duplicate column name: ${name}`);
+      return;
+    }
+    setError(null);
+    setPendingColumns([...pendingColumns, { name, type: newColumnType }]);
+    setNewColumnName('');
+  };
   const handleCreateDatabase = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     if (createPending) return;
     setError(null);
     const errSeq = ++errorSeqRef.current;
-    setCreatePending(true);
     const names = { text: textPropName, number: numberPropName, checkbox: checkboxPropName };
+    const base = buildCreateDatabaseInput(dbTitle, names);
+    const properties: CreateDatabasePropertyInput[] = [
+      ...base.properties,
+      ...pendingColumns.map((c) => ({ name: c.name, type: c.type })),
+    ];
+    const invalid = validateNewDatabaseInput(base.title, properties);
+    if (invalid !== null) {
+      setError(invalid);
+      return;
+    }
+    setCreatePending(true);
     try {
-      const created = await api.createDatabase(buildCreateDatabaseInput(dbTitle, names));
+      const created = await api.createDatabase({ title: base.title, properties });
       if (!mountedRef.current) return;
-      const dbs = await api.listDatabases();
+      const fullProps = sanitizeProperties(created.properties);
+      if (fullProps.length > 0) {
+        writeStoredSchema(subject, workspaceId, created.dataSourceId, fullProps);
+      }
+      const dbs = enrichDatabases(await api.listDatabases());
       if (!mountedRef.current) return;
-      setDatabases(dbs);
+      setDatabases(
+        dbs.map((d) =>
+          d.dataSourceId === created.dataSourceId && fullProps.length > 0
+            ? { ...d, properties: mergeProperties(d.properties, fullProps) }
+            : d,
+        ),
+      );
+      viewRef.current = { dsId: created.dataSourceId };
+      appliedFilterRef.current = { dsId: created.dataSourceId, params: {} };
       setSelectedDs(created.dataSourceId);
       resetViewControls();
       setRows([]);
       replaceDbUrlParam(created.dataSourceId);
-      const ok = await runListRows(created.dataSourceId);
-      if (mountedRef.current && ok) for (const f of createFields) f[2]('');
+      for (const f of createFields) f[2]('');
+      setNewColumnName('');
+      setPendingColumns([]);
+      await runListRows(created.dataSourceId);
     } catch (err) {
       if (mountedRef.current && errSeq === errorSeqRef.current) setError(formatRequestError(err));
     } finally {
@@ -283,24 +534,20 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     if (selDb === undefined || rowPending) return;
     setError(null);
     const errSeq = ++errorSeqRef.current;
-    const values: Record<string, string | number | boolean> = Object.create(null);
-    for (const p of orderedProps) {
-      const s = textDrafts.get(p.name) ?? '';
-      const num = Number(s);
-      if (p.type === 'title' && s === '') return setError(`Row ${p.name} must not be empty`);
-      if (p.type === 'number' && s !== '' && !Number.isFinite(num))
-        return setError(`Row ${p.name} must be a finite number`);
-      if (p.type === 'checkbox') values[p.name] = cbDrafts.get(p.name) ?? false;
-      else if (s !== '' || p.type === 'title') values[p.name] = p.type === 'number' ? num : s;
+    const built = buildRowValuesFromDraft(orderedProps, drafts);
+    if (!built.ok) {
+      setError(built.message);
+      return;
     }
     const dsId = selDb.dataSourceId;
     setRowPending(true);
     try {
-      await api.addRow(dsId, values);
+      await api.addRow(dsId, built.values);
       if (!mountedRef.current || viewRef.current.dsId !== dsId) return;
-      setTextDrafts(new Map());
-      setCbDrafts(new Map());
-      await runListRows(dsId, viewRef.current.filter);
+      setDrafts(new Map());
+      const applied =
+        appliedFilterRef.current.dsId === dsId ? appliedFilterRef.current.params : undefined;
+      await runListRows(dsId, applied);
     } catch (err) {
       if (mountedRef.current && errSeq === errorSeqRef.current) setError(formatRequestError(err));
     } finally {
@@ -313,13 +560,19 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     databases.map((d) => [d.dataSourceId, d.title] as const),
   );
   const filterPropOptions = withEmpty('No filter', pairOf(orderedProps.map((p) => p.name)));
-  const sortNames = orderedProps
-    .filter((p) => p.type === 'title' || p.type === 'text')
-    .map((p) => p.name);
+  const sortNames = orderedProps.filter((p) => isSortableType(p.type)).map((p) => p.name);
   const sortPropOptions = withEmpty('No sort', pairOf(sortNames));
   const busy = createPending || listDatabasesPending;
   const applyFilterSort = (): void => {
-    if (selectedDs !== '') void runListRows(selectedDs, filter);
+    if (selectedDs === '') return;
+    const res = buildEffectiveFilterParams(orderedProps, filter);
+    if (!res.ok) {
+      errorSeqRef.current += 1;
+      setError(res.message);
+      return;
+    }
+    appliedFilterRef.current = { dsId: selectedDs, params: res.params };
+    void runListRows(selectedDs, res.params);
   };
   const patchFilter = (patch: Partial<FilterState>): void => setFilter((s) => ({ ...s, ...patch }));
   const setFilterOp = (op: string): void => patchFilter({ op });
@@ -327,10 +580,15 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const setOrder = (o: string): void => patchFilter({ order: o === 'desc' ? 'desc' : 'asc' });
   const filterSelects = [
     ['filter-prop', 'Filter property', filter.filterProp, filterPropOptions, changeFilterProp],
-    ['filter-op', 'Filter operator', filter.op, pairOf(allowedOps), setFilterOp],
-    ['sort-prop', 'Sort property', filter.sortProp, sortPropOptions, setFilterSortProp],
+    ['filter-op', 'Filter operator', effectiveOp, pairOf(allowedOps), setFilterOp],
+    ['sort-prop', 'Sort property', effectiveSortProp, sortPropOptions, setFilterSortProp],
     ['sort-order', 'Sort order', filter.order, ORDER_OPTIONS, setOrder],
   ] as const;
+  const draftText = (name: string): string => {
+    const d = drafts.get(name);
+    return typeof d === 'string' ? d : '';
+  };
+  const newColumnTypeOptions = DATABASE_COLUMN_TYPES.map((t) => [t, t] as const);
   const listDatabasesLoading = listDatabasesPending || databasesState.scope !== identity;
   const boardScopeMatches = boardData.scope === boardScope;
   const boardRows = boardScopeMatches ? boardData.rows : [];
@@ -446,6 +704,42 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
                 onChange: (e: FormEvent<HTMLInputElement>) => setter(e.currentTarget.value),
               }),
             )}
+            <div>
+              <input
+                type="text"
+                aria-label="New column name"
+                data-testid="new-column-name"
+                value={newColumnName}
+                onChange={(e) => setNewColumnName(e.currentTarget.value)}
+              />
+              <select
+                aria-label="New column type"
+                data-testid="new-column-type"
+                value={newColumnType}
+                onChange={(e) => {
+                  const found = DATABASE_COLUMN_TYPES.find((t) => t === e.currentTarget.value);
+                  if (found !== undefined) setNewColumnType(found);
+                }}
+              >
+                {newColumnTypeOptions.map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <button type="button" data-testid="add-column-button" onClick={addPendingColumn}>
+                Add column
+              </button>
+            </div>
+            <ul>
+              {pendingColumns.map((col) => (
+                <li
+                  key={col.name}
+                  data-testid="pending-column"
+                  data-name={col.name}
+                >{`${col.name} (${col.type})`}</li>
+              ))}
+            </ul>
             {h('button', { type: 'submit', disabled: busy }, 'Create database')}
           </form>
         </>
@@ -459,14 +753,14 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
                 'aria-label': `Row ${p.name}`,
                 type: INPUT_TYPE[p.type],
                 step: p.type === 'number' ? 'any' : undefined,
+                ...(p.type === 'multi_select' ? { placeholder: 'Comma-separated' } : {}),
                 ...(p.type === 'checkbox'
-                  ? { checked: cbDrafts.get(p.name) ?? false }
-                  : { value: textDrafts.get(p.name) ?? '' }),
+                  ? { checked: drafts.get(p.name) === true }
+                  : { value: draftText(p.name) }),
                 onChange: (e) => {
                   const el = e.currentTarget;
-                  if (p.type === 'checkbox')
-                    setCbDrafts((st) => new Map(st).set(p.name, el.checked));
-                  else setTextDrafts((st) => new Map(st).set(p.name, el.value));
+                  if (p.type === 'checkbox') setDrafts((st) => new Map(st).set(p.name, el.checked));
+                  else setDrafts((st) => new Map(st).set(p.name, el.value));
                 },
               }),
             )}
@@ -476,13 +770,30 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
             {filterSelects.map(([id, label, value, options, onChange]) =>
               selectElement(id, label, value, options, onChange),
             )}
-            {h('input', {
-              'aria-label': 'Filter value',
-              id: 'filter-value',
-              type: 'text',
-              value: filter.value,
-              onChange: (e) => patchFilter({ value: e.currentTarget.value }),
-            })}
+            {isEmptyFilterOp(effectiveOp)
+              ? h('input', {
+                  'aria-label': 'Filter value',
+                  id: 'filter-value',
+                  type: 'text',
+                  value: '',
+                  disabled: true,
+                  onChange: () => undefined,
+                })
+              : selectedFilterType === 'checkbox'
+                ? selectElement(
+                    'filter-value',
+                    'Filter value',
+                    filter.value === 'false' ? 'false' : 'true',
+                    pairOf(['true', 'false']),
+                    (v) => patchFilter({ value: v }),
+                  )
+                : h('input', {
+                    'aria-label': 'Filter value',
+                    id: 'filter-value',
+                    type: 'text',
+                    value: filter.value,
+                    onChange: (e) => patchFilter({ value: e.currentTarget.value }),
+                  })}
             {h('button', { type: 'button', onClick: applyFilterSort }, 'Apply filter and sort')}
             <div data-testid="db-rows-count">{rows.length}</div>
           </div>

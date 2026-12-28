@@ -1,6 +1,18 @@
 import { ApiClientError, isValidStubSubject } from './api.js';
+import type { DatabaseType, RowValues } from './database-values.js';
 
-export type DatabaseType = 'title' | 'text' | 'number' | 'checkbox';
+export type { DatabaseType, RowValues } from './database-values.js';
+export type { RowFilterOpName } from './database-values.js';
+export {
+  DATABASE_COLUMN_TYPES,
+  buildRowValuesFromDraft,
+  filterOpsForType,
+  formatDraftInitialValue,
+  isEmptyFilterOp,
+  isSortableType,
+  parseMultiSelectDraft,
+} from './database-values.js';
+
 export interface DatabasePropertyDto {
   readonly name: string;
   readonly type: DatabaseType;
@@ -17,9 +29,10 @@ export interface DatabaseRowDto {
   readonly pageId: string;
   readonly values: Record<string, unknown>;
 }
+export type CreateDatabasePropertyInput = { name: string; type: DatabaseType };
 export interface CreateDatabaseRequest {
   readonly title: string;
-  readonly properties: Array<{ name: string; type: DatabaseType }>;
+  readonly properties: Array<CreateDatabasePropertyInput>;
 }
 export interface RowFilterParams {
   readonly filterProp?: string;
@@ -29,7 +42,6 @@ export interface RowFilterParams {
   readonly order?: 'asc' | 'desc';
 }
 
-type RowValues = Record<string, string | number | boolean>;
 interface DatabaseClientOptions {
   readonly workspaceId: string;
   readonly subject: string;
@@ -63,6 +75,7 @@ export function renderCellValue(value: unknown): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (Array.isArray(value)) return value.map((item) => renderCellValue(item)).join(', ');
   return '';
 }
 
@@ -70,7 +83,7 @@ export function buildCreateDatabaseInput(
   title: string,
   optionalNames: { readonly text?: string; readonly number?: string; readonly checkbox?: string },
 ): CreateDatabaseRequest {
-  const properties: Array<{ name: string; type: DatabaseType }> = [{ name: 'Name', type: 'title' }];
+  const properties: Array<CreateDatabasePropertyInput> = [{ name: 'Name', type: 'title' }];
   for (const key of ['text', 'number', 'checkbox'] as const) {
     const trimmedName = optionalNames[key]?.trim() ?? '';
     if (trimmedName !== '') properties.push({ name: trimmedName, type: key });
