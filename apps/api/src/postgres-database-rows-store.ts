@@ -2,6 +2,7 @@ import { withWorkspaceTransaction } from '@notnote/db-engine';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
 import {
+  DATABASE_PROPERTY_TYPES,
   attachRawViewConfigJson,
   buildListRowsSql,
   firstTitleProperty,
@@ -126,10 +127,11 @@ function toViewDto(row: DbRow | undefined): DatabaseViewDto {
   return typeof row.config_text === 'string' ? attachRawViewConfigJson(dto, row.config_text) : dto;
 }
 
-const LISTED_PROPERTY_TYPES: ReadonlySet<string> = new Set(['title', 'text', 'number', 'checkbox']);
+// Allowlist is all 11 DATABASE_PROPERTY_TYPES, not only the four filterable row-value types.
+const PROPERTY_TYPE_SET: ReadonlySet<string> = new Set<string>(DATABASE_PROPERTY_TYPES);
 
-function isListedPropertyType(value: unknown): value is DatabasePropertyType {
-  return typeof value === 'string' && LISTED_PROPERTY_TYPES.has(value);
+function isDatabasePropertyType(value: unknown): value is DatabasePropertyType {
+  return typeof value === 'string' && PROPERTY_TYPE_SET.has(value);
 }
 
 export function createPostgresDatabaseRowsStore(
@@ -261,7 +263,7 @@ export function createPostgresDatabaseRowsStore(
         const propsByDs = new Map<string, DatabasePropertyDto[]>();
         for (const r of propRes.rows) {
           const type = r.type;
-          if (!isListedPropertyType(type)) continue;
+          if (!isDatabasePropertyType(type)) continue;
           const dsId = String(r.data_source_id).toLowerCase();
           const dto: DatabasePropertyDto = {
             name: String(r.name),
