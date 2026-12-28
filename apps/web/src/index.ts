@@ -37,6 +37,8 @@ export type { ShellEvent, ShellState } from './shell-state.js';
 export { createShellStore } from './shell-store.js';
 export type { ShellStore, ShellStoreOptions } from './shell-store.js';
 export { SHELL_CSS } from './shell-styles.js';
+export { SLASH_COMMANDS, filterSlashCommands, parseSlashTrigger } from './slash-menu.js';
+export type { SlashCommand, SlashCommandId, SlashTrigger } from './slash-menu.js';
 export type { PageDto, PageKind, WorkspaceDto } from './types.js';
 export { App } from './app.js';
 export { focusTreeItem, PageTree } from './components/page-tree.js';

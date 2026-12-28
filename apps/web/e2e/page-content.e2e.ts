@@ -43,7 +43,11 @@ test('page content persists and stays isolated', async ({ page, request }) => {
   await page.getByLabel('Stub user subject').fill('alice');
   await page.getByRole('button', { name: 'Switch user', exact: true }).click();
   await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
-  await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
+  await expect(
+    page
+      .locator('[data-state="workspaces-empty"], [data-state="pages-empty"], [role="tree"]')
+      .first(),
+  ).toBeVisible();
   const wsA = await createWs(page, `ws-a-pc-${runId}`);
   const wsB = await createWs(page, `ws-b-pc-${runId}`);
   await page.locator('#workspace-switcher').selectOption(wsA);
