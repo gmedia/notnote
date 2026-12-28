@@ -76,14 +76,14 @@ function isFilterOperator(value: unknown): value is FilterOperator {
 }
 
 function requireTrimmedIdentifier(value: unknown, label: string): string {
-  if (
-    typeof value !== 'string' ||
-    value.trim().length < 1 ||
-    value.length > MAX_IDENTIFIER_LENGTH
-  ) {
+  if (typeof value !== 'string') {
     throw invalidView(`${label} must be a string with trimmed length 1 to 200 characters`);
   }
-  return value.trim();
+  const trimmed = value.trim();
+  if (trimmed.length < 1 || trimmed.length > MAX_IDENTIFIER_LENGTH) {
+    throw invalidView(`${label} must be a string with trimmed length 1 to 200 characters`);
+  }
+  return trimmed;
 }
 
 function validateFilterValue(operator: FilterOperator, item: Record<string, unknown>): unknown {
@@ -177,8 +177,9 @@ function optionalTrimmedString(value: unknown, label: string): string | undefine
 
 /**
  * Purely validates and normalizes an unknown view configuration (no database access).
- * `propertyId`, `groupBy`, and `search` are stored trimmed with `trim().length >= 1` and raw
- * `length <= 200`. `filters`/`sorts` default to `[]`. `is_empty`/`is_not_empty` omit `value`
+ * `propertyId` is stored trimmed and its trimmed length must be 1..200 (surrounding whitespace
+ * does not count toward 200). `groupBy`/`search` are stored trimmed with `trim().length >= 1`
+ * and raw `length <= 200` per AC. `filters`/`sorts` default to `[]`. `is_empty`/`is_not_empty` omit `value`
  * in output; other operators require `'value' in item` with a finite number, boolean, string
  * (`length <= 2000`), or `within` `[min, max]` finite pair (`min <= max`, cloned); `null` only
  * for `eq`/`neq`. Optional keys are omitted when `undefined`. Every violation throws

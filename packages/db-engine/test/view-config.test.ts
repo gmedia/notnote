@@ -168,6 +168,33 @@ describe('validateViewConfig valid normalization', () => {
     expect(result.filters[6]?.value).toBeNull();
   });
 
+  it('validates propertyId by trimmed length 1..200 even when padded beyond 200 raw characters', () => {
+    const inner200 = 'a'.repeat(200);
+    const padded200 = `  ${inner200}\t `;
+    expect(padded200.length).toBeGreaterThan(200);
+    const result = validateViewConfig({
+      filters: [{ propertyId: padded200, operator: 'eq', value: 1 }],
+      sorts: [{ propertyId: padded200, direction: 'desc' }],
+    });
+    expect(result.filters[0]).toEqual({ propertyId: inner200, operator: 'eq', value: 1 });
+    expect(result.sorts[0]).toEqual({ propertyId: inner200, direction: 'desc' });
+
+    const singleChar = validateViewConfig({
+      filters: [{ propertyId: ' \t x \n ', operator: 'eq', value: true }],
+      sorts: [{ propertyId: '  y  ', direction: 'asc' }],
+    });
+    expect(singleChar.filters[0]?.propertyId).toBe('x');
+    expect(singleChar.sorts[0]?.propertyId).toBe('y');
+  });
+
+  it('stores groupBy and search trimmed and keeps raw length <= 200 per AC wording', () => {
+    const raw200 = ` ${'g'.repeat(198)} `;
+    expect(raw200.length).toBe(200);
+    const ok = validateViewConfig({ groupBy: raw200, search: raw200 });
+    expect(ok.groupBy).toBe('g'.repeat(198));
+    expect(ok.search).toBe('g'.repeat(198));
+  });
+
   it('allows value null ONLY for eq and neq (documented canonical rule)', () => {
     for (const operator of ['eq', 'neq'] as const) {
       const result = validateViewConfig({ filters: [{ propertyId: 'p', operator, value: null }] });
@@ -261,7 +288,8 @@ describe('validateViewConfig invalid input rejection', () => {
       123,
       null,
       'a'.repeat(201),
-      ` ${'a'.repeat(200)}`,
+      ` ${'a'.repeat(201)} `,
+      `${'a'.repeat(201)} `,
     ];
     for (const propertyId of badIds) {
       expectInvalidViewConfig({ filters: [{ propertyId, operator: 'eq', value: 1 }] });
@@ -361,8 +389,20 @@ describe('validateViewConfig invalid input rejection', () => {
     expectInvalidViewConfig({ sorts: [{ propertyId: 'p' }] });
   });
 
-  it('rejects empty, whitespace-only, non-string, or >200 length groupBy and search', () => {
-    const bad: unknown[] = ['', '   ', '\t\n ', 123, null, true, {}, 'a'.repeat(201)];
+  it('rejects empty, whitespace-only, non-string, or >200 raw length groupBy and search', () => {
+    const raw201Trimmed199 = ` ${'g'.repeat(199)} `;
+    expect(raw201Trimmed199.trim().length).toBe(199);
+    const bad: unknown[] = [
+      '',
+      '   ',
+      '\t\n ',
+      123,
+      null,
+      true,
+      {},
+      'a'.repeat(201),
+      raw201Trimmed199,
+    ];
     for (const groupBy of bad) {
       expectInvalidViewConfig({ groupBy });
     }
