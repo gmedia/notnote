@@ -2479,3 +2479,277 @@ test('page_ancestors closure audit over RLS', { timeout: 120_000 }, async () => 
     }
   }
 });
+
+test('snapshot pointer CAS delete and list over RLS', { timeout: 120_000 }, async () => {
+  const { listPageSnapshotPointers, compareAndDeletePageSnapshotPointer } =
+    await import('../dist/index.js');
+
+  const pruneDb = `notnote_it_${randomBytes(6).toString('hex')}`;
+  assert.match(pruneDb, /^notnote_it_[0-9a-f]{12}$/);
+  const pruneAdminUrl = withDatabaseName(adminBaseUrl, pruneDb);
+  const pruneAppUrl = withDatabaseName(appBaseUrl, pruneDb);
+  const prunePoolErrors: Error[] = [];
+  const pruneOpenPools: Pool[] = [];
+  const trackPrunePool = (config: { connectionString: string; max: number }): Pool => {
+    const pool = new Pool(config);
+    pool.on('error', (error: Error) => {
+      prunePoolErrors.push(error);
+    });
+    pruneOpenPools.push(pool);
+    return pool;
+  };
+
+  const pruneMaintenancePool = new Pool({ connectionString: adminBaseUrl, max: 1 });
+  pruneMaintenancePool.on('error', (error: Error) => {
+    prunePoolErrors.push(error);
+  });
+  let createdPruneDb = false;
+
+  try {
+    await withDeadline(
+      pruneMaintenancePool.query(`CREATE DATABASE "${pruneDb}" TEMPLATE template0`),
+      30_000,
+      'create snapshot prune temporary database',
+    );
+    createdPruneDb = true;
+
+    const adminPool = trackPrunePool({ connectionString: pruneAdminUrl, max: 2 });
+    const appPool = trackPrunePool({ connectionString: pruneAppUrl, max: 4 });
+    assert.deepEqual(
+      await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on prune DB'),
+      ['0001', '0002'],
+    );
+
+    const ws1 = randomUUID();
+    const ws2 = randomUUID();
+    const ws3 = randomUUID();
+    await adminPool.query(
+      'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3), ($4, $5, $6), ($7, $8, $9)',
+      [
+        ws1,
+        'Prune Workspace 1',
+        `prune-w1-${ws1.slice(0, 8)}`,
+        ws2,
+        'Prune Workspace 2',
+        `prune-w2-${ws2.slice(0, 8)}`,
+        ws3,
+        'Prune Workspace 3',
+        `prune-w3-${ws3.slice(0, 8)}`,
+      ],
+    );
+
+    const insertPage = async (ws: string, title: string): Promise<string> => {
+      const res = await adminPool.query<{ id: string }>(
+        "INSERT INTO pages (workspace_id, title, kind) VALUES ($1, $2, 'page') RETURNING id",
+        [ws, title],
+      );
+      const id = res.rows[0]?.id;
+      assert.ok(id, `${title} id must be returned`);
+      return id;
+    };
+    const pageP1Id = await insertPage(ws1, 'Prune page P1');
+    const pageP2Id = await insertPage(ws1, 'Prune page P2');
+    const pageP2bId = await insertPage(ws2, 'Prune page P2b in W2');
+    const pageP3aId = await insertPage(ws3, 'Prune page P3a in W3');
+    const pageP3bId = await insertPage(ws3, 'Prune page P3b in W3');
+
+    const p1Version = '9007199254740992';
+    const p2Version = '9007199254740994';
+    const w2Version = '7';
+    const p3aVersion = '9';
+    const p3bVersion = '10';
+    const p1Key = `snapshots/w1/p1/${p1Version}`;
+    const p2Key = `snapshots/w1/p2/${p2Version}`;
+    const w2Key = `snapshots/w2/p2b/${w2Version}`;
+    const p3aKey = `snapshots/w3/p3a/${p3aVersion}`;
+    const p3bKey = `snapshots/w3/p3b/${p3bVersion}`;
+    const p1Sha = '1'.repeat(64);
+    const p2Sha = '2'.repeat(64);
+    const w2Sha = '3'.repeat(64);
+    const p3aSha = '4'.repeat(64);
+    const p3bSha = '5'.repeat(64);
+
+    await withWorkspaceTransaction(appPool, ws1, async (client) => {
+      await client.query(
+        'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4::bigint, $5)',
+        [ws1, pageP1Id, p1Key, p1Version, p1Sha],
+      );
+      await client.query(
+        'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4::bigint, $5)',
+        [ws1, pageP2Id, p2Key, p2Version, p2Sha],
+      );
+    });
+    await withWorkspaceTransaction(appPool, ws2, async (client) => {
+      await client.query(
+        'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4::bigint, $5)',
+        [ws2, pageP2bId, w2Key, w2Version, w2Sha],
+      );
+    });
+    await withWorkspaceTransaction(appPool, ws3, async (client) => {
+      await client.query(
+        'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4::bigint, $5)',
+        [ws3, pageP3aId, p3aKey, p3aVersion, p3aSha],
+      );
+      await client.query(
+        'INSERT INTO page_snapshots (workspace_id, page_id, object_key, version, sha256) VALUES ($1, $2, $3, $4::bigint, $5)',
+        [ws3, pageP3bId, p3bKey, p3bVersion, p3bSha],
+      );
+    });
+
+    const expectedP1Listed = {
+      pageId: pageP1Id,
+      objectKey: p1Key,
+      version: p1Version,
+      sha256: p1Sha,
+    };
+    const expectedP2Listed = {
+      pageId: pageP2Id,
+      objectKey: p2Key,
+      version: p2Version,
+      sha256: p2Sha,
+    };
+
+    const listW1 = await listPageSnapshotPointers(appPool, ws1);
+    assert.equal(listW1.length, 2, 'W1 list returns exactly its two pointers');
+    assert.deepEqual(listW1, [expectedP2Listed, expectedP1Listed]);
+    assert.deepEqual(
+      listW1.map((p) => p.version),
+      [p2Version, p1Version],
+      'numeric bigint version DESC sort, exact strings preserved',
+    );
+
+    const limitOneW1 = await listPageSnapshotPointers(appPool, ws1, 1);
+    assert.equal(limitOneW1.length, 1);
+    assert.deepEqual(limitOneW1, [expectedP2Listed]);
+    assert.equal(limitOneW1[0]?.version, p2Version);
+
+    const listW2 = await listPageSnapshotPointers(appPool, ws2);
+    assert.equal(listW2.length, 1, 'RLS isolates W2 list to only W2 pointers');
+    assert.deepEqual(listW2, [
+      { pageId: pageP2bId, objectKey: w2Key, version: w2Version, sha256: w2Sha },
+    ]);
+
+    const expectedP3aListed = {
+      pageId: pageP3aId,
+      objectKey: p3aKey,
+      version: p3aVersion,
+      sha256: p3aSha,
+    };
+    const expectedP3bListed = {
+      pageId: pageP3bId,
+      objectKey: p3bKey,
+      version: p3bVersion,
+      sha256: p3bSha,
+    };
+    const listW3 = await listPageSnapshotPointers(appPool, ws3);
+    assert.equal(listW3.length, 2, 'W3 list returns exactly its two pointers');
+    assert.deepEqual(
+      listW3,
+      [expectedP3bListed, expectedP3aListed],
+      'mixed-length bigint versions 10 and 9 sort numerically (10 before 9), never lexicographically',
+    );
+    assert.deepEqual(await listPageSnapshotPointers(appPool, ws3, 1), [expectedP3bListed]);
+
+    const wrongDelete = await compareAndDeletePageSnapshotPointer(appPool, ws1, pageP1Id, '123');
+    assert.deepEqual(wrongDelete, { deleted: false });
+    const p1AfterWrong = await getPageSnapshotPointer(appPool, ws1, pageP1Id);
+    assert.deepEqual(p1AfterWrong, {
+      objectKey: p1Key,
+      version: p1Version,
+      sha256: p1Sha,
+    });
+
+    const crossDelete = await compareAndDeletePageSnapshotPointer(
+      appPool,
+      ws2,
+      pageP1Id,
+      p1Version,
+    );
+    assert.deepEqual(crossDelete, { deleted: false });
+    assert.deepEqual(await getPageSnapshotPointer(appPool, ws1, pageP1Id), {
+      objectKey: p1Key,
+      version: p1Version,
+      sha256: p1Sha,
+    });
+    assert.equal(await getPageSnapshotPointer(appPool, ws2, pageP1Id), null);
+    assert.equal((await listPageSnapshotPointers(appPool, ws1)).length, 2);
+    assert.equal((await listPageSnapshotPointers(appPool, ws2)).length, 1);
+
+    const exactDelete = await compareAndDeletePageSnapshotPointer(
+      appPool,
+      ws1,
+      pageP1Id,
+      p1Version,
+    );
+    assert.deepEqual(exactDelete, { deleted: true });
+
+    const listAfterExact = await listPageSnapshotPointers(appPool, ws1);
+    assert.equal(listAfterExact.length, 1, 'W1 list drops to only P2 after exact CAS delete');
+    assert.deepEqual(listAfterExact, [expectedP2Listed]);
+    assert.equal(await getPageSnapshotPointer(appPool, ws1, pageP1Id), null);
+    assert.deepEqual(await getPageSnapshotPointer(appPool, ws1, pageP2Id), {
+      objectKey: p2Key,
+      version: p2Version,
+      sha256: p2Sha,
+    });
+
+    const repeatDelete = await compareAndDeletePageSnapshotPointer(
+      appPool,
+      ws1,
+      pageP1Id,
+      p1Version,
+    );
+    assert.deepEqual(repeatDelete, { deleted: false });
+    assert.equal((await listPageSnapshotPointers(appPool, ws1)).length, 1);
+    assert.equal((await listPageSnapshotPointers(appPool, ws2)).length, 1);
+    assert.deepEqual(await listPageSnapshotPointers(appPool, ws3), [
+      expectedP3bListed,
+      expectedP3aListed,
+    ]);
+    assert.deepEqual(prunePoolErrors, [], 'no idle-client pool errors expected');
+  } finally {
+    const cleanupErrors: unknown[] = [];
+    for (const pool of [...pruneOpenPools].reverse()) {
+      try {
+        await withDeadline(pool.end(), 10_000, 'close snapshot prune pool');
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    pruneOpenPools.length = 0;
+    try {
+      if (createdPruneDb) {
+        await withDeadline(
+          waitForZeroBackends(pruneMaintenancePool, pruneDb),
+          15_000,
+          'zero backends on snapshot prune DB before drop',
+        );
+        await withDeadline(
+          pruneMaintenancePool.query(`DROP DATABASE IF EXISTS "${pruneDb}" WITH (FORCE)`),
+          30_000,
+          'drop snapshot prune temp database',
+        );
+        const remaining = await pruneMaintenancePool.query<{ count: number }>(
+          'SELECT count(*)::int AS count FROM pg_database WHERE datname = $1',
+          [pruneDb],
+        );
+        assert.equal(remaining.rows[0]?.count, 0, 'snapshot prune temp database must be dropped');
+      }
+    } catch (error) {
+      cleanupErrors.push(error);
+    } finally {
+      try {
+        await withDeadline(
+          pruneMaintenancePool.end(),
+          10_000,
+          'close snapshot prune maintenance pool',
+        );
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(cleanupErrors, 'snapshot prune integration cleanup failed');
+    }
+  }
+});
