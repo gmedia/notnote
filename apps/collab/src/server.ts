@@ -49,6 +49,7 @@ const CLOSE_INVALID_FRAME = 4400;
 const CLOSE_FORBIDDEN = 4403;
 const CLOSE_PERSIST_FAILED = 4511;
 const FORCE_CLOSE_AFTER_MS = 750;
+const SHUTDOWN_DRAIN_TIMEOUT_MS = 1500;
 
 export function rawDataToUint8Array(data: RawData): Uint8Array {
   if (Array.isArray(data)) {
@@ -216,7 +217,7 @@ export async function createCollabServer(
     bytes: Uint8Array,
     isBinary: boolean,
   ): Promise<void> => {
-    if (ctx.terminal || closing || room.destroyed) {
+    if (ctx.terminal || room.destroyed) {
       return;
     }
     if (!isBinary) {
@@ -274,7 +275,7 @@ export async function createCollabServer(
       failSocket(ctx, CLOSE_PERSIST_FAILED);
       return;
     }
-    if (closing || room.destroyed) {
+    if (room.destroyed) {
       return;
     }
     try {
@@ -469,7 +470,6 @@ export async function createCollabServer(
         }
       }
     }
-    rooms.closeAll();
 
     const httpClosed = new Promise<void>((resolve) => {
       try {
@@ -503,10 +503,20 @@ export async function createCollabServer(
       }
     }, FORCE_CLOSE_AFTER_MS);
 
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const drained = Promise.allSettled(rooms.tails()).then(() => undefined);
+      const drainTimeout = new Promise<void>((resolve) => {
+        drainTimer = setTimeout(resolve, SHUTDOWN_DRAIN_TIMEOUT_MS);
+      });
+      await Promise.race([drained, drainTimeout]);
       await Promise.all([httpClosed, wsClosed]);
     } finally {
+      if (drainTimer !== undefined) {
+        clearTimeout(drainTimer);
+      }
       clearTimeout(forceTimer);
+      rooms.closeAll();
       if (ownsPool) {
         try {
           await pool.end();

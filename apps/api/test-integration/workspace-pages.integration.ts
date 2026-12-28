@@ -1434,6 +1434,152 @@ test(
       });
 
       await t.test(
+        'workspace page title search applies ACL visibility, kind filter and validation over RLS',
+        async () => {
+          const subjectA = `search-a-${randomUUID()}`;
+          const subjectB = `search-b-${randomUUID()}`;
+          const subjectC = `search-c-${randomUUID()}`;
+          const userA = resolveStubUserId(subjectA);
+          const userB = resolveStubUserId(subjectB);
+          const userC = resolveStubUserId(subjectC);
+          await insertUser(adminPool!, userA, `stub:${subjectA}`, 'Search User A');
+          await insertUser(adminPool!, userB, `stub:${subjectB}`, 'Search User B');
+          await insertUser(adminPool!, userC, `stub:${subjectC}`, 'Search User C');
+          const searchWsId = randomUUID();
+          await seedWorkspace(
+            adminPool!,
+            searchWsId,
+            'Search IT WS',
+            `search-${searchWsId.slice(0, 8)}`,
+            [userA, userB],
+          );
+          const tokA = tokenFor(subjectA);
+          const tokB = tokenFor(subjectB);
+          const tokC = tokenFor(subjectC);
+          const searchBase = `/v1/workspaces/${searchWsId}/search`;
+          const pagesBase = `/v1/workspaces/${searchWsId}/pages`;
+          const errCodeOf = (body: unknown) => (body as { error: { code: string } }).error.code;
+
+          const createAsA = async (title: string, parentId?: string): Promise<PageShape> => {
+            const res = await requestJson(baseUrl, tokA, 'POST', pagesBase, {
+              title,
+              ...(parentId === undefined ? {} : { parentId }),
+            });
+            assert.equal(res.status, 201);
+            return assertPageShape(res.json);
+          };
+
+          const pub = await createAsA('SearchablePublicAlpha');
+          const secretParent = await createAsA('ConfidentialHiddenBeta');
+          const secretChild = await createAsA('ConfidentialChildGamma', secretParent.id);
+          const dbRowTitle = 'ConfidentialCompanionRowDelta';
+          const dbRowId = randomUUID();
+          await adminPool!.query(
+            "INSERT INTO pages (workspace_id, id, title, parent_id, kind) VALUES ($1, $2, $3, NULL, 'database_row')",
+            [searchWsId, dbRowId, dbRowTitle],
+          );
+
+          const putNone = await requestJson(
+            baseUrl,
+            tokA,
+            'PUT',
+            `/v1/workspaces/${searchWsId}/pages/${secretParent.id}/grants/${userB}`,
+            { level: 'none' },
+          );
+          assert.equal(putNone.status, 200);
+
+          const bList = await requestJson(baseUrl, tokB, 'GET', pagesBase);
+          assert.equal(bList.status, 200);
+          const bListIds = (bList.json as PageShape[]).map((p) => p.id);
+          assert.ok(bListIds.includes(pub.id));
+          assert.ok(!bListIds.includes(secretParent.id));
+          assert.ok(!bListIds.includes(secretChild.id));
+
+          const bSearch = await requestJson(baseUrl, tokB, 'GET', `${searchBase}?q=Confidential`);
+          assert.equal(bSearch.status, 200);
+          assert.deepEqual(Object.keys(bSearch.json as object), ['pages']);
+          const bPages = (bSearch.json as { pages: PageShape[] }).pages;
+          assert.ok(Array.isArray(bPages));
+          assert.deepEqual(bPages, []);
+          assert.ok(!bSearch.text.includes('ConfidentialHiddenBeta'));
+          assert.ok(!bSearch.text.includes('ConfidentialChildGamma'));
+          assert.ok(!JSON.stringify(bSearch.json).includes('ConfidentialHiddenBeta'));
+          assert.ok(!JSON.stringify(bSearch.json).includes('ConfidentialChildGamma'));
+
+          const aSearch = await requestJson(baseUrl, tokA, 'GET', `${searchBase}?q=Confidential`);
+          assert.equal(aSearch.status, 200);
+          const aPages = (aSearch.json as { pages: PageShape[] }).pages;
+          assert.ok(Array.isArray(aPages));
+          for (const p of aPages) assertPageShape(p);
+          const aIds = aPages.map((p) => p.id);
+          assert.ok(aIds.includes(secretParent.id));
+          assert.ok(aIds.includes(secretChild.id));
+          assert.ok(!aIds.includes(dbRowId));
+          assert.ok(!JSON.stringify(aSearch.json).includes(dbRowTitle));
+
+          const bPub = await requestJson(baseUrl, tokB, 'GET', `${searchBase}?q=searchablepublic`);
+          assert.equal(bPub.status, 200);
+          const bPubPages = (bPub.json as { pages: PageShape[] }).pages;
+          assert.deepEqual(
+            bPubPages.map((p) => p.id),
+            [pub.id],
+          );
+          for (const p of bPubPages) assertPageShape(p);
+
+          const cNonMember = await requestJson(
+            baseUrl,
+            tokC,
+            'GET',
+            `${searchBase}?q=Confidential`,
+          );
+          assert.equal(cNonMember.status, 404);
+          assert.equal(errCodeOf(cNonMember.json), 'workspace_not_found');
+          assert.ok(!cNonMember.text.includes('ConfidentialHiddenBeta'));
+          assert.ok(!cNonMember.text.includes('ConfidentialChildGamma'));
+
+          const missingQ = await requestJson(baseUrl, tokA, 'GET', searchBase);
+          assert.equal(missingQ.status, 400);
+          assert.equal(errCodeOf(missingQ.json), 'invalid_query');
+
+          const blankQ = await requestJson(baseUrl, tokB, 'GET', `${searchBase}?q=%20%20`);
+          assert.equal(blankQ.status, 400);
+          assert.equal(errCodeOf(blankQ.json), 'invalid_query');
+
+          const badWs = await requestJson(
+            baseUrl,
+            tokA,
+            'GET',
+            '/v1/workspaces/not-a-uuid/search?q=Confidential',
+          );
+          assert.equal(badWs.status, 400);
+          assert.equal(errCodeOf(badWs.json), 'invalid_workspace_id');
+
+          const noAuth = await requestJson(
+            baseUrl,
+            undefined,
+            'GET',
+            `${searchBase}?q=Confidential`,
+          );
+          assert.equal(noAuth.status, 401);
+
+          const postOnSearch = await requestJson(
+            baseUrl,
+            tokA,
+            'POST',
+            `${searchBase}?q=Confidential`,
+            { title: 'x' },
+          );
+          assert.equal(postOnSearch.status, 405);
+          assert.equal(postOnSearch.headers.get('allow'), 'GET');
+
+          const aPagesList = await requestJson(baseUrl, tokA, 'GET', pagesBase);
+          assert.equal(aPagesList.status, 200);
+          assert.ok(Array.isArray(aPagesList.json));
+          for (const p of aPagesList.json as PageShape[]) assertPageShape(p);
+        },
+      );
+
+      await t.test(
         'runtime left schema v0 ledger and object set untouched with no API DDL artifacts',
         async () => {
           await assertExactSchemaV0Objects();

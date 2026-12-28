@@ -19,6 +19,7 @@ export interface RoomRegistry {
   getOrCreate(workspaceId: string, pageId: string, loadUpdates: LoadPageUpdatesPort): Room;
   removeClient(room: Room, socket: WebSocket): void;
   remove(room: Room): void;
+  tails(): readonly Promise<void>[];
   closeAll(): void;
   size(): number;
 }
@@ -102,6 +103,9 @@ export function createRoomRegistry(): RoomRegistry {
     },
     remove(room) {
       removeRoom(room);
+    },
+    tails() {
+      return Array.from(rooms.values(), (room) => room.tail);
     },
     closeAll() {
       for (const room of rooms.values()) {

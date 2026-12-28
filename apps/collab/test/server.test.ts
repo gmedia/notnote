@@ -148,12 +148,15 @@ describe('collab HTTP and lifecycle contract', () => {
       persistUpdate: async () => undefined,
       loadPageUpdates: async () => [],
     });
-    expect(handle.port).toBeGreaterThan(0);
-    await handle.close();
-    for (const port of [-1, 1.5, 65536]) {
-      await expect(createCollabServer({ port })).rejects.toThrow();
+    try {
+      expect(handle.port).toBeGreaterThan(0);
+      for (const port of [-1, 1.5, 65536]) {
+        await expect(createCollabServer({ port })).rejects.toThrow();
+      }
+      await expect(createCollabServer({ port: 0, host: '' })).rejects.toThrow();
+    } finally {
+      await handle.close();
     }
-    await expect(createCollabServer({ port: 0, host: '' })).rejects.toThrow();
   });
 
   it('close is idempotent, closes idle clients with 1001, and never ends caller pool', async () => {
@@ -715,6 +718,155 @@ describe('collab WebSocket sync over injected ports', () => {
     expect(errorSpy).toHaveBeenCalled();
     const health = await fetch(`http://127.0.0.1:${server.port}/health`);
     expect(health.status).toBe(200);
+  });
+
+  it('close drains in-flight and queued type 2 updates before closing so a fresh server reloads them', async () => {
+    const committed: Uint8Array[] = [];
+    let persistCalls = 0;
+    let releaseFirstCommit: (() => void) | undefined;
+    const firstCommitGate = new Promise<void>((resolve) => {
+      releaseFirstCommit = resolve;
+    });
+    let signalFirstPersistStarted: (() => void) | undefined;
+    const firstPersistStarted = new Promise<void>((resolve) => {
+      signalFirstPersistStarted = resolve;
+    });
+    const persistUpdate = vi.fn(
+      async (_workspaceId: string, _pageId: string, update: Uint8Array): Promise<void> => {
+        persistCalls += 1;
+        if (persistCalls === 1) {
+          signalFirstPersistStarted?.();
+          await firstCommitGate;
+        }
+        committed.push(Uint8Array.from(update));
+      },
+    );
+    const loadPageUpdates = vi.fn(async () => committed.map((update) => Uint8Array.from(update)));
+    const fake = createFakeAppPool();
+    const server = await startTracked({
+      port: 0,
+      appPool: fake.pool,
+      authorize: async () => undefined,
+      persistUpdate,
+      loadPageUpdates,
+    });
+
+    const senderDoc = new Y.Doc();
+    const sentUpdates: Uint8Array[] = [];
+    senderDoc.on('update', (update: Uint8Array) => {
+      sentUpdates.push(Uint8Array.from(update));
+    });
+    senderDoc.getText('content').insert(0, 'alpha');
+    senderDoc.getText('content').insert(5, '-beta');
+    senderDoc.destroy();
+    const firstUpdate = sentUpdates[0];
+    const secondUpdate = sentUpdates[1];
+    if (firstUpdate === undefined || secondUpdate === undefined) {
+      throw new Error('Expected two incremental sender updates');
+    }
+
+    const query = new URLSearchParams({
+      workspaceId: WS_A,
+      pageId: PAGE_A,
+      subject: 'alice',
+    }).toString();
+    const senderSocket = await openRaw(server.port, query);
+    const senderClosed = new Promise<number>((resolve) => {
+      senderSocket.once('close', resolve);
+    });
+    senderSocket.send(encodeFrame(MSG_SYNC_UPDATE, firstUpdate));
+    senderSocket.send(encodeFrame(MSG_SYNC_UPDATE, secondUpdate));
+    await firstPersistStarted;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(persistCalls).toBe(1);
+    expect(committed).toHaveLength(0);
+
+    const closing = server.close();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(committed).toHaveLength(0);
+    releaseFirstCommit?.();
+
+    await closing;
+    expect(await senderClosed).toBe(1001);
+    expect(persistCalls).toBe(2);
+    expect(committed).toHaveLength(2);
+    expect(fake.end).not.toHaveBeenCalled();
+
+    const replay = new Y.Doc();
+    try {
+      for (const update of committed) {
+        Y.applyUpdate(replay, update);
+      }
+      expect(replay.getText('content').toString()).toBe('alpha-beta');
+    } finally {
+      replay.destroy();
+    }
+
+    const secondServer = await startTracked({
+      port: 0,
+      authorize: async () => undefined,
+      persistUpdate,
+      loadPageUpdates,
+    });
+    const fresh = makeClient(secondServer.port, { subject: 'bob' });
+    await vi.waitFor(() => expect(fresh.doc.getText('content').toString()).toBe('alpha-beta'), {
+      timeout: 5000,
+    });
+    await secondServer.close();
+  });
+
+  it('close bounds room-tail draining so a hung persistence cannot block shutdown past a few seconds', async () => {
+    let releasePersist: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releasePersist = resolve;
+    });
+    let signalPersistStarted: (() => void) | undefined;
+    const persistStarted = new Promise<void>((resolve) => {
+      signalPersistStarted = resolve;
+    });
+    const persistUpdate = vi.fn(async () => {
+      signalPersistStarted?.();
+      await gate;
+    });
+    const server = await startTracked({
+      port: 0,
+      authorize: async () => undefined,
+      persistUpdate,
+      loadPageUpdates: async () => [],
+    });
+
+    const source = new Y.Doc();
+    let captured: Uint8Array | undefined;
+    source.on('update', (update: Uint8Array) => {
+      captured ??= Uint8Array.from(update);
+    });
+    source.getText('content').insert(0, 'stuck');
+    source.destroy();
+    if (captured === undefined) {
+      throw new Error('Expected a captured update');
+    }
+    const firstUpdate: Uint8Array = captured;
+
+    const query = new URLSearchParams({
+      workspaceId: WS_A,
+      pageId: PAGE_A,
+      subject: 'alice',
+    }).toString();
+    const socket = await openRaw(server.port, query);
+    const closed = new Promise<number>((resolve) => {
+      socket.once('close', resolve);
+    });
+    socket.send(encodeFrame(MSG_SYNC_UPDATE, firstUpdate));
+    await persistStarted;
+
+    const startedAt = Date.now();
+    await server.close();
+    expect(Date.now() - startedAt).toBeLessThan(3000);
+    expect(await closed).toBe(1001);
+    expect(persistUpdate).toHaveBeenCalledTimes(1);
+
+    releasePersist?.();
+    await new Promise((resolve) => setTimeout(resolve, 30));
   });
 });
 

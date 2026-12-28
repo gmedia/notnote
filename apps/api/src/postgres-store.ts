@@ -345,6 +345,34 @@ export function createPostgresWorkspacePageStore(
 
       return pages;
     },
+    async searchPages(
+      userId: string,
+      workspaceId: string,
+      query: string,
+    ): Promise<readonly PageDto[]> {
+      const normalizedWorkspaceId = requireUuid(
+        workspaceId,
+        'invalid_workspace_id',
+        'Workspace ID',
+      );
+      const wsId = normalizedWorkspaceId;
+      const needle = query.trim().toLowerCase();
+      return withWorkspaceTransaction(pool, normalizedWorkspaceId, async (client) => {
+        if (!(await hasMembership(client, normalizedWorkspaceId, userId))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const result = await client.query<PageRow>(ALL_PAGES_SQL, [normalizedWorkspaceId]);
+        let rows = result.rows;
+        if (shouldEnforcePageGrants(client, options.enforcePageGrants)) {
+          const g = await client.query<UserGrantRow>(WORKSPACE_USER_GRANTS_SQL, [wsId, userId]);
+          rows = visibleRows(rows, g.rows, userId);
+        }
+        return rows
+          .map(toPageDto)
+          .filter((page) => page.kind === 'page' && page.title.toLowerCase().includes(needle))
+          .slice(0, 50);
+      });
+    },
     async pageAccessLevel(
       userId: string,
       workspaceId: string,
