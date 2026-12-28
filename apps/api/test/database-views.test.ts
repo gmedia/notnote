@@ -524,10 +524,10 @@ describe('database views HTTP CRUD (in-memory)', () => {
       expect(r.status).toBe(405);
       expect(r.headers.get('allow')).toBe('GET, POST');
     }
-    for (const m of ['GET', 'POST']) {
+    for (const m of ['POST']) {
       const r = await api(u, m, `${p}/${uuid()}`, ALICE, m === 'POST' ? { name: 'x' } : undefined);
       expect(r.status).toBe(405);
-      expect(r.headers.get('allow')).toBe('PUT, DELETE');
+      expect(r.headers.get('allow')).toBe('GET, PUT, DELETE');
     }
   });
 

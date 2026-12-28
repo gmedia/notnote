@@ -7,6 +7,7 @@ import {
   INITIAL_PANEL_ERRORS,
   buildRowValuesFromDraft,
   filterOpsForType,
+  filterParamsMessage,
   isEmptyFilterOp,
   isSortableType,
   parseMultiSelectDraft,
@@ -74,6 +75,17 @@ describe('database-values helpers', () => {
     const op: RowFilterOpName = 'is_empty';
     expect([isEmptyFilterOp(op), isEmptyFilterOp('is_not_empty')]).toEqual([true, true]);
     expect([isEmptyFilterOp('eq'), isEmptyFilterOp('starts_with')]).toEqual([false, false]);
+  });
+
+  it('filterParamsMessage rejects only non-empty-prop starts_with with blank/whitespace value', () => {
+    const msg = 'Filter value must not be empty for starts_with';
+    expect(filterParamsMessage('Name', 'starts_with', '')).toBe(msg);
+    expect(filterParamsMessage('Name', 'starts_with', '   ')).toBe(msg);
+    expect(filterParamsMessage('Name', 'starts_with', '\t\n ')).toBe(msg);
+    expect(filterParamsMessage('Name', 'starts_with', ' RowAl ')).toBeNull();
+    expect(filterParamsMessage('', 'starts_with', '   ')).toBeNull();
+    expect(filterParamsMessage('Name', 'eq', '   ')).toBeNull();
+    expect(filterParamsMessage('Name', 'is_empty', '')).toBeNull();
   });
 
   it('parseMultiSelectDraft handles duplicates, limits, tokens, and blank', () => {

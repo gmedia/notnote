@@ -53,6 +53,8 @@ export const INSERT_ROW_PAGE_SQL =
   "INSERT INTO pages (workspace_id, title, kind) VALUES ($1, $2, 'database_row') RETURNING id";
 export const INSERT_DATABASE_ROW_SQL =
   'INSERT INTO rows (workspace_id, data_source_id, page_id, values) VALUES ($1, $2, $3, $4::jsonb) RETURNING id, page_id, values';
+export const SELECT_ROW_SQL =
+  'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3';
 export const SELECT_ROW_FOR_UPDATE_SQL =
   'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 FOR UPDATE';
 export const SELECT_ROW_PAGE_FOR_UPDATE_SQL =
@@ -357,6 +359,20 @@ export function createPostgresDatabaseRowsStore(
       });
     },
 
+    async getRow(userId, wsId, dsId, rowId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        const found = await client.query<DbRow>(SELECT_ROW_SQL, [ws, ds, rid]);
+        const row = found.rows[0];
+        if (row === undefined) throw new NotNoteError('row_not_found', 'Row not found');
+        return toRowDto(row);
+      });
+    },
+
     async listRows(userId, wsId, dsId, query) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
@@ -417,6 +433,20 @@ export function createPostgresDatabaseRowsStore(
         await dsProps(client, ws, ds);
         const res = await client.query<DbRow>(LIST_VIEWS_SQL, [ws, ds]);
         return res.rows.map((row) => toViewDto(row));
+      });
+    },
+
+    async getView(userId, wsId, dsId, viewId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        const existing = await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, vid]);
+        if (existing.rows[0] === undefined)
+          throw new NotNoteError('view_not_found', 'View not found');
+        return toViewDto(existing.rows[0]);
       });
     },
 

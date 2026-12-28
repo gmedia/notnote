@@ -323,6 +323,18 @@ export function createInMemoryDatabaseRowsStore(
       pages.delete(key(ws, existing.pageId));
     },
 
+    async getRow(userId, wsId, dsId, rowId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const existing = rows.get(key(ws, rid));
+      if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
+        throw new NotNoteError('row_not_found', 'Row not found');
+      return toRowDto(existing);
+    },
+
     async listRows(userId, wsId, dsId, query: ListRowsQuery) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
@@ -387,6 +399,18 @@ export function createInMemoryDatabaseRowsStore(
         .filter((v) => v.workspaceId === ws && v.dataSourceId === ds)
         .sort((a, b) => (a.position !== b.position ? a.position - b.position : cmp(a.id, b.id)))
         .map(toViewDto);
+    },
+
+    async getView(userId, wsId, dsId, viewId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const existing = views.get(key(ws, vid));
+      if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
+        throw new NotNoteError('view_not_found', 'View not found');
+      return toViewDto(existing);
     },
 
     async createView(userId, wsId, dsId, body: unknown) {

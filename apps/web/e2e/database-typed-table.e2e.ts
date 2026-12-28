@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, Response } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
@@ -8,6 +8,15 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => (resolve = r));
   return { promise, resolve };
+}
+
+async function afterNextPaint(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
 }
 
 async function switchToSubject(page: Page, subject: string): Promise<void> {
@@ -218,12 +227,22 @@ test('create rejects merged duplicates and retries failed post-create list refre
     let postCount = 0;
     let failedLists = 0;
     let listsToFail = 0;
+    let holdList = false;
+    const listGate = deferred();
+    const listSeen = deferred();
     await page.route(routePattern, async (route) => {
       if (route.request().method() === 'POST') postCount += 1;
-      else if (listsToFail > 0) {
-        listsToFail -= 1;
-        failedLists += 1;
-        return route.fulfill({ status: 503, json: { error: { message: 'list unavailable' } } });
+      else {
+        if (holdList) {
+          holdList = false;
+          listSeen.resolve();
+          await listGate.promise;
+        }
+        if (listsToFail > 0) {
+          listsToFail -= 1;
+          failedLists += 1;
+          return route.fulfill({ status: 503, json: { error: { message: 'list unavailable' } } });
+        }
       }
       return route.continue();
     });
@@ -241,18 +260,39 @@ test('create rejects merged duplicates and retries failed post-create list refre
 
     await p.getByLabel('Text property name').fill('Extra');
     listsToFail = 2;
+    holdList = true;
     await createBtn.click();
     const partialMsg = 'Database created, but refreshing list failed. Retry loading databases.';
+    try {
+      await listSeen.promise;
+      await expect(createBtn).toBeDisabled();
+      await expect(p.getByTestId('add-column-button')).toBeDisabled();
+      await expect(p.getByTestId('new-column-name')).toBeDisabled();
+      await expect(p.getByTestId('new-column-type')).toBeDisabled();
+      await expect(p.getByLabel('New database title')).toBeDisabled();
+      await expect(p.getByLabel('Text property name')).toBeDisabled();
+      await expect(p.getByTestId('pending-column')).toHaveText('Foo (text)');
+    } finally {
+      listGate.resolve();
+    }
     await expect(createError).toHaveText(partialMsg);
     expect(postCount).toBe(1);
     await expect(createBtn).toBeDisabled();
     await expect(dbSelect).toHaveValue('');
+    await expect(p.getByTestId('add-column-button')).toBeDisabled();
+    await expect(p.getByTestId('new-column-name')).toBeDisabled();
+    await expect(p.getByTestId('new-column-type')).toBeDisabled();
+    await p.getByTestId('add-column-button').dispatchEvent('click');
+    await expect(createError).toHaveText(partialMsg);
+    await expect(p.getByTestId('pending-column')).toHaveText('Foo (text)');
+    await expect(retryBtn).toBeEnabled();
 
     await retryBtn.click();
     await expect.poll(() => failedLists).toBe(2);
     await expect(retryBtn).toBeEnabled();
     await expect(createError).toHaveText(partialMsg);
     await expect(createBtn).toBeDisabled();
+    await expect(p.getByTestId('add-column-button')).toBeDisabled();
     await expect(p.getByLabel('New database title')).toHaveValue(`Retry ${runId}`);
     await expect(p.getByLabel('Text property name')).toHaveValue('Extra');
     await expect(p.getByTestId('pending-column')).toHaveText('Foo (text)');
@@ -363,7 +403,7 @@ test('table loads are sequenced, row errors clear on database switch, and starts
     await filterVal.fill('   ');
     await applyBtn.click();
     await expect(filterError).toHaveText('Filter value must not be empty for starts_with');
-    await page.waitForTimeout(100);
+    await afterNextPaint(page);
     expect(startsWithFetches).toBe(0);
     await expect(count).toHaveText('2');
 
@@ -412,7 +452,7 @@ test('table loads are sequenced, row errors clear on database switch, and starts
       );
       gate1.resolve();
       await lateResp1;
-      await page.waitForTimeout(100);
+      await afterNextPaint(page);
       await expect(count).toHaveText('1');
       await expect(table).not.toContainText('RowAlpha');
       await page.unroute(rowsMatcher);
@@ -447,7 +487,7 @@ test('table loads are sequenced, row errors clear on database switch, and starts
         );
         gate2.resolve();
         await lateResp2;
-        await page.waitForTimeout(100);
+        await afterNextPaint(page);
         await expect(count).toHaveText('3');
         await expect(table).toContainText('RowGamma');
       } finally {
@@ -458,6 +498,64 @@ test('table loads are sequenced, row errors clear on database switch, and starts
       gate1.resolve();
       await page.unroute(rowsMatcher);
     }
+
+    const startsWithUrls: string[] = [];
+    let badRowGets = 0;
+    const onSwReq = (req: { method(): string; url(): string }): void => {
+      if (req.method() !== 'GET') return;
+      const u = new URL(req.url());
+      if (u.pathname === rowsPathA && u.searchParams.get('op') === 'starts_with') {
+        startsWithUrls.push(u.search);
+      }
+    };
+    const onRowResp = (resp: Response): void => {
+      const u = new URL(resp.url());
+      if (resp.request().method() === 'GET' && u.pathname === rowsPathA && resp.status() >= 400) {
+        badRowGets += 1;
+      }
+    };
+    page.on('request', onSwReq);
+    page.on('response', onRowResp);
+    try {
+      await filterProp.selectOption('Points');
+      await filterOp.selectOption('gte');
+      await filterVal.fill('10');
+      await applyBtn.click();
+      await expect(count).toHaveText('1');
+      await expect(table).toContainText('RowBeta');
+
+      await filterProp.selectOption('Name');
+      await filterOp.selectOption('starts_with');
+      await filterVal.fill('   ');
+      await applyBtn.click();
+      await expect(filterError).toHaveText('Filter value must not be empty for starts_with');
+      await afterNextPaint(page);
+      expect(startsWithUrls).toEqual([]);
+      await expect(count).toHaveText('1');
+
+      await p.getByLabel('Row Name').fill('RowDelta');
+      await p.getByLabel('Row Points').fill('12');
+      await addBtn.click();
+      await expect(p.getByLabel('Row Name')).toHaveValue('');
+      await expect(rowAddError).toHaveCount(0);
+      await expect(p.getByTestId('list-error')).toHaveCount(0);
+      await expect(count).toHaveText('2');
+      await expect(table).toContainText('RowBeta');
+      await expect(table).toContainText('RowDelta');
+      await expect(table).not.toContainText('RowAlpha');
+      await expect(table).not.toContainText('RowGamma');
+      expect(startsWithUrls).toEqual([]);
+      expect(badRowGets).toBe(0);
+      await expect(filterError).toHaveText('Filter value must not be empty for starts_with');
+    } finally {
+      page.off('request', onSwReq);
+      page.off('response', onRowResp);
+    }
+
+    await filterProp.selectOption('');
+    await applyBtn.click();
+    await expect(count).toHaveText('4');
+    await expect(table).toContainText('RowDelta');
   } finally {
     try {
       for (const id of workspaceIds) await pool.query('DELETE FROM workspaces WHERE id = $1', [id]);
@@ -673,7 +771,7 @@ test('filter errors survive post-add refresh while newer filters still suppress 
       );
       gate2.resolve();
       expect((await staleResp).status()).toBe(503);
-      await page.waitForTimeout(100);
+      await afterNextPaint(page);
       await expect(filterError).toHaveCount(0);
       await expect(dbError).toHaveCount(0);
       await expect(count).toHaveText('2');

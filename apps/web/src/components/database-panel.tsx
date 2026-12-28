@@ -13,6 +13,7 @@ import {
   INITIAL_PANEL_ERRORS,
   buildRowValuesFromDraft,
   filterOpsForType,
+  filterParamsMessage,
   isEmptyFilterOp,
   isSortableType,
   reducePanelErrors,
@@ -66,14 +67,17 @@ function rowInputType(type: DatabaseType): 'checkbox' | 'date' | 'number' | 'tex
   return 'text';
 }
 
-type SelectArgs = [string, string, string, OptionPair[], (v: string) => void, string?];
-function selectElement(...[id, label, value, options, onChange, testId]: SelectArgs): ReactElement {
+type SelectArgs = [string, string, string, OptionPair[], (v: string) => void, string?, boolean?];
+function selectElement(
+  ...[id, label, value, options, onChange, testId, disabled]: SelectArgs
+): ReactElement {
   return (
     <select
       key={id}
       aria-label={label}
       id={id}
       {...(testId !== undefined ? { 'data-testid': testId } : {})}
+      disabled={disabled === true}
       value={value}
       onChange={(e) => onChange(e.target.value)}
     >
@@ -198,8 +202,7 @@ function DatabaseWorkspacePanel({
     sortProp: effectiveSortProp,
     order: filter.order,
   };
-  const effectiveParamsRef = useRef(effectiveParams);
-  effectiveParamsRef.current = effectiveParams;
+  const appliedParamsRef = useRef<RowFilterParams>(INIT_FILTER);
 
   const runListRows = async (
     dataSourceId: string,
@@ -289,6 +292,7 @@ function DatabaseWorkspacePanel({
   const selectDb = (nextDataSourceId: string): void => {
     const capturedScope = scopeRef.current;
     selectedDsRef.current = nextDataSourceId;
+    appliedParamsRef.current = INIT_FILTER;
     filterReqRef.current += 1;
     rowReqRef.current += 1;
     rowsLoadSeqRef.current += 1;
@@ -327,6 +331,7 @@ function DatabaseWorkspacePanel({
     setDatabases(dbs);
     selectedDsRef.current = createdDsId;
     setSelectedDs(createdDsId);
+    appliedParamsRef.current = INIT_FILTER;
     filterReqRef.current += 1;
     rowReqRef.current += 1;
     rowsLoadSeqRef.current += 1;
@@ -345,7 +350,9 @@ function DatabaseWorkspacePanel({
     return true;
   };
 
+  const createLocked = createPending || createRefreshFailed;
   const handleAddColumn = (): void => {
+    if (createBusyRef.current || createLocked) return;
     const name = newColumnName.trim();
     const taken = new Set<string>(['Name', ...pendingColumns.map((c) => c.name)]);
     for (const raw of [textPropName, numberPropName, checkboxPropName]) {
@@ -451,7 +458,7 @@ function DatabaseWorkspacePanel({
       await api.addRow(dsId, built.values);
       if (!rowLive()) return;
       setDrafts(new Map());
-      await runListRows(dsId, effectiveParamsRef.current, capturedScope, 'list');
+      await runListRows(dsId, appliedParamsRef.current, capturedScope, 'list');
     } catch (err) {
       if (rowLive()) dispatchError({ type: 'row', message: formatRequestError(err) });
     } finally {
@@ -473,16 +480,14 @@ function DatabaseWorkspacePanel({
   const applyFilterSort = (): void => {
     if (selectedDs === '') return;
     const capturedScope = scopeRef.current;
-    if (
-      filter.filterProp !== '' &&
-      effectiveOp === 'starts_with' &&
-      effectiveFilterValue.trim() === ''
-    ) {
+    const message = filterParamsMessage(filter.filterProp, effectiveOp, effectiveFilterValue);
+    if (message !== null) {
       filterReqRef.current += 1;
       rowsLoadSeqRef.current += 1;
-      dispatchError({ type: 'filter', message: 'Filter value must not be empty for starts_with' });
+      dispatchError({ type: 'filter', message });
       return;
     }
+    appliedParamsRef.current = effectiveParams;
     dispatchError({ type: 'filter', message: null });
     void runListRows(selectedDs, effectiveParams, capturedScope, 'filter');
   };
@@ -623,6 +628,7 @@ function DatabaseWorkspacePanel({
                 'aria-label': label,
                 type: 'text',
                 value,
+                disabled: createLocked,
                 onChange: (e: FormEvent<HTMLInputElement>) => setter(e.currentTarget.value),
               }),
             )}
@@ -630,6 +636,7 @@ function DatabaseWorkspacePanel({
               'aria-label': 'New column name',
               'data-testid': 'new-column-name',
               value: newColumnName,
+              disabled: createLocked,
               onChange: (e: FormEvent<HTMLInputElement>) => setNewColumnName(e.currentTarget.value),
             })}
             {selectElement(
@@ -642,10 +649,16 @@ function DatabaseWorkspacePanel({
                 if (t !== undefined) setNewColumnType(t);
               },
               'new-column-type',
+              createLocked,
             )}
             {h(
               'button',
-              { type: 'button', 'data-testid': 'add-column-button', onClick: handleAddColumn },
+              {
+                type: 'button',
+                'data-testid': 'add-column-button',
+                disabled: createLocked,
+                onClick: handleAddColumn,
+              },
               'Add column',
             )}
             <ul>

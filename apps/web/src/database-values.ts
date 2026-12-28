@@ -76,6 +76,12 @@ export function isEmptyFilterOp(op: string): boolean {
   return op === 'is_empty' || op === 'is_not_empty';
 }
 
+export function filterParamsMessage(filterProp: string, op: string, value: string): string | null {
+  return filterProp !== '' && op === 'starts_with' && value.trim() === ''
+    ? 'Filter value must not be empty for starts_with'
+    : null;
+}
+
 export function shouldApplyAsyncResult(
   scopeRefCurrent: string,
   capturedScope: string,

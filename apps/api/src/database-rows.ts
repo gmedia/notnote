@@ -95,6 +95,7 @@ export interface DatabaseRowsStore {
     body: unknown,
   ): Promise<DatabaseRowDto>;
   deleteRow?(userId: string, ws: string, ds: string, rowId: string): Promise<void>;
+  getRow?(userId: string, ws: string, ds: string, rowId: string): Promise<DatabaseRowDto>;
   listRows(userId: string, ws: string, ds: string, query: ListRowsQuery): Promise<ListRowsResult>;
   listDatabases?(userId: string, ws: string): Promise<readonly CreatedDatabaseDto[]>;
   getDatabase?(userId: string, ws: string, databaseId: string): Promise<CreatedDatabaseDto>;
@@ -105,6 +106,7 @@ export interface DatabaseRowsStore {
     body: unknown,
   ): Promise<CreatedDatabaseDto>;
   listViews?(userId: string, ws: string, ds: string): Promise<readonly DatabaseViewDto[]>;
+  getView?(userId: string, ws: string, ds: string, viewId: string): Promise<DatabaseViewDto>;
   createView?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabaseViewDto>;
   updateView?(
     userId: string,
