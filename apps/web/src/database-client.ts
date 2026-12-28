@@ -1,6 +1,8 @@
+import { isAddColumnType } from './add-column-model.js';
+import type { AddColumnType } from './add-column-model.js';
 import { ApiClientError, isValidStubSubject } from './api.js';
 
-export type DatabaseType = 'title' | 'text' | 'number' | 'checkbox';
+export type DatabaseType = AddColumnType;
 export interface DatabasePropertyDto {
   readonly name: string;
   readonly type: DatabaseType;
@@ -43,6 +45,10 @@ interface DatabaseClient {
   updateRow(dataSourceId: string, rowId: string, values: RowValues): Promise<DatabaseRowDto>;
   deleteRow(dataSourceId: string, rowId: string): Promise<void>;
   listRows(dataSourceId: string, params?: RowFilterParams): Promise<readonly DatabaseRowDto[]>;
+  addProperty(
+    dataSourceId: string,
+    input: { readonly name: string; readonly type: DatabaseType },
+  ): Promise<DatabasePropertyDto>;
 }
 
 export function buildRowsQuery(params?: RowFilterParams): string {
@@ -65,6 +71,9 @@ export function renderCellValue(value: unknown): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+    return value.join(', ');
+  }
   return '';
 }
 
@@ -82,6 +91,15 @@ export function buildCreateDatabaseInput(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPropertyDto(value: unknown): value is DatabasePropertyDto {
+  return (
+    isRecord(value) &&
+    typeof value['name'] === 'string' &&
+    isAddColumnType(value['type']) &&
+    Number.isInteger(value['position'])
+  );
 }
 
 async function parseErrorMessage(res: Response): Promise<{ message: string; code: string | null }> {
@@ -161,8 +179,9 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     }
   };
   const databasesPath = `/v1/workspaces/${encodeURIComponent(workspaceId)}/databases`;
-  const rowsPath = (dataSourceId: string): string =>
-    `/v1/workspaces/${encodeURIComponent(workspaceId)}/data-sources/${encodeURIComponent(dataSourceId)}/rows`;
+  const dataSourcePath = (dataSourceId: string): string =>
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/data-sources/${encodeURIComponent(dataSourceId)}`;
+  const rowsPath = (dataSourceId: string): string => `${dataSourcePath(dataSourceId)}/rows`;
   const rowPath = (dataSourceId: string, rowId: string): string =>
     `${rowsPath(dataSourceId)}/${encodeURIComponent(rowId)}`;
   return {
@@ -181,6 +200,14 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
       const path = rowsPath(dataSourceId) + (qs ? `?${qs}` : '');
       const b = await requestJson<{ rows: readonly DatabaseRowDto[] }>(path, 'GET');
       return b.rows;
+    },
+    addProperty: async (dataSourceId, input) => {
+      const path = `${dataSourcePath(dataSourceId)}/properties`;
+      const created = await requestJson<unknown>(path, 'POST', input);
+      if (!isPropertyDto(created)) {
+        throw new ApiClientError('The API returned an invalid column', 201, 'invalid_response');
+      }
+      return { name: created.name, type: created.type, position: created.position };
     },
   };
 }

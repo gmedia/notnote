@@ -183,6 +183,8 @@ test('database table edits and deletes rows from server truth and reports confli
   await panel.getByRole('button', { name: 'Apply filter and sort', exact: true }).click();
   await expect(rowsTable.locator('tbody tr')).toHaveCount(2);
 
+  await panel.getByLabel('Filter property').selectOption('Points');
+  await panel.getByLabel('Filter value').fill('999');
   await panel.locator(`[data-testid="delete-row-button"][data-row-id="${rowA.id}"]`).click();
   await expect(panel.getByTestId('delete-confirm-bar')).toBeVisible();
   await panel.getByTestId('confirm-delete-row').click();

@@ -51,6 +51,8 @@ export {
   MovePageForm,
   RenamePageForm,
 } from './components/page-actions.js';
+export { ADD_COLUMN_TYPES, validateNewColumnDraft } from './add-column-model.js';
+export type { AddColumnType, NewColumnDraftResult } from './add-column-model.js';
 export { buildCreateDatabaseInput, buildRowsQuery } from './database-client.js';
 export { createDatabaseClient, renderCellValue } from './database-client.js';
 export type { DatabaseItemDto, DatabasePropertyDto, DatabaseRowDto } from './database-client.js';
@@ -71,8 +73,14 @@ export { DatabasePanel, boardCandidatesFor } from './components/database-panel.j
 export type { GroupCandidate } from './components/database-panel.js';
 export { groupRowsForBoard, pickBoardGroupProperty } from './board-model.js';
 export type { BoardColumn, BoardRowLike } from './board-model.js';
-export { GRANT_LEVELS, createGrantClient, isGrantLevel } from './grant-client.js';
-export type { GrantLevel } from './grant-client.js';
+export {
+  GRANT_LEVELS,
+  createGrantClient,
+  grantsVisibleForScope,
+  isGrantLevel,
+  parsePageGrantItems,
+} from './grant-client.js';
+export type { GrantLevel, PageGrantItem } from './grant-client.js';
 export { PageSharingPanel } from './components/page-sharing-panel.js';
 export { createHttpImportClient } from './import-client.js';
 export type {
