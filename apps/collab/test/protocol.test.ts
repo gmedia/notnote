@@ -29,6 +29,16 @@ describe('collab frame codec', () => {
     }
   });
 
+  it('returns an independent Uint8Array payload copy when given a Node Buffer', () => {
+    const frame = encodeFrame(MSG_SYNC_UPDATE, new Uint8Array([4, 5, 6]));
+    const nodeBuffer = Buffer.from(frame);
+    const decoded = decodeFrame(nodeBuffer);
+    expect(Buffer.isBuffer(decoded.payload)).toBe(false);
+    expect(decoded.payload).toBeInstanceOf(Uint8Array);
+    nodeBuffer.fill(0);
+    expect(Array.from(decoded.payload)).toEqual([4, 5, 6]);
+  });
+
   it('handles an empty payload on a one-byte frame', () => {
     const decoded = decodeFrame(encodeFrame(MSG_SYNC_UPDATE, new Uint8Array(0)));
     expect(decoded.type).toBe(MSG_SYNC_UPDATE);

@@ -3,6 +3,7 @@ import type { IncomingMessage, Server as HttpServer, ServerResponse } from 'node
 import type { Duplex } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
+import type { PoolClient } from 'pg';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { RawData } from 'ws';
 import * as Y from 'yjs';
@@ -50,6 +51,10 @@ const CLOSE_FORBIDDEN = 4403;
 const CLOSE_PERSIST_FAILED = 4511;
 const FORCE_CLOSE_AFTER_MS = 750;
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 1500;
+const OWNED_POOL_END_TIMEOUT_MS = 1000;
+const DB_CONNECTION_TIMEOUT_MS = 5000;
+const DB_STATEMENT_TIMEOUT_MS = 5000;
+const DB_QUERY_TIMEOUT_MS = 6000;
 
 export function rawDataToUint8Array(data: RawData): Uint8Array {
   if (Array.isArray(data)) {
@@ -144,6 +149,55 @@ function parseStandalonePort(raw: string): number {
   return port;
 }
 
+function cancelPoolClient(client: PoolClient): void {
+  try {
+    void client.end().catch(() => undefined);
+  } catch {
+    // Client connection is already closing.
+  }
+  try {
+    client.connection.stream.destroy();
+  } catch {
+    // Client stream is already destroyed.
+  }
+}
+
+async function closeOwnedPool(
+  pool: Pool,
+  checkedOutClients: ReadonlySet<PoolClient>,
+): Promise<void> {
+  const cancelAll = (): void => {
+    for (const client of [...checkedOutClients]) {
+      cancelPoolClient(client);
+    }
+  };
+  cancelAll();
+  let endTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const ended = pool.end().then(
+      () => 'ended' as const,
+      () => {
+        console.error('[collab] failed to close postgres pool');
+        return 'ended' as const;
+      },
+    );
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      endTimer = setTimeout(() => {
+        cancelAll();
+        resolve('timeout');
+      }, OWNED_POOL_END_TIMEOUT_MS);
+    });
+    const outcome = await Promise.race([ended, timedOut]);
+    if (outcome === 'timeout') {
+      console.error('[collab] postgres pool close timed out after cancelling clients');
+    }
+  } finally {
+    if (endTimer !== undefined) {
+      clearTimeout(endTimer);
+    }
+  }
+}
+
 function conciseErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message !== '') {
     return error.message.replace(/\s+/g, ' ').slice(0, 200);
@@ -179,12 +233,22 @@ export async function createCollabServer(
   const databaseUrl = options.databaseUrl ?? process.env['DATABASE_URL'];
   const pool =
     options.appPool ??
-    new Pool(
-      databaseUrl !== undefined && databaseUrl !== '' ? { connectionString: databaseUrl } : {},
-    );
+    new Pool({
+      ...(databaseUrl !== undefined && databaseUrl !== '' ? { connectionString: databaseUrl } : {}),
+      connectionTimeoutMillis: DB_CONNECTION_TIMEOUT_MS,
+      statement_timeout: DB_STATEMENT_TIMEOUT_MS,
+      query_timeout: DB_QUERY_TIMEOUT_MS,
+    });
+  const checkedOutClients = new Set<PoolClient>();
   if (ownsPool) {
     pool.on('error', () => {
       console.error('[collab] postgres pool connection error');
+    });
+    pool.on('acquire', (client: PoolClient) => {
+      checkedOutClients.add(client);
+    });
+    pool.on('release', (_error: unknown, client: PoolClient) => {
+      checkedOutClients.delete(client);
     });
   }
 
@@ -518,11 +582,7 @@ export async function createCollabServer(
       clearTimeout(forceTimer);
       rooms.closeAll();
       if (ownsPool) {
-        try {
-          await pool.end();
-        } catch {
-          console.error('[collab] failed to close postgres pool');
-        }
+        await closeOwnedPool(pool, checkedOutClients);
       }
     }
   };

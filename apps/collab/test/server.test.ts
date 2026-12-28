@@ -13,10 +13,15 @@ import {
   startCollabServer,
 } from '../src/index';
 import type { CollabServerHandle, CollabServerOptions, JoinInfo } from '../src/index';
-import { INSERT_DOC_UPDATE_SQL, SELECT_DOC_UPDATES_SQL } from '../src/postgres-ports';
+import {
+  INSERT_DOC_UPDATE_SQL,
+  MEMBERSHIP_SQL,
+  SELECT_DOC_UPDATES_SQL,
+} from '../src/postgres-ports';
 import {
   connectTestClient,
   createFakeAppPool,
+  startFakePostgresServer,
   type FakeDocUpdateRow,
   type FakePoolSeed,
   type TestClient,
@@ -868,6 +873,110 @@ describe('collab WebSocket sync over injected ports', () => {
     releasePersist?.();
     await new Promise((resolve) => setTimeout(resolve, 30));
   });
+
+  it('destroys test client Y.Doc instances idempotently on client close', async () => {
+    const store = memoryStore();
+    const server = await startTracked({
+      port: 0,
+      authorize: store.authorize,
+      persistUpdate: store.persistUpdate,
+      loadPageUpdates: store.loadPageUpdates,
+    });
+    const client = makeClient(server.port);
+    await client.opened;
+    expect(client.doc.isDestroyed).toBe(false);
+    await client.close();
+    expect(client.doc.isDestroyed).toBe(true);
+    await client.close();
+    expect(client.doc.isDestroyed).toBe(true);
+  });
+});
+
+describe('owned pool bounded shutdown through default Postgres ports', () => {
+  const gateTargets: readonly { readonly name: string; readonly gateSql: string }[] = [
+    { name: 'authorize membership query', gateSql: MEMBERSHIP_SQL },
+    { name: 'loadPageUpdates select query', gateSql: SELECT_DOC_UPDATES_SQL },
+    { name: 'persistUpdate insert query', gateSql: INSERT_DOC_UPDATE_SQL },
+  ];
+
+  it.each(gateTargets)(
+    'close() resolves within seconds with a hung default $name on an owned pool',
+    async ({ gateSql }) => {
+      const gatedSqls: string[] = [];
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const fakeDb = await startFakePostgresServer({
+        shouldGate: (sql) => sql === gateSql,
+        onGatedQuery: (sql) => {
+          gatedSqls.push(sql);
+        },
+      });
+      let server: CollabServerHandle | undefined;
+      const senderDoc = new Y.Doc();
+      let update: Uint8Array | undefined;
+      senderDoc.on('update', (bytes: Uint8Array) => {
+        update ??= Uint8Array.from(bytes);
+      });
+      senderDoc.getText('content').insert(0, 'owned-pool-hang');
+      senderDoc.destroy();
+      if (update === undefined) {
+        await fakeDb.close();
+        throw new Error('Expected a captured sender update');
+      }
+      const updateBytes: Uint8Array = update;
+
+      try {
+        server = await createCollabServer({
+          port: 0,
+          databaseUrl: fakeDb.url,
+        });
+        const query = new URLSearchParams({
+          workspaceId: WS_A,
+          pageId: PAGE_A,
+          subject: 'alice',
+        }).toString();
+        const socket = await openRaw(server.port, query);
+        const closed = new Promise<number>((resolve) => {
+          socket.once('close', resolve);
+        });
+        if (gateSql === INSERT_DOC_UPDATE_SQL) {
+          socket.send(encodeFrame(MSG_SYNC_UPDATE, updateBytes));
+        }
+        await vi.waitFor(
+          () => {
+            expect(gatedSqls.length).toBeGreaterThan(0);
+            expect(fakeDb.socketCount()).toBeGreaterThan(0);
+          },
+          { timeout: 3000 },
+        );
+
+        const startedAt = Date.now();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const outcome = await Promise.race([
+            server.close().then(() => 'closed' as const),
+            new Promise<'timeout'>((resolve) => {
+              timer = setTimeout(() => resolve('timeout'), 3500);
+            }),
+          ]);
+          expect(outcome).toBe('closed');
+          expect(Date.now() - startedAt).toBeLessThan(3000);
+        } finally {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+          }
+        }
+        expect(await closed).toBe(1001);
+        await vi.waitFor(() => expect(fakeDb.socketCount()).toBe(0), { timeout: 2000 });
+        await server.close();
+      } finally {
+        fakeDb.releaseGates();
+        if (server !== undefined) {
+          await server.close().catch(() => undefined);
+        }
+        await fakeDb.close();
+      }
+    },
+  );
 });
 
 describe('collab close codes and malformed input resilience', () => {

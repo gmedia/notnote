@@ -39,5 +39,5 @@ export function decodeFrame(data: Uint8Array | ArrayBuffer): Frame {
   if (type === undefined || !isMessageType(type)) {
     throw new Error('Unknown collab frame type');
   }
-  return { type, payload: bytes.slice(1) };
+  return { type, payload: new Uint8Array(bytes.subarray(1)) };
 }
