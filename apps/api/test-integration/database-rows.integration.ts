@@ -727,306 +727,6 @@ test(
   },
 );
 
-test('database row update and delete over Postgres RLS', { timeout: 120_000 }, async () => {
-  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
-  const appBase = process.env['DATABASE_URL'] ?? '';
-  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
-  const testDb = 'notnote_api_rowmut_it_' + randomBytes(6).toString('hex');
-  const urlForDb = (base: string, db: string) =>
-    Object.assign(new URL(base), { pathname: '/' + db }).href;
-  const maint = new Pool({ connectionString: adminBase, max: 1 });
-  const adminPool = new Pool({ connectionString: urlForDb(adminBase, testDb), max: 4 });
-  const appPool = new Pool({ connectionString: urlForDb(appBase, testDb), max: 2 });
-  const poolErrors: Error[] = [];
-  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
-  const signals = new EventEmitter();
-  let done: Promise<number> | undefined;
-  let createdDb = false;
-  const out: string[] = [];
-  const errs: string[] = [];
-  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        pr,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
-          timer.unref();
-        }),
-      ]);
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
-  };
-  try {
-    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
-    createdDb = true;
-    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
-    const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
-    for (const u of ['rm-alice', 'rm-outsider']) {
-      const uid = resolveStubUserId(u);
-      await aq('INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)', [
-        uid,
-        'stub:' + u,
-        u,
-      ]);
-    }
-    const ws = randomUUID();
-    await aq(WS_SQL, [ws, 'RowMutWS', 'itrm-' + ws.slice(0, 8)]);
-    await aq(MEM_SQL, [ws, resolveStubUserId('rm-alice')]);
-    const env = {
-      API_PORT: '0',
-      DATABASE_URL: urlForDb(appBase, testDb),
-      DATABASE_ADMIN_URL: urlForDb(adminBase, testDb),
-    };
-    const running = runServer({
-      env,
-      signals,
-      stdout: {
-        write: (s: string) => {
-          out.push(s);
-        },
-      },
-      stderr: {
-        write: (s: string) => {
-          errs.push(s);
-        },
-      },
-      stopLimitMs: 2_000,
-    });
-    done = running;
-    for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
-      await new Promise((r) => setTimeout(r, 25));
-    const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
-    assert.ok(url !== '', 'server should listen on ephemeral port');
-    const call = async (m: string, pth: string, subj?: string, b?: unknown) => {
-      const headers: Record<string, string> = {};
-      if (subj !== undefined) headers['authorization'] = 'Bearer stub:' + subj;
-      if (b !== undefined) headers['content-type'] = 'application/json';
-      const payload =
-        b !== undefined && m !== 'GET' && m !== 'HEAD' ? JSON.stringify(b) : undefined;
-      const init = { method: m, headers, ...(payload === undefined ? {} : { body: payload }) };
-      const res = await fetch(url + pth, init);
-      const text = await res.text();
-      const json: unknown = text === '' ? undefined : JSON.parse(text);
-      return { status: res.status, headers: res.headers, text, json };
-    };
-    const codeOf = (j: unknown) => (j as { error?: { code?: string } }).error?.code ?? '';
-    const props = [p('Name', 'title'), p('Score', 'number'), p('Stage', 'select')];
-    const itemPath = (ds: string, id: string) => `${rp(ws, ds)}/${id}`;
-    const sqlRowValues = async (id: string) =>
-      (await aq('SELECT values FROM rows WHERE id = $1', [id])).rows[0]?.values as
-        Record<string, unknown> | undefined;
-    const sqlPageTitle = async (id: string) =>
-      (await aq('SELECT title FROM pages WHERE id = $1', [id])).rows[0]?.title;
-    const countRowsById = (id: string) => countSql(adminPool, CNT + 'rows WHERE id = $1', [id]);
-    const countPagesById = (id: string) => countSql(adminPool, CNT + 'pages WHERE id = $1', [id]);
-
-    const c1 = await call('POST', dbP(ws), 'rm-alice', { title: 'Tasks A', properties: props });
-    assert.equal(c1.status, 201, c1.text);
-    const ds1 = (c1.json as { dataSourceId: string }).dataSourceId;
-    const c2 = await call('POST', dbP(ws), 'rm-alice', { title: 'Tasks B', properties: props });
-    assert.equal(c2.status, 201, c2.text);
-    const ds2 = (c2.json as { dataSourceId: string }).dataSourceId;
-    assert.notEqual(ds1, ds2);
-
-    const ar1 = await call('POST', rp(ws, ds1), 'rm-alice', {
-      values: { Name: 'First', Score: 10, Stage: 'Todo' },
-    });
-    assert.equal(ar1.status, 201, ar1.text);
-    const row1 = ar1.json as RowDto;
-    const ar2 = await call('POST', rp(ws, ds1), 'rm-alice', {
-      values: { Name: 'Second', Score: 20, Stage: 'Todo' },
-    });
-    assert.equal(ar2.status, 201, ar2.text);
-    const row2 = ar2.json as RowDto;
-
-    const u1 = await call('PATCH', itemPath(ds1, row1.id), 'rm-alice', { values: { Score: 50 } });
-    assert.equal(u1.status, 200, u1.text);
-    const u1Dto = u1.json as RowDto;
-    assert.deepEqual(u1Dto.values, { Name: 'First', Score: 50, Stage: 'Todo' });
-    assert.equal(u1Dto.id, row1.id);
-    assert.equal(u1Dto.pageId.toLowerCase(), row1.pageId.toLowerCase());
-    assert.deepEqual(await sqlRowValues(row1.id), {
-      Name: 'First',
-      Score: 50,
-      Stage: 'Todo',
-    });
-    assert.equal(await sqlPageTitle(row1.pageId), 'First');
-
-    const u2 = await call('PATCH', itemPath(ds1, row1.id), 'rm-alice', {
-      values: { Name: 'New title' },
-    });
-    assert.equal(u2.status, 200, u2.text);
-    assert.deepEqual((u2.json as RowDto).values, { Name: 'New title', Score: 50, Stage: 'Todo' });
-    assert.equal(await sqlPageTitle(row1.pageId), 'New title');
-    assert.deepEqual(await sqlRowValues(row1.id), {
-      Name: 'New title',
-      Score: 50,
-      Stage: 'Todo',
-    });
-
-    const badPatch = await call('PATCH', itemPath(ds1, row1.id), 'rm-alice', {
-      values: { Score: 'bad' },
-    });
-    assert.equal(badPatch.status, 400, badPatch.text);
-    assert.equal(codeOf(badPatch.json), 'invalid_body');
-    assert.deepEqual(await sqlRowValues(row1.id), {
-      Name: 'New title',
-      Score: 50,
-      Stage: 'Todo',
-    });
-    assert.equal(await sqlPageTitle(row1.pageId), 'New title');
-
-    const crossPatch = await call('PATCH', itemPath(ds2, row1.id), 'rm-alice', {
-      values: { Score: 77 },
-    });
-    assert.equal(crossPatch.status, 404, crossPatch.text);
-    assert.equal(codeOf(crossPatch.json), 'row_not_found');
-    const crossDel = await call('DELETE', itemPath(ds2, row1.id), 'rm-alice');
-    assert.equal(crossDel.status, 404, crossDel.text);
-    assert.equal(codeOf(crossDel.json), 'row_not_found');
-    assert.equal(await countRowsById(row1.id), 1);
-    assert.equal(await countPagesById(row1.pageId), 1);
-
-    const nonMemGet = await call('GET', rp(ws, ds1), 'rm-outsider');
-    const nonMemPatch = await call('PATCH', itemPath(ds1, row1.id), 'rm-outsider', {
-      values: { Score: 1 },
-    });
-    const nonMemDel = await call('DELETE', itemPath(ds1, row1.id), 'rm-outsider');
-    assert.equal(nonMemPatch.status, nonMemGet.status);
-    assert.equal(nonMemDel.status, nonMemGet.status);
-    assert.equal(nonMemPatch.status, 404);
-    assert.equal(nonMemDel.status, 404);
-
-    const noAuthPatch = await call('PATCH', itemPath(ds1, row1.id), undefined, {
-      values: { Score: 1 },
-    });
-    const noAuthDel = await call('DELETE', itemPath(ds1, row1.id));
-    assert.equal(noAuthPatch.status, 401);
-    assert.equal(noAuthDel.status, 401);
-    const badIdPatch = await call('PATCH', itemPath(ds1, 'not-uuid'), 'rm-alice', {
-      values: { Score: 1 },
-    });
-    const badIdDel = await call('DELETE', itemPath(ds1, 'not-uuid'), 'rm-alice');
-    assert.equal(badIdPatch.status, 400);
-    assert.equal(badIdDel.status, 400);
-    const postItem = await call('POST', itemPath(ds1, row1.id), 'rm-alice', {
-      values: { Score: 1 },
-    });
-    assert.equal(postItem.status, 405);
-    assert.equal(postItem.headers.get('allow'), 'PATCH, DELETE');
-
-    const firstPair = await Promise.all([
-      call('PATCH', itemPath(ds1, row2.id), 'rm-alice', { values: { Score: 99 } }),
-      call('PATCH', itemPath(ds1, row2.id), 'rm-alice', { values: { Stage: 'Doing' } }),
-    ]);
-    assert.deepEqual(
-      firstPair.map((r) => r.status),
-      [200, 200],
-      firstPair.map((r) => r.text).join(' | '),
-    );
-    assert.deepEqual(await sqlRowValues(row2.id), {
-      Name: 'Second',
-      Score: 99,
-      Stage: 'Doing',
-    });
-
-    for (let round = 1; round <= 10; round += 1) {
-      const pair = await Promise.all([
-        call('PATCH', itemPath(ds1, row2.id), 'rm-alice', {
-          values: { Score: 1000 + round },
-        }),
-        call('PATCH', itemPath(ds1, row2.id), 'rm-alice', {
-          values: { Stage: 'Stage ' + String(round) },
-        }),
-      ]);
-      assert.deepEqual(
-        pair.map((r) => r.status),
-        [200, 200],
-        pair.map((r) => r.text).join(' | '),
-      );
-      assert.deepEqual(await sqlRowValues(row2.id), {
-        Name: 'Second',
-        Score: 1000 + round,
-        Stage: 'Stage ' + String(round),
-      });
-    }
-
-    const del1 = await call('DELETE', itemPath(ds1, row1.id), 'rm-alice');
-    assert.equal(del1.status, 204, del1.text);
-    assert.equal(del1.text, '');
-    assert.equal(await countRowsById(row1.id), 0);
-    assert.equal(await countPagesById(row1.pageId), 0);
-    const afterDelPatch = await call('PATCH', itemPath(ds1, row1.id), 'rm-alice', {
-      values: { Score: 5 },
-    });
-    assert.equal(afterDelPatch.status, 404);
-    assert.equal(codeOf(afterDelPatch.json), 'row_not_found');
-    const afterDelDelete = await call('DELETE', itemPath(ds1, row1.id), 'rm-alice');
-    assert.equal(afterDelDelete.status, 404);
-    assert.equal(codeOf(afterDelDelete.json), 'row_not_found');
-    const listAfterDel = await call('GET', rp(ws, ds1), 'rm-alice');
-    assert.equal(listAfterDel.status, 200);
-    assert.deepEqual(
-      rowsOf(listAfterDel.json).map((r) => r.id),
-      [row2.id],
-    );
-
-    const childRes = await call('POST', `/v1/workspaces/${ws}/pages`, 'rm-alice', {
-      title: 'Child under row2',
-      parentId: row2.pageId,
-    });
-    assert.equal(childRes.status, 201, childRes.text);
-    const childId = String((childRes.json as { id: string }).id);
-
-    const nonLeafDel = await call('DELETE', itemPath(ds1, row2.id), 'rm-alice');
-    assert.ok(nonLeafDel.status >= 400 && nonLeafDel.status < 500, nonLeafDel.text);
-    assert.equal(nonLeafDel.status, 409);
-    assert.equal(codeOf(nonLeafDel.json), 'page_has_children');
-    assert.equal(nonLeafDel.text.includes('23503'), false);
-    assert.equal(await countRowsById(row2.id), 1);
-    assert.equal(await countPagesById(row2.pageId), 1);
-    assert.equal(await countPagesById(childId), 1);
-    assert.equal(
-      await countSql(adminPool, CNT + 'page_ancestors WHERE ancestor_id = $1', [row2.pageId]),
-      1,
-    );
-
-    const delChild = await call('DELETE', `/v1/pages/${childId}`, 'rm-alice');
-    assert.equal(delChild.status, 204, delChild.text);
-    assert.equal(
-      await countSql(adminPool, CNT + 'page_ancestors WHERE ancestor_id = $1', [row2.pageId]),
-      0,
-    );
-    const leafDelRow2 = await call('DELETE', itemPath(ds1, row2.id), 'rm-alice');
-    assert.equal(leafDelRow2.status, 204, leafDelRow2.text);
-    assert.equal(await countRowsById(row2.id), 0);
-    assert.equal(await countPagesById(row2.pageId), 0);
-
-    signals.emit('SIGTERM');
-    assert.equal(await bounded(running, 15_000), 0);
-    done = undefined;
-    assert.deepEqual(errs, []);
-    assert.deepEqual(poolErrors, []);
-  } finally {
-    if (done !== undefined) {
-      if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
-      await bounded(done, 15_000).catch(() => undefined);
-    }
-    await Promise.allSettled([appPool.end(), adminPool.end()]);
-    try {
-      if (createdDb) {
-        await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
-      }
-    } finally {
-      assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
-      assert.equal(await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]), 0);
-      await maint.end();
-    }
-  }
-});
-
 test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => {
   type ViewShape = {
     id: string;
@@ -1450,6 +1150,315 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
       assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
       assert.equal(await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]), 0);
       await maint.end();
+    }
+  }
+});
+
+test('database row update and delete over Postgres RLS', { timeout: 120_000 }, async () => {
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_rowmut_it_' + randomBytes(6).toString('hex');
+  const urlForDb = (base: string, db: string) =>
+    Object.assign(new URL(base), { pathname: '/' + db }).href;
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: urlForDb(adminBase, testDb), max: 4 });
+  const appPool = new Pool({ connectionString: urlForDb(appBase, testDb), max: 2 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  let done: Promise<number> | undefined;
+  let createdDb = false;
+  const out: string[] = [];
+  const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    createdDb = true;
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
+    for (const u of ['rm-alice', 'rm-outsider']) {
+      const uid = resolveStubUserId(u);
+      await aq('INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)', [
+        uid,
+        'stub:' + u,
+        u,
+      ]);
+    }
+    const ws = randomUUID();
+    await aq(WS_SQL, [ws, 'RowMutWS', 'itrm-' + ws.slice(0, 8)]);
+    await aq(MEM_SQL, [ws, resolveStubUserId('rm-alice')]);
+    const env = {
+      API_PORT: '0',
+      DATABASE_URL: urlForDb(appBase, testDb),
+      DATABASE_ADMIN_URL: urlForDb(adminBase, testDb),
+    };
+    const running = runServer({
+      env,
+      signals,
+      stdout: {
+        write: (s: string) => {
+          out.push(s);
+        },
+      },
+      stderr: {
+        write: (s: string) => {
+          errs.push(s);
+        },
+      },
+      stopLimitMs: 2_000,
+    });
+    done = running;
+    for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
+    assert.ok(url !== '', 'server should listen on ephemeral port');
+    const call = async (m: string, pth: string, subj?: string, b?: unknown) => {
+      const headers: Record<string, string> = {};
+      if (subj !== undefined) headers['authorization'] = 'Bearer stub:' + subj;
+      if (b !== undefined) headers['content-type'] = 'application/json';
+      const payload =
+        b !== undefined && m !== 'GET' && m !== 'HEAD' ? JSON.stringify(b) : undefined;
+      const init = { method: m, headers, ...(payload === undefined ? {} : { body: payload }) };
+      const res = await fetch(url + pth, init);
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, headers: res.headers, text, json };
+    };
+    const codeOf = (j: unknown) => (j as { error?: { code?: string } }).error?.code ?? '';
+    const props = [p('Name', 'title'), p('Score', 'number'), p('Stage', 'select')];
+    const itemPath = (ds: string, id: string) => `${rp(ws, ds)}/${id}`;
+    const sqlRowValues = async (id: string) =>
+      (await aq('SELECT values FROM rows WHERE id = $1', [id])).rows[0]?.values as
+        Record<string, unknown> | undefined;
+    const sqlPageTitle = async (id: string) =>
+      (await aq('SELECT title FROM pages WHERE id = $1', [id])).rows[0]?.title;
+    const countRowsById = (id: string) => countSql(adminPool, CNT + 'rows WHERE id = $1', [id]);
+    const countPagesById = (id: string) => countSql(adminPool, CNT + 'pages WHERE id = $1', [id]);
+
+    const c1 = await call('POST', dbP(ws), 'rm-alice', { title: 'Tasks A', properties: props });
+    assert.equal(c1.status, 201, c1.text);
+    const ds1 = (c1.json as { dataSourceId: string }).dataSourceId;
+    const c2 = await call('POST', dbP(ws), 'rm-alice', { title: 'Tasks B', properties: props });
+    assert.equal(c2.status, 201, c2.text);
+    const ds2 = (c2.json as { dataSourceId: string }).dataSourceId;
+    assert.notEqual(ds1, ds2);
+
+    const ar1 = await call('POST', rp(ws, ds1), 'rm-alice', {
+      values: { Name: 'First', Score: 10, Stage: 'Todo' },
+    });
+    assert.equal(ar1.status, 201, ar1.text);
+    const row1 = ar1.json as RowDto;
+    const ar2 = await call('POST', rp(ws, ds1), 'rm-alice', {
+      values: { Name: 'Second', Score: 20, Stage: 'Todo' },
+    });
+    assert.equal(ar2.status, 201, ar2.text);
+    const row2 = ar2.json as RowDto;
+
+    const u1 = await call('PATCH', itemPath(ds1, row1.id), 'rm-alice', { values: { Score: 50 } });
+    assert.equal(u1.status, 200, u1.text);
+    const u1Dto = u1.json as RowDto;
+    assert.deepEqual(u1Dto.values, { Name: 'First', Score: 50, Stage: 'Todo' });
+    assert.equal(u1Dto.id, row1.id);
+    assert.equal(u1Dto.pageId.toLowerCase(), row1.pageId.toLowerCase());
+    assert.deepEqual(await sqlRowValues(row1.id), {
+      Name: 'First',
+      Score: 50,
+      Stage: 'Todo',
+    });
+    assert.equal(await sqlPageTitle(row1.pageId), 'First');
+
+    const u2 = await call('PATCH', itemPath(ds1, row1.id), 'rm-alice', {
+      values: { Name: 'New title' },
+    });
+    assert.equal(u2.status, 200, u2.text);
+    assert.deepEqual((u2.json as RowDto).values, { Name: 'New title', Score: 50, Stage: 'Todo' });
+    assert.equal(await sqlPageTitle(row1.pageId), 'New title');
+    assert.deepEqual(await sqlRowValues(row1.id), {
+      Name: 'New title',
+      Score: 50,
+      Stage: 'Todo',
+    });
+
+    const badPatch = await call('PATCH', itemPath(ds1, row1.id), 'rm-alice', {
+      values: { Score: 'bad' },
+    });
+    assert.equal(badPatch.status, 400, badPatch.text);
+    assert.equal(codeOf(badPatch.json), 'invalid_body');
+    assert.deepEqual(await sqlRowValues(row1.id), {
+      Name: 'New title',
+      Score: 50,
+      Stage: 'Todo',
+    });
+    assert.equal(await sqlPageTitle(row1.pageId), 'New title');
+
+    const crossPatch = await call('PATCH', itemPath(ds2, row1.id), 'rm-alice', {
+      values: { Score: 77 },
+    });
+    assert.equal(crossPatch.status, 404, crossPatch.text);
+    assert.equal(codeOf(crossPatch.json), 'row_not_found');
+    const crossDel = await call('DELETE', itemPath(ds2, row1.id), 'rm-alice');
+    assert.equal(crossDel.status, 404, crossDel.text);
+    assert.equal(codeOf(crossDel.json), 'row_not_found');
+    assert.equal(await countRowsById(row1.id), 1);
+    assert.equal(await countPagesById(row1.pageId), 1);
+
+    const nonMemGet = await call('GET', rp(ws, ds1), 'rm-outsider');
+    const nonMemPatch = await call('PATCH', itemPath(ds1, row1.id), 'rm-outsider', {
+      values: { Score: 1 },
+    });
+    const nonMemDel = await call('DELETE', itemPath(ds1, row1.id), 'rm-outsider');
+    assert.equal(nonMemPatch.status, nonMemGet.status);
+    assert.equal(nonMemDel.status, nonMemGet.status);
+    assert.equal(nonMemPatch.status, 404);
+    assert.equal(nonMemDel.status, 404);
+
+    const noAuthPatch = await call('PATCH', itemPath(ds1, row1.id), undefined, {
+      values: { Score: 1 },
+    });
+    const noAuthDel = await call('DELETE', itemPath(ds1, row1.id));
+    assert.equal(noAuthPatch.status, 401);
+    assert.equal(noAuthDel.status, 401);
+    const badIdPatch = await call('PATCH', itemPath(ds1, 'not-uuid'), 'rm-alice', {
+      values: { Score: 1 },
+    });
+    const badIdDel = await call('DELETE', itemPath(ds1, 'not-uuid'), 'rm-alice');
+    assert.equal(badIdPatch.status, 400);
+    assert.equal(badIdDel.status, 400);
+    const postItem = await call('POST', itemPath(ds1, row1.id), 'rm-alice', {
+      values: { Score: 1 },
+    });
+    assert.equal(postItem.status, 405);
+    assert.equal(postItem.headers.get('allow'), 'PATCH, DELETE');
+
+    const firstPair = await Promise.all([
+      call('PATCH', itemPath(ds1, row2.id), 'rm-alice', { values: { Score: 99 } }),
+      call('PATCH', itemPath(ds1, row2.id), 'rm-alice', { values: { Stage: 'Doing' } }),
+    ]);
+    assert.deepEqual(
+      firstPair.map((r) => r.status),
+      [200, 200],
+      firstPair.map((r) => r.text).join(' | '),
+    );
+    assert.deepEqual(await sqlRowValues(row2.id), {
+      Name: 'Second',
+      Score: 99,
+      Stage: 'Doing',
+    });
+
+    for (let round = 1; round <= 10; round += 1) {
+      const pair = await Promise.all([
+        call('PATCH', itemPath(ds1, row2.id), 'rm-alice', {
+          values: { Score: 1000 + round },
+        }),
+        call('PATCH', itemPath(ds1, row2.id), 'rm-alice', {
+          values: { Stage: 'Stage ' + String(round) },
+        }),
+      ]);
+      assert.deepEqual(
+        pair.map((r) => r.status),
+        [200, 200],
+        pair.map((r) => r.text).join(' | '),
+      );
+      assert.deepEqual(await sqlRowValues(row2.id), {
+        Name: 'Second',
+        Score: 1000 + round,
+        Stage: 'Stage ' + String(round),
+      });
+    }
+
+    const del1 = await call('DELETE', itemPath(ds1, row1.id), 'rm-alice');
+    assert.equal(del1.status, 204, del1.text);
+    assert.equal(del1.text, '');
+    assert.equal(await countRowsById(row1.id), 0);
+    assert.equal(await countPagesById(row1.pageId), 0);
+    const afterDelPatch = await call('PATCH', itemPath(ds1, row1.id), 'rm-alice', {
+      values: { Score: 5 },
+    });
+    assert.equal(afterDelPatch.status, 404);
+    assert.equal(codeOf(afterDelPatch.json), 'row_not_found');
+    const afterDelDelete = await call('DELETE', itemPath(ds1, row1.id), 'rm-alice');
+    assert.equal(afterDelDelete.status, 404);
+    assert.equal(codeOf(afterDelDelete.json), 'row_not_found');
+    const listAfterDel = await call('GET', rp(ws, ds1), 'rm-alice');
+    assert.equal(listAfterDel.status, 200);
+    assert.deepEqual(
+      rowsOf(listAfterDel.json).map((r) => r.id),
+      [row2.id],
+    );
+
+    const childRes = await call('POST', `/v1/workspaces/${ws}/pages`, 'rm-alice', {
+      title: 'Child under row2',
+      parentId: row2.pageId,
+    });
+    assert.equal(childRes.status, 201, childRes.text);
+    const childId = String((childRes.json as { id: string }).id);
+
+    const nonLeafDel = await call('DELETE', itemPath(ds1, row2.id), 'rm-alice');
+    assert.ok(nonLeafDel.status >= 400 && nonLeafDel.status < 500, nonLeafDel.text);
+    assert.equal(nonLeafDel.status, 409);
+    assert.equal(codeOf(nonLeafDel.json), 'page_has_children');
+    assert.equal(nonLeafDel.text.includes('23503'), false);
+    assert.equal(await countRowsById(row2.id), 1);
+    assert.equal(await countPagesById(row2.pageId), 1);
+    assert.equal(await countPagesById(childId), 1);
+    assert.equal(
+      await countSql(adminPool, CNT + 'page_ancestors WHERE ancestor_id = $1', [row2.pageId]),
+      1,
+    );
+
+    const delChild = await call('DELETE', `/v1/pages/${childId}`, 'rm-alice');
+    assert.equal(delChild.status, 204, delChild.text);
+    assert.equal(
+      await countSql(adminPool, CNT + 'page_ancestors WHERE ancestor_id = $1', [row2.pageId]),
+      0,
+    );
+    const leafDelRow2 = await call('DELETE', itemPath(ds1, row2.id), 'rm-alice');
+    assert.equal(leafDelRow2.status, 204, leafDelRow2.text);
+    assert.equal(await countRowsById(row2.id), 0);
+    assert.equal(await countPagesById(row2.pageId), 0);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(running, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    try {
+      if (done !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(done, 15_000), 0);
+      }
+    } finally {
+      try {
+        await Promise.all([appPool.end(), adminPool.end()]);
+      } finally {
+        try {
+          if (createdDb) {
+            await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+          }
+          assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+          assert.equal(
+            await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]),
+            0,
+          );
+        } finally {
+          await maint.end();
+        }
+      }
     }
   }
 });
