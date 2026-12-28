@@ -287,6 +287,59 @@ export function createInMemoryWorkspacePageStore(
     async listPages(userId: string, workspaceId: string): Promise<readonly PageDto[]> {
       return listVisiblePages(userId, workspaceId);
     },
+    async listPageBreadcrumbs(
+      userId: string,
+      workspaceId: string,
+      pageId: string,
+    ): Promise<readonly PageDto[]> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      if (!isUuid(pageId)) {
+        throw new NotNoteError('invalid_page_id', 'Page ID must be a valid UUID');
+      }
+      const normalizedWorkspaceId = workspaceId.toLowerCase();
+      const normalizedPageId = pageId.toLowerCase();
+      requireMembership(userId, normalizedWorkspaceId);
+      const beforeMap = workspaceParentMap(normalizedWorkspaceId);
+      const grants = grantsForWorkspace(normalizedWorkspaceId);
+      const uid = userId.toLowerCase();
+      const isVisible = (id: string): boolean =>
+        isPageListVisible(grants, pageChainFromParents(beforeMap, id), uid, 'manage');
+      const target = pages.get(normalizedPageId);
+      if (
+        target === undefined ||
+        target.workspaceId !== normalizedWorkspaceId ||
+        !isVisible(normalizedPageId)
+      ) {
+        throw new NotNoteError('page_not_found', 'Page not found');
+      }
+      const nearestFirst: string[] = [];
+      const visited = new Set<string>([normalizedPageId]);
+      let current = target.parentId;
+      let steps = 0;
+      while (current !== null && !visited.has(current) && steps < 10_000) {
+        if (!beforeMap.has(current)) {
+          break;
+        }
+        visited.add(current);
+        nearestFirst.push(current);
+        current = beforeMap.get(current) ?? null;
+        steps += 1;
+      }
+      const ancestors: PageDto[] = [];
+      for (const ancestorId of nearestFirst.reverse()) {
+        const ancestorPage = pages.get(ancestorId);
+        if (
+          ancestorPage !== undefined &&
+          ancestorPage.workspaceId === normalizedWorkspaceId &&
+          isVisible(ancestorId)
+        ) {
+          ancestors.push(toPageDto(ancestorPage));
+        }
+      }
+      return ancestors;
+    },
     async searchPages(
       userId: string,
       workspaceId: string,

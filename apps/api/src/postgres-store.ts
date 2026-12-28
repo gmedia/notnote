@@ -36,6 +36,8 @@ export const INSERT_MEMBERSHIP_SQL =
   'INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)';
 export const ALL_PAGES_SQL =
   'SELECT id, title, parent_id, kind FROM pages WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
+export const PAGE_BREADCRUMBS_SQL =
+  'SELECT p.id, p.title, p.parent_id, p.kind FROM page_ancestors a JOIN pages p ON p.workspace_id = a.workspace_id AND p.id = a.ancestor_id WHERE a.workspace_id = $1 AND a.page_id = $2 AND a.ancestor_id <> $2 ORDER BY a.depth DESC, p.id ASC';
 export const PAGE_ID_SQL = 'SELECT id FROM pages WHERE workspace_id = $1 AND id = $2';
 export const CHILD_PAGE_SQL =
   'SELECT id FROM pages WHERE workspace_id = $1 AND parent_id = $2 LIMIT 1';
@@ -349,6 +351,37 @@ export function createPostgresWorkspacePageStore(
       });
 
       return pages;
+    },
+    async listPageBreadcrumbs(
+      userId: string,
+      workspaceId: string,
+      pageId: string,
+    ): Promise<readonly PageDto[]> {
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const pid = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      const uid = userId.toLowerCase();
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, uid))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const all = await client.query<PageRow>(ALL_PAGES_SQL, [wsId]);
+        let rows = all.rows;
+        if (shouldEnforcePageGrants(client, options.enforcePageGrants)) {
+          const g = await client.query<UserGrantRow>(WORKSPACE_USER_GRANTS_SQL, [wsId, uid]);
+          rows = visibleRows(all.rows, g.rows, uid);
+        }
+        if (!rows.some((row) => String(row.id).toLowerCase() === pid)) {
+          throw new NotNoteError('page_not_found', 'Page not found');
+        }
+        const visibleIds = new Set(rows.map((row) => String(row.id).toLowerCase()));
+        const ancestors = await client.query<PageRow>(PAGE_BREADCRUMBS_SQL, [wsId, pid]);
+        return ancestors.rows
+          .filter((row) => {
+            const id = String(row.id).toLowerCase();
+            return id !== pid && visibleIds.has(id);
+          })
+          .map(toPageDto);
+      });
     },
     async searchPages(
       userId: string,

@@ -81,6 +81,7 @@ type RouteShape =
   | 'workspacePages'
   | 'search'
   | 'pageUpdates'
+  | 'pageBreadcrumbs'
   | 'pageGrants'
   | 'pageGrant'
   | 'workspaceDatabases'
@@ -241,6 +242,21 @@ function matchRoute(pathname: string): MatchedRoute | null {
         secondParam: pageParam,
         allow: 'GET, POST',
         methods: ['GET', 'POST'],
+      };
+    }
+  }
+  const pageBreadcrumbsMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/breadcrumbs$/.exec(
+    pathname,
+  );
+  if (pageBreadcrumbsMatch !== null) {
+    const [, w, p] = pageBreadcrumbsMatch;
+    if (w !== undefined && p !== undefined) {
+      return {
+        shape: 'pageBreadcrumbs',
+        param: w,
+        secondParam: p,
+        allow: 'GET',
+        methods: ['GET'],
       };
     }
   }
@@ -765,6 +781,19 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           seq: appended.seq,
           createdAt: appended.createdAt,
         });
+        return;
+      }
+
+      if (route.shape === 'pageBreadcrumbs') {
+        request.resume();
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
+        const listPageBreadcrumbs = store.listPageBreadcrumbs;
+        if (listPageBreadcrumbs === undefined) {
+          throw new NotNoteError('page_not_found', 'Page not found');
+        }
+        const ancestors = await listPageBreadcrumbs.call(store, userId, workspaceId, pageId);
+        sendJson(response, 200, { ancestors: [...ancestors] });
         return;
       }
 

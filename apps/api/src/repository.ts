@@ -41,6 +41,11 @@ export interface WorkspacePageStore {
   listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]>;
   createWorkspace(userId: string, input: CreateWorkspaceInput): Promise<WorkspaceDto>;
   listPages(userId: string, workspaceId: string): Promise<readonly PageDto[]>;
+  listPageBreadcrumbs?(
+    userId: string,
+    workspaceId: string,
+    pageId: string,
+  ): Promise<readonly PageDto[]>;
   createPage(userId: string, workspaceId: string, input: CreatePageInput): Promise<PageDto>;
   updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto>;
   deletePage(userId: string, pageId: string): Promise<void>;

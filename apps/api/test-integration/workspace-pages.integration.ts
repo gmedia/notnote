@@ -1679,3 +1679,287 @@ test(
     }
   },
 );
+
+test('page breadcrumbs ACL and ordering over Postgres RLS', { timeout: 120_000 }, async () => {
+  const baseAppUrl = requireEnv('DATABASE_URL');
+  const baseAdminUrl = requireEnv('DATABASE_ADMIN_URL');
+  const testDb = `notnote_api_bc_it_${randomBytes(6).toString('hex')}`;
+  assert.match(testDb, /^notnote_api_bc_it_[0-9a-f]{12}$/);
+  const adminTestUrl = withDatabaseName(baseAdminUrl, testDb);
+  const appTestUrl = withDatabaseName(baseAppUrl, testDb);
+
+  const maintenancePool = new Pool({ connectionString: baseAdminUrl, max: 1 });
+  const adminPool = new Pool({ connectionString: adminTestUrl, max: 4 });
+  const poolErrors: Error[] = [];
+  for (const p of [maintenancePool, adminPool]) {
+    p.on('error', (err: Error) => poolErrors.push(err));
+  }
+
+  const signals = new EventEmitter();
+  const outChunks: string[] = [];
+  const errChunks: string[] = [];
+  const stdout = {
+    write: (chunk: string) => {
+      outChunks.push(chunk);
+    },
+  };
+  const stderr = {
+    write: (chunk: string) => {
+      errChunks.push(chunk);
+    },
+  };
+  let createdDb = false;
+  let srvDone: Promise<number> | undefined;
+
+  try {
+    await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+    createdDb = true;
+    const applied = await applyMigrations(adminPool);
+    assert.deepEqual(applied, ['0001', '0002']);
+
+    srvDone = runServer({
+      env: {
+        API_HOST: '127.0.0.1',
+        API_PORT: '0',
+        DATABASE_URL: appTestUrl,
+        DATABASE_ADMIN_URL: adminTestUrl,
+      },
+      signals,
+      stdout,
+      stderr,
+      stopLimitMs: 2_000,
+    });
+
+    let baseUrl = '';
+    for (let i = 0; i < 200 && baseUrl === ''; i += 1) {
+      const line = outChunks
+        .join('')
+        .split('\n')
+        .find((l) => l.startsWith('Listening on http://'));
+      baseUrl = line === undefined ? '' : line.slice('Listening on '.length).trim();
+      if (baseUrl === '') await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.notEqual(baseUrl, '', 'runServer must print Listening URL');
+
+    const uA = randomUUID();
+    const uB = randomUUID();
+    const uX = randomUUID();
+    await insertUser(adminPool, uA, `stub:${uA}`, 'Breadcrumb User A');
+    await insertUser(adminPool, uB, `stub:${uB}`, 'Breadcrumb User B');
+    await insertUser(adminPool, uX, `stub:${uX}`, 'Breadcrumb Outsider X');
+
+    const wsA = randomUUID();
+    const wsB = randomUUID();
+    await seedWorkspace(adminPool, wsA, 'Breadcrumbs WS A', `bc-a-${wsA.slice(0, 8)}`, [uA, uB]);
+    await seedWorkspace(adminPool, wsB, 'Breadcrumbs WS B', `bc-b-${wsB.slice(0, 8)}`, [uX]);
+
+    const tokenA = tokenFor(uA);
+    const tokenB = tokenFor(uB);
+    const tokenX = tokenFor(uX);
+    const crumbUrl = (ws: string, pageId: string) =>
+      `/v1/workspaces/${ws}/pages/${pageId}/breadcrumbs`;
+    const errCodeOf = (body: unknown) => (body as { error: { code: string } }).error.code;
+
+    const createAs = async (token: string, ws: string, title: string, parentId?: string) => {
+      const res = await requestJson(baseUrl, token, 'POST', `/v1/workspaces/${ws}/pages`, {
+        title,
+        ...(parentId === undefined ? {} : { parentId }),
+      });
+      assert.equal(res.status, 201, res.text);
+      return assertPageShape(res.json);
+    };
+
+    const getBreadcrumbs = async (token: string | undefined, ws: string, pageId: string) =>
+      requestJson(baseUrl, token, 'GET', crumbUrl(ws, pageId));
+
+    const assertBreadcrumbList = (
+      res: Awaited<ReturnType<typeof requestJson>>,
+      expectedIds: string[],
+    ) => {
+      assert.equal(res.status, 200, res.text);
+      assert.deepEqual(Object.keys(res.json as object), ['ancestors']);
+      const items = (res.json as { ancestors: unknown[] }).ancestors;
+      assert.ok(Array.isArray(items));
+      const parsed = items.map((item) => assertPageShape(item));
+      assert.deepEqual(
+        parsed.map((p) => p.id),
+        expectedIds,
+      );
+      for (const p of parsed) {
+        assert.equal(p.id, p.id.toLowerCase());
+        assert.ok(p.kind === 'page' || p.kind === 'database_row');
+      }
+      return parsed;
+    };
+
+    const rootTitle = 'BreadcrumbRootAlpha';
+    const childTitle = 'BreadcrumbChildBeta';
+    const grandTitle = 'BreadcrumbGrandGamma';
+    const root = await createAs(tokenA, wsA, rootTitle);
+    const child = await createAs(tokenA, wsA, childTitle, root.id);
+    const grandchild = await createAs(tokenA, wsA, grandTitle, child.id);
+
+    const ancCountRes = await adminPool.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM page_ancestors WHERE workspace_id=$1 AND page_id=$2',
+      [wsA, grandchild.id],
+    );
+    assert.ok((ancCountRes.rows[0]?.n ?? 0) >= 2, 'grandchild has proper ancestor rows');
+    assert.equal(ancCountRes.rows[0]?.n, 2);
+    const ancRows = await adminPool.query<{ ancestor_id: string; depth: number }>(
+      'SELECT ancestor_id, depth FROM page_ancestors WHERE workspace_id=$1 AND page_id=$2 ORDER BY depth ASC',
+      [wsA, grandchild.id],
+    );
+    assert.deepEqual(
+      ancRows.rows.map((r) => ({
+        id: String(r.ancestor_id).toLowerCase(),
+        depth: Number(r.depth),
+      })),
+      [
+        { id: child.id, depth: 1 },
+        { id: root.id, depth: 2 },
+      ],
+    );
+
+    const gRes = await getBreadcrumbs(tokenA, wsA, grandchild.id);
+    const gItems = assertBreadcrumbList(gRes, [root.id, child.id]);
+    assert.deepEqual(
+      gItems.map((p) => p.title),
+      [rootTitle, childTitle],
+    );
+    assert.equal(gItems[0]?.parentId, null);
+    assert.equal(gItems[1]?.parentId, root.id);
+
+    const rootCrumb = await getBreadcrumbs(tokenA, wsA, root.id);
+    assertBreadcrumbList(rootCrumb, []);
+    assert.deepEqual(rootCrumb.json, { ancestors: [] });
+    assertBreadcrumbList(await getBreadcrumbs(tokenA, wsA, child.id), [root.id]);
+
+    const root2Title = 'BreadcrumbRootTwo';
+    const root2 = await createAs(tokenA, wsA, root2Title);
+    const root2Child = await createAs(tokenA, wsA, 'BreadcrumbRootTwoChild', root2.id);
+
+    const moveRes = await requestJson(baseUrl, tokenA, 'PATCH', `/v1/pages/${grandchild.id}`, {
+      parentId: root2.id,
+    });
+    assert.equal(moveRes.status, 200, moveRes.text);
+    assertBreadcrumbList(await getBreadcrumbs(tokenA, wsA, grandchild.id), [root2.id]);
+
+    const movedAnc = await adminPool.query<{ ancestor_id: string }>(
+      'SELECT ancestor_id FROM page_ancestors WHERE workspace_id=$1 AND page_id=$2',
+      [wsA, grandchild.id],
+    );
+    assert.deepEqual(
+      movedAnc.rows.map((r) => String(r.ancestor_id).toLowerCase()),
+      [root2.id],
+      'old page_ancestors rows replaced by new root closure',
+    );
+    assertBreadcrumbList(await getBreadcrumbs(tokenA, wsA, child.id), [root.id]);
+
+    const moveBack = await requestJson(baseUrl, tokenA, 'PATCH', `/v1/pages/${grandchild.id}`, {
+      parentId: child.id,
+    });
+    assert.equal(moveBack.status, 200, moveBack.text);
+    assertBreadcrumbList(await getBreadcrumbs(tokenA, wsA, grandchild.id), [root.id, child.id]);
+
+    const upsertGrantSql =
+      "INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, 'none') ON CONFLICT (workspace_id, page_id, user_id) WHERE page_id IS NOT NULL AND user_id IS NOT NULL DO UPDATE SET level = EXCLUDED.level, updated_at = now()";
+    await adminPool.query(upsertGrantSql, [wsA, root.id, uA]);
+
+    const aListRes = await requestJson(baseUrl, tokenA, 'GET', `/v1/workspaces/${wsA}/pages`);
+    assert.equal(aListRes.status, 200);
+    const aListIds = new Set((aListRes.json as PageShape[]).map((p) => p.id));
+    assert.ok(!aListIds.has(root.id), 'listPages hides none-granted root for A');
+    assert.ok(!aListIds.has(child.id), 'listPages hides child in none subtree for A');
+    assert.ok(!aListIds.has(grandchild.id), 'listPages hides grandchild in none subtree for A');
+    assert.ok(aListIds.has(root2Child.id));
+
+    for (const hiddenId of [root.id, child.id, grandchild.id]) {
+      const res = await getBreadcrumbs(tokenA, wsA, hiddenId);
+      assert.equal(res.status, 404, res.text);
+      assert.equal(errCodeOf(res.json), 'page_not_found');
+      assert.ok(!res.text.includes(rootTitle), 'hidden root title must not leak');
+      assert.ok(!res.text.includes(childTitle), 'hidden child title must not leak');
+      assert.ok(!res.text.includes(grandTitle), 'hidden grandchild title must not leak');
+    }
+
+    const visibleForA = assertBreadcrumbList(await getBreadcrumbs(tokenA, wsA, root2Child.id), [
+      root2.id,
+    ]);
+    for (const item of visibleForA) assert.ok(aListIds.has(item.id));
+    assert.ok(!(await getBreadcrumbs(tokenA, wsA, root2.id)).text.includes(rootTitle));
+
+    const bGrand = assertBreadcrumbList(await getBreadcrumbs(tokenB, wsA, grandchild.id), [
+      root.id,
+      child.id,
+    ]);
+    assert.deepEqual(
+      bGrand.map((p) => p.title),
+      [rootTitle, childTitle],
+    );
+
+    const crossMember = await getBreadcrumbs(tokenX, wsA, grandchild.id);
+    assert.equal(crossMember.status, 404);
+    assert.equal(errCodeOf(crossMember.json), 'workspace_not_found');
+    assert.ok(!crossMember.text.includes(rootTitle));
+
+    const crossTenantTarget = await getBreadcrumbs(tokenX, wsB, grandchild.id);
+    assert.equal(crossTenantTarget.status, 404);
+    assert.equal(errCodeOf(crossTenantTarget.json), 'page_not_found');
+    assert.ok(!crossTenantTarget.text.includes(rootTitle));
+
+    const noAuth = await getBreadcrumbs(undefined, wsA, grandchild.id);
+    assert.equal(noAuth.status, 401);
+    assert.equal(errCodeOf(noAuth.json), 'invalid_token');
+
+    const badWs = await getBreadcrumbs(tokenB, 'not-a-uuid', grandchild.id);
+    assert.equal(badWs.status, 400);
+    assert.equal(errCodeOf(badWs.json), 'invalid_workspace_id');
+
+    const badPage = await getBreadcrumbs(tokenB, wsA, 'not-a-uuid');
+    assert.equal(badPage.status, 400);
+    assert.equal(errCodeOf(badPage.json), 'invalid_page_id');
+
+    const postMethod = await requestJson(baseUrl, tokenB, 'POST', crumbUrl(wsA, grandchild.id), {});
+    assert.equal(postMethod.status, 405);
+    assert.equal(postMethod.headers.get('allow'), 'GET');
+
+    assert.deepEqual(poolErrors, []);
+    assert.equal(errChunks.join(''), '');
+  } finally {
+    if (srvDone !== undefined) {
+      if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const code = await Promise.race([
+          srvDone,
+          new Promise<'timeout'>((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), 10_000);
+          }),
+        ]);
+        assert.equal(code, 0);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
+    try {
+      await adminPool.end();
+    } finally {
+      try {
+        if (createdDb) {
+          await maintenancePool.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+          assert.equal(
+            await countFor(
+              maintenancePool,
+              'SELECT count(*)::int AS count FROM pg_database WHERE datname = $1',
+              [testDb],
+            ),
+            0,
+            'temporary breadcrumbs test database must be dropped',
+          );
+        }
+      } finally {
+        await maintenancePool.end();
+      }
+    }
+  }
+});
