@@ -617,3 +617,224 @@ test('page grant list and revoke over Postgres RLS', { timeout: 120_000 }, async
     }
   }
 });
+
+test('database user grants over Postgres RLS', { timeout: 120_000 }, async () => {
+  const baseApp = requireEnv('DATABASE_URL');
+  const baseAdmin = requireEnv('DATABASE_ADMIN_URL');
+  const testDb = `notnote_api_db_grants_it_${randomBytes(6).toString('hex')}`;
+  const maint = new Pool({ connectionString: baseAdmin, max: 1 });
+  const appU = dbUrl(baseApp, testDb);
+  const admU = dbUrl(baseAdmin, testDb);
+  const adminPool = new Pool({ connectionString: admU, max: 4 });
+  const appPool = new Pool({ connectionString: appU, max: 4 });
+  const poolErrors: Error[] = [];
+  for (const p of [maint, adminPool, appPool]) p.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  const stdout = new Out();
+  const errOut = new Out();
+  const env = {
+    API_HOST: '127.0.0.1',
+    API_PORT: '0',
+    DATABASE_URL: appU,
+    DATABASE_ADMIN_URL: admU,
+  };
+  let srvDone: Promise<number> | undefined;
+  try {
+    await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+    const applied = await applyMigrations(adminPool);
+    assert.deepEqual(applied, ['0001', '0002']);
+    srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
+
+    let base = '';
+    for (let i = 0; i < 200 && base === ''; i += 1) {
+      base = /Listening on (http:\/\/[^\s]+)/.exec(stdout.text)?.[1] ?? '';
+      if (base === '') await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.notEqual(base, '', 'server must print Listening URL');
+
+    const roleSql =
+      'SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user';
+    assert.deepEqual((await appPool.query(roleSql)).rows[0], {
+      current_user: 'notnote_app',
+      rolsuper: false,
+      rolbypassrls: false,
+    });
+
+    const [uA, uB, uC, uE] = Array.from({ length: 4 }, () => randomUUID());
+    const uD = randomUUID();
+    const ws1 = randomUUID();
+    const ws2 = randomUUID();
+    const userSql = 'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1,$2,$3)';
+    for (const u of [uA, uB, uC, uE]) {
+      await adminPool.query(userSql, [u, `stub:dbgrants-${u}`, 'Grant IT user']);
+    }
+    const wsSql = 'INSERT INTO workspaces (id, name, slug) VALUES ($1,$2,$3)';
+    await adminPool.query(wsSql, [ws1, 'Grant WS1', `grant-ws1-${ws1.slice(0, 8)}`]);
+    await adminPool.query(wsSql, [ws2, 'Grant WS2', `grant-ws2-${ws2.slice(0, 8)}`]);
+    const memSql = 'INSERT INTO memberships (workspace_id, user_id) VALUES ($1,$2)';
+    for (const u of [uA, uB, uC]) await adminPool.query(memSql, [ws1, u]);
+    await adminPool.query(memSql, [ws2, uA]);
+
+    const aTok = `Bearer stub:${uA}`;
+    const eTok = `Bearer stub:${uE}`;
+    const api = (tok: string, m: string, p: string, body?: unknown) => req(base, tok, m, p, body);
+    const createDb = async (ws: string, title: string): Promise<string> => {
+      const r = await st(
+        api(aTok, 'POST', `/v1/workspaces/${ws}/databases`, {
+          title,
+          properties: [{ name: 'Name', type: 'title' }],
+        }),
+        201,
+      );
+      const id = (r.json() as { id: string }).id.toLowerCase();
+      assert.ok(id.length === 36);
+      return id;
+    };
+    const db1 = await createDb(ws1, 'Grants DB 1');
+    const db2 = await createDb(ws2, 'Grants DB 2');
+    const collUrl = (ws: string, db: string) => `/v1/workspaces/${ws}/databases/${db}/grants`;
+    const itemUrl = (ws: string, db: string, uid: string) => `${collUrl(ws, db)}/${uid}`;
+    const putGrant = (tok: string, ws: string, db: string, uid: string, level: string) =>
+      api(tok, 'PUT', itemUrl(ws, db, uid), { level });
+    const errCode = (r: Res) => {
+      const j = r.json() as { error?: { code?: string } | string } | null;
+      return typeof j?.error === 'string' ? j.error : (j?.error?.code ?? null);
+    };
+    type GrantDto = { databaseId: string; userId: string; level: string };
+    const sortByUser = (list: GrantDto[]) =>
+      [...list].sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+    const listGrants = async (ws: string, db: string) => {
+      const r = await st(api(aTok, 'GET', collUrl(ws, db)), 200);
+      const body = r.json() as { grants: GrantDto[] };
+      assert.deepEqual(Object.keys(body), ['grants']);
+      for (const item of body.grants) {
+        assert.deepEqual(Object.keys(item).sort(), ['databaseId', 'level', 'userId']);
+        assert.equal(item.databaseId, db);
+        assert.equal(item.userId, item.userId.toLowerCase());
+      }
+      const users = body.grants.map((g) => g.userId);
+      assert.deepEqual(users, [...users].sort());
+      return body.grants;
+    };
+    const countSql = 'SELECT count(*)::int AS c FROM grants WHERE database_id=$1 AND user_id=$2';
+    const grantCount = async (db: string, uid: string) =>
+      Number((await adminPool.query<{ c: number }>(countSql, [db, uid])).rows[0]?.c ?? -1);
+    const shapeSql =
+      'SELECT id, level, (page_id IS NULL) AS page_null, (group_id IS NULL) AS group_null FROM grants WHERE database_id=$1 AND user_id=$2';
+    const sqlRows = async () =>
+      (
+        await adminPool.query<GrantDto>(
+          'SELECT database_id, user_id, level FROM grants WHERE database_id=$1 ORDER BY user_id ASC',
+          [db1],
+        )
+      ).rows;
+    const rlsCount = (ws: string, db: string) =>
+      withWorkspaceTransaction(appPool, ws, (c) =>
+        c
+          .query<{ c: number }>('SELECT count(*)::int AS c FROM grants WHERE database_id=$1', [db])
+          .then((r) => Number(r.rows[0]?.c ?? -1)),
+      );
+
+    assert.deepEqual(await listGrants(ws1, db1), []);
+    assert.equal(await rlsCount(ws1, db1), 0);
+
+    const noneRes = await st(putGrant(aTok, ws1, db1, uB, 'none'), 200);
+    assert.deepEqual(noneRes.json(), { databaseId: db1, userId: uB, level: 'none' });
+    assert.equal(await grantCount(db1, uB), 1);
+    const noneShape = (await adminPool.query(shapeSql, [db1, uB])).rows[0];
+    assert.equal(noneShape?.page_null, true);
+    assert.equal(noneShape?.group_null, true);
+    assert.equal(noneShape?.level, 'none');
+
+    const readRes = await st(putGrant(aTok, ws1, db1, uB, 'read'), 200);
+    assert.deepEqual(readRes.json(), { databaseId: db1, userId: uB, level: 'read' });
+    assert.equal(await grantCount(db1, uB), 1);
+    const readShape = (await adminPool.query(shapeSql, [db1, uB])).rows[0];
+    assert.equal(readShape?.id, noneShape?.id);
+    assert.equal(readShape?.page_null, true);
+    assert.equal(readShape?.group_null, true);
+
+    const cRes = await st(putGrant(aTok, ws1, db1, uC, 'manage'), 200);
+    assert.deepEqual(cRes.json(), { databaseId: db1, userId: uC, level: 'manage' });
+    const initial = await listGrants(ws1, db1);
+    assert.deepEqual(
+      initial,
+      sortByUser([
+        { databaseId: db1, userId: uB, level: 'read' },
+        { databaseId: db1, userId: uC, level: 'manage' },
+      ]),
+    );
+    assert.equal(await rlsCount(ws1, db1), 2);
+    assert.equal(await rlsCount(ws2, db1), 0);
+
+    const dPut = await putGrant(aTok, ws1, db1, uD, 'read');
+    assert.equal(dPut.status, 400, dPut.text);
+    assert.equal(errCode(dPut), 'invalid_body');
+    assert.equal(await grantCount(db1, uD), 0);
+    assert.deepEqual(await listGrants(ws1, db1), initial);
+
+    const nonMemberGet = await api(eTok, 'GET', collUrl(ws1, db1));
+    assert.equal(nonMemberGet.status, 404, nonMemberGet.text);
+    assert.equal(errCode(nonMemberGet), 'workspace_not_found');
+    const nonMemberPut = await putGrant(eTok, ws1, db1, uB, 'edit');
+    assert.equal(nonMemberPut.status, 404, nonMemberPut.text);
+    assert.equal(errCode(nonMemberPut), 'workspace_not_found');
+    const beforeBad = await sqlRows();
+    for (const level of ['admin', 'owner']) {
+      const r = await putGrant(aTok, ws1, db1, uB, level);
+      assert.equal(r.status, 400, r.text);
+      assert.equal(errCode(r), 'invalid_body');
+    }
+    const crossPut = await putGrant(aTok, ws1, db2, uB, 'edit');
+    assert.equal(crossPut.status, 404, crossPut.text);
+    assert.equal(errCode(crossPut), 'database_not_found');
+    const crossGet = await api(aTok, 'GET', collUrl(ws2, db1));
+    assert.equal(crossGet.status, 404, crossGet.text);
+    assert.equal(errCode(crossGet), 'database_not_found');
+    assert.deepEqual(await sqlRows(), beforeBad);
+    assert.deepEqual(await listGrants(ws1, db1), initial);
+
+    const [conc1, conc2] = await Promise.all([
+      putGrant(aTok, ws1, db1, uB, 'read'),
+      putGrant(aTok, ws1, db1, uB, 'comment'),
+    ]);
+    assert.equal(conc1.status, 200, conc1.text);
+    assert.equal(conc2.status, 200, conc2.text);
+    assert.equal(await grantCount(db1, uB), 1);
+    const finalB = (
+      await adminPool.query<{ level: string }>(
+        'SELECT level FROM grants WHERE database_id=$1 AND user_id=$2',
+        [db1, uB],
+      )
+    ).rows[0]?.level;
+    assert.ok(finalB === 'read' || finalB === 'comment');
+    const afterConc = await listGrants(ws1, db1);
+    assert.equal(afterConc.length, 2);
+    assert.equal(afterConc.find((g) => g.userId === uB)?.level, finalB);
+    assert.equal(await rlsCount(ws1, db1), 2);
+    assert.equal(errOut.text, '');
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    try {
+      if (srvDone !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(srvDone, 10_000), 0);
+      }
+    } finally {
+      try {
+        await Promise.all([appPool.end(), adminPool.end()]);
+      } finally {
+        try {
+          await maint.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+          const lc = await maint.query<{ n: number }>(
+            'SELECT count(*)::int AS n FROM pg_database WHERE datname = $1',
+            [testDb],
+          );
+          assert.equal(Number(lc.rows[0]?.n ?? -1), 0);
+        } finally {
+          await maint.end();
+        }
+      }
+    }
+  }
+});

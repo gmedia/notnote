@@ -335,7 +335,7 @@ describe('resolveRelationEdges', () => {
     ]);
   });
 
-  it('uses an unambiguous separator so distinct triples never collide in dedupe keys', () => {
+  it('uses the U+001F delimiter between tuple components so adjacent non-delimiter IDs stay distinct', () => {
     const propertyIdByKey = new Map([
       ['pA', 'a'],
       ['pAB', 'ab'],
@@ -359,7 +359,7 @@ describe('resolveRelationEdges', () => {
     ]);
   });
 
-  it('keeps distinct triples containing U+001F separators inside IDs from colliding in dedupe', () => {
+  it('dedupes edges strictly by the AC-mandated U+001F template-literal key', () => {
     const propertyIdByKey = new Map([
       ['propA', 'a'],
       ['propSep', 'a\u001fb'],
@@ -369,31 +369,28 @@ describe('resolveRelationEdges', () => {
       ['srcB', 'b\u001fc'],
       ['srcC', 'c'],
       ['dstD', 'd'],
-      ['srcXy', 'x\u001fy'],
-      ['srcX', 'x'],
-      ['dstZ', 'z'],
-      ['dstYz', 'y\u001fz'],
+      ['dstPlain', 'plain'],
     ]);
     const relations = [
       { propertyKey: 'propA', sourceRowKey: 'srcB', targetRowKey: 'dstD' },
       { propertyKey: 'propSep', sourceRowKey: 'srcC', targetRowKey: 'dstD' },
-      { propertyKey: 'propA', sourceRowKey: 'srcB', targetRowKey: 'dstD' },
-      { propertyKey: 'propOther', sourceRowKey: 'srcXy', targetRowKey: 'dstZ' },
-      { propertyKey: 'propOther', sourceRowKey: 'srcX', targetRowKey: 'dstYz' },
+      { propertyKey: 'propOther', sourceRowKey: 'srcC', targetRowKey: 'dstPlain' },
+      { propertyKey: 'propOther', sourceRowKey: 'srcC', targetRowKey: 'dstPlain' },
     ];
 
     const result = resolveRelationEdges({ relations, propertyIdByKey, rowIdByKey });
 
-    expect(result.relationsTotal).toBe(5);
-    expect(result.relationsValid).toBe(5);
+    // Literal AC key contract: entries 0 and 1 share `${propId}\u001f${srcId}\u001f${dstId}`
+    // (`a\u001fb\u001fc\u001fd`), so they dedupe to one edge while both count in relationsValid.
+    expect(result.relationsTotal).toBe(4);
+    expect(result.relationsValid).toBe(4);
     expect(result.unresolved).toEqual([]);
-    expect(result.edges).toHaveLength(4);
+    expect(result.edges).toHaveLength(2);
     expect(result.edges).toEqual([
       { propertyId: 'a', sourceRowId: 'b\u001fc', targetRowId: 'd' },
-      { propertyId: 'a\u001fb', sourceRowId: 'c', targetRowId: 'd' },
-      { propertyId: 'p\u001fq', sourceRowId: 'x\u001fy', targetRowId: 'z' },
-      { propertyId: 'p\u001fq', sourceRowId: 'x', targetRowId: 'y\u001fz' },
+      { propertyId: 'p\u001fq', sourceRowId: 'c', targetRowId: 'plain' },
     ]);
+    expect(result.edges.length).toBeLessThanOrEqual(result.relationsValid);
   });
 
   it('handles empty relations and returns structural non-Map ReadonlyMap lookups', () => {

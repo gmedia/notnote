@@ -101,12 +101,13 @@ export function resolvePageLinks(
  * `relationsValid` counts source relation references whose property, source row, and target row
  * all resolved to non-blank mapped IDs, so `relationsValid + unresolved.length === relationsTotal`
  * and `relationIntegrity = relationsTotal === 0 ? 1 : relationsValid / relationsTotal` reflects
- * source reference fidelity rather than deduplicated DB row count. `edges` holds only unique
- * `(propertyId, sourceRowId, targetRowId)` triples (dedupe key `JSON.stringify` of the ID tuple,
- * collision-free for arbitrary non-blank string IDs including embedded control characters) in
- * first-seen input order, making `edges` safe to insert without `relations_edge_uq` violations and guaranteeing
- * `edges.length <= relationsValid`. Unresolved triples are never given guessed or fallback targets,
- * never counted in `relationsValid`, and never touch `edges` or the dedupe set.
+ * source reference fidelity rather than deduplicated DB row count. `edges` holds unique
+ * `(propertyId, sourceRowId, targetRowId)` triples deduplicated only when the AC-mandated key
+ * `${propertyId}\u001f${sourceRowId}\u001f${targetRowId}` has not been seen in the local `seen`
+ * set (with the AC-mandated caveat that IDs themselves containing U+001F can share that exact
+ * key string), appended in first-seen input order and guaranteeing `edges.length <= relationsValid`.
+ * Unresolved triples are never given guessed or fallback targets, never counted in `relationsValid`,
+ * and never touch `edges` or the dedupe set.
  */
 export function resolveRelationEdges(input: {
   readonly relations: readonly RelationTripleInput[];
@@ -128,7 +129,7 @@ export function resolveRelationEdges(input: {
 
     if (propertyId !== null && sourceRowId !== null && targetRowId !== null) {
       relationsValid += 1;
-      const dedupeKey = JSON.stringify([propertyId, sourceRowId, targetRowId]);
+      const dedupeKey = `${propertyId}\u001f${sourceRowId}\u001f${targetRowId}`;
       if (!seen.has(dedupeKey)) {
         seen.add(dedupeKey);
         edges.push({ propertyId, sourceRowId, targetRowId });
