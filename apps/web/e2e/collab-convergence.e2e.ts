@@ -78,8 +78,6 @@ test('two users converge via collab WebSocket without reload and survive reload 
   let workspaceId: string | null = null;
 
   try {
-    contextA = await browser.newContext({ baseURL: webOrigin });
-    contextB = await browser.newContext({ baseURL: webOrigin });
     workspaceId = await postForId('/v1/workspaces', {
       name: `Flow4 ${runId}`,
       slug: `flow4-${runId}`,
@@ -103,6 +101,8 @@ test('two users converge via collab WebSocket without reload and survive reload 
     );
     expect(membershipCheck.rows).toHaveLength(2);
 
+    contextA = await browser.newContext({ baseURL: webOrigin });
+    contextB = await browser.newContext({ baseURL: webOrigin });
     const pageA = await contextA.newPage();
     const pageB = await contextB.newPage();
     await Promise.all([pageA.goto('/'), pageB.goto('/')]);

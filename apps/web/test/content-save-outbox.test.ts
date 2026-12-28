@@ -349,7 +349,7 @@ function startSilentSession(doc: Y.Doc): { session: CollabSession; socket: Silen
 }
 
 describe('immediate content save with concurrent collab flush', () => {
-  test('posts click-time snapshot and enters saving immediately while open WebSocket server stays silent', async () => {
+  test('posts click-time snapshot immediately and tracks dirty edits during in-flight save on silent socket', async () => {
     const doc = new Y.Doc();
     doc.getText('content').insert(0, 'click-time');
     const { session, socket } = startSilentSession(doc);
@@ -361,6 +361,7 @@ describe('immediate content save with concurrent collab flush', () => {
     });
     const client = makeClient(append);
     const states: string[] = [];
+    const statuses: string[] = [];
     const tracker = new ContentSaveTracker({
       getEncoded: () => encodeStateUpdate(doc),
       append: (encoded) =>
@@ -369,8 +370,13 @@ describe('immediate content save with concurrent collab flush', () => {
           (value) => client.append(value),
           () => session.flush(),
         ),
-      onChange: (next) => states.push(next),
+      onChange: (next, saving) => {
+        states.push(next);
+        statuses.push(next === 'dirty' && saving ? 'saving' : next);
+      },
     });
+    const onDocUpdate = (): void => tracker.markDirty();
+    doc.on('update', onDocUpdate);
     const clickSnapshot = encodeStateUpdate(doc);
     const outbox = new ContentSaveOutbox({ retryDelaysMs: [1], onFailure: () => {} });
     try {
@@ -381,15 +387,21 @@ describe('immediate content save with concurrent collab flush', () => {
       });
       expect(tracker.state).toBe('saving');
       expect(states).toEqual(['saving']);
+      expect(statuses).toEqual(['saving']);
       expect(append).toHaveBeenCalledTimes(1);
       expect(payloads).toEqual([clickSnapshot]);
 
       doc.getText('content').insert(0, 'later-edit ');
+      expect(tracker.state).toBe('dirty');
+      expect(states).toEqual(['saving', 'dirty']);
+      expect(statuses).toEqual(['saving', 'saving']);
+
       httpGate.resolve({ seq: '1', createdAt: 'now' });
       await tick(20);
 
       expect(socket.readyState).toBe(1);
-      expect(tracker.state).toBe('saving');
+      expect(tracker.state).toBe('dirty');
+      expect(statuses[statuses.length - 1]).toBe('saving');
       expect(append).toHaveBeenCalledTimes(1);
       const persistedDoc = new Y.Doc();
       try {
@@ -403,10 +415,25 @@ describe('immediate content save with concurrent collab flush', () => {
 
       session.close();
       await expect(saveResult).resolves.toEqual({ state: 'saved' });
-      expect(tracker.state).toBe('saved');
+      expect(tracker.state).toBe('dirty');
+      expect(statuses[statuses.length - 1]).toBe('dirty');
       expect(outbox.getFailed()).toEqual([]);
       expect(append).toHaveBeenCalledTimes(1);
+
+      await expect(tracker.saveNow()).resolves.toBeUndefined();
+      expect(tracker.state).toBe('saved');
+      expect(append).toHaveBeenCalledTimes(2);
+      const secondPersisted = new Y.Doc();
+      try {
+        const secondPayload = payloads[1];
+        if (secondPayload === undefined) throw new Error('Expected second HTTP POST payload');
+        Y.applyUpdate(secondPersisted, decodeBase64(secondPayload));
+        expect(secondPersisted.getText('content').toString()).toBe('later-edit click-time');
+      } finally {
+        secondPersisted.destroy();
+      }
     } finally {
+      doc.off('update', onDocUpdate);
       session.close();
       doc.destroy();
     }
