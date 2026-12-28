@@ -43,6 +43,9 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
     const result = filterSlashCommands('UL');
     expect(labelsOf(result)).toEqual(['Bullet list']);
     expect(result[0]?.id).toBe('bulletList');
+    expect(result[0]?.keywords).toContain('ul');
+    expect(labelsOf(filterSlashCommands('HR'))).toEqual(['Divider']);
+    expect(labelsOf(filterSlashCommands('text'))).toEqual(['Paragraph']);
   });
 
   it('treats regex-looking and non-matching queries literally without throwing', () => {
