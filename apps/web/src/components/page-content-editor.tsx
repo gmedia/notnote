@@ -6,10 +6,17 @@ import { Collaboration } from '@tiptap/extension-collaboration';
 import * as Y from 'yjs';
 import { ContentSaveTracker, createPageUpdatesClient } from '../page-content-sync.js';
 import { CONTENT_FIELD, encodeStateUpdate, loadPageContent } from '../page-content-sync.js';
+import { CollabSession, buildCollabUrl, resolveCollabBaseUrl } from '../collab-client.js';
+import type { CollabStatus } from '../collab-client.js';
 import { filterSlashCommands, parseSlashTrigger } from '../slash-menu.js';
 import type { SlashCommandId, SlashTrigger } from '../slash-menu.js';
 
-type Props = { readonly workspaceId: string; readonly pageId: string; readonly subject: string };
+type Props = {
+  readonly workspaceId: string;
+  readonly pageId: string;
+  readonly subject: string;
+  readonly collabUrl?: string;
+};
 type Status = 'loading' | 'ready' | 'dirty' | 'saving' | 'saved' | 'error';
 type MenuState = { readonly query: string };
 
@@ -59,11 +66,21 @@ function runSlashCommand(editor: Editor, id: SlashCommandId): void {
   }
 }
 
-export function PageContentEditor({ workspaceId, pageId, subject }: Props): ReactElement {
+export function PageContentEditor({
+  workspaceId,
+  pageId,
+  subject,
+  collabUrl,
+}: Props): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const trackerRef = useRef<ContentSaveTracker | null>(null);
+  const sessionRef = useRef<CollabSession | null>(null);
   const [status, setStatus] = useState<Status>('loading');
+  const [collabState, setCollabState] = useState<CollabStatus>('closed');
+  const rawCollabBase = collabUrl ?? resolveCollabBaseUrl();
+  const collabTarget =
+    rawCollabBase !== undefined && rawCollabBase.trim() !== '' ? rawCollabBase.trim() : null;
   const [loaded, setLoaded] = useState(false);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -93,6 +110,7 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
   useEffect(() => {
     let cancelled = false;
     let editor: Editor | undefined;
+    let session: CollabSession | undefined;
     let removeMenuListeners: (() => void) | undefined;
     let dismissedTrigger: { readonly from: number; readonly query: string } | null = null;
     setMenu(null);
@@ -189,6 +207,28 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
         dom.removeEventListener('keydown', onKeyDown, { capture: true });
       };
       ydoc.on('update', onDocUpdate);
+      if (collabTarget !== null) {
+        setCollabState('connecting');
+        try {
+          session = new CollabSession({
+            url: buildCollabUrl(collabTarget, { workspaceId, pageId, subject }),
+            doc: ydoc,
+            onStatus: (next) => {
+              if (!cancelled) setCollabState(next);
+            },
+          });
+          session.start();
+          sessionRef.current = session;
+        } catch {
+          session?.close();
+          session = undefined;
+          sessionRef.current = null;
+          if (!cancelled) setCollabState('closed');
+        }
+      } else {
+        sessionRef.current = null;
+        setCollabState('closed');
+      }
       if (!cancelled) {
         setLoaded(true);
         setStatus('ready');
@@ -197,6 +237,9 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
     void mount();
     return () => {
       cancelled = true;
+      sessionRef.current = null;
+      session?.close();
+      session = undefined;
       trackerRef.current = null;
       editorRef.current = null;
       ydoc.off('update', onDocUpdate);
@@ -205,8 +248,19 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
       editor?.destroy();
       ydoc.destroy();
     };
-  }, [workspaceId, pageId, subject]);
-  const onSave = () => void trackerRef.current?.saveNow().catch(() => undefined);
+  }, [workspaceId, pageId, subject, collabTarget]);
+  const onSave = () => {
+    const tracker = trackerRef.current;
+    if (tracker === null) return;
+    const activeSession = sessionRef.current;
+    const ready = activeSession === null ? Promise.resolve() : activeSession.flush();
+    void ready
+      .then(() => {
+        if (trackerRef.current === tracker) return tracker.saveNow();
+        return undefined;
+      })
+      .catch(() => undefined);
+  };
   const disabled = status === 'loading' || status === 'saving' || (status === 'error' && !loaded);
   const label =
     status === 'loading' || status === 'saved'
@@ -217,6 +271,15 @@ export function PageContentEditor({ workspaceId, pageId, subject }: Props): Reac
       <div data-testid="content-status" role="status" data-state={status}>
         {label}
       </div>
+      {collabTarget !== null ? (
+        <div data-testid="collab-status" role="status" data-state={collabState}>
+          {collabState === 'open'
+            ? 'Live sync'
+            : collabState === 'connecting'
+              ? 'Connecting...'
+              : 'Sync offline'}
+        </div>
+      ) : null}
       <div style={{ position: 'relative' }}>
         <div data-testid="content-editor" ref={hostRef} />
         {menuOpen ? (
