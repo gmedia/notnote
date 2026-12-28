@@ -40,6 +40,8 @@ export interface PageGrantDto {
 export interface WorkspacePageStore {
   listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]>;
   createWorkspace(userId: string, input: CreateWorkspaceInput): Promise<WorkspaceDto>;
+  getWorkspace?(userId: string, workspaceId: string): Promise<WorkspaceDto>;
+  renameWorkspace?(userId: string, workspaceId: string, body: unknown): Promise<WorkspaceDto>;
   listPages(userId: string, workspaceId: string): Promise<readonly PageDto[]>;
   listPageBreadcrumbs?(
     userId: string,

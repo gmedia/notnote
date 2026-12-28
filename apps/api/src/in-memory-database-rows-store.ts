@@ -6,6 +6,7 @@ import {
   isPlainObject,
   parseRowPatchBody,
   parseViewBody,
+  parseViewOrderBody,
   readStoredViewConfig,
   validateAddPropertyInput,
   validateBulkRowItems,
@@ -395,6 +396,33 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       await requireMembership(userId, ws);
       requireDs(ws, ds);
+      return [...views.values()]
+        .filter((v) => v.workspaceId === ws && v.dataSourceId === ds)
+        .sort((a, b) => (a.position !== b.position ? a.position - b.position : cmp(a.id, b.id)))
+        .map(toViewDto);
+    },
+
+    async reorderViews(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const viewIds = parseViewOrderBody(body);
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const existing = [...views.values()].filter(
+        (v) => v.workspaceId === ws && v.dataSourceId === ds,
+      );
+      const existingIds = new Set(existing.map((v) => v.id));
+      if (viewIds.length !== existing.length || viewIds.some((id) => !existingIds.has(id))) {
+        throw new NotNoteError(
+          'invalid_body',
+          'viewIds must contain exactly all view IDs of this data source',
+        );
+      }
+      for (const [position, id] of viewIds.entries()) {
+        const rec = views.get(key(ws, id));
+        if (rec === undefined) throw new Error('View missing during reorder');
+        views.set(key(ws, id), { ...rec, position });
+      }
       return [...views.values()]
         .filter((v) => v.workspaceId === ws && v.dataSourceId === ds)
         .sort((a, b) => (a.position !== b.position ? a.position - b.position : cmp(a.id, b.id)))
