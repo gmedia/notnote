@@ -53,7 +53,12 @@ export function createGrantClient(options: GrantClientOptions): GrantClient {
   const subject = options.subject;
   if (!isValidStubSubject(subject)) throw new Error('Invalid stub subject');
   const workspaceId = options.workspaceId;
-  const base = (options.baseUrl ?? '').replace(/\/+$/, '');
+  const rawBase = options.baseUrl ?? '';
+  let baseEnd = rawBase.length;
+  while (baseEnd > 0 && rawBase.charCodeAt(baseEnd - 1) === 47) {
+    baseEnd -= 1;
+  }
+  const base = rawBase.slice(0, baseEnd);
   const fetchImpl: typeof fetch =
     options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
 

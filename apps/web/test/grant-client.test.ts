@@ -82,6 +82,22 @@ describe('grant-client levels and requests', () => {
     expect(fake2.requests[0]?.url).toBe(
       'https://api.example.test/v1/workspaces/ws/pages/pg/grants/u1',
     );
+
+    const trimCases: ReadonlyArray<readonly [string, string]> = [
+      ['https://api.example.test///', 'https://api.example.test'],
+      ['///', ''],
+      [`${'/'.repeat(50_000)}api///`, `${'/'.repeat(50_000)}api`],
+    ];
+    for (const [inputBase, expectedBase] of trimCases) {
+      const fakeTrim = makeFakeFetch([200, { pageId: 'pg', userId: 'u1', level: 'none' }]);
+      await createGrantClient({
+        workspaceId: 'ws',
+        subject: 'alice',
+        baseUrl: inputBase,
+        fetchImpl: fakeTrim.fetchImpl,
+      }).setPageGrant('pg', 'u1', 'none');
+      expect(fakeTrim.requests[0]?.url).toBe(`${expectedBase}/v1/workspaces/ws/pages/pg/grants/u1`);
+    }
   });
 
   it('encodeURIComponent-encodes special characters in all path segments', async () => {
