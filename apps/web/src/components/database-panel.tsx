@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useMemo, useRef, useState } from 'react';
+import { createElement as h, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { formatRequestError } from '../api.js';
 import {
@@ -6,12 +6,18 @@ import {
   createDatabaseClient,
   renderCellValue,
 } from '../database-client.js';
-import type {
-  DatabaseItemDto,
-  DatabasePropertyDto,
-  DatabaseRowDto,
-  RowFilterParams,
-} from '../database-client.js';
+import type { DatabaseItemDto, DatabaseRowDto, RowFilterParams } from '../database-client.js';
+import {
+  DATABASE_COLUMN_TYPES,
+  INITIAL_PANEL_ERRORS,
+  buildRowValuesFromDraft,
+  filterOpsForType,
+  isEmptyFilterOp,
+  isSortableType,
+  reducePanelErrors,
+  shouldApplyAsyncResult,
+} from '../database-values.js';
+import type { DatabaseType } from '../database-values.js';
 import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
 import type { BoardRowLike } from '../board-model.js';
 
@@ -20,6 +26,8 @@ type FilterState = Required<RowFilterParams>;
 type OptionPair = readonly [string, string];
 type ViewMode = 'table' | 'board';
 type BoardStatus = 'loading' | 'ready' | 'error';
+type PendingColumn = { readonly name: string; readonly type: DatabaseType };
+type InnerProps = Props & { viewMode: ViewMode; setViewMode: (m: ViewMode) => void };
 export type GroupCandidate = { readonly name: string; readonly type: string };
 type BoardData = {
   readonly scope: string;
@@ -28,24 +36,26 @@ type BoardData = {
   readonly error: string | null;
 };
 const INIT_FILTER = { filterProp: '', op: 'eq', value: '', sortProp: '', order: 'asc' as const };
-const INPUT_TYPE = { title: 'text', text: 'text', number: 'number', checkbox: 'checkbox' } as const;
+const alertBox = (id: string, msg: string | null): ReactElement | null =>
+  msg !== null ? h('div', { key: id, role: 'alert', 'data-testid': id }, msg) : null;
+const checkboxVal = (v: string): string => (v === 'false' ? 'false' : 'true');
 const BOARD_CANDIDATE_TYPES: ReadonlySet<string> = new Set(['select', 'status', 'text', 'title']);
 const pairOf = (vals: readonly string[]): OptionPair[] => vals.map((v) => [v, v] as const);
 const ORDER_OPTIONS = pairOf(['asc', 'desc']);
 
-function allowedOpsForType(type: DatabasePropertyDto['type'] | null): readonly string[] {
-  if (type === 'number') return ['eq', 'gt', 'lt'];
-  if (type === 'checkbox') return ['eq'];
-  return ['eq', 'contains'];
+function rowInputType(type: DatabaseType): 'checkbox' | 'date' | 'number' | 'text' {
+  if (type === 'checkbox' || type === 'date' || type === 'number') return type;
+  return 'text';
 }
 
-type SelectArgs = [string, string, string, OptionPair[], (v: string) => void];
-function selectElement(...[id, label, value, options, onChange]: SelectArgs): ReactElement {
+type SelectArgs = [string, string, string, OptionPair[], (v: string) => void, string?];
+function selectElement(...[id, label, value, options, onChange, testId]: SelectArgs): ReactElement {
   return (
     <select
       key={id}
       aria-label={label}
       id={id}
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
       value={value}
       onChange={(e) => onChange(e.target.value)}
     >
@@ -93,38 +103,49 @@ function replaceDbUrlParam(dsId: string): void {
   window.history.replaceState(null, '', url.toString());
 }
 
-export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
+export function DatabasePanel(props: Props): ReactElement {
+  const [viewMode, setViewMode] = useState<ViewMode>('table');
+  const scopeKey = `${props.workspaceId}:${props.subject}`;
+  return (
+    <DatabaseWorkspacePanel
+      key={scopeKey}
+      {...props}
+      viewMode={viewMode}
+      setViewMode={setViewMode}
+    />
+  );
+}
+
+function DatabaseWorkspacePanel({
+  workspaceId,
+  subject,
+  viewMode,
+  setViewMode,
+}: InnerProps): ReactElement {
+  const scopeKey = `${workspaceId}:${subject}`;
   const api = useMemo(() => createDatabaseClient({ workspaceId, subject }), [workspaceId, subject]);
-  const identity = JSON.stringify([workspaceId, subject]);
-  const [databasesState, setDatabasesState] = useState<{
-    readonly scope: string;
-    readonly items: readonly DatabaseItemDto[];
-  }>({ scope: identity, items: [] });
-  const [selectedDsState, setSelectedDsState] = useState<{
-    readonly scope: string;
-    readonly dsId: string;
-  }>({ scope: identity, dsId: '' });
-  const databases = databasesState.scope === identity ? databasesState.items : [];
-  const selectedDs = selectedDsState.scope === identity ? selectedDsState.dsId : '';
-  const setDatabases = (items: readonly DatabaseItemDto[]): void => {
-    setDatabasesState({ scope: identity, items });
-  };
-  const setSelectedDs = (dsId: string): void => {
-    setSelectedDsState({ scope: identity, dsId });
-  };
+  const scopeRef = useRef(scopeKey);
+  scopeRef.current = scopeKey;
+  const mountedRef = useRef(true);
+  const [databases, setDatabases] = useState<readonly DatabaseItemDto[]>([]);
+  const [selectedDs, setSelectedDs] = useState('');
+  const selectedDsRef = useRef('');
+  selectedDsRef.current = selectedDs;
   const [rows, setRows] = useState<readonly DatabaseRowDto[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [errors, dispatchError] = useReducer(reducePanelErrors, INITIAL_PANEL_ERRORS);
   const [listDatabasesPending, setListDatabasesPending] = useState(true);
   const [createPending, setCreatePending] = useState(false);
   const [rowPending, setRowPending] = useState(false);
+  const [createRefreshFailed, setCreateRefreshFailed] = useState(false);
   const [dbTitle, setDbTitle] = useState('');
   const [textPropName, setTextPropName] = useState('');
   const [numberPropName, setNumberPropName] = useState('');
   const [checkboxPropName, setCheckboxPropName] = useState('');
-  const [textDrafts, setTextDrafts] = useState<ReadonlyMap<string, string>>(new Map());
-  const [cbDrafts, setCbDrafts] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [newColumnName, setNewColumnName] = useState('');
+  const [newColumnType, setNewColumnType] = useState<DatabaseType>('text');
+  const [pendingColumns, setPendingColumns] = useState<readonly PendingColumn[]>([]);
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, string | boolean>>(new Map());
   const [filter, setFilter] = useState<FilterState>(INIT_FILTER);
-  const [viewMode, setViewMode] = useState<ViewMode>('table');
   const [groupProp, setGroupProp] = useState('');
   const [boardData, setBoardData] = useState<BoardData>({
     scope: '',
@@ -133,61 +154,84 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     error: null,
   });
   const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
-  const mountedRef = useRef(true);
-  const rowsSeqRef = useRef(0);
-  const errorSeqRef = useRef(0);
-  const viewRef = useRef({ dsId: '', filter: INIT_FILTER as FilterState });
-  useEffect(() => {
-    viewRef.current = { dsId: selectedDs, filter };
-  });
-  const runListRows = async (dataSourceId: string, params?: RowFilterParams): Promise<boolean> => {
-    const seq = ++rowsSeqRef.current;
-    const errSeq = ++errorSeqRef.current;
-    setError(null);
+  const filterReqRef = useRef(0);
+  const rowReqRef = useRef(0);
+  const createBusyRef = useRef(false);
+  const liveInScope = (scope: string): boolean =>
+    shouldApplyAsyncResult(scopeRef.current, scope, mountedRef.current);
+  const selDb = databases.find((d) => d.dataSourceId === selectedDs);
+  const orderedProps = [...(selDb?.properties ?? [])].sort((a, b) => a.position - b.position);
+  const filterPropDto = orderedProps.find((p) => p.name === filter.filterProp);
+  const availableOps = filterOpsForType(filterPropDto ? filterPropDto.type : 'title');
+  const effectiveOp = availableOps.find((o) => o === filter.op) ?? availableOps[0] ?? 'eq';
+  const isCheckboxFilter = filterPropDto?.type === 'checkbox';
+  const effectiveFilterValue = isCheckboxFilter ? checkboxVal(filter.value) : filter.value;
+  const effectiveSortProp = orderedProps.some(
+    (p) => p.name === filter.sortProp && isSortableType(p.type),
+  )
+    ? filter.sortProp
+    : '';
+  const effectiveParams: RowFilterParams = {
+    filterProp: filter.filterProp,
+    op: effectiveOp,
+    value: isEmptyFilterOp(effectiveOp) ? '' : effectiveFilterValue,
+    sortProp: effectiveSortProp,
+    order: filter.order,
+  };
+  const effectiveParamsRef = useRef(effectiveParams);
+  effectiveParamsRef.current = effectiveParams;
+
+  const runListRows = async (
+    dataSourceId: string,
+    params: RowFilterParams,
+    capturedScope: string,
+    channel: 'list' | 'filter' | 'row',
+    seq?: number,
+  ): Promise<void> => {
+    const guard = (): boolean =>
+      liveInScope(capturedScope) &&
+      selectedDsRef.current === dataSourceId &&
+      (seq === undefined || seq === filterReqRef.current);
     try {
       const loaded = await api.listRows(dataSourceId, params);
-      if (!mountedRef.current || seq !== rowsSeqRef.current) return false;
+      if (!guard()) return;
       setRows(loaded);
-      if (errSeq === errorSeqRef.current) setError(null);
-      return true;
+      dispatchError({ type: channel, message: null });
     } catch (err) {
-      if (!mountedRef.current || seq !== rowsSeqRef.current) return false;
+      if (!guard()) return;
       setRows([]);
-      if (errSeq === errorSeqRef.current) setError(formatRequestError(err));
-      return false;
+      dispatchError({ type: channel, message: formatRequestError(err) });
     }
   };
+
   useEffect(() => {
-    let cancelled = false;
     mountedRef.current = true;
-    setListDatabasesPending(true);
-    setError(null);
+    const capturedScope = scopeRef.current;
     const load = async (): Promise<void> => {
       try {
         const dbs = await api.listDatabases();
-        if (cancelled) return;
+        if (!liveInScope(capturedScope)) return;
         setDatabases(dbs);
         const search = typeof window === 'undefined' ? '' : window.location.search;
         const match = dbs.find((d) => d.dataSourceId === new URLSearchParams(search).get('db'));
         if (match === undefined) return;
+        selectedDsRef.current = match.dataSourceId;
         setSelectedDs(match.dataSourceId);
-        await runListRows(match.dataSourceId);
+        await runListRows(match.dataSourceId, INIT_FILTER, capturedScope, 'list');
       } catch (err) {
-        if (!cancelled) {
-          setDatabases([]);
-          setError(formatRequestError(err));
-        }
+        if (!liveInScope(capturedScope)) return;
+        setDatabases([]);
+        dispatchError({ type: 'list', message: formatRequestError(err) });
       } finally {
-        if (!cancelled) setListDatabasesPending(false);
+        if (liveInScope(capturedScope)) setListDatabasesPending(false);
       }
     };
     void load();
     return () => {
-      cancelled = true;
       mountedRef.current = false;
-      rowsSeqRef.current += 1;
     };
   }, [api]);
+
   const boardScope = JSON.stringify([subject, workspaceId, selectedDs]);
   useEffect(() => {
     if (viewMode !== 'board') return;
@@ -217,35 +261,30 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       cancelled = true;
     };
   }, [viewMode, selectedDs, boardScope, boardRefreshSeq, api]);
-  const resetViewControls = (): void => {
-    setTextDrafts(new Map());
-    setCbDrafts(new Map());
-    setFilter(INIT_FILTER);
-  };
-  const selDb = databases.find((d) => d.dataSourceId === selectedDs);
-  const orderedProps = [...(selDb?.properties ?? [])].sort((a, b) => a.position - b.position);
-  const filterPropDto = orderedProps.find((p) => p.name === filter.filterProp);
-  const allowedOps = allowedOpsForType(filterPropDto ? filterPropDto.type : null);
+
   const selectDb = (nextDataSourceId: string): void => {
-    setError(null);
-    errorSeqRef.current += 1;
-    viewRef.current = { dsId: nextDataSourceId, filter: INIT_FILTER };
+    const capturedScope = scopeRef.current;
+    selectedDsRef.current = nextDataSourceId;
+    filterReqRef.current += 1;
     setSelectedDs(nextDataSourceId);
     replaceDbUrlParam(nextDataSourceId);
-    resetViewControls();
+    setDrafts(new Map());
+    setFilter(INIT_FILTER);
     setRows([]);
-    if (nextDataSourceId === '') {
-      rowsSeqRef.current += 1;
-      return;
+    dispatchError({ type: 'filter', message: null });
+    dispatchError({ type: 'list', message: null });
+    if (nextDataSourceId !== '') {
+      void runListRows(nextDataSourceId, INIT_FILTER, capturedScope, 'list');
     }
-    void runListRows(nextDataSourceId);
   };
   const changeFilterProp = (filterProp: string): void => {
-    const nextOps = allowedOpsForType(
-      orderedProps.find((p) => p.name === filterProp)?.type ?? null,
-    );
-    const op = nextOps.includes(filter.op) ? filter.op : (nextOps[0] ?? 'eq');
-    setFilter({ ...filter, filterProp, op });
+    const dto = orderedProps.find((p) => p.name === filterProp);
+    const nextOps = filterOpsForType(dto ? dto.type : 'title');
+    setFilter({
+      ...filter,
+      filterProp,
+      op: nextOps.find((o) => o === filter.op) ?? nextOps[0] ?? 'eq',
+    });
   };
   const createFields = [
     ['New database title', dbTitle, setDbTitle],
@@ -253,73 +292,143 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     ['Number property name', numberPropName, setNumberPropName],
     ['Checkbox property name', checkboxPropName, setCheckboxPropName],
   ] as const;
-  const handleCreateDatabase = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    if (createPending) return;
-    setError(null);
-    const errSeq = ++errorSeqRef.current;
-    setCreatePending(true);
-    const names = { text: textPropName, number: numberPropName, checkbox: checkboxPropName };
-    try {
-      const created = await api.createDatabase(buildCreateDatabaseInput(dbTitle, names));
-      if (!mountedRef.current) return;
-      const dbs = await api.listDatabases();
-      if (!mountedRef.current) return;
-      setDatabases(dbs);
-      setSelectedDs(created.dataSourceId);
-      resetViewControls();
-      setRows([]);
-      replaceDbUrlParam(created.dataSourceId);
-      const ok = await runListRows(created.dataSourceId);
-      if (mountedRef.current && ok) for (const f of createFields) f[2]('');
-    } catch (err) {
-      if (mountedRef.current && errSeq === errorSeqRef.current) setError(formatRequestError(err));
-    } finally {
-      if (mountedRef.current) setCreatePending(false);
+  const setCreateError = (message: string | null): void =>
+    dispatchError({ type: 'create', message });
+
+  const handleAddColumn = (): void => {
+    const name = newColumnName.trim();
+    const taken = new Set<string>(['Name', ...pendingColumns.map((c) => c.name)]);
+    for (const raw of [textPropName, numberPropName, checkboxPropName]) {
+      if (raw.trim() !== '') taken.add(raw.trim());
+    }
+    if (name === '' || name.length > 100) setCreateError('Column name must be 1..100 characters');
+    else if (taken.has(name)) setCreateError(`Duplicate column name: ${name}`);
+    else {
+      setPendingColumns((prev) => [...prev, { name, type: newColumnType }]);
+      setNewColumnName('');
+      setCreateError(null);
     }
   };
+
+  const handleCreateDatabase = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault();
+    if (createBusyRef.current || createPending) return;
+    createBusyRef.current = true;
+    const capturedScope = scopeRef.current;
+    setCreatePending(true);
+    setCreateError(null);
+    setCreateRefreshFailed(false);
+    let createdDsId: string | null = null;
+    try {
+      const base = buildCreateDatabaseInput(dbTitle, {
+        text: textPropName,
+        number: numberPropName,
+        checkbox: checkboxPropName,
+      });
+      const created = await api.createDatabase({
+        title: base.title,
+        properties: [...base.properties, ...pendingColumns],
+      });
+      createdDsId = created.dataSourceId;
+      if (!liveInScope(capturedScope)) return;
+      const dbs = await api.listDatabases();
+      if (!liveInScope(capturedScope)) return;
+      setDatabases(dbs);
+      selectedDsRef.current = createdDsId;
+      setSelectedDs(createdDsId);
+      setFilter(INIT_FILTER);
+      setDrafts(new Map());
+      setRows([]);
+      dispatchError({ type: 'filter', message: null });
+      replaceDbUrlParam(createdDsId);
+      setPendingColumns([]);
+      setNewColumnName('');
+      for (const f of createFields) f[2]('');
+      await runListRows(createdDsId, INIT_FILTER, capturedScope, 'list');
+    } catch (err) {
+      if (!liveInScope(capturedScope)) return;
+      if (createdDsId !== null) {
+        setCreateRefreshFailed(true);
+        setCreateError('Database created, but refreshing list failed. Retry loading databases.');
+      } else setCreateError(formatRequestError(err));
+    } finally {
+      if (liveInScope(capturedScope)) {
+        createBusyRef.current = false;
+        setCreatePending(false);
+      }
+    }
+  };
+
+  const handleRetryListRefresh = async (): Promise<void> => {
+    const capturedScope = scopeRef.current;
+    try {
+      const dbs = await api.listDatabases();
+      if (!liveInScope(capturedScope)) return;
+      setDatabases(dbs);
+      setCreateRefreshFailed(false);
+      setCreateError(null);
+    } catch {
+      if (!liveInScope(capturedScope)) return;
+      setCreateRefreshFailed(true);
+      setCreateError('Database created, but refreshing list failed. Retry loading databases.');
+    }
+  };
+
   const handleAddRow = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     if (selDb === undefined || rowPending) return;
-    setError(null);
-    const errSeq = ++errorSeqRef.current;
-    const values: Record<string, string | number | boolean> = Object.create(null);
-    for (const p of orderedProps) {
-      const s = textDrafts.get(p.name) ?? '';
-      const num = Number(s);
-      if (p.type === 'title' && s === '') return setError(`Row ${p.name} must not be empty`);
-      if (p.type === 'number' && s !== '' && !Number.isFinite(num))
-        return setError(`Row ${p.name} must be a finite number`);
-      if (p.type === 'checkbox') values[p.name] = cbDrafts.get(p.name) ?? false;
-      else if (s !== '' || p.type === 'title') values[p.name] = p.type === 'number' ? num : s;
-    }
+    const capturedScope = scopeRef.current;
     const dsId = selDb.dataSourceId;
+    const seq = ++rowReqRef.current;
+    const built = buildRowValuesFromDraft(orderedProps, drafts);
+    if (!built.ok) {
+      dispatchError({ type: 'row', message: built.message });
+      return;
+    }
+    dispatchError({ type: 'row', message: null });
     setRowPending(true);
+    const rowLive = (): boolean =>
+      liveInScope(capturedScope) && selectedDsRef.current === dsId && seq === rowReqRef.current;
     try {
-      await api.addRow(dsId, values);
-      if (!mountedRef.current || viewRef.current.dsId !== dsId) return;
-      setTextDrafts(new Map());
-      setCbDrafts(new Map());
-      await runListRows(dsId, viewRef.current.filter);
+      await api.addRow(dsId, built.values);
+      if (!rowLive()) return;
+      setDrafts(new Map());
+      await runListRows(
+        dsId,
+        effectiveParamsRef.current,
+        capturedScope,
+        'row',
+        filterReqRef.current,
+      );
     } catch (err) {
-      if (mountedRef.current && errSeq === errorSeqRef.current) setError(formatRequestError(err));
+      if (rowLive()) dispatchError({ type: 'row', message: formatRequestError(err) });
     } finally {
-      if (mountedRef.current) setRowPending(false);
+      if (liveInScope(capturedScope)) setRowPending(false);
     }
   };
+
   const withEmpty = (text: string, rest: OptionPair[]): OptionPair[] => [['', text], ...rest];
   const dbOptions = withEmpty(
     'Select a database',
     databases.map((d) => [d.dataSourceId, d.title] as const),
   );
   const filterPropOptions = withEmpty('No filter', pairOf(orderedProps.map((p) => p.name)));
-  const sortNames = orderedProps
-    .filter((p) => p.type === 'title' || p.type === 'text')
-    .map((p) => p.name);
-  const sortPropOptions = withEmpty('No sort', pairOf(sortNames));
+  const sortPropOptions = withEmpty(
+    'No sort',
+    pairOf(orderedProps.filter((p) => isSortableType(p.type)).map((p) => p.name)),
+  );
   const busy = createPending || listDatabasesPending;
   const applyFilterSort = (): void => {
-    if (selectedDs !== '') void runListRows(selectedDs, filter);
+    if (selectedDs === '') return;
+    const capturedScope = scopeRef.current;
+    if (filter.filterProp !== '' && effectiveOp === 'starts_with' && effectiveFilterValue === '') {
+      filterReqRef.current += 1;
+      dispatchError({ type: 'filter', message: 'Filter value must not be empty for starts_with' });
+      return;
+    }
+    const seq = ++filterReqRef.current;
+    dispatchError({ type: 'filter', message: null });
+    void runListRows(selectedDs, effectiveParams, capturedScope, 'filter', seq);
   };
   const patchFilter = (patch: Partial<FilterState>): void => setFilter((s) => ({ ...s, ...patch }));
   const setFilterOp = (op: string): void => patchFilter({ op });
@@ -327,11 +436,16 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const setOrder = (o: string): void => patchFilter({ order: o === 'desc' ? 'desc' : 'asc' });
   const filterSelects = [
     ['filter-prop', 'Filter property', filter.filterProp, filterPropOptions, changeFilterProp],
-    ['filter-op', 'Filter operator', filter.op, pairOf(allowedOps), setFilterOp],
-    ['sort-prop', 'Sort property', filter.sortProp, sortPropOptions, setFilterSortProp],
+    ['filter-op', 'Filter operator', effectiveOp, pairOf(availableOps), setFilterOp],
+    ['sort-prop', 'Sort property', effectiveSortProp, sortPropOptions, setFilterSortProp],
     ['sort-order', 'Sort order', filter.order, ORDER_OPTIONS, setOrder],
   ] as const;
-  const listDatabasesLoading = listDatabasesPending || databasesState.scope !== identity;
+  const dbError = errors.createError ?? errors.rowError ?? errors.listError ?? errors.filterError;
+  const listDatabasesLoading = listDatabasesPending;
+  const draftText = (name: string): string => {
+    const v = drafts.get(name);
+    return typeof v === 'string' ? v : '';
+  };
   const boardScopeMatches = boardData.scope === boardScope;
   const boardRows = boardScopeMatches ? boardData.rows : [];
   const boardStatus: BoardStatus =
@@ -415,7 +529,12 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   );
   return (
     <section aria-label="Databases">
-      {error !== null ? h('div', { role: 'alert', 'data-testid': 'db-error' }, error) : null}
+      {alertBox('db-error', dbError)}
+      {alertBox('row-add-error', errors.rowError)}
+      {alertBox('filter-error', errors.filterError)}
+      {createRefreshFailed
+        ? h('button', { type: 'button', onClick: () => void handleRetryListRefresh() }, 'Retry')
+        : null}
       {selectElement('database-select', 'Select database', selectedDs, dbOptions, selectDb)}
       <div>
         <button
@@ -446,6 +565,33 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
                 onChange: (e: FormEvent<HTMLInputElement>) => setter(e.currentTarget.value),
               }),
             )}
+            {h('input', {
+              'aria-label': 'New column name',
+              'data-testid': 'new-column-name',
+              value: newColumnName,
+              onChange: (e: FormEvent<HTMLInputElement>) => setNewColumnName(e.currentTarget.value),
+            })}
+            {selectElement(
+              'new-column-type',
+              'New column type',
+              newColumnType,
+              pairOf(DATABASE_COLUMN_TYPES),
+              (v) => {
+                const t = DATABASE_COLUMN_TYPES.find((x) => x === v);
+                if (t !== undefined) setNewColumnType(t);
+              },
+              'new-column-type',
+            )}
+            {h(
+              'button',
+              { type: 'button', 'data-testid': 'add-column-button', onClick: handleAddColumn },
+              'Add column',
+            )}
+            <ul>
+              {pendingColumns.map((c) =>
+                h('li', { key: c.name, 'data-testid': 'pending-column' }, `${c.name} (${c.type})`),
+              )}
+            </ul>
             {h('button', { type: 'submit', disabled: busy }, 'Create database')}
           </form>
         </>
@@ -457,16 +603,16 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
               h('input', {
                 key: p.name,
                 'aria-label': `Row ${p.name}`,
-                type: INPUT_TYPE[p.type],
-                step: p.type === 'number' ? 'any' : undefined,
+                type: rowInputType(p.type),
+                ...(p.type === 'number' ? { step: 'any' } : {}),
+                ...(p.type === 'multi_select' ? { placeholder: 'Comma-separated' } : {}),
                 ...(p.type === 'checkbox'
-                  ? { checked: cbDrafts.get(p.name) ?? false }
-                  : { value: textDrafts.get(p.name) ?? '' }),
+                  ? { checked: drafts.get(p.name) === true }
+                  : { value: draftText(p.name) }),
                 onChange: (e) => {
                   const el = e.currentTarget;
-                  if (p.type === 'checkbox')
-                    setCbDrafts((st) => new Map(st).set(p.name, el.checked));
-                  else setTextDrafts((st) => new Map(st).set(p.name, el.value));
+                  const next = p.type === 'checkbox' ? el.checked : el.value;
+                  setDrafts((st) => new Map(st).set(p.name, next));
                 },
               }),
             )}
@@ -476,13 +622,26 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
             {filterSelects.map(([id, label, value, options, onChange]) =>
               selectElement(id, label, value, options, onChange),
             )}
-            {h('input', {
-              'aria-label': 'Filter value',
-              id: 'filter-value',
-              type: 'text',
-              value: filter.value,
-              onChange: (e) => patchFilter({ value: e.currentTarget.value }),
-            })}
+            {isCheckboxFilter
+              ? selectElement(
+                  'filter-value',
+                  'Filter value',
+                  effectiveFilterValue,
+                  [
+                    ['true', 'true'],
+                    ['false', 'false'],
+                  ],
+                  (v) => patchFilter({ value: v }),
+                )
+              : h('input', {
+                  'aria-label': 'Filter value',
+                  id: 'filter-value',
+                  type: 'text',
+                  value: isEmptyFilterOp(effectiveOp) ? '' : filter.value,
+                  disabled: isEmptyFilterOp(effectiveOp),
+                  onChange: (e: FormEvent<HTMLInputElement>) =>
+                    patchFilter({ value: e.currentTarget.value }),
+                })}
             {h('button', { type: 'button', onClick: applyFilterSort }, 'Apply filter and sort')}
             <div data-testid="db-rows-count">{rows.length}</div>
           </div>
