@@ -75,6 +75,9 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   const admU = dbUrl(baseAdmin, testDb);
   const adminPool = new Pool({ connectionString: admU, max: 4 });
   const appPool = new Pool({ connectionString: appU, max: 10 });
+  const poolErrors: Error[] = [];
+  for (const p of [maint, adminPool, appPool]) p.on('error', (e: Error) => poolErrors.push(e));
+  const httpServers: HttpServer[] = [];
   const signals = new EventEmitter();
   const stdout = new Out();
   const errOut = new Out();
@@ -86,31 +89,17 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   };
   const srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
   t.after(async () => {
-    signals.emit('SIGTERM');
-    await bounded(srvDone, 10_000);
     try {
+      if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+      await bounded(srvDone, 10_000);
+      await Promise.allSettled(httpServers.map((srv) => closeHttp(srv)));
       await Promise.allSettled([appPool.end(), adminPool.end()]);
-      await maint.query(
-        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+      await maint.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+      const lc = await maint.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM pg_database WHERE datname = $1',
         [testDb],
       );
-      const deadline = Date.now() + 5_000;
-      let activeRows = await maint.query<{ n: number }>(
-        'SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1',
-        [testDb],
-      );
-      let remaining = Number(activeRows.rows[0]?.n ?? 0);
-      while (remaining > 0 && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 25));
-        activeRows = await maint.query<{ n: number }>(
-          'SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1',
-          [testDb],
-        );
-        remaining = Number(activeRows.rows[0]?.n ?? 0);
-      }
-      await maint.query(`DROP DATABASE IF EXISTS "${testDb}"`);
-      const lc = await maint.query('SELECT 1 FROM pg_database WHERE datname=$1', [testDb]);
-      assert.deepEqual(lc.rows, []);
+      assert.equal(Number(lc.rows[0]?.n ?? 0), 0);
     } finally {
       await maint.end();
     }
@@ -161,6 +150,7 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   const listenHttp = async (srv: HttpServer) => {
     srv.listen(0, '127.0.0.1');
     await once(srv, 'listening');
+    httpServers.push(srv);
     t.after(() => closeHttp(srv));
     const a = srv.address();
     assert.ok(a !== null && typeof a !== 'string');
