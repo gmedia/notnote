@@ -14,6 +14,7 @@ import type { GrantLevel, PageDto, WorkspaceDto, WorkspacePageApi } from '../src
 import { runGrantSave } from '../src/components/page-sharing-panel.js';
 
 type Req = { url: string; method: string | undefined; headers: Headers; body: string | undefined };
+type GrantDto = { pageId: string; userId: string; level: GrantLevel };
 
 function isRecordProps(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -75,15 +76,11 @@ describe('grant-client levels and requests', () => {
     expect(req?.headers.get('content-type')).toBe('application/json');
     expect(req?.headers.get('accept')).toBe('application/json');
 
-    const fake2 = makeFakeFetch([200, { pageId: 'pg', userId: 'u1', level: 'none' }]);
+    const f2 = makeFakeFetch([200, { pageId: 'pg', userId: 'u1', level: 'none' }]);
     const baseUrl = 'https://api.example.test/';
-    await createGrantClient({
-      workspaceId: 'ws',
-      subject: 'alice',
-      baseUrl,
-      fetchImpl: fake2.fetchImpl,
-    }).setPageGrant('pg', 'u1', 'none');
-    expect(fake2.requests[0]?.url).toBe(
+    const baseOpts = { workspaceId: 'ws', subject: 'alice', baseUrl, fetchImpl: f2.fetchImpl };
+    await createGrantClient(baseOpts).setPageGrant('pg', 'u1', 'none');
+    expect(f2.requests[0]?.url).toBe(
       'https://api.example.test/v1/workspaces/ws/pages/pg/grants/u1',
     );
 
@@ -93,25 +90,17 @@ describe('grant-client levels and requests', () => {
       [`${'/'.repeat(50_000)}api///`, `${'/'.repeat(50_000)}api`],
     ];
     for (const [inputBase, expectedBase] of trimCases) {
-      const fakeTrim = makeFakeFetch([200, { pageId: 'pg', userId: 'u1', level: 'none' }]);
-      await createGrantClient({
-        workspaceId: 'ws',
-        subject: 'alice',
-        baseUrl: inputBase,
-        fetchImpl: fakeTrim.fetchImpl,
-      }).setPageGrant('pg', 'u1', 'none');
-      expect(fakeTrim.requests[0]?.url).toBe(`${expectedBase}/v1/workspaces/ws/pages/pg/grants/u1`);
+      const f = makeFakeFetch([200, { pageId: 'pg', userId: 'u1', level: 'none' }]);
+      const o = { workspaceId: 'ws', subject: 'alice', baseUrl: inputBase, fetchImpl: f.fetchImpl };
+      await createGrantClient(o).setPageGrant('pg', 'u1', 'none');
+      expect(f.requests[0]?.url).toBe(`${expectedBase}/v1/workspaces/ws/pages/pg/grants/u1`);
     }
   });
 
   it('encodeURIComponent-encodes special characters in all path segments', async () => {
     const fake = makeFakeFetch([200, { pageId: 'p?2', userId: 'u#3&', level: 'read' }]);
-    const client = createGrantClient({
-      workspaceId: 'ws/1 a',
-      subject: 'alice',
-      fetchImpl: fake.fetchImpl,
-    });
-    await client.setPageGrant('p?2', 'u#3&', 'read');
+    const c = makeClient(fake.fetchImpl, 'ws/1 a');
+    await c.setPageGrant('p?2', 'u#3&', 'read');
     expect(fake.requests[0]?.url).toBe('/v1/workspaces/ws%2F1%20a/pages/p%3F2/grants/u%233%26');
   });
 
@@ -126,9 +115,8 @@ describe('grant-client levels and requests', () => {
     'rejects invalid level %j before fetch',
     async (level) => {
       const fake = makeFakeFetch([200, { pageId: 'pg', userId: 'u1', level: 'read' }]);
-      await expect(makeClient(fake.fetchImpl).setPageGrant('pg', 'u1', level)).rejects.toThrow(
-        'Invalid grant level',
-      );
+      const req = makeClient(fake.fetchImpl).setPageGrant('pg', 'u1', level);
+      await expect(req).rejects.toThrow('Invalid grant level');
       expect(fake.requests).toHaveLength(0);
     },
   );
@@ -147,30 +135,18 @@ describe('grant-client levels and requests', () => {
   ];
   it.each(errorRows)('%s', async (_label, status, body, st, code, msg) => {
     const fake = makeFakeFetch([status, body]);
-    await expectApiError(
-      makeClient(fake.fetchImpl).setPageGrant('pg', 'u1', 'none'),
-      st,
-      code,
-      msg,
-    );
+    const req = makeClient(fake.fetchImpl).setPageGrant('pg', 'u1', 'none');
+    await expectApiError(req, st, code, msg);
     expect(fake.requests).toHaveLength(1);
   });
 
   it('handles non-JSON status body, network rejection, and non-record 200 response', async () => {
     const gw: typeof fetch = () => Promise.resolve(new Response('bad gateway', { status: 502 }));
-    await expectApiError(
-      makeClient(gw).setPageGrant('pg', 'u1', 'none'),
-      502,
-      null,
-      'Request failed with status 502',
-    );
+    const gwReq = makeClient(gw).setPageGrant('pg', 'u1', 'none');
+    await expectApiError(gwReq, 502, null, 'Request failed with status 502');
     const net: typeof fetch = () => Promise.reject(new TypeError('network down'));
-    await expectApiError(
-      makeClient(net).setPageGrant('pg', 'u1', 'none'),
-      0,
-      'network_error',
-      'Could not reach the API',
-    );
+    const netReq = makeClient(net).setPageGrant('pg', 'u1', 'none');
+    await expectApiError(netReq, 0, 'network_error', 'Could not reach the API');
     const fake = makeFakeFetch([200, null]);
     const err: unknown = await makeClient(fake.fetchImpl)
       .setPageGrant('pg', 'u1', 'read')
@@ -201,46 +177,35 @@ describe('grant-client levels and requests', () => {
 
 describe('PageSharingPanel markup and App placement', () => {
   it('renders SSR-safe form, 5 ordered options, default read, and one idle status div', () => {
-    const html = renderToStaticMarkup(
+    const m = renderToStaticMarkup(
       h(PageSharingPanel, { workspaceId: 'ws-1', pageId: 'p-1', subject: 'alice' }),
     );
     expect(typeof window).toBe('undefined');
     expect(typeof document).toBe('undefined');
-    expect(html).toContain('aria-label="Set page grant"');
-    expect(html).toContain(
+    expect(m).toContain('aria-label="Set page grant"');
+    expect(m).toContain(
       '<input aria-label="Grant user ID" id="grant-user-id" type="text" value=""/>',
     );
-    expect(html).toContain('aria-label="Grant level"');
-    expect(html).toContain('id="grant-level"');
-    expect(html).toContain('<button type="submit">Save grant</button>');
-    expect(html).toContain(
-      '<div role="status" data-testid="grant-status" data-state="idle"></div>',
-    );
-    const values = Array.from(html.matchAll(/<option value="([^"]+)"/g), (m) => m[1] ?? '');
+    expect(m).toContain('aria-label="Grant level"');
+    expect(m).toContain('id="grant-level"');
+    expect(m).toContain('<button type="submit">Save grant</button>');
+    expect(m).toContain('<div role="status" data-testid="grant-status" data-state="idle"></div>');
+    const values = Array.from(m.matchAll(/<option value="([^"]+)"/g), (x) => x[1] ?? '');
     expect(values).toEqual(['none', 'read', 'comment', 'edit', 'manage']);
     expect(values).toEqual([...GRANT_LEVELS]);
-    expect(html).toContain('<option value="read" selected="">');
-    expect(html.match(/selected=""/g) ?? []).toHaveLength(1);
-    expect(html.split('data-testid="grant-status"').length - 1).toBe(1);
-    expect(html.split('role="status"').length - 1).toBe(1);
+    expect(m).toContain('<option value="read" selected="">');
+    expect(m.match(/selected=""/g) ?? []).toHaveLength(1);
+    expect(m.split('data-testid="grant-status"').length - 1).toBe(1);
+    expect(m.split('role="status"').length - 1).toBe(1);
   });
 
   it('App renders Page sharing in main between Page content and Databases only when workspace and page selected', async () => {
-    const wsDto: WorkspaceDto = {
-      id: 'ws-1',
-      name: 'WS',
-      slug: 'ws',
-      createdAt: '2026-01-01T00:00:00.000Z',
-    };
+    const ts = '2026-01-01T00:00:00.000Z';
+    const wsDto: WorkspaceDto = { id: 'ws-1', name: 'WS', slug: 'ws', createdAt: ts };
     const pageDto: PageDto = { id: 'p1', title: 'Open', parentId: null, kind: 'page' };
     const fakeApi: WorkspacePageApi = {
       listWorkspaces: async () => [wsDto],
-      createWorkspace: async (input) => ({
-        id: 'ws-new',
-        name: input.name,
-        slug: input.slug,
-        createdAt: wsDto.createdAt,
-      }),
+      createWorkspace: async ({ name, slug }) => ({ id: 'ws-new', name, slug, createdAt: ts }),
       listPages: async () => [pageDto],
       createPage: async (_ws, input) => ({
         id: 'p-new',
@@ -293,16 +258,16 @@ describe('PageSharingPanel markup and App placement', () => {
     expect(fake.requests).toHaveLength(0);
   });
 
-  it('keeps Save grant disabled when inputs are edited during pending save', async () => {
-    const slots: unknown[] = [];
+  async function mountSharingPanel() {
+    const st: unknown[] = [];
     let cursor = 0;
-    const resolvers: Array<(v: { pageId: string; userId: string; level: GrantLevel }) => void> = [];
+    const pending: Array<{ resolve: (v: GrantDto) => void; reject: (e: unknown) => void }> = [];
     let calls = 0;
     const createClient = () => ({
-      setPageGrant: (pageId: string, userId: string) =>
-        new Promise<{ pageId: string; userId: string; level: GrantLevel }>((resolve) => {
+      setPageGrant: () =>
+        new Promise<GrantDto>((resolve, reject) => {
           calls += 1;
-          resolvers.push(resolve);
+          pending.push({ resolve, reject });
         }),
     });
     vi.resetModules();
@@ -312,17 +277,16 @@ describe('PageSharingPanel markup and App placement', () => {
         ...actual,
         useState: (initial: unknown) => {
           const i = cursor++;
-          if (slots.length <= i) slots.push(initial);
+          if (st.length <= i) st.push(initial);
           const setState = (next: unknown): void => {
-            slots[i] =
-              typeof next === 'function' ? Reflect.apply(next, undefined, [slots[i]]) : next;
+            st[i] = typeof next === 'function' ? Reflect.apply(next, undefined, [st[i]]) : next;
           };
-          return [slots[i], setState];
+          return [st[i], setState];
         },
         useRef: (initial: unknown) => {
           const i = cursor++;
-          if (slots.length <= i) slots.push({ current: initial });
-          return slots[i];
+          if (st.length <= i) st.push({ current: initial });
+          return st[i];
         },
       };
     });
@@ -335,58 +299,95 @@ describe('PageSharingPanel markup and App placement', () => {
       if (typeof fn !== 'function') throw new Error(`Missing handler ${key}`);
       Reflect.apply(fn, undefined, [arg]);
     };
+    const Panel = (await import('../src/components/page-sharing-panel.js')).PageSharingPanel;
+    const view = () => {
+      cursor = 0;
+      const root = propsOf(
+        Panel({ workspaceId: 'ws-1', pageId: 'p-1', subject: 'alice', createClient }),
+      );
+      if (!Array.isArray(root.props.children)) throw new Error('No root children');
+      const [formNode, statusNode] = root.props.children;
+      const form = propsOf(formNode);
+      const status = propsOf(statusNode);
+      if (!Array.isArray(form.props.children)) throw new Error('No form children');
+      const fields = form.props.children.map(propsOf);
+      const input = fields.find((f) => f.props['aria-label'] === 'Grant user ID');
+      const select = fields.find((f) => f.props['aria-label'] === 'Grant level');
+      const button = fields.find((f) => f.type === 'button');
+      if (!input || !select || !button) throw new Error('Missing form controls');
+      return { form, status, input, select, button };
+    };
+    const submit = () => callProp(view().form.props, 'onSubmit', { preventDefault() {} });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    return { view, submit, settle, callProp, pending, calls: () => calls };
+  }
+
+  it('keeps Save grant disabled when inputs are edited during pending save', async () => {
+    const h = await mountSharingPanel();
+    const { view, submit, settle, callProp, pending } = h;
     try {
-      const { PageSharingPanel: DynamicPanel } =
-        await import('../src/components/page-sharing-panel.js');
-      const view = () => {
-        cursor = 0;
-        const root = propsOf(
-          DynamicPanel({ workspaceId: 'ws-1', pageId: 'p-1', subject: 'alice', createClient }),
-        );
-        if (!Array.isArray(root.props.children)) throw new Error('No root children');
-        const [formNode, statusNode] = root.props.children;
-        const form = propsOf(formNode);
-        const status = propsOf(statusNode);
-        if (!Array.isArray(form.props.children)) throw new Error('No form children');
-        const fields = form.props.children.map(propsOf);
-        const input = fields.find((f) => f.props['aria-label'] === 'Grant user ID');
-        const select = fields.find((f) => f.props['aria-label'] === 'Grant level');
-        const button = fields.find((f) => f.type === 'button');
-        if (!input || !select || !button) throw new Error('Missing form controls');
-        return { form, status, input, select, button };
-      };
-      const submit = () =>
-        callProp(view().form.props, 'onSubmit', { preventDefault: () => undefined });
-      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
       expect(view().button.props['disabled']).toBe(false);
       submit();
-      expect(calls).toBe(1);
+      expect(h.calls()).toBe(1);
       expect(view().button.props['disabled']).toBe(true);
       expect(view().status.props['data-state']).toBe('saving');
       submit();
-      expect(calls).toBe(1);
+      expect(h.calls()).toBe(1);
       callProp(view().input.props, 'onChange', { currentTarget: { value: 'user-next' } });
       expect(view().input.props['value']).toBe('user-next');
       expect(view().button.props['disabled']).toBe(true);
       callProp(view().select.props, 'onChange', { currentTarget: { value: 'edit' } });
       expect(view().select.props['value']).toBe('edit');
       expect(view().button.props['disabled']).toBe(true);
-      const first = resolvers.shift();
+      const first = pending.shift();
       if (!first) throw new Error('Missing first resolver');
-      first({ pageId: 'p-1', userId: 'user-1', level: 'none' });
+      first.resolve({ pageId: 'p-1', userId: 'user-1', level: 'none' });
       await settle();
       expect(view().button.props['disabled']).toBe(false);
       expect(view().status.props['data-state']).toBe('idle');
       submit();
-      expect(calls).toBe(2);
+      expect(h.calls()).toBe(2);
       expect(view().button.props['disabled']).toBe(true);
-      const second = resolvers.shift();
+      const second = pending.shift();
       if (!second) throw new Error('Missing second resolver');
-      second({ pageId: 'p-1', userId: 'user-next', level: 'edit' });
+      second.resolve({ pageId: 'p-1', userId: 'user-next', level: 'edit' });
       await settle();
       expect(view().button.props['disabled']).toBe(false);
       expect(view().status.props['data-state']).toBe('saved');
       expect(view().status.props['children']).toBe('Saved');
+    } finally {
+      vi.doUnmock('react');
+      vi.resetModules();
+    }
+  });
+
+  it('surfaces rejected save error when inputs are edited during save', async () => {
+    const h = await mountSharingPanel();
+    const { view, submit, settle, callProp, pending } = h;
+    try {
+      expect(view().status.props['data-state']).toBe('idle');
+      submit();
+      expect(h.calls()).toBe(1);
+      expect(view().status.props['data-state']).toBe('saving');
+      expect(view().button.props['disabled']).toBe(true);
+      callProp(view().input.props, 'onChange', { currentTarget: { value: 'user-edited' } });
+      callProp(view().select.props, 'onChange', { currentTarget: { value: 'comment' } });
+      expect(view().input.props['value']).toBe('user-edited');
+      expect(view().select.props['value']).toBe('comment');
+      expect(view().status.props['data-state']).toBe('idle');
+      expect(view().button.props['disabled']).toBe(true);
+      submit();
+      expect(h.calls()).toBe(1);
+      const req = pending.shift();
+      if (!req) throw new Error('Missing pending request');
+      req.reject(new ApiClientError('Page not found', 404, 'page_not_found'));
+      await settle();
+      expect(view().status.props['data-state']).toBe('error');
+      expect(view().status.props['children']).toBe('Page not found');
+      expect(view().button.props['disabled']).toBe(false);
+      callProp(view().input.props, 'onChange', { currentTarget: { value: 'user-after-error' } });
+      expect(view().status.props['data-state']).toBe('idle');
+      expect(view().status.props['children']).toBe('');
     } finally {
       vi.doUnmock('react');
       vi.resetModules();
@@ -408,11 +409,7 @@ describe('runGrantSave', () => {
   it.each(cases)('%s', async (_label, kind, expected) => {
     const seen: Array<readonly [string, string, string]> = [];
     const client = {
-      setPageGrant: (
-        p: string,
-        u: string,
-        l: string,
-      ): Promise<{ pageId: string; userId: string; level: GrantLevel }> => {
+      setPageGrant: (p: string, u: string, l: string): Promise<GrantDto> => {
         seen.push([p, u, l]);
         if (kind === 'api-error')
           return Promise.reject(new ApiClientError('Page not found', 404, 'page_not_found'));

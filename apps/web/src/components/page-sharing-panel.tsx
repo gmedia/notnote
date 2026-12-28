@@ -66,7 +66,7 @@ export function PageSharingPanel({
         userId,
         level,
       });
-      if (seqRef.current === seq) {
+      if (result.state === 'error' || seqRef.current === seq) {
         setStatus(result.state);
         setMessage(result.state === 'error' ? result.message : '');
       }
