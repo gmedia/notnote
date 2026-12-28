@@ -229,7 +229,12 @@ function matchRoute(pathname: string): MatchedRoute | null {
   }
   const dbm = /^\/v1\/workspaces\/([^/]+)\/databases$/.exec(pathname);
   if (dbm?.[1] !== undefined)
-    return { shape: 'workspaceDatabases', param: dbm[1], allow: 'POST', methods: ['POST'] };
+    return {
+      shape: 'workspaceDatabases',
+      param: dbm[1],
+      allow: 'GET, POST',
+      methods: ['GET', 'POST'],
+    };
   const rsm = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows$/.exec(pathname);
   if (rsm?.[1] !== undefined && rsm[2] !== undefined) {
     return {
@@ -608,6 +613,14 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
 
       if (route.shape === 'workspaceDatabases') {
         const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        if (method === 'GET') {
+          request.resume();
+          if (databaseRowsStore.listDatabases === undefined)
+            throw new NotNoteError('data_source_not_found', 'Not found');
+          const databases = await databaseRowsStore.listDatabases(userId, workspaceId);
+          sendJson(response, 200, { databases });
+          return;
+        }
         const body = await readJsonObject(request);
         const input = validateCreateDatabaseInput(body);
         const created = await databaseRowsStore.createDatabase(userId, workspaceId, input);
