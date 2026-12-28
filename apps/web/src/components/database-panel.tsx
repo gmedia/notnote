@@ -95,8 +95,23 @@ function replaceDbUrlParam(dsId: string): void {
 
 export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const api = useMemo(() => createDatabaseClient({ workspaceId, subject }), [workspaceId, subject]);
-  const [databases, setDatabases] = useState<readonly DatabaseItemDto[]>([]);
-  const [selectedDs, setSelectedDs] = useState('');
+  const identity = JSON.stringify([workspaceId, subject]);
+  const [databasesState, setDatabasesState] = useState<{
+    readonly scope: string;
+    readonly items: readonly DatabaseItemDto[];
+  }>({ scope: identity, items: [] });
+  const [selectedDsState, setSelectedDsState] = useState<{
+    readonly scope: string;
+    readonly dsId: string;
+  }>({ scope: identity, dsId: '' });
+  const databases = databasesState.scope === identity ? databasesState.items : [];
+  const selectedDs = selectedDsState.scope === identity ? selectedDsState.dsId : '';
+  const setDatabases = (items: readonly DatabaseItemDto[]): void => {
+    setDatabasesState({ scope: identity, items });
+  };
+  const setSelectedDs = (dsId: string): void => {
+    setSelectedDsState({ scope: identity, dsId });
+  };
   const [rows, setRows] = useState<readonly DatabaseRowDto[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [listDatabasesPending, setListDatabasesPending] = useState(true);
@@ -173,7 +188,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       rowsSeqRef.current += 1;
     };
   }, [api]);
-  const boardScope = JSON.stringify([workspaceId, selectedDs]);
+  const boardScope = JSON.stringify([subject, workspaceId, selectedDs]);
   useEffect(() => {
     if (viewMode !== 'board') return;
     if (selectedDs === '') {
@@ -316,10 +331,17 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     ['sort-prop', 'Sort property', filter.sortProp, sortPropOptions, setFilterSortProp],
     ['sort-order', 'Sort order', filter.order, ORDER_OPTIONS, setOrder],
   ] as const;
+  const listDatabasesLoading = listDatabasesPending || databasesState.scope !== identity;
   const boardScopeMatches = boardData.scope === boardScope;
   const boardRows = boardScopeMatches ? boardData.rows : [];
   const boardStatus: BoardStatus =
-    selectedDs === '' ? 'ready' : boardScopeMatches ? boardData.status : 'loading';
+    selectedDs === ''
+      ? listDatabasesLoading
+        ? 'loading'
+        : 'ready'
+      : boardScopeMatches
+        ? boardData.status
+        : 'loading';
   const boardError = boardScopeMatches ? boardData.error : null;
   const boardCandidates = boardCandidatesFor(orderedProps, boardRows);
   const pickedGroupProp = pickBoardGroupProperty(boardCandidates);
