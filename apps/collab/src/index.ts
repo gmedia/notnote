@@ -9,3 +9,22 @@ export interface DocumentKeyInput {
 export function documentKey(input: DocumentKeyInput): string {
   return `workspaces/${input.workspaceId}/pages/${input.pageId}/snapshot`;
 }
+
+export {
+  MAX_FRAME_BYTES,
+  MSG_STATE_VECTOR,
+  MSG_SYNC_UPDATE,
+  decodeFrame,
+  encodeFrame,
+} from './protocol.js';
+export type { Frame } from './protocol.js';
+export { SUBJECT_PATTERN, UUID_PATTERN, parseJoinParams, resolveStubUserId } from './subject.js';
+export type { JoinInfo } from './subject.js';
+export type { AuthorizePort, LoadPageUpdatesPort, PersistUpdatePort } from './postgres-ports.js';
+export {
+  createCollabServer,
+  rawDataToUint8Array,
+  runStandalone,
+  startCollabServer,
+} from './server.js';
+export type { CollabServerHandle, CollabServerOptions } from './server.js';
