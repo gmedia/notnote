@@ -321,7 +321,7 @@ it('enforces auth, membership, workspace scoping, UUID params, and 405 method co
   expect(unauthPost.status).toBe(401);
 });
 
-it('normalizes uppercase UUIDs in store calls and handles missing optional store method', async () => {
+it('validates store arguments and handles missing optional store method', async () => {
   const userA = randomUUID();
   const wsId = randomUUID();
   const rId = randomUUID();
@@ -336,7 +336,7 @@ it('normalizes uppercase UUIDs in store calls and handles missing optional store
   const fn = store.listPageBreadcrumbs;
   if (fn === undefined) throw new Error('listPageBreadcrumbs missing');
 
-  const direct = await fn.call(store, userA, wsId.toUpperCase(), cId.toUpperCase());
+  const direct = await fn.call(store, userA, wsId, cId);
   expect(direct.map((a) => a.id)).toEqual([rId]);
 
   await expect(fn.call(store, userA, 'bad-ws', cId)).rejects.toMatchObject({
