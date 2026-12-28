@@ -218,7 +218,7 @@ describe('database row update and delete HTTP (in-memory)', () => {
   });
 
   it('scopes rows to data source and workspace and returns non-disclosing 404 row_not_found', async () => {
-    const { ws, store, dbA, dbB } = await seedRowsStore();
+    const { ws } = await seedRowsStore();
     const otherWs = uuid();
     const storeWithTwo = createInMemoryDatabaseRowsStore({
       workspaces: [
@@ -232,7 +232,7 @@ describe('database row update and delete HTTP (in-memory)', () => {
       title: 'Other',
       properties: PROPS,
     });
-    expect(dbA.dataSourceId).not.toBe(dbB.dataSourceId);
+    expect(a1.dataSourceId).not.toBe(b1.dataSourceId);
     const u = await start({ databaseRowsStore: storeWithTwo });
     const rowA = await addRow(u, ws, a1.dataSourceId, { Name: 'FromA', Score: 10, Stage: 'Todo' });
 
