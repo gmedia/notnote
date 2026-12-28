@@ -81,6 +81,7 @@ type RouteShape =
   | 'workspacePages'
   | 'search'
   | 'pageUpdates'
+  | 'pageGrants'
   | 'pageGrant'
   | 'workspaceDatabases'
   | 'dataSourceRows'
@@ -243,6 +244,18 @@ function matchRoute(pathname: string): MatchedRoute | null {
       };
     }
   }
+  const pageGrantsMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/grants$/.exec(pathname);
+  if (pageGrantsMatch !== null) {
+    const [, w, p] = pageGrantsMatch;
+    if (w !== undefined && p !== undefined)
+      return {
+        shape: 'pageGrants',
+        param: w,
+        secondParam: p,
+        allow: 'GET',
+        methods: ['GET'],
+      };
+  }
   const gm = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/grants\/([^/]+)$/.exec(pathname);
   if (gm !== null) {
     const [, w, p, u] = gm;
@@ -252,8 +265,8 @@ function matchRoute(pathname: string): MatchedRoute | null {
         param: w,
         secondParam: p,
         thirdParam: u,
-        allow: 'PUT',
-        methods: ['PUT'],
+        allow: 'PUT, DELETE',
+        methods: ['PUT', 'DELETE'],
       };
   }
   const dbm = /^\/v1\/workspaces\/([^/]+)\/databases$/.exec(pathname);
@@ -885,10 +898,31 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         return;
       }
 
+      if (route.shape === 'pageGrants') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
+        request.resume();
+        if (store.listPageGrants === undefined)
+          throw new NotNoteError('page_not_found', 'Page not found');
+        const grants = await store.listPageGrants(userId, workspaceId, pageId);
+        sendJson(response, 200, { grants: [...grants] });
+        return;
+      }
+
       if (route.shape === 'pageGrant') {
         const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
         const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
         const targetUserId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        if (method === 'DELETE') {
+          request.resume();
+          if (store.deletePageGrant === undefined)
+            throw new NotNoteError('page_not_found', 'Page not found');
+          await store.deletePageGrant(userId, workspaceId, pageId, targetUserId);
+          response.statusCode = 204;
+          response.setHeader('cache-control', 'no-store');
+          response.end();
+          return;
+        }
         const body = await readJsonObject(request);
         const level: unknown = body['level'];
         if (!isAccessLevel(level)) throw new NotNoteError('invalid_body', 'Invalid grant level');

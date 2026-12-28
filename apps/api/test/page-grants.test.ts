@@ -396,14 +396,27 @@ describe('page grants', () => {
     await checkZero(() => api(ctx, U_M, 'PUT', gUrl, bigBody), 413);
     calls = 0;
     const wrongMethod = await api(ctx, U_M, 'POST', gUrl, {});
-    expect([wrongMethod.status, wrongMethod.headers.get('allow'), calls]).toEqual([405, 'PUT', 0]);
-    for (const suffix of ['/grants', `/grants/${U_B}/extra`]) {
-      const r = await api(ctx, U_M, 'GET', `/v1/workspaces/${W_A}/pages/${pid}${suffix}`);
-      expect([r.status, r.text]).toEqual([404, '']);
-    }
+    expect([wrongMethod.status, wrongMethod.headers.get('allow'), calls]).toEqual([
+      405,
+      'PUT, DELETE',
+      0,
+    ]);
+    const listGrantsRes = await api(ctx, U_M, 'GET', `/v1/workspaces/${W_A}/pages/${pid}/grants`);
+    expect(listGrantsRes.status).toBe(200);
+    expect(listGrantsRes.json()).toEqual({ grants: [] });
+    const extraSuffix = await api(
+      ctx,
+      U_M,
+      'GET',
+      `/v1/workspaces/${W_A}/pages/${pid}/grants/${U_B}/extra`,
+    );
+    expect([extraSuffix.status, extraSuffix.text]).toEqual([404, '']);
     const oh = { origin: ORIGIN, 'access-control-request-method': 'PUT' };
     const pre = await fetch(`${ctx.url}${gUrl}`, { method: 'OPTIONS', headers: oh });
-    expect([pre.status, pre.headers.get('access-control-allow-methods')]).toEqual([204, 'PUT']);
+    expect([pre.status, pre.headers.get('access-control-allow-methods')]).toEqual([
+      204,
+      'PUT, DELETE',
+    ]);
     const { listWorkspaces, createWorkspace, listPages, createPage } = inner;
     const { updatePage, deletePage } = inner;
     const six: WorkspacePageStore = {

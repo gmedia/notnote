@@ -52,6 +52,17 @@ export interface WorkspacePageStore {
     targetUserId: string,
     level: AccessLevel,
   ): Promise<PageGrantDto>;
+  listPageGrants?(
+    userId: string,
+    workspaceId: string,
+    pageId: string,
+  ): Promise<readonly PageGrantDto[]>;
+  deletePageGrant?(
+    userId: string,
+    workspaceId: string,
+    pageId: string,
+    targetUserId: string,
+  ): Promise<void>;
   searchPages?(userId: string, workspaceId: string, query: string): Promise<readonly PageDto[]>;
 }
 

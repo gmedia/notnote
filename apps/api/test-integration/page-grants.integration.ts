@@ -445,3 +445,175 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   assert.equal(errOut.text, '');
   await assert.rejects(fetch(`${base}/v1/health`));
 });
+
+test('page grant list and revoke over Postgres RLS', { timeout: 120_000 }, async () => {
+  const baseApp = requireEnv('DATABASE_URL');
+  const baseAdmin = requireEnv('DATABASE_ADMIN_URL');
+  const testDb = `notnote_api_grants_lr_it_${randomBytes(6).toString('hex')}`;
+  const maint = new Pool({ connectionString: baseAdmin, max: 1 });
+  const appU = dbUrl(baseApp, testDb);
+  const admU = dbUrl(baseAdmin, testDb);
+  const adminPool = new Pool({ connectionString: admU, max: 4 });
+  const appPool = new Pool({ connectionString: appU, max: 4 });
+  const poolErrors: Error[] = [];
+  for (const p of [maint, adminPool, appPool]) p.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  const stdout = new Out();
+  const errOut = new Out();
+  const env = {
+    API_HOST: '127.0.0.1',
+    API_PORT: '0',
+    DATABASE_URL: appU,
+    DATABASE_ADMIN_URL: admU,
+  };
+  try {
+    await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+    const applied = await applyMigrations(adminPool);
+    assert.deepEqual(applied, ['0001', '0002']);
+    const srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
+    try {
+      let base = '';
+      for (let i = 0; i < 200 && base === ''; i += 1) {
+        base = /Listening on (http:\/\/[^\s]+)/.exec(stdout.text)?.[1] ?? '';
+        if (base === '') await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.notEqual(base, '', 'server must print Listening URL');
+      const api = (tok: string, m: string, p: string, body?: unknown) => req(base, tok, m, p, body);
+      const [uM, uA, uB, uC, uD, uX] = Array.from({ length: 6 }, () => randomUUID());
+      assert.ok(uM && uA && uB && uC && uD && uX);
+      const wsA = randomUUID();
+      const wsB = randomUUID();
+      const userSql = 'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1,$2,$3)';
+      for (const u of [uM, uA, uB, uC, uD, uX])
+        await adminPool.query(userSql, [u, `stub:${u}`, 'U']);
+      const wsSql = 'INSERT INTO workspaces (id, name, slug) VALUES ($1,$2,$3)';
+      for (const w of [wsA, wsB]) await adminPool.query(wsSql, [w, 'W', w]);
+      const memSql = 'INSERT INTO memberships (workspace_id, user_id) VALUES ($1,$2)';
+      for (const u of [uM, uA, uB, uC, uD]) await adminPool.query(memSql, [wsA, u]);
+      await adminPool.query(memSql, [wsB, uX]);
+
+      const mTok = `Bearer stub:${uM}`;
+      const cTok = `Bearer stub:${uC}`;
+      const dTok = `Bearer stub:${uD}`;
+      const xTok = `Bearer stub:${uX}`;
+      const pageRes = await st(api(mTok, 'POST', pagesUrl(wsA), { title: 'grants-lr' }), 201);
+      const pageId = (pageRes.json() as PageShape).id;
+      const grantsUrl = `/v1/workspaces/${wsA}/pages/${pageId}/grants`;
+      const itemUrl = (uid: string) => `${grantsUrl}/${uid}`;
+      const putLevel = (tok: string, uid: string, level: string) =>
+        api(tok, 'PUT', putUrl(wsA, pageId, uid), { level });
+      const errCode = (r: Res) => {
+        const j = r.json() as { error?: { code?: string } | string } | null;
+        return typeof j?.error === 'string' ? j.error : (j?.error?.code ?? null);
+      };
+      const countSql =
+        'SELECT count(*)::int AS c FROM grants WHERE workspace_id=$1 AND page_id=$2 AND user_id=$3';
+      const grantCount = async (uid: string) =>
+        Number(
+          (await adminPool.query<{ c: number }>(countSql, [wsA, pageId, uid])).rows[0]?.c ?? -1,
+        );
+      const listGrants = async () => {
+        const r = await st(api(mTok, 'GET', grantsUrl), 200);
+        const body = r.json() as { grants: { pageId: string; userId: string; level: string }[] };
+        assert.deepEqual(Object.keys(body), ['grants']);
+        for (const item of body.grants) {
+          assert.deepEqual(Object.keys(item).sort(), ['level', 'pageId', 'userId']);
+          assert.equal(item.pageId, pageId);
+          assert.equal(item.userId, item.userId.toLowerCase());
+        }
+        const ids = body.grants.map((g) => g.userId);
+        assert.deepEqual(ids, [...ids].sort());
+        return body.grants;
+      };
+      const groupId = randomUUID();
+      await withWorkspaceTransaction(appPool, wsA, async (client) => {
+        await client.query('INSERT INTO groups (workspace_id, id, name) VALUES ($1,$2,$3)', [
+          wsA,
+          groupId,
+          'g1',
+        ]);
+        await client.query(
+          'INSERT INTO grants (workspace_id, page_id, group_id, level) VALUES ($1,$2,$3,$4)',
+          [wsA, pageId, groupId, 'manage'],
+        );
+      });
+
+      await st(putLevel(mTok, uA, 'read'), 200);
+      await st(putLevel(mTok, uB, 'edit'), 200);
+      await st(putLevel(mTok, uC, 'read'), 200);
+      const initial = await listGrants();
+      assert.ok(initial.some((g) => g.userId === uA && g.level === 'read'));
+      assert.ok(initial.some((g) => g.userId === uB && g.level === 'edit'));
+      assert.ok(initial.some((g) => g.userId === uC && g.level === 'read'));
+      assert.ok(!initial.some((g) => g.userId === groupId));
+
+      const putC = await putLevel(cTok, uD, 'edit');
+      const putStatus = putC.status;
+      assert.equal(putStatus, 403);
+      assert.equal(errCode(putC), 'forbidden');
+      const getC = await api(cTok, 'GET', grantsUrl);
+      assert.equal(getC.status, putStatus);
+      assert.equal(errCode(getC), errCode(putC));
+      for (const target of [uA, uB]) {
+        const delC = await api(cTok, 'DELETE', itemUrl(target));
+        assert.equal(delC.status, putStatus);
+        assert.equal(errCode(delC), errCode(putC));
+        assert.equal(await grantCount(target), 1);
+      }
+
+      const crossPut = await api(xTok, 'PUT', itemUrl(uA), { level: 'edit' });
+      const crossGet = await api(xTok, 'GET', grantsUrl);
+      const crossDel = await api(xTok, 'DELETE', itemUrl(uA));
+      assert.equal(crossGet.status, crossPut.status);
+      assert.equal(errCode(crossGet), errCode(crossPut));
+      assert.equal(crossDel.status, crossPut.status);
+      assert.equal(errCode(crossDel), errCode(crossPut));
+      assert.equal(await grantCount(uA), 1);
+      assert.deepEqual(await listGrants(), initial);
+
+      const delA = await st(api(mTok, 'DELETE', itemUrl(uA)), 204);
+      assert.equal(delA.text, '');
+      assert.equal(await grantCount(uA), 0);
+      assert.equal(await grantCount(uB), 1);
+      const delAAgain = await st(api(mTok, 'DELETE', itemUrl(uA)), 204);
+      assert.equal(delAAgain.text, '');
+      assert.equal(await grantCount(uA), 0);
+      await st(api(mTok, 'DELETE', itemUrl(randomUUID())), 204);
+      const afterA = await listGrants();
+      assert.ok(!afterA.some((g) => g.userId === uA));
+      assert.ok(afterA.some((g) => g.userId === uB && g.level === 'edit'));
+
+      await st(putLevel(mTok, uD, 'none'), 200);
+      assert.equal(await grantCount(uD), 1);
+      assert.ok((await listGrants()).some((g) => g.userId === uD && g.level === 'none'));
+      const hiddenIds = (await st(api(dTok, 'GET', pagesUrl(wsA)), 200)).json() as PageShape[];
+      assert.ok(!hiddenIds.some((p) => p.id === pageId));
+      await st(api(mTok, 'DELETE', itemUrl(uD)), 204);
+      assert.equal(await grantCount(uD), 0);
+      assert.ok(!(await listGrants()).some((g) => g.userId === uD));
+      const visibleIds = (await st(api(dTok, 'GET', pagesUrl(wsA)), 200)).json() as PageShape[];
+      assert.ok(visibleIds.some((p) => p.id === pageId));
+      assert.equal(errOut.text, '');
+      assert.deepEqual(poolErrors, []);
+    } finally {
+      if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+      assert.equal(await bounded(srvDone, 10_000), 0);
+    }
+  } finally {
+    try {
+      await appPool.end();
+      await adminPool.end();
+    } finally {
+      try {
+        await maint.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+        const lc = await maint.query<{ n: number }>(
+          'SELECT count(*)::int AS n FROM pg_database WHERE datname = $1',
+          [testDb],
+        );
+        assert.equal(Number(lc.rows[0]?.n ?? -1), 0);
+      } finally {
+        await maint.end();
+      }
+    }
+  }
+});
