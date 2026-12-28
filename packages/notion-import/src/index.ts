@@ -136,3 +136,7 @@ export type {
   NotionQueryBody,
   NotionUser,
 } from './client.js';
+export { isSafeRichTextHref, mapNotionRichText, mapSingleRichText } from './rich-text.js';
+export type { NotionRichTextAnnotationsInput, NotionRichTextInput } from './rich-text.js';
+export { buildFidelityReport, evaluateFidelityTargets } from './fidelity-report.js';
+export type { FidelityEvaluation, FidelityReportInput } from './fidelity-report.js';
