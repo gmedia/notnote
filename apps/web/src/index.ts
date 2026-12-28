@@ -70,3 +70,7 @@ export type {
 } from './import-client.js';
 export { ImportPanel } from './components/import-panel.js';
 export type { ImportPanelProps } from './components/import-panel.js';
+export { createHttpSearchClient } from './search-client.js';
+export type { HttpSearchClientOptions } from './search-client.js';
+export { PageSearchPanel } from './components/page-search-panel.js';
+export type { PageSearchPanelProps } from './components/page-search-panel.js';

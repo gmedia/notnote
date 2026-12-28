@@ -14,6 +14,7 @@ import { PageContentEditor } from './components/page-content-editor.js';
 import { DatabasePanel } from './components/database-panel.js';
 import { PageSharingPanel } from './components/page-sharing-panel.js';
 import { ImportPanel } from './components/import-panel.js';
+import { PageSearchPanel } from './components/page-search-panel.js';
 
 export function App({ store }: { readonly store: ShellStore }) {
   const state = useSyncExternalStore(
@@ -123,6 +124,13 @@ export function App({ store }: { readonly store: ShellStore }) {
             </div>
           ) : null}
         </section>
+        {state.selectedWorkspaceId !== null ? (
+          <PageSearchPanel
+            workspaceId={state.selectedWorkspaceId}
+            subject={state.subject}
+            onSelectPage={(pageId) => store.send({ type: 'node/selected', pageId })}
+          />
+        ) : null}
         {state.selectedWorkspaceId !== null ? (
           <ImportPanel
             key={`${state.selectedWorkspaceId}:${state.subject}`}
