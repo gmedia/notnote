@@ -10,6 +10,11 @@ import { createInMemoryDatabaseRowsStore } from './in-memory-database-rows-store
 import { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.js';
 import { createInMemoryWorkspacePageStore } from './in-memory-store.js';
 import {
+  createInMemorySyntheticImportService,
+  createPostgresSyntheticImportService,
+  type SyntheticImportService,
+} from './import-synthetic.js';
+import {
   MAX_UPDATE_JSON_BODY_BYTES,
   decodePageUpdateBase64,
   parsePageUpdateAfterSeq,
@@ -70,6 +75,7 @@ type RouteShape =
   | 'pageGrant'
   | 'workspaceDatabases'
   | 'dataSourceRows'
+  | 'import-synthetic'
   | 'page';
 
 interface MatchedRoute {
@@ -96,6 +102,7 @@ export interface ApiServerOptions {
   readonly store?: WorkspacePageStore;
   readonly pageUpdatesStore?: PageUpdatesStore;
   readonly databaseRowsStore?: DatabaseRowsStore;
+  readonly syntheticImportService?: SyntheticImportService;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -117,6 +124,7 @@ export interface RunServerOptions {
   readonly store?: WorkspacePageStore;
   readonly pageUpdatesStore?: PageUpdatesStore;
   readonly databaseRowsStore?: DatabaseRowsStore;
+  readonly syntheticImportService?: SyntheticImportService;
   readonly createPool?: (config: {
     readonly connectionString: string;
     readonly connectionTimeoutMillis: number;
@@ -243,6 +251,15 @@ function matchRoute(pathname: string): MatchedRoute | null {
       secondParam: rsm[2],
       allow: 'GET, POST',
       methods: ['GET', 'POST'],
+    };
+  }
+  const importMatch = /^\/v1\/workspaces\/([^/]+)\/imports\/synthetic$/.exec(pathname);
+  if (importMatch?.[1] !== undefined) {
+    return {
+      shape: 'import-synthetic',
+      param: importMatch[1],
+      allow: 'POST',
+      methods: ['POST'],
     };
   }
   const pageMatch = /^\/v1\/pages\/([^/]+)$/.exec(pathname);
@@ -405,6 +422,29 @@ function inMemoryRowsFor(store: WorkspacePageStore): DatabaseRowsStore {
   });
 }
 
+function inMemorySyntheticImportFor(store: WorkspacePageStore): SyntheticImportService {
+  return createInMemorySyntheticImportService({
+    createPage: async (userId, ws, title) => {
+      const page = await store.createPage(userId, ws, { title });
+      return { id: page.id };
+    },
+    checkWorkspaceAccess: async (userId, ws) => {
+      await store.listPages(userId, ws);
+    },
+  });
+}
+
+function parseSyntheticImportBody(body: Record<string, unknown>): string {
+  if (!isPlainObject(body) || !Object.hasOwn(body, 'fixtureId')) {
+    throw new NotNoteError('invalid_body', "fixtureId must be 'phase1-sample'");
+  }
+  const keys = Object.keys(body).sort();
+  if (keys.length !== 1 || keys[0] !== 'fixtureId' || body['fixtureId'] !== 'phase1-sample') {
+    throw new NotNoteError('invalid_body', "fixtureId must be 'phase1-sample'");
+  }
+  return 'phase1-sample';
+}
+
 function sendJson(
   response: ServerResponse,
   status: number,
@@ -438,6 +478,8 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
   const pageUpdatesStore =
     options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
   const databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
+  const syntheticImportService =
+    options.syntheticImportService ?? inMemorySyntheticImportFor(store);
   const onError = options.onError;
 
   const handleError = (response: ServerResponse, error: unknown): void => {
@@ -649,6 +691,15 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         return;
       }
 
+      if (route.shape === 'import-synthetic') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const body = await readJsonObject(request);
+        const fixtureId = parseSyntheticImportBody(body);
+        const result = await syntheticImportService.importSynthetic(userId, workspaceId, fixtureId);
+        sendJson(response, 201, result);
+        return;
+      }
+
       if (route.shape === 'pageGrant') {
         const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
         const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
@@ -733,6 +784,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   let store: WorkspacePageStore;
   let pageUpdatesStore: PageUpdatesStore;
   let databaseRowsStore: DatabaseRowsStore;
+  let syntheticImportService = options.syntheticImportService;
   const databaseUrl = env['DATABASE_URL'];
   if (options.store !== undefined) {
     store = options.store;
@@ -764,6 +816,8 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     store = createPostgresWorkspacePageStore({ pool, adminPool, workspaceIds });
     pageUpdatesStore = options.pageUpdatesStore ?? createPostgresPageUpdatesStore({ pool });
     databaseRowsStore = options.databaseRowsStore ?? createPostgresDatabaseRowsStore({ pool });
+    syntheticImportService =
+      options.syntheticImportService ?? createPostgresSyntheticImportService({ pool });
   } else {
     store = createInMemoryWorkspacePageStore();
     pageUpdatesStore = options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
@@ -775,6 +829,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     store,
     pageUpdatesStore,
     databaseRowsStore,
+    ...(syntheticImportService === undefined ? {} : { syntheticImportService }),
   });
   try {
     await listen(server, settings);
