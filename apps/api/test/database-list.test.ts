@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import type { Server } from 'node:http';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool } from 'pg';
 import { afterEach, expect, it, vi } from 'vitest';
 import { resolveStubUserId } from '../src/auth';
+import { DATABASE_PROPERTY_TYPES } from '../src/database-rows';
 import type { CreatedDatabaseDto, DatabasePropertyType } from '../src/database-rows';
 import type { DatabaseRowsStore } from '../src/database-rows';
 import { createInMemoryDatabaseRowsStore } from '../src/in-memory-database-rows-store';
@@ -12,7 +13,7 @@ import { createPostgresDatabaseRowsStore } from '../src/postgres-database-rows-s
 import { LIST_DATABASES_SQL, LIST_PROPERTIES_SQL } from '../src/postgres-database-rows-store';
 import { LIST_DATA_SOURCES_SQL } from '../src/postgres-database-rows-store';
 import { MEMBERSHIP_SQL } from '../src/postgres-store';
-import { createApiServer } from '../src/server';
+import { createApiServer, runServer } from '../src/server';
 
 type Res = { status: number; headers: Headers; text: string; json: unknown };
 type H = Record<string, string>;
@@ -360,10 +361,18 @@ it('assembles Postgres lists in one tx with exact SQL, default DS, type filter a
   const f = fakeListPool({ dbs, dss, props });
   const store = createPostgresDatabaseRowsStore({ pool: f.pool });
   const r1 = await callList(store, 'user-1', ws.toUpperCase());
-  const tB: PT[] = [t('Name', 'title', 0), t('Done', 'checkbox', 2), t('Count', 'number', 10)];
+  const tB: PT[] = [
+    t('Name', 'title', 0),
+    t('Status', 'select', 1),
+    t('Done', 'checkbox', 2),
+    t('Count', 'number', 10),
+  ];
   const expected = [
     dto(dbB, dsB1, 'B title', tB),
-    dto(dbA, dsA1, 'A title', [['Name', 'title', 0]]),
+    dto(dbA, dsA1, 'A title', [
+      ['Name', 'title', 0],
+      ['When', 'date', 1],
+    ]),
   ];
   expect(r1).toEqual(expected);
   for (const d of r1) checkShape(d);
@@ -398,4 +407,134 @@ it('rejects Postgres non-members before list SELECTs with rollback and bad UUID 
   await rejCode(callList(store2, 'u', 'not-a-uuid'), 'invalid_workspace_id');
   expect(f2.connect).not.toHaveBeenCalled();
   expect(f2.queries).toEqual([]);
+});
+
+it('returns all 11 supported property types via runServer in-memory HTTP in position order', async () => {
+  expect(DATABASE_PROPERTY_TYPES).toHaveLength(11);
+  const shuffled: DatabasePropertyType[] = [
+    'status',
+    'phone',
+    'multi_select',
+    'title',
+    'date',
+    'url',
+    'checkbox',
+    'email',
+    'text',
+    'select',
+    'number',
+  ];
+  expect(shuffled).toHaveLength(11);
+  expect([...shuffled].sort()).toEqual([...DATABASE_PROPERTY_TYPES].sort());
+  const props = shuffled.map((type, i) => p('Col' + i + '_' + type, type));
+  const signals = new EventEmitter();
+  let out = '';
+  let errText = '';
+  const exitP = runServer({
+    env: { API_HOST: '127.0.0.1', API_PORT: '0' },
+    signals,
+    stdout: {
+      write: (s: string) => {
+        out += s;
+      },
+    },
+    stderr: {
+      write: (s: string) => {
+        errText += s;
+      },
+    },
+    stopLimitMs: 2_000,
+  });
+  try {
+    let base = '';
+    for (let i = 0; i < 200 && base === ''; i += 1) {
+      const line = out.split('\n').find((l) => l.startsWith('Listening on http://'));
+      base = line === undefined ? '' : line.slice('Listening on '.length).trim();
+      if (base === '') await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(base).not.toBe('');
+    const wsList = await post(base, '/v1/workspaces', ALICE, {
+      name: 'AllWS',
+      slug: 'all-' + uuid(),
+    });
+    expect(wsList.status).toBe(201);
+    const ws = (wsList.json as { id: string }).id;
+    const createdInWs = await makeDb(base, ws, 'All types', props);
+    expect(createdInWs.properties).toHaveLength(11);
+    const listed = await get(base, dbPath(ws), ALICE);
+    expect(listed.status).toBe(200);
+    const dbs = listOf(listed.json);
+    expect(dbs).toHaveLength(1);
+    const got = dbs[0];
+    if (got === undefined) throw new Error('missing db');
+    checkShape(got);
+    expect(Object.keys(got).sort()).toEqual([...DB_KEYS].sort());
+    expect(got.id).toBe(createdInWs.id);
+    expect(got.dataSourceId).toBe(createdInWs.dataSourceId);
+    expect(got.title).toBe('All types');
+    expect(got.properties).toHaveLength(11);
+    expect(got.properties.map((pr) => pr.type)).toEqual(shuffled);
+    expect(got.properties.map((pr) => pr.position)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(got.properties.map((pr) => pr.name)).toEqual(props.map((pr) => pr.name));
+    for (const pr of got.properties) expect(Object.keys(pr)).toEqual(PROP_KEYS);
+    expect(errText).toBe('');
+  } finally {
+    if (signals.listenerCount('SIGTERM') > 0) {
+      signals.emit('SIGTERM');
+      expect(await exitP).toBe(0);
+    }
+  }
+});
+
+it('Postgres listDatabases returns all 11 types, numeric position sort, and drops legacy types', async () => {
+  expect(DATABASE_PROPERTY_TYPES).toHaveLength(11);
+  const [ws, dbId, dsId, dsOther] = [uuid(), uuid(), uuid(), uuid()];
+  const positionOrder = [10, 2, 7, 0, 9, 1, 8, 4, 6, 3, 5];
+  const legacyTypes = ['relation', 'formula', 'people', 'not_a_type'];
+  const props: RawRow[] = [];
+  for (const position of positionOrder) {
+    const type = DATABASE_PROPERTY_TYPES[position];
+    if (type === undefined) throw new Error('bad fixture position ' + String(position));
+    props.push({ data_source_id: dsId.toUpperCase(), name: 'Prop' + position, type, position });
+  }
+  for (const [i, type] of legacyTypes.entries()) {
+    props.push({ data_source_id: dsId, name: 'Legacy' + i, type, position: 20 + i });
+  }
+  props.push({ data_source_id: dsOther, name: 'OtherDs', type: 'status', position: 0 });
+  const f = fakeListPool({
+    dbs: [dbRow(dbId.toUpperCase(), 'Schema DB')],
+    dss: [dsRow(dsId.toUpperCase(), dbId.toUpperCase())],
+    props,
+  });
+  const store = createPostgresDatabaseRowsStore({ pool: f.pool });
+  const listed = await callList(store, 'user-all', ws.toUpperCase());
+  expect(listed).toHaveLength(1);
+  const got = listed[0];
+  if (got === undefined) throw new Error('missing db');
+  expect(Object.keys(got).sort()).toEqual(['dataSourceId', 'id', 'properties', 'title']);
+  expect(got.id).toBe(dbId);
+  expect(got.dataSourceId).toBe(dsId);
+  expect(got.title).toBe('Schema DB');
+  expect(got.properties).toHaveLength(11);
+  expect(got.properties.map((pr) => pr.position)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  expect(got.properties.map((pr) => pr.type)).toEqual([...DATABASE_PROPERTY_TYPES]);
+  expect(got.properties.map((pr) => pr.name)).toEqual(
+    DATABASE_PROPERTY_TYPES.map((_type, position) => 'Prop' + position),
+  );
+  expect(got.properties.some((pr) => legacyTypes.includes(pr.type))).toBe(false);
+  for (const pr of got.properties)
+    expect(Object.keys(pr).sort()).toEqual(['name', 'position', 'type']);
+  expect(f.queries.map((q) => q.sql)).toEqual([
+    'BEGIN',
+    "SELECT set_config('app.workspace_id', $1, true)",
+    MEMBERSHIP_SQL,
+    LIST_DATABASES_SQL,
+    LIST_DATA_SOURCES_SQL,
+    LIST_PROPERTIES_SQL,
+    'COMMIT',
+  ]);
+  expect(LIST_PROPERTIES_SQL).toBe(
+    'SELECT data_source_id, name, type, position FROM properties WHERE workspace_id = $1 ORDER BY position ASC',
+  );
+  expect(f.releases).toEqual([false]);
 });
