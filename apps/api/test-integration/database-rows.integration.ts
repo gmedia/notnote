@@ -226,3 +226,225 @@ test('database and row API on Postgres RLS', { timeout: 120_000 }, async (t) => 
     }
   }
 });
+
+test('database listing on Postgres RLS', { timeout: 120_000 }, async () => {
+  type PropShape = { name: string; type: string; position: number };
+  type DbShape = { id: string; dataSourceId: string; title: string; properties: PropShape[] };
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_dblist_it_' + randomBytes(6).toString('hex');
+  const urlForDb = (base: string, db: string) =>
+    Object.assign(new URL(base), { pathname: `/${db}` }).href;
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: urlForDb(adminBase, testDb), max: 4 });
+  const appPool = new Pool({ connectionString: urlForDb(appBase, testDb), max: 2 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  let done: Promise<number> | undefined;
+  let createdDb = false;
+  const out: string[] = [];
+  const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    createdDb = true;
+    const applied = await applyMigrations(adminPool);
+    assert.ok(applied.includes('0001') && applied.includes('0002'), '0001 and 0002 applied');
+    const roleRes = await appPool.query(
+      'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
+    );
+    assert.deepEqual(roleRes.rows[0], { u: 'notnote_app', rolsuper: false, rolbypassrls: false });
+    const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
+    for (const u of ['dl-alice', 'dl-bob', 'dl-outsider']) {
+      const uid = resolveStubUserId(u);
+      await aq('INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)', [
+        uid,
+        'stub:' + u,
+        u,
+      ]);
+    }
+    const wsL = randomUUID();
+    const wsV = randomUUID();
+    await aq(WS_SQL, [wsL, 'ListWS', 'itl-' + wsL.slice(0, 8)]);
+    await aq(MEM_SQL, [wsL, resolveStubUserId('dl-alice')]);
+    await aq(WS_SQL, [wsV, 'VictimWS', 'itv-' + wsV.slice(0, 8)]);
+    await aq(MEM_SQL, [wsV, resolveStubUserId('dl-bob')]);
+    const env = {
+      API_PORT: '0',
+      DATABASE_URL: urlForDb(appBase, testDb),
+      DATABASE_ADMIN_URL: urlForDb(adminBase, testDb),
+    };
+    const running = runServer({
+      env,
+      signals,
+      stdout: {
+        write: (s: string) => {
+          out.push(s);
+        },
+      },
+      stderr: {
+        write: (s: string) => {
+          errs.push(s);
+        },
+      },
+      stopLimitMs: 2_000,
+    });
+    done = running;
+    for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
+    assert.ok(url !== '');
+    const call = async (m: string, pth: string, subj?: string, b?: unknown) => {
+      const headers: Record<string, string> = {};
+      if (subj !== undefined) headers['authorization'] = 'Bearer stub:' + subj;
+      if (b !== undefined) headers['content-type'] = 'application/json';
+      const payload =
+        b !== undefined && m !== 'GET' && m !== 'HEAD' ? JSON.stringify(b) : undefined;
+      const init = { method: m, headers, ...(payload === undefined ? {} : { body: payload }) };
+      const res = await fetch(url + pth, init);
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, text, json };
+    };
+    const codeOf = (j: unknown) => (j as { error?: { code?: string } }).error?.code ?? '';
+    const props1 = [
+      { name: 'Name', type: 'title', position: 0 },
+      { name: 'ZetaCount', type: 'number', position: 1 },
+      { name: 'Done', type: 'checkbox', position: 2 },
+    ];
+    const props2 = [
+      { name: 'Name', type: 'title', position: 0 },
+      { name: 'Zulu', type: 'number', position: 1 },
+      { name: 'Active', type: 'checkbox', position: 2 },
+    ];
+    const empty = await call('GET', dbP(wsL), 'dl-alice');
+    assert.equal(empty.status, 200, empty.text);
+    assert.deepEqual(empty.json, { databases: [] });
+    const cv = await call('POST', dbP(wsV), 'dl-bob', {
+      title: 'VictimSecretTitle ' + randomBytes(4).toString('hex'),
+      properties: [p('Name', 'title'), p('HiddenNum', 'number')],
+    });
+    assert.equal(cv.status, 201, cv.text);
+    const dV = cv.json as DbShape;
+    const c1 = await call('POST', dbP(wsL), 'dl-alice', {
+      title: 'ListDB1 ' + randomBytes(3).toString('hex'),
+      properties: [p('Name', 'title'), p('ZetaCount', 'number'), p('Done', 'checkbox')],
+    });
+    assert.equal(c1.status, 201, c1.text);
+    const d1 = c1.json as DbShape;
+    const c2 = await call('POST', dbP(wsL), 'dl-alice', {
+      title: 'ListDB2 ' + randomBytes(3).toString('hex'),
+      properties: [p('Name', 'title'), p('Zulu', 'number'), p('Active', 'checkbox')],
+    });
+    assert.equal(c2.status, 201, c2.text);
+    const d2 = c2.json as DbShape;
+    assert.notEqual(d1.id, d2.id);
+    assert.notEqual(d1.dataSourceId, d2.dataSourceId);
+    assert.deepEqual(d1.properties, props1);
+    assert.deepEqual(d2.properties, props2);
+    const r = await call('GET', dbP(wsL), 'dl-alice');
+    assert.equal(r.status, 200, r.text);
+    const parsed = r.json as { databases: DbShape[] };
+    assert.deepEqual(Object.keys(parsed), ['databases']);
+    assert.ok(Array.isArray(parsed.databases));
+    assert.equal(parsed.databases.length, 2);
+    assert.deepEqual(parsed.databases.map((d) => d.id).sort(), [d1.id, d2.id].sort());
+    assert.equal(r.text.includes(dV.title), false);
+    assert.equal(r.text.includes(dV.dataSourceId), false);
+    const pairs: Array<[DbShape, PropShape[]]> = [
+      [d1, props1],
+      [d2, props2],
+    ];
+    for (const [expected, expProps] of pairs) {
+      const got = parsed.databases.find((d) => d.id === expected.id);
+      assert.ok(got !== undefined);
+      assert.deepEqual(Object.keys(got), ['id', 'dataSourceId', 'title', 'properties']);
+      assert.equal(got.dataSourceId, expected.dataSourceId);
+      assert.equal(got.title, expected.title);
+      assert.deepEqual(got.properties, expProps);
+      for (const pr of got.properties)
+        assert.deepEqual(Object.keys(pr), ['name', 'type', 'position']);
+    }
+    const rAgain = await call('GET', dbP(wsL), 'dl-alice');
+    assert.equal(rAgain.status, 200);
+    assert.deepEqual(rAgain.json, parsed);
+
+    const lSecrets = [d1.title, d2.title, d1.id, d2.id, d1.dataSourceId, d2.dataSourceId];
+    const o1 = await call('GET', dbP(wsL), 'dl-outsider');
+    assert.equal(o1.status, 404, o1.text);
+    assert.equal(codeOf(o1.json), 'workspace_not_found');
+    for (const s of lSecrets) assert.equal(o1.text.includes(s), false);
+    const o2 = await call('GET', dbP(wsV), 'dl-outsider');
+    assert.equal(o2.status, 404);
+    assert.equal(codeOf(o2.json), 'workspace_not_found');
+    for (const s of [dV.title, dV.id, dV.dataSourceId]) assert.equal(o2.text.includes(s), false);
+    const bOnL = await call('GET', dbP(wsL), 'dl-bob');
+    assert.equal(bOnL.status, 404);
+    for (const s of [d1.title, d2.title, d1.id, d2.id]) assert.equal(bOnL.text.includes(s), false);
+    const aOnV = await call('GET', dbP(wsV), 'dl-alice');
+    assert.equal(aOnV.status, 404);
+    for (const s of [dV.title, dV.id, dV.dataSourceId]) assert.equal(aOnV.text.includes(s), false);
+    const noWs = await call('GET', dbP(randomUUID()), 'dl-alice');
+    assert.equal(noWs.status, 404);
+    assert.equal(noWs.text, o1.text);
+    const un = await call('GET', dbP(wsL));
+    assert.equal(un.status, 401, un.text);
+    assert.equal(codeOf(un.json), 'invalid_token');
+    for (const s of lSecrets) assert.equal(un.text.includes(s), false);
+    const unV = await call('GET', dbP(wsV));
+    assert.equal(unV.status, 401);
+    assert.equal(unV.text.includes(dV.title), false);
+    const after = await call('GET', dbP(wsL), 'dl-alice');
+    assert.equal(after.status, 200);
+    assert.deepEqual(after.json, parsed);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(running, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    if (done !== undefined) {
+      if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+      await bounded(done, 15_000).catch(() => undefined);
+    }
+    await Promise.allSettled([appPool.end(), adminPool.end()]);
+    try {
+      if (createdDb) {
+        await maint.query(
+          'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+          [testDb],
+        );
+        const deadline = Date.now() + 5_000;
+        let remaining = -1;
+        while (remaining !== 0 && Date.now() < deadline) {
+          remaining = await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]);
+          if (remaining !== 0) await new Promise((r) => setTimeout(r, 25));
+        }
+        await maint.query('DROP DATABASE IF EXISTS "' + testDb + '"');
+        assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+        assert.equal(
+          await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]),
+          0,
+        );
+      }
+    } finally {
+      await maint.end();
+    }
+  }
+});

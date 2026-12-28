@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { NotNoteError } from '@notnote/shared';
 import { isPlainObject, validateCreateDatabaseInput } from './database-rows.js';
 import { validateListRowsQuery, validateRowValues } from './database-rows.js';
-import type { DatabasePropertyDto, DatabaseRowDto, DatabaseRowsStore } from './database-rows.js';
+import type {
+  CreatedDatabaseDto,
+  DatabasePropertyDto,
+  DatabaseRowDto,
+  DatabaseRowsStore,
+} from './database-rows.js';
 import type {
   ListRowsQuery,
   ListRowsSort,
@@ -181,6 +186,28 @@ export function createInMemoryDatabaseRowsStore(
       );
       matched.sort((a, b) => compareRows(a, b, sort));
       return { rows: matched.slice(0, 200).map(toRowDto) };
+    },
+
+    async listDatabases(userId, wsId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      await requireMembership(userId, ws);
+      const dsByDb = new Map<string, string>();
+      for (const ds of dataSources.values()) {
+        if (ds.workspaceId !== ws || dsByDb.has(ds.databaseId)) continue;
+        dsByDb.set(ds.databaseId, ds.id);
+      }
+      const out: CreatedDatabaseDto[] = [];
+      for (const d of databases.values()) {
+        if (d.workspaceId !== ws) continue;
+        const dataSourceId = dsByDb.get(d.id);
+        if (dataSourceId === undefined) continue;
+        const properties = (propsByDs.get(key(ws, dataSourceId)) ?? [])
+          .slice()
+          .sort((a, b) => a.position - b.position)
+          .map((p) => ({ name: p.name, type: p.type, position: p.position }));
+        out.push({ id: d.id, dataSourceId, title: d.title, properties });
+      }
+      return out;
     },
 
     snapshot() {

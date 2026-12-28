@@ -1,9 +1,19 @@
 import { withWorkspaceTransaction } from '@notnote/db-engine';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
-import { buildListRowsSql, isPlainObject, validateCreateDatabaseInput } from './database-rows.js';
-import { validateListRowsQuery, validateRowValues } from './database-rows.js';
-import type { DatabaseRowDto, DatabaseRowsStore, RowValues } from './database-rows.js';
+import { buildListRowsSql, isDatabasePropertyType, isPlainObject } from './database-rows.js';
+import {
+  validateCreateDatabaseInput,
+  validateListRowsQuery,
+  validateRowValues,
+} from './database-rows.js';
+import type {
+  CreatedDatabaseDto,
+  DatabasePropertyDto,
+  DatabaseRowDto,
+  DatabaseRowsStore,
+  RowValues,
+} from './database-rows.js';
 import { isUuid } from './repository.js';
 import { MEMBERSHIP_SQL } from './postgres-store.js';
 
@@ -20,9 +30,25 @@ export const INSERT_ROW_PAGE_SQL =
   "INSERT INTO pages (workspace_id, title, kind) VALUES ($1, $2, 'database_row') RETURNING id";
 export const INSERT_DATABASE_ROW_SQL =
   'INSERT INTO rows (workspace_id, data_source_id, page_id, values) VALUES ($1, $2, $3, $4::jsonb) RETURNING id, page_id, values';
+export const LIST_DATABASES_SQL =
+  'SELECT id, title FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
+export const LIST_DATA_SOURCES_SQL =
+  'SELECT id, database_id FROM data_sources WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
+export const LIST_PROPERTIES_SQL =
+  'SELECT data_source_id, name, type, position FROM properties WHERE workspace_id = $1 ORDER BY position ASC';
 
 export type PostgresDatabaseRowsStoreOptions = { readonly pool: Pool };
-type DbRow = { id?: unknown; page_id?: unknown; values?: unknown; name?: unknown; type?: unknown };
+type DbRow = {
+  id?: unknown;
+  page_id?: unknown;
+  values?: unknown;
+  name?: unknown;
+  type?: unknown;
+  database_id?: unknown;
+  data_source_id?: unknown;
+  title?: unknown;
+  position?: unknown;
+};
 
 function requireUuid(value: unknown, code: string, label: string): string {
   if (!isUuid(value)) throw new NotNoteError(code, `${label} must be a valid UUID`);
@@ -104,6 +130,48 @@ export function createPostgresDatabaseRowsStore(
         const compiled = buildListRowsSql(ws, ds, validateListRowsQuery(types, query));
         const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
         return { rows: res.rows.map((row) => toRowDto(row)) };
+      });
+    },
+
+    async listDatabases(userId, wsId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const dbsRes = await client.query<DbRow>(LIST_DATABASES_SQL, [ws]);
+        const dsRes = await client.query<DbRow>(LIST_DATA_SOURCES_SQL, [ws]);
+        const propRes = await client.query<DbRow>(LIST_PROPERTIES_SQL, [ws]);
+
+        const dsByDb = new Map<string, string>();
+        for (const r of dsRes.rows) {
+          const databaseId = String(r.database_id).toLowerCase();
+          if (!dsByDb.has(databaseId)) dsByDb.set(databaseId, String(r.id).toLowerCase());
+        }
+        const propsByDs = new Map<string, DatabasePropertyDto[]>();
+        for (const r of propRes.rows) {
+          const type = r.type;
+          if (!isDatabasePropertyType(type)) continue;
+          const dsId = String(r.data_source_id).toLowerCase();
+          const dto: DatabasePropertyDto = {
+            name: String(r.name),
+            type,
+            position: Number(r.position),
+          };
+          const list = propsByDs.get(dsId);
+          if (list === undefined) propsByDs.set(dsId, [dto]);
+          else list.push(dto);
+        }
+        const out: CreatedDatabaseDto[] = [];
+        for (const r of dbsRes.rows) {
+          const id = String(r.id).toLowerCase();
+          const dataSourceId = dsByDb.get(id);
+          if (dataSourceId === undefined) continue;
+          const properties = (propsByDs.get(dataSourceId) ?? [])
+            .slice()
+            .sort((a, b) => a.position - b.position)
+            .map((p) => ({ name: p.name, type: p.type, position: p.position }));
+          out.push({ id, dataSourceId, title: String(r.title), properties });
+        }
+        return out;
       });
     },
   };

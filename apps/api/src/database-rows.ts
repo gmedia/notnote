@@ -31,6 +31,7 @@ export interface DatabaseRowsStore {
   ): Promise<CreatedDatabaseDto>;
   addRow(userId: string, ws: string, ds: string, values: RowValues): Promise<DatabaseRowDto>;
   listRows(userId: string, ws: string, ds: string, query: ListRowsQuery): Promise<ListRowsResult>;
+  listDatabases?(userId: string, ws: string): Promise<readonly CreatedDatabaseDto[]>;
 }
 
 type Kind = 'text_eq' | 'text_contains' | 'number_eq' | 'number_gt' | 'number_lt' | 'boolean_eq';
