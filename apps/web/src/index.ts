@@ -51,6 +51,8 @@ export {
   MovePageForm,
   RenamePageForm,
 } from './components/page-actions.js';
+export { ADD_COLUMN_TYPES, validateNewColumnDraft } from './add-column-model.js';
+export type { AddColumnType, NewColumnDraftResult } from './add-column-model.js';
 export { buildCreateDatabaseInput, buildRowsQuery } from './database-client.js';
 export { createDatabaseClient, renderCellValue } from './database-client.js';
 export type { DatabaseItemDto, DatabasePropertyDto, DatabaseRowDto } from './database-client.js';
