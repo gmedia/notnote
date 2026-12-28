@@ -2,6 +2,17 @@
 
 This repository is worked on by multiple automated agents in parallel. These rules exist so that agents do not overwrite each other. Follow them literally.
 
+## Product specification
+
+Read [`docs/product-spec.md`](docs/product-spec.md) before designing or reviewing a product feature, along with `README.md` non-goals and `tests/e2e/README.md` critical flows. `docs/product-spec.md` is the normative product reference (mission, personas, permission semantics, block/property/fidelity contracts, phase exit criteria); `docs/adr/` governs architecture decisions.
+
+- **Mission:** a Notion-like collaborative workspace (pages, rich blocks, relational databases, real-time collaboration, granular permissions) that organizations in Indonesia can self-host affordably without per-seat USD pricing, with high-fidelity Notion migration as the entry bridge — not merely an importer. Core runtime must work without calling `api.notion.com` or any paid SaaS.
+- **Scope and anti-treadmill rule:** one issue, one PR. Enforce issue AC plus §7 global invariants and §5 non-goals of `docs/product-spec.md`. Never block a PR for features belonging to later phases or other issues, and never demand that a slice finish Phase 1.
+- **Domain truth:** access levels are `none < read < comment < edit < manage` (`atLeast`/`rank`, no role column on `memberships`); Yjs (`doc_updates` + snapshots) is source of truth for page content (`blocks` is projection); Postgres `rows` is source of truth for database row values; computed property types (`rollup`, `formula`, timestamps, ids) are never written directly or faked.
+- **Migration truth:** hybrid Notion API + HTML per ADR-007 (CSV fallback only); placeholders never count as native coverage; fidelity targets match `DEFAULT_FIDELITY_TARGETS` (page coverage 1.0, native block coverage 0.95, placeholder rate <=0.05, link resolution 0.98, relation integrity 0.98, file retrieval 0.995). Disclose unmigratable data (page history, permissions, backlinks, notifications) up front.
+- **Non-goals until Phase 5:** mobile apps, offline-first editing, in-product AI writing/agents, timeline/calendar/gallery views, automations, public page publishing.
+- **Review rule:** cite issue AC or exact `product-spec` section / ADR number when blocking. Style preferences, PR body wording/formatting, and unrequested future features belong in `Non-blocking` and never change the verdict.
+
 ## Identity
 
 - Every agent instance has a unique `AGENT_ID` (for example `alpha-1`).

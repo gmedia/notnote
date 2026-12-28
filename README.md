@@ -8,7 +8,7 @@ Collaborative workspace with pages and relational databases, designed for **high
 
 ## Why
 
-Teams leaving Notion lose data because most importers consume Markdown/CSV exports, which cannot represent database schemas, relations, rollups, formulas, or views. NotNote treats migration as a first-class product capability:
+Teams leaving Notion lose data because most importers consume Markdown/CSV exports, which cannot represent database schemas, relations, rollups, formulas, or views. NotNote treats migration as a first-class product capability on the way into a full Notion-like workspace that organizations can self-host affordably (see the normative [product specification](docs/product-spec.md)):
 
 - **Pages and formatting** come from the Notion HTML export.
 - **Databases, properties, relations, and views** come from the official Notion API.
@@ -34,6 +34,7 @@ packages/
   sdk/          Public API client
 docs/
   adr/          Architecture decision records
+  product-spec.md Normative product specification (scope, non-goals, fidelity targets)
   agents/       Multi-agent coordination protocol
   runbooks/     Operational runbooks
 scripts/        Repository tooling, including the claim lease CLI
