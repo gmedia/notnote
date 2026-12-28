@@ -12,6 +12,7 @@ import {
 import { WorkspaceSwitcher } from './components/workspace-switcher.js';
 import { PageContentEditor } from './components/page-content-editor.js';
 import { DatabasePanel } from './components/database-panel.js';
+import { PageSharingPanel } from './components/page-sharing-panel.js';
 
 export function App({ store }: { readonly store: ShellStore }) {
   const state = useSyncExternalStore(
@@ -124,6 +125,16 @@ export function App({ store }: { readonly store: ShellStore }) {
         {state.selectedWorkspaceId !== null && state.selectedId !== null ? (
           <section aria-label="Page content">
             <PageContentEditor
+              key={`${state.selectedWorkspaceId}:${state.selectedId}:${state.subject}`}
+              workspaceId={state.selectedWorkspaceId}
+              pageId={state.selectedId}
+              subject={state.subject}
+            />
+          </section>
+        ) : null}
+        {state.selectedWorkspaceId !== null && state.selectedId !== null ? (
+          <section aria-label="Page sharing">
+            <PageSharingPanel
               key={`${state.selectedWorkspaceId}:${state.selectedId}:${state.subject}`}
               workspaceId={state.selectedWorkspaceId}
               pageId={state.selectedId}
