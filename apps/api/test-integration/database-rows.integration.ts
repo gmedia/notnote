@@ -3621,7 +3621,6 @@ test('database view reorder over Postgres RLS', { timeout: 120_000 }, async () =
     const c = await createView(ds1, 'C');
     const d = await createView(ds1, 'D');
     const e = await createView(ds2, 'E');
-    const f = await createView(ds2, 'F');
     const aConfigBefore = await configText(a.id);
     assert.ok(aConfigBefore.includes('"filters"'), aConfigBefore);
 
