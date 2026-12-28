@@ -15,6 +15,11 @@ import {
   type Environment,
   type SignalSource,
 } from '../dist/index.js';
+import {
+  INSERT_MEMBER_IF_ABSENT_SQL,
+  RESET_APP_ROLE_SQL,
+  SET_APP_ROLE_SQL,
+} from '../dist/postgres-store.js';
 
 const ALICE_UUID = 'fb197f7b-e3bd-8f8a-a050-9efd778686b4';
 const CORS_ORIGIN = 'http://web.local.test';
@@ -1762,6 +1767,151 @@ test(
           assert.ok(finalIds.includes(userE));
           assert.ok(!finalIds.includes(userC));
           assert.ok(!finalIds.includes(userD));
+        },
+      );
+
+      await t.test(
+        'addMember rolls back user provisioning atomically on membership write failure',
+        async () => {
+          const caller = randomUUID();
+          const outsider = randomUUID();
+          const sqlFailTarget = randomUUID();
+          const throwTarget = randomUUID();
+          const outsiderTarget = randomUUID();
+          const healthyTarget = randomUUID();
+          await insertUser(adminPool!, caller, `stub:${caller}`, 'Atomic Caller');
+          await insertUser(adminPool!, outsider, `stub:${outsider}`, 'Atomic Outsider');
+          const atomicWsId = randomUUID();
+          await seedWorkspace(
+            adminPool!,
+            atomicWsId,
+            'Atomic Members WS',
+            `atomic-${atomicWsId.slice(0, 8)}`,
+            [caller],
+          );
+          const userCount = (id: string) =>
+            countFor(adminPool!, 'SELECT count(*)::int AS count FROM users WHERE id = $1', [id]);
+          const membershipCount = (id: string) =>
+            countFor(
+              adminPool!,
+              'SELECT count(*)::int AS count FROM memberships WHERE workspace_id = $1 AND user_id = $2',
+              [atomicWsId, id],
+            );
+
+          assert.equal(await userCount(sqlFailTarget), 0);
+          assert.equal(await userCount(throwTarget), 0);
+
+          const makeFaultyAdminPool = (targetId: string, mode: 'sql-error' | 'throw'): Pool =>
+            ({
+              connect: async () => {
+                const client = await adminPool!.connect();
+                return new Proxy(client, {
+                  get: (target, prop, receiver) => {
+                    if (prop === 'query') {
+                      return async (sql: string, params?: unknown[]) => {
+                        if (sql === INSERT_MEMBER_IF_ABSENT_SQL) {
+                          await client.query(RESET_APP_ROLE_SQL);
+                          const staged = await client.query<{ n: number }>(
+                            'SELECT count(*)::int AS n FROM users WHERE id = $1',
+                            [targetId],
+                          );
+                          assert.equal(
+                            Number(staged.rows[0]?.n),
+                            1,
+                            'target users row must exist uncommitted inside the transaction before membership insert',
+                          );
+                          await client.query(SET_APP_ROLE_SQL);
+                          if (mode === 'sql-error') {
+                            return client.query(INSERT_MEMBER_IF_ABSENT_SQL, [
+                              randomUUID(),
+                              targetId,
+                            ]);
+                          }
+                          throw new Error('injected membership write failure after provisioning');
+                        }
+                        if (params === undefined) return target.query(sql);
+                        return target.query(sql, params);
+                      };
+                    }
+                    const value: unknown = Reflect.get(target, prop, receiver);
+                    return typeof value === 'function' ? value.bind(target) : value;
+                  },
+                }) as PoolClient;
+              },
+            }) as unknown as Pool;
+
+          const sqlFailStore = createPostgresWorkspacePageStore({
+            pool: appPool!,
+            adminPool: makeFaultyAdminPool(sqlFailTarget, 'sql-error'),
+          });
+          await assert.rejects(
+            sqlFailStore.addMember!(caller, atomicWsId, sqlFailTarget),
+            (err: unknown) => {
+              assert.ok(
+                err !== null && typeof err === 'object' && 'code' in err && err.code === '42501',
+                `expected real Postgres RLS violation 42501, got ${String(err)}`,
+              );
+              return true;
+            },
+          );
+          assert.equal(
+            await userCount(sqlFailTarget),
+            0,
+            'users row provisioned before failed membership INSERT must be rolled back (42501 RLS)',
+          );
+          assert.equal(await membershipCount(sqlFailTarget), 0);
+
+          const throwStore = createPostgresWorkspacePageStore({
+            pool: appPool!,
+            adminPool: makeFaultyAdminPool(throwTarget, 'throw'),
+          });
+          await assert.rejects(
+            throwStore.addMember!(caller, atomicWsId, throwTarget),
+            /injected membership write failure after provisioning/,
+          );
+          assert.equal(
+            await userCount(throwTarget),
+            0,
+            'users row provisioned before thrown membership write error must be rolled back',
+          );
+          assert.equal(await membershipCount(throwTarget), 0);
+
+          const cleanStore = createPostgresWorkspacePageStore({
+            pool: appPool!,
+            adminPool: adminPool!,
+          });
+          await assert.rejects(
+            cleanStore.addMember!(outsider, atomicWsId, outsiderTarget),
+            (err: unknown) => {
+              assert.ok(
+                err !== null &&
+                  typeof err === 'object' &&
+                  'code' in err &&
+                  err.code === 'workspace_not_found',
+              );
+              return true;
+            },
+          );
+          assert.equal(await userCount(outsiderTarget), 0);
+          assert.equal(await membershipCount(outsiderTarget), 0);
+
+          for (let i = 0; i < 6; i += 1) {
+            const pooled = await adminPool!.query<{
+              current_user: string;
+              session_user: string;
+              ws: string | null;
+            }>(
+              "SELECT current_user, session_user, current_setting('app.workspace_id', true) AS ws",
+            );
+            assert.equal(pooled.rows[0]?.current_user, pooled.rows[0]?.session_user);
+            assert.ok(pooled.rows[0]?.ws === '' || pooled.rows[0]?.ws === null);
+          }
+
+          const healthy = await cleanStore.addMember!(caller, atomicWsId, healthyTarget);
+          assert.equal(healthy.created, true);
+          assert.equal(healthy.userId, healthyTarget);
+          assert.equal(await userCount(healthyTarget), 1);
+          assert.equal(await membershipCount(healthyTarget), 1);
         },
       );
 

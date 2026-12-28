@@ -12,6 +12,8 @@ import {
   MEMBER_CREATED_AT_SQL,
   MEMBERSHIP_SQL,
   PROVISION_USER_SQL,
+  RESET_APP_ROLE_SQL,
+  SET_APP_ROLE_SQL,
 } from '../src/postgres-store';
 import type { AddMemberResult, MemberDto } from '../src/repository';
 import { createApiServer } from '../src/server';
@@ -313,27 +315,48 @@ it('in-memory store validates UUIDs and caller membership directly', async () =>
   expectIso(direct.createdAt);
 });
 
-it('Postgres store checks caller membership before provisioning users and is idempotent', async () => {
+type FakeEvent = { source: 'app' | 'admin'; sql: string; params: unknown[]; role: string };
+const SET_WORKSPACE_SQL = "SELECT set_config('app.workspace_id', $1, true)";
+
+function makeFakePools(isMember: boolean, conflictHasExisting: boolean, failOnSql?: string) {
   const caller = randomUUID();
   const target = randomUUID();
-  const wsId = randomUUID();
   const existingIso = '2026-03-05T06:07:08.000Z';
+  const events: FakeEvent[] = [];
+  const adminReleases: (boolean | undefined)[] = [];
+  const appReleases: (boolean | undefined)[] = [];
+  const counts = { adminConnects: 0, appConnects: 0 };
 
-  function makeFakePools(isMember: boolean, conflictHasExisting: boolean) {
-    const timeline: { source: 'tx' | 'admin'; sql: string; params: unknown[] }[] = [];
-    const releases: (boolean | undefined)[] = [];
-    const client = {
+  const makeClient = (source: 'app' | 'admin', releases: (boolean | undefined)[]) => {
+    let role = source === 'admin' ? 'notnote' : 'notnote_app';
+    return {
       query: async (
         sql: string,
         params: unknown[] = [],
       ): Promise<{ rows: Record<string, unknown>[] }> => {
-        timeline.push({ source: 'tx', sql, params });
+        events.push({ source, sql, params, role });
+        if (sql === 'BEGIN') return { rows: [] };
+        if (sql === 'COMMIT' || sql === 'ROLLBACK') {
+          if (source === 'admin') role = 'notnote';
+          return { rows: [] };
+        }
+        if (sql === SET_APP_ROLE_SQL) {
+          role = 'notnote_app';
+          return { rows: [] };
+        }
+        if (sql === RESET_APP_ROLE_SQL) {
+          role = 'notnote';
+          return { rows: [] };
+        }
+        if (sql === failOnSql) {
+          throw new Error(`injected failure for statement ${events.length}`);
+        }
         if (sql === MEMBERSHIP_SQL) return { rows: isMember ? [{ ok: 1 }] : [] };
         if (sql === LIST_MEMBERS_SQL) {
           return {
             rows: [
-              { user_id: target.toUpperCase(), created_at: existingIso },
               { user_id: caller, created_at: new Date(BASE_MS) },
+              { user_id: target.toUpperCase(), created_at: existingIso },
             ],
           };
         }
@@ -351,63 +374,174 @@ it('Postgres store checks caller membership before provisioning users and is ide
         releases.push(destroy);
       },
     };
-    const pool = {
-      connect: async () => client,
-      query: async () => {
-        throw new Error('pool.query must not be used');
-      },
-    } as unknown as Pool;
-    const adminPool = {
-      query: async (sql: string, params: unknown[] = []) => {
-        timeline.push({ source: 'admin', sql, params });
-        return { rows: [] };
-      },
-      connect: async () => {
-        throw new Error('adminPool.connect must not be used');
-      },
-    } as unknown as Pool;
-    return { pool, adminPool, timeline, releases };
-  }
+  };
+
+  const pool = {
+    connect: async () => {
+      counts.appConnects += 1;
+      return makeClient('app', appReleases);
+    },
+    query: async () => {
+      throw new Error('pool.query must not be used');
+    },
+  } as unknown as Pool;
+  const adminPool = {
+    connect: async () => {
+      counts.adminConnects += 1;
+      return makeClient('admin', adminReleases);
+    },
+    query: async (sql: string, params: unknown[] = []) => {
+      events.push({ source: 'admin', sql, params, role: 'pool.query' });
+      return { rows: [] };
+    },
+  } as unknown as Pool;
+
+  return {
+    pool,
+    adminPool,
+    events,
+    adminReleases,
+    appReleases,
+    counts,
+    caller,
+    target,
+    existingIso,
+  };
+}
+
+it('Postgres store checks caller membership before provisioning users atomically and is idempotent', async () => {
+  const wsId = randomUUID();
 
   const nonMember = makeFakePools(false, false);
   const nonMemberStore = createPostgresWorkspacePageStore(nonMember);
-  await expectStoreError(nonMemberStore.addMember!(caller, wsId, target), 'workspace_not_found');
-  expect(nonMember.timeline.some((q) => q.sql === PROVISION_USER_SQL)).toBe(false);
-  expect(nonMember.timeline.some((q) => q.sql === INSERT_MEMBER_IF_ABSENT_SQL)).toBe(false);
-  expect(nonMember.timeline.map((q) => q.sql)).toEqual([
+  await expectStoreError(
+    nonMemberStore.addMember!(nonMember.caller, wsId, nonMember.target),
+    'workspace_not_found',
+  );
+  expect(nonMember.events.some((q) => q.sql === PROVISION_USER_SQL)).toBe(false);
+  expect(nonMember.events.some((q) => q.sql === INSERT_MEMBER_IF_ABSENT_SQL)).toBe(false);
+  expect(nonMember.events.map((q) => q.sql)).toEqual([
     'BEGIN',
-    "SELECT set_config('app.workspace_id', $1, true)",
+    SET_WORKSPACE_SQL,
+    SET_APP_ROLE_SQL,
     MEMBERSHIP_SQL,
     'ROLLBACK',
   ]);
-  expect(nonMember.releases).toEqual([false]);
+  expect(nonMember.adminReleases).toEqual([false]);
+  expect(nonMember.appReleases).toEqual([]);
+  expect(nonMember.counts).toEqual({ adminConnects: 1, appConnects: 0 });
 
   const creator = makeFakePools(true, false);
   const creatorStore = createPostgresWorkspacePageStore(creator);
-  await expectStoreError(creatorStore.addMember!(caller, wsId, 'bad'), 'invalid_body');
-  expect(creator.timeline).toEqual([]);
+  await expectStoreError(creatorStore.addMember!(creator.caller, wsId, 'bad'), 'invalid_body');
+  expect(creator.events).toEqual([]);
 
-  const first = await creatorStore.addMember!(caller, wsId, target.toUpperCase());
-  expect(first).toEqual({ userId: target, created: true, createdAt: existingIso });
-  const kinds = creator.timeline.map((q) => `${q.source}:${q.sql}`);
-  const firstMembershipIdx = kinds.indexOf(`tx:${MEMBERSHIP_SQL}`);
-  const provisionIdx = kinds.indexOf(`admin:${PROVISION_USER_SQL}`);
-  const insertIdx = kinds.indexOf(`tx:${INSERT_MEMBER_IF_ABSENT_SQL}`);
-  expect(firstMembershipIdx).toBeGreaterThanOrEqual(0);
-  expect(provisionIdx).toBeGreaterThan(firstMembershipIdx);
-  expect(insertIdx).toBeGreaterThan(provisionIdx);
-  const provisionCall = creator.timeline[provisionIdx];
-  expect(provisionCall?.params).toEqual([target, `stub:${target}`, target]);
-  expect(creator.timeline.some((q) => q.sql === MEMBER_CREATED_AT_SQL)).toBe(false);
+  const first = await creatorStore.addMember!(creator.caller, wsId, creator.target.toUpperCase());
+  expect(first).toEqual({
+    userId: creator.target,
+    created: true,
+    createdAt: creator.existingIso,
+  });
+  expect(creator.events.map((q) => q.sql)).toEqual([
+    'BEGIN',
+    SET_WORKSPACE_SQL,
+    SET_APP_ROLE_SQL,
+    MEMBERSHIP_SQL,
+    RESET_APP_ROLE_SQL,
+    PROVISION_USER_SQL,
+    SET_APP_ROLE_SQL,
+    INSERT_MEMBER_IF_ABSENT_SQL,
+    'COMMIT',
+  ]);
+  expect(creator.events.every((q) => q.source === 'admin')).toBe(true);
+  const roleFor = (sql: string) => creator.events.find((q) => q.sql === sql)?.role;
+  expect(roleFor(MEMBERSHIP_SQL)).toBe('notnote_app');
+  expect(roleFor(PROVISION_USER_SQL)).toBe('notnote');
+  expect(roleFor(INSERT_MEMBER_IF_ABSENT_SQL)).toBe('notnote_app');
+  const provisionCall = creator.events.find((q) => q.sql === PROVISION_USER_SQL);
+  expect(provisionCall?.params).toEqual([creator.target, `stub:${creator.target}`, creator.target]);
+  expect(creator.events.some((q) => q.sql === MEMBER_CREATED_AT_SQL)).toBe(false);
+  expect(creator.adminReleases).toEqual([false]);
+  expect(creator.counts).toEqual({ adminConnects: 1, appConnects: 0 });
 
   const repeat = makeFakePools(true, true);
   const repeatStore = createPostgresWorkspacePageStore(repeat);
-  const second = await repeatStore.addMember!(caller, wsId, target);
-  expect(second).toEqual({ userId: target, created: false, createdAt: existingIso });
-  expect(repeat.timeline.some((q) => q.sql === MEMBER_CREATED_AT_SQL)).toBe(true);
-  expect(repeat.timeline.at(-1)?.sql).toBe('COMMIT');
+  const second = await repeatStore.addMember!(repeat.caller, wsId, repeat.target);
+  expect(second).toEqual({
+    userId: repeat.target,
+    created: false,
+    createdAt: repeat.existingIso,
+  });
+  const repeatSqls = repeat.events.map((q) => q.sql);
+  expect(repeatSqls.indexOf(MEMBER_CREATED_AT_SQL)).toBeGreaterThan(
+    repeatSqls.indexOf(INSERT_MEMBER_IF_ABSENT_SQL),
+  );
+  expect(repeatSqls.at(-1)).toBe('COMMIT');
+  expect(repeat.events.find((q) => q.sql === MEMBER_CREATED_AT_SQL)?.role).toBe('notnote_app');
+  expect(repeat.adminReleases).toEqual([false]);
 
-  const listed = await repeatStore.listMembers!(caller, wsId);
-  expect(listed.map((m) => m.userId)).toEqual([target, caller]);
-  expect(listed[1]?.createdAt).toBe(new Date(BASE_MS).toISOString());
+  const listFake = makeFakePools(true, true);
+  const listStore = createPostgresWorkspacePageStore(listFake);
+  const listed = await listStore.listMembers!(listFake.caller, wsId);
+  expect(LIST_MEMBERS_SQL).toContain('ORDER BY created_at ASC, user_id ASC');
+  expect(listFake.events.map((q) => q.sql)).toEqual([
+    'BEGIN',
+    SET_WORKSPACE_SQL,
+    MEMBERSHIP_SQL,
+    LIST_MEMBERS_SQL,
+    'COMMIT',
+  ]);
+  expect(listFake.events.every((q) => q.source === 'app')).toBe(true);
+  expect(listFake.counts).toEqual({ adminConnects: 0, appConnects: 1 });
+  expect(listed.map((m) => m.userId)).toEqual([listFake.caller, listFake.target]);
+  expect(listed[0]?.createdAt).toBe(new Date(BASE_MS).toISOString());
+  expect(listed[1]?.createdAt).toBe(listFake.existingIso);
+  expect(listed).toEqual(
+    [...listed].sort(
+      (x, y) => x.createdAt.localeCompare(y.createdAt) || x.userId.localeCompare(y.userId),
+    ),
+  );
+});
+
+it('Postgres addMember rolls back the whole transaction on failure before or after provisioning', async () => {
+  const wsId = randomUUID();
+
+  for (const failOnSql of [
+    PROVISION_USER_SQL,
+    INSERT_MEMBER_IF_ABSENT_SQL,
+    MEMBER_CREATED_AT_SQL,
+  ]) {
+    const conflictHasExisting = failOnSql === MEMBER_CREATED_AT_SQL;
+    const fake = makeFakePools(true, conflictHasExisting, failOnSql);
+    const store = createPostgresWorkspacePageStore(fake);
+
+    await expect(store.addMember!(fake.caller, wsId, fake.target)).rejects.toThrow(
+      'injected failure for statement',
+    );
+
+    const sqls = fake.events.map((q) => q.sql);
+    expect(sqls[0]).toBe('BEGIN');
+    expect(sqls.filter((s) => s === 'BEGIN').length).toBe(1);
+    expect(sqls).not.toContain('COMMIT');
+    expect(sqls.at(-1)).toBe('ROLLBACK');
+    expect(fake.adminReleases).toEqual([false]);
+    expect(fake.appReleases).toEqual([]);
+    expect(fake.counts).toEqual({ adminConnects: 1, appConnects: 0 });
+
+    const provisionIdx = sqls.indexOf(PROVISION_USER_SQL);
+    const rollbackIdx = sqls.lastIndexOf('ROLLBACK');
+    if (failOnSql === PROVISION_USER_SQL) {
+      expect(provisionIdx).toBeGreaterThanOrEqual(0);
+      expect(sqls).not.toContain(INSERT_MEMBER_IF_ABSENT_SQL);
+    } else {
+      expect(provisionIdx).toBeGreaterThanOrEqual(0);
+      expect(rollbackIdx).toBeGreaterThan(provisionIdx);
+      if (failOnSql === INSERT_MEMBER_IF_ABSENT_SQL) {
+        expect(sqls.indexOf(INSERT_MEMBER_IF_ABSENT_SQL)).toBeGreaterThan(provisionIdx);
+        expect(sqls).not.toContain(MEMBER_CREATED_AT_SQL);
+      } else {
+        expect(sqls.indexOf(MEMBER_CREATED_AT_SQL)).toBeGreaterThan(provisionIdx);
+      }
+    }
+  }
 });

@@ -58,6 +58,8 @@ export const DELETE_ANCESTORS_SQL =
   'DELETE FROM page_ancestors WHERE workspace_id = $1 AND page_id = $2';
 export const PROVISION_USER_SQL =
   'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING';
+export const SET_APP_ROLE_SQL = 'SET LOCAL ROLE notnote_app';
+export const RESET_APP_ROLE_SQL = 'RESET ROLE';
 export const ADMIN_WORKSPACES_FOR_USER_SQL =
   'SELECT w.id, w.name, w.slug FROM memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = $1';
 export const ADMIN_PAGE_WORKSPACE_SQL = 'SELECT workspace_id FROM pages WHERE id = $1';
@@ -679,22 +681,18 @@ export function createPostgresWorkspacePageStore(
       const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
       const targetUserId = requireUuid(newUserId, 'invalid_body', 'userId');
 
-      await withWorkspaceTransaction(pool, wsId, async (client) => {
+      return withWorkspaceTransaction(adminPool, wsId, async (client) => {
+        await client.query(SET_APP_ROLE_SQL);
         if (!(await hasMembership(client, wsId, callerId))) {
           throw new NotNoteError('workspace_not_found', 'Workspace not found');
         }
-      });
-
-      await adminPool.query(PROVISION_USER_SQL, [
-        targetUserId,
-        `stub:${targetUserId}`,
-        targetUserId,
-      ]);
-
-      return withWorkspaceTransaction(pool, wsId, async (client) => {
-        if (!(await hasMembership(client, wsId, callerId))) {
-          throw new NotNoteError('workspace_not_found', 'Workspace not found');
-        }
+        await client.query(RESET_APP_ROLE_SQL);
+        await client.query(PROVISION_USER_SQL, [
+          targetUserId,
+          `stub:${targetUserId}`,
+          targetUserId,
+        ]);
+        await client.query(SET_APP_ROLE_SQL);
         const inserted = await client.query<{ created_at: Date | string }>(
           INSERT_MEMBER_IF_ABSENT_SQL,
           [wsId, targetUserId],
