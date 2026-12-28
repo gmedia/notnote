@@ -263,6 +263,47 @@ describe('page grant list and revoke (in-memory over runServer)', () => {
     expect(fx.stderr.text).toBe('');
   });
 
+  it('revokes seeded mixed-case userId grants listed under lowercase IDs', async () => {
+    const pid = '33333333-3333-4333-8333-333333333333';
+    const aMixed = 'DdDdDDdd-0000-4000-8000-000000000004';
+    expect(aMixed.toLowerCase()).toBe(A);
+    const store = createInMemoryWorkspacePageStore({
+      workspaces: [{ id: W_A, name: 'WA', slug: W_A, memberIds: [M, A, B] }],
+      pages: [{ id: pid, workspaceId: W_A, title: 'seeded-page', kind: 'page' }],
+      grants: [
+        { workspaceId: W_A, pageId: pid.toUpperCase(), userId: aMixed, level: 'none' },
+        { workspaceId: W_A, pageId: pid.toUpperCase(), userId: B.toUpperCase(), level: 'read' },
+      ],
+    });
+    const ctx = await startRunServer(store);
+    const http = { url: ctx.url };
+
+    expect(await store.pageAccessLevel?.(A, W_A, pid)).toBe('none');
+    expect((await store.listPages(A, W_A)).map((p) => p.id)).toEqual([]);
+    expect(await store.pageAccessLevel?.(B, W_A, pid)).toBe('read');
+
+    const listed = await listAsManager(http, W_A, pid);
+    expect(listed).toEqual([
+      { pageId: pid, userId: B, level: 'read' },
+      { pageId: pid, userId: A, level: 'none' },
+    ]);
+
+    const delA = await api(http, M, 'DELETE', itemPath(W_A, pid, A));
+    expect(delA.status).toBe(204);
+    expect(delA.text).toBe('');
+    expect(await listAsManager(http, W_A, pid)).toEqual([
+      { pageId: pid, userId: B, level: 'read' },
+    ]);
+    expect(await store.pageAccessLevel?.(A, W_A, pid)).toBe('manage');
+    expect((await store.listPages(A, W_A)).map((p) => p.id)).toEqual([pid]);
+
+    const delBUpper = await api(http, M, 'DELETE', itemPath(W_A, pid, B.toUpperCase()));
+    expect(delBUpper.status).toBe(204);
+    expect(await listAsManager(http, W_A, pid)).toEqual([]);
+    expect(await store.pageAccessLevel?.(B, W_A, pid)).toBe('manage');
+    expect(ctx.stderr.text).toBe('');
+  });
+
   it('returns 404 page_not_found when optional store methods are absent without touching PUT', async () => {
     const inner = createInMemoryWorkspacePageStore({
       workspaces: [{ id: W_A, name: 'WA', slug: W_A, memberIds: [M, A, B] }],
@@ -460,6 +501,7 @@ describe('Postgres store listPageGrants/deletePageGrant SQL and auth parity (fak
       ...[MEMBERSHIP_SQL, PAGE_ID_SQL, CHAIN_GRANTS_CTE_SQL, LIST_PAGE_GRANTS_SQL],
       'COMMIT',
     ]);
+    expect(w.paramsSeen.at(-1)).toEqual([W_A, w.pid]);
 
     w.txSqls.length = 0;
     w.txLog.length = 0;
