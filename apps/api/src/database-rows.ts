@@ -1,8 +1,32 @@
 import { NotNoteError } from '@notnote/shared';
 
-export const DATABASE_PROPERTY_TYPES = ['title', 'text', 'number', 'checkbox'] as const;
+export const DATABASE_PROPERTY_TYPES = [
+  'title',
+  'text',
+  'number',
+  'checkbox',
+  'select',
+  'multi_select',
+  'status',
+  'date',
+  'url',
+  'email',
+  'phone',
+] as const;
 export type DatabasePropertyType = (typeof DATABASE_PROPERTY_TYPES)[number];
-export const ROW_FILTER_OPS = ['eq', 'contains', 'gt', 'lt'] as const;
+export const ROW_FILTER_OPS = [
+  'eq',
+  'neq',
+  'contains',
+  'not_contains',
+  'starts_with',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+  'is_empty',
+  'is_not_empty',
+] as const;
 export type RowFilterOp = (typeof ROW_FILTER_OPS)[number];
 export type RowSortOrder = 'asc' | 'desc';
 export const NUMBER_QUERY_PATTERN = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
@@ -34,9 +58,36 @@ export interface DatabaseRowsStore {
   listDatabases?(userId: string, ws: string): Promise<readonly CreatedDatabaseDto[]>;
 }
 
-type Kind = 'text_eq' | 'text_contains' | 'number_eq' | 'number_gt' | 'number_lt' | 'boolean_eq';
+type Kind =
+  | 'text_eq'
+  | 'text_neq'
+  | 'text_contains'
+  | 'text_not_contains'
+  | 'text_starts_with'
+  | 'number_eq'
+  | 'number_neq'
+  | 'number_gt'
+  | 'number_gte'
+  | 'number_lt'
+  | 'number_lte'
+  | 'boolean_eq'
+  | 'boolean_neq'
+  | 'date_eq'
+  | 'date_neq'
+  | 'date_gt'
+  | 'date_gte'
+  | 'date_lt'
+  | 'date_lte'
+  | 'is_empty'
+  | 'is_not_empty'
+  | 'multi_select_is_empty'
+  | 'multi_select_is_not_empty';
 export type ValidatedListRowsFilter = { prop: string; kind: Kind; value: string | number };
-export type ListRowsSort = { prop: string; order: RowSortOrder };
+export type ListRowsSort = {
+  prop: string;
+  order: RowSortOrder;
+  type?: DatabasePropertyType;
+};
 export type ValidatedListRowsQuery = { filter?: ValidatedListRowsFilter; sort?: ListRowsSort };
 export type CompiledListRowsSql = { sql: string; params: readonly unknown[] };
 export type ValidatedRowValues = { values: RowValues; pageTitle: string };
@@ -113,11 +164,64 @@ export function validateCreateDatabaseInput(input: unknown): CreateDatabaseInput
   return { title, properties };
 }
 
+export function isIsoCalendarDate(v: unknown): v is string {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const t = Date.parse(v + 'T00:00:00Z');
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === v;
+}
+
+function isValidUrl(v: unknown): v is string {
+  if (!isCleanLength(v, 1, 2000)) return false;
+  try {
+    const u = new URL(v);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && u.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function isValidEmail(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length < 3 || v.length > 254 || hasUnpairedSurrogate(v))
+    return false;
+  const at = v.indexOf('@');
+  if (at <= 0 || at > 64 || at !== v.lastIndexOf('@') || at >= v.length - 1) return false;
+  for (let i = 0; i < v.length; i += 1) {
+    const code = v.charCodeAt(i);
+    if (code < 32 || (code >= 127 && code <= 159) || v.charAt(i).trim() === '') return false;
+  }
+  return true;
+}
+
+function isValidPhone(v: unknown): v is string {
+  if (typeof v !== 'string' || v.length < 3 || v.length > 32) return false;
+  let digits = 0;
+  for (let i = 0; i < v.length; i += 1) {
+    const ch = v.charAt(i);
+    if (!'0123456789+-() '.includes(ch)) return false;
+    if (ch >= '0' && ch <= '9') digits += 1;
+  }
+  return digits >= 5;
+}
+
+function isSelectLabel(v: unknown): v is string {
+  return isCleanLength(v, 1, 100) && v.trim().length >= 1;
+}
+
 function isValidRowValue(type: string, v: unknown): boolean {
   if (type === 'title') return isCleanLength(v, 1, 500);
   if (type === 'text') return isCleanLength(v, 0, 20_000);
   if (type === 'number') return typeof v === 'number' && Number.isFinite(v);
   if (type === 'checkbox') return typeof v === 'boolean';
+  if (type === 'select' || type === 'status') return isSelectLabel(v);
+  if (type === 'multi_select') {
+    if (!Array.isArray(v) || v.length > 20) return false;
+    if (!v.every((item) => isSelectLabel(item))) return false;
+    return new Set(v).size === v.length;
+  }
+  if (type === 'date') return isIsoCalendarDate(v);
+  if (type === 'url') return isValidUrl(v);
+  if (type === 'email') return isValidEmail(v);
+  if (type === 'phone') return isValidPhone(v);
   return false;
 }
 
@@ -151,24 +255,82 @@ function validateFilter(
 ): ValidatedListRowsFilter {
   if (propType === undefined) return bad('invalid_query', 'Unknown filterProp');
   if (!isRowFilterOp(op)) return bad('invalid_query', 'Bad op');
+  if (op === 'is_empty' || op === 'is_not_empty') {
+    if (value !== undefined && value !== null && typeof value !== 'string')
+      return bad('invalid_query', 'Bad value');
+    if (typeof value === 'string' && (value.includes(NUL) || value.length > 2000))
+      return bad('invalid_query', 'Bad value length');
+    if (propType === 'multi_select')
+      return {
+        prop,
+        kind: op === 'is_empty' ? 'multi_select_is_empty' : 'multi_select_is_not_empty',
+        value: '',
+      };
+    return { prop, kind: op === 'is_empty' ? 'is_empty' : 'is_not_empty', value: '' };
+  }
+  if (typeof value !== 'string') return bad('invalid_query', 'value required');
   if (value.includes(NUL)) return bad('invalid_query', 'NUL in value');
-  if (propType === 'title' || propType === 'text') {
-    if (op === 'eq' || op === 'contains')
-      return { prop, kind: op === 'eq' ? 'text_eq' : 'text_contains', value };
+  if (value.length > 2000) return bad('invalid_query', 'value too long');
+  if (
+    propType === 'title' ||
+    propType === 'text' ||
+    propType === 'url' ||
+    propType === 'email' ||
+    propType === 'phone'
+  ) {
+    if (op === 'eq') return { prop, kind: 'text_eq', value };
+    if (op === 'neq') return { prop, kind: 'text_neq', value };
+    if (op === 'contains') return { prop, kind: 'text_contains', value };
+    if (op === 'not_contains') return { prop, kind: 'text_not_contains', value };
+    if (op === 'starts_with' && value.length >= 1) return { prop, kind: 'text_starts_with', value };
     return bad('invalid_query', 'Bad text op');
   }
+  if (propType === 'select' || propType === 'status') {
+    if (op === 'eq') return { prop, kind: 'text_eq', value };
+    if (op === 'neq') return { prop, kind: 'text_neq', value };
+    return bad('invalid_query', 'Bad select/status op');
+  }
   if (propType === 'number') {
+    if (op !== 'eq' && op !== 'neq' && op !== 'gt' && op !== 'gte' && op !== 'lt' && op !== 'lte')
+      return bad('invalid_query', 'Bad number op');
     if (!NUMBER_QUERY_PATTERN.test(value) || !Number.isFinite(Number(value)))
       return bad('invalid_query', 'Bad number value');
-    const kind =
-      op === 'eq' ? 'number_eq' : op === 'gt' ? 'number_gt' : op === 'lt' ? 'number_lt' : null;
-    if (kind === null) return bad('invalid_query', 'Bad number op');
+    const kind: Kind =
+      op === 'eq'
+        ? 'number_eq'
+        : op === 'neq'
+          ? 'number_neq'
+          : op === 'gt'
+            ? 'number_gt'
+            : op === 'gte'
+              ? 'number_gte'
+              : op === 'lt'
+                ? 'number_lt'
+                : 'number_lte';
     return { prop, kind, value: Number(value) };
   }
+  if (propType === 'date') {
+    if (op !== 'eq' && op !== 'neq' && op !== 'gt' && op !== 'gte' && op !== 'lt' && op !== 'lte')
+      return bad('invalid_query', 'Bad date op');
+    if (!isIsoCalendarDate(value)) return bad('invalid_query', 'Bad date value');
+    const kind: Kind =
+      op === 'eq'
+        ? 'date_eq'
+        : op === 'neq'
+          ? 'date_neq'
+          : op === 'gt'
+            ? 'date_gt'
+            : op === 'gte'
+              ? 'date_gte'
+              : op === 'lt'
+                ? 'date_lt'
+                : 'date_lte';
+    return { prop, kind, value };
+  }
   if (propType === 'checkbox') {
-    if (op !== 'eq' || (value !== 'true' && value !== 'false'))
+    if ((op !== 'eq' && op !== 'neq') || (value !== 'true' && value !== 'false'))
       return bad('invalid_query', 'Bad checkbox filter');
-    return { prop, kind: 'boolean_eq', value };
+    return { prop, kind: op === 'eq' ? 'boolean_eq' : 'boolean_neq', value };
   }
   return bad('invalid_query', 'Bad filter prop type');
 }
@@ -183,10 +345,10 @@ export function validateListRowsQuery(
   let sort: ListRowsSort | undefined;
   if (query.sort !== undefined) {
     const t = types.get(query.sort.prop);
-    if (t !== 'title' && t !== 'text') return bad('invalid_query', 'sortProp');
+    if (t !== 'title' && t !== 'text' && t !== 'number') return bad('invalid_query', 'sortProp');
     if (query.sort.order !== 'asc' && query.sort.order !== 'desc')
       return bad('invalid_query', 'Bad order');
-    sort = { prop: query.sort.prop, order: query.sort.order };
+    sort = { prop: query.sort.prop, order: query.sort.order, type: t };
   }
   return { ...(filter === undefined ? {} : { filter }), ...(sort === undefined ? {} : { sort }) };
 }
@@ -202,10 +364,16 @@ export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): List
   const order: RowSortOrder = orderRaw === 'desc' ? 'desc' : 'asc';
   if (op !== null && !isRowFilterOp(op)) return bad('invalid_query', 'Bad op');
   if (value !== null && value.includes(NUL)) return bad('invalid_query', 'NUL in value');
+  if (value !== null && value.length > 2000) return bad('invalid_query', 'Value too long');
   let filter: ListRowsFilterInput | undefined;
   if (filterProp !== null) {
-    if (op === null || value === null) return bad('invalid_query', 'op and value required');
-    filter = { prop: filterProp, op, value };
+    if (
+      op === null ||
+      !isRowFilterOp(op) ||
+      (value === null && op !== 'is_empty' && op !== 'is_not_empty')
+    )
+      return bad('invalid_query', 'op and value required');
+    filter = { prop: filterProp, op, value: value ?? '' };
   } else if (op !== null || value !== null) {
     return bad('invalid_query', 'filterProp required with op/value');
   }
@@ -214,42 +382,228 @@ export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): List
   return { ...(filter === undefined ? {} : { filter }), ...(sort === undefined ? {} : { sort }) };
 }
 
-function filterFragment(filter: ValidatedListRowsFilter): string {
-  switch (filter.kind) {
-    case 'text_eq':
-      return '(r.values ->> $3) = $4';
-    case 'text_contains':
-      return 'position(lower($4) in lower(r.values ->> $3)) > 0';
+function numericSqlOp(kind: Kind): string | null {
+  switch (kind) {
     case 'number_eq':
-      return "jsonb_typeof(r.values -> $3) = 'number' AND (r.values ->> $3)::numeric = $4";
+      return '=';
+    case 'number_neq':
+      return '<>';
     case 'number_gt':
-      return "jsonb_typeof(r.values -> $3) = 'number' AND (r.values ->> $3)::numeric > $4";
+      return '>';
+    case 'number_gte':
+      return '>=';
     case 'number_lt':
-      return "jsonb_typeof(r.values -> $3) = 'number' AND (r.values ->> $3)::numeric < $4";
-    case 'boolean_eq':
-      return "jsonb_typeof(r.values -> $3) = 'boolean' AND (r.values ->> $3) = $4";
+      return '<';
+    case 'number_lte':
+      return '<=';
+    default:
+      return null;
   }
 }
 
+function dateSqlOp(kind: Kind): string | null {
+  switch (kind) {
+    case 'date_eq':
+      return '=';
+    case 'date_neq':
+      return '<>';
+    case 'date_gt':
+      return '>';
+    case 'date_gte':
+      return '>=';
+    case 'date_lt':
+      return '<';
+    case 'date_lte':
+      return '<=';
+    default:
+      return null;
+  }
+}
+
+function filterFragment(filter: ValidatedListRowsFilter, bind: (v: unknown) => string): string {
+  if (filter.kind === 'is_empty' || filter.kind === 'is_not_empty') {
+    const k = bind(filter.prop);
+    return filter.kind === 'is_empty'
+      ? '(r.values -> ' + k + ' IS NULL OR r.values ->> ' + k + " = '')"
+      : '(r.values -> ' + k + ' IS NOT NULL AND r.values ->> ' + k + " <> '')";
+  }
+  if (filter.kind === 'multi_select_is_empty' || filter.kind === 'multi_select_is_not_empty') {
+    const k = bind(filter.prop);
+    return filter.kind === 'multi_select_is_empty'
+      ? '(r.values -> ' +
+          k +
+          ' IS NULL OR r.values -> ' +
+          k +
+          " = '[]'::jsonb OR r.values ->> " +
+          k +
+          " = '')"
+      : '(r.values -> ' +
+          k +
+          ' IS NOT NULL AND r.values -> ' +
+          k +
+          " <> '[]'::jsonb AND r.values ->> " +
+          k +
+          " <> '')";
+  }
+  const k = bind(filter.prop);
+  const v = bind(String(filter.value));
+  switch (filter.kind) {
+    case 'text_eq':
+      return '(r.values ->> ' + k + ') = ' + v;
+    case 'text_neq':
+      return '(r.values ->> ' + k + ') IS DISTINCT FROM ' + v;
+    case 'text_contains':
+      return '(position(lower(' + v + ') in lower(coalesce(r.values ->> ' + k + ", ''))) > 0)";
+    case 'text_not_contains':
+      return '(position(lower(' + v + ') in lower(coalesce(r.values ->> ' + k + ", ''))) = 0)";
+    case 'text_starts_with':
+      return '(position(lower(' + v + ') in lower(coalesce(r.values ->> ' + k + ", ''))) = 1)";
+    case 'boolean_eq':
+      return (
+        '(jsonb_typeof(r.values -> ' + k + ") = 'boolean' AND (r.values ->> " + k + ') = ' + v + ')'
+      );
+    case 'boolean_neq':
+      return (
+        '(jsonb_typeof(r.values -> ' +
+        k +
+        ") = 'boolean' AND (r.values ->> " +
+        k +
+        ') <> ' +
+        v +
+        ')'
+      );
+    default: {
+      const nOp = numericSqlOp(filter.kind);
+      if (nOp !== null)
+        return (
+          '(jsonb_typeof(r.values -> ' +
+          k +
+          ") = 'number' AND (r.values ->> " +
+          k +
+          ')::numeric ' +
+          nOp +
+          ' ' +
+          v +
+          ')'
+        );
+      const dOp = dateSqlOp(filter.kind);
+      if (dOp !== null)
+        return (
+          '(jsonb_typeof(r.values -> ' +
+          k +
+          ") = 'string' AND length(r.values ->> " +
+          k +
+          ') = 10 AND (r.values ->> ' +
+          k +
+          ') ' +
+          dOp +
+          ' ' +
+          v +
+          ')'
+        );
+      return bad('invalid_query', 'Unsupported filter kind');
+    }
+  }
+}
+
+function pgPosition(needle: string, hay: string): number {
+  return needle === '' ? 1 : hay.indexOf(needle) + 1;
+}
+
+export function matchesValidatedFilter(
+  values: RowValues,
+  filter: ValidatedListRowsFilter,
+): boolean {
+  const has = Object.hasOwn(values, filter.prop);
+  const v: unknown = has ? values[filter.prop] : undefined;
+  const target = String(filter.value);
+  switch (filter.kind) {
+    case 'text_eq':
+      return typeof v === 'string' && v === target;
+    case 'text_neq':
+      return (typeof v === 'string' ? v : null) !== target;
+    case 'text_contains':
+      return pgPosition(target.toLowerCase(), (typeof v === 'string' ? v : '').toLowerCase()) > 0;
+    case 'text_not_contains':
+      return pgPosition(target.toLowerCase(), (typeof v === 'string' ? v : '').toLowerCase()) === 0;
+    case 'text_starts_with':
+      return pgPosition(target.toLowerCase(), (typeof v === 'string' ? v : '').toLowerCase()) === 1;
+    case 'number_eq':
+      return typeof v === 'number' && Number.isFinite(v) && v === Number(filter.value);
+    case 'number_neq':
+      return typeof v === 'number' && Number.isFinite(v) && v !== Number(filter.value);
+    case 'number_gt':
+      return typeof v === 'number' && Number.isFinite(v) && v > Number(filter.value);
+    case 'number_gte':
+      return typeof v === 'number' && Number.isFinite(v) && v >= Number(filter.value);
+    case 'number_lt':
+      return typeof v === 'number' && Number.isFinite(v) && v < Number(filter.value);
+    case 'number_lte':
+      return typeof v === 'number' && Number.isFinite(v) && v <= Number(filter.value);
+    case 'boolean_eq':
+      return typeof v === 'boolean' && (v ? 'true' : 'false') === target;
+    case 'boolean_neq':
+      return typeof v === 'boolean' && (v ? 'true' : 'false') !== target;
+    case 'date_eq':
+      return typeof v === 'string' && v.length === 10 && v === target;
+    case 'date_neq':
+      return typeof v === 'string' && v.length === 10 && v !== target;
+    case 'date_gt':
+      return typeof v === 'string' && v.length === 10 && v > target;
+    case 'date_gte':
+      return typeof v === 'string' && v.length === 10 && v >= target;
+    case 'date_lt':
+      return typeof v === 'string' && v.length === 10 && v < target;
+    case 'date_lte':
+      return typeof v === 'string' && v.length === 10 && v <= target;
+    case 'is_empty':
+      return !has || v === '';
+    case 'is_not_empty':
+      return has && v !== '';
+    case 'multi_select_is_empty':
+      return !has || v === '' || (Array.isArray(v) && v.length === 0);
+    case 'multi_select_is_not_empty':
+      return has && v !== '' && !(Array.isArray(v) && v.length === 0);
+  }
+}
+
+/**
+ * Builds parameterized list SQL starting from `params = [wsId, dsId]`.
+ * Placeholders map to `params` in push order: `$1` = `wsId`, `$2` = `dsId`, then filter key/value
+ * parameters (key only for `is_empty`/`is_not_empty`), then the sort key parameter last.
+ * Key placeholders are bound once and reused in SQL so max `$n` always equals `params.length`.
+ */
 export function buildListRowsSql(
   wsId: string,
   dsId: string,
   query: ValidatedListRowsQuery,
 ): CompiledListRowsSql {
   const params: unknown[] = [wsId, dsId];
+  const bind = (v: unknown): string => {
+    params.push(v);
+    return '$' + String(params.length);
+  };
   let sql = BASE_SQL;
   const f = query.filter;
   if (f !== undefined) {
-    sql += ' AND ' + filterFragment(f);
-    const numeric = f.kind === 'number_eq' || f.kind === 'number_gt' || f.kind === 'number_lt';
-    params.push(f.prop, numeric ? String(f.value) : f.value);
+    sql += ' AND ' + filterFragment(f, bind);
   }
   if (query.sort === undefined) {
     sql += ' ORDER BY r.id ASC';
   } else {
-    const dir = query.sort.order === 'desc' ? ' DESC, r.id ASC' : ' ASC, r.id ASC';
-    sql += (f === undefined ? ' ORDER BY (r.values ->> $3)' : ' ORDER BY (r.values ->> $5)') + dir;
-    params.push(query.sort.prop);
+    const k = bind(query.sort.prop);
+    if (query.sort.type === 'number') {
+      sql +=
+        ' ORDER BY CASE WHEN jsonb_typeof(r.values -> ' +
+        k +
+        ") = 'number' THEN (r.values ->> " +
+        k +
+        ')::numeric END' +
+        (query.sort.order === 'desc' ? ' DESC NULLS LAST, r.id ASC' : ' ASC NULLS LAST, r.id ASC');
+    } else {
+      const dir = query.sort.order === 'desc' ? ' DESC, r.id ASC' : ' ASC, r.id ASC';
+      sql += ' ORDER BY (r.values ->> ' + k + ')' + dir;
+    }
   }
   return { sql: sql + ' LIMIT 200', params };
 }

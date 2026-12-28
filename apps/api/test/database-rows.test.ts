@@ -123,7 +123,19 @@ it('create db invalid 400 zero store calls/writes; valid position order', async 
   const e = await http();
   e.cs.cSpy.mockClear();
   const one = [p('Name', 'title')];
-  const allowSet: ReadonlySet<string> = new Set(['title', 'text', 'number', 'checkbox']);
+  const allowSet: ReadonlySet<string> = new Set([
+    'title',
+    'text',
+    'number',
+    'checkbox',
+    'select',
+    'multi_select',
+    'status',
+    'date',
+    'url',
+    'email',
+    'phone',
+  ]);
   const bad: unknown[] = [rawDb(undefined, one), body([]), body([p('x', 'number')])];
   bad.push(body(one.concat(p('T2', 'title'))), body([one[0], one[0]]));
   bad.push(body([p('A', 'title'), p('A', 'text')]), rawDb('D', {}));
@@ -136,6 +148,12 @@ it('create db invalid 400 zero store calls/writes; valid position order', async 
   const others = PROPERTY_TYPES.filter((t) => !allowSet.has(t));
   const typeBodies = others.map((t) => body(one.concat(p('x' + t, t as DatabasePropertyType))));
   bad.push(...typeBodies);
+  bad.push(
+    body(one.concat(p('Sel1', 'select'), p('Sel1', 'status'))),
+    body(one.concat(p('Multi', 'multi_select'), p('Multi', 'date'))),
+    body(one.concat(rawProp('', 'select'))),
+    body(one.concat(rawProp(' ', 'status'))),
+  );
   expect(bad.length).toBeGreaterThanOrEqual(30);
   const before = e.cs.inner.snapshot();
   for (const b of bad) await err(post(e.url, e.dp, ALICE, b), 400, 'invalid_body');
@@ -241,7 +259,7 @@ it('list invalid query params 400 invalid_query and query edge rules', async () 
   for (const s of preBad) await err(q(s), 400, 'invalid_query');
   const propBad = ['filterProp=Nope&op=eq&value=a', 'filterProp=B&op=gt&value=a'];
   propBad.push('filterProp=N&op=eq&value=abc', 'filterProp=N&op=contains&value=1');
-  propBad.push('filterProp=C&op=eq&value=yes', 'sortProp=N', 'sortProp=');
+  propBad.push('filterProp=C&op=eq&value=yes', 'sortProp=C', 'sortProp=');
   for (const s of propBad) await err(q(s), 400, 'invalid_query');
   expect((await q('foo=1&limit=10')).status).toBe(200);
 });
