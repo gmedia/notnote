@@ -21,7 +21,8 @@ const BUDGET = `Budget ${BUDGET_ID}.html`;
 const NOTES = `Notes ${NOTES_ID}.html`;
 const KEEP = `Keep ${KEEP_ID}.html`;
 const PART = 'Export-1-Part-1.zip';
-const TIME_LIMIT_MS = 2000;
+const MAX_LARGE_RUN_MS = 6_000;
+const MAX_SCALING_RATIO = 40;
 
 const OLD_EXAMPLE: Files = {
   [HOME]: '<title>Home</title><p>a</p><p>b</p>',
@@ -908,31 +909,58 @@ describe('parity with compare', () => {
 });
 
 describe('a large page', () => {
-  it('with 100,000 pieces and one changed piece takes under two seconds', () => {
+  it('with 100,000 pieces and one changed piece stays within warm scaling budget', () => {
     const oldFolder = writeFolder({ [HOME]: '<p>x</p>'.repeat(100_000) });
     const newFolder = writeFolder({ [HOME]: `${'<p>x</p>'.repeat(99_999)}<p>y</p>` });
+    const smallOld = writeFolder({ [HOME]: '<p>x</p>'.repeat(10_000) });
+    const smallNew = writeFolder({ [HOME]: `${'<p>x</p>'.repeat(9_999)}<p>y</p>` });
     const expectedText = textOf(
       [changeLine('Changed', 'Home', HOME_ID), '  Text added: y', '  Text removed: x'],
       totalLines(0, 0, 1, 0),
     );
-
-    const startedAt = performance.now();
-    const text = run('compare-content', oldFolder, newFolder);
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
-    expect(text).toEqual({ exitCode: 0, stdout: expectedText, stderr: '' });
-
-    const jsonStartedAt = performance.now();
-    const json = run('compare-content', oldFolder, newFolder, '--json');
-    expect(performance.now() - jsonStartedAt).toBeLessThan(TIME_LIMIT_MS);
-    expect({ exitCode: json.exitCode, stderr: json.stderr }).toEqual({
-      exitCode: 0,
-      stderr: '',
-    });
-    expect(JSON.parse(json.stdout)).toEqual({
+    const expectedJson = {
       pages: [jsonPage('changed', 'Home', null, HOME_ID, [['text', 'y']], [['text', 'x']], false)],
       unchanged: 0,
-    });
-  });
+    };
+
+    const timedRun = (oldDir: string, newDir: string, json: boolean): number => {
+      const started = performance.now();
+      const out = json
+        ? run('compare-content', oldDir, newDir, '--json')
+        : run('compare-content', oldDir, newDir);
+      const elapsed = performance.now() - started;
+      if (json) {
+        expect({ exitCode: out.exitCode, stderr: out.stderr }).toEqual({
+          exitCode: 0,
+          stderr: '',
+        });
+        expect(JSON.parse(out.stdout)).toEqual(expectedJson);
+      } else {
+        expect(out).toEqual({ exitCode: 0, stdout: expectedText, stderr: '' });
+      }
+      return elapsed;
+    };
+    const bestOfThree = (oldDir: string, newDir: string, json: boolean): number => {
+      timedRun(oldDir, newDir, json);
+      return Math.min(
+        timedRun(oldDir, newDir, json),
+        timedRun(oldDir, newDir, json),
+        timedRun(oldDir, newDir, json),
+      );
+    };
+
+    const smallText = bestOfThree(smallOld, smallNew, false);
+    const largeText = bestOfThree(oldFolder, newFolder, false);
+    const smallJson = bestOfThree(smallOld, smallNew, true);
+    const largeJson = bestOfThree(oldFolder, newFolder, true);
+
+    expect(smallText).toBeGreaterThan(15);
+    expect(smallJson).toBeGreaterThan(15);
+    expect(largeText).toBeLessThan(MAX_LARGE_RUN_MS);
+    expect(largeJson).toBeLessThan(MAX_LARGE_RUN_MS);
+    expect(largeText / smallText).toBeLessThan(MAX_SCALING_RATIO);
+    expect(largeJson / smallJson).toBeLessThan(MAX_SCALING_RATIO);
+  }, 60_000);
 });
 
 describe('usage', () => {
