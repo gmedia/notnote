@@ -11,6 +11,8 @@ export interface PendingContentSaveInput {
   readonly client: PageUpdatesClient;
 }
 
+export type ContentSaveTarget = Pick<PendingContentSaveInput, 'workspaceId' | 'pageId' | 'subject'>;
+
 export interface FailedContentSave {
   readonly key: string;
   readonly workspaceId: string;
@@ -44,9 +46,7 @@ function defaultLogFailure(failure: FailedContentSave): void {
   console.error(`Content save failed after retries: ${failure.message}`);
 }
 
-export function contentSaveKey(
-  input: Pick<PendingContentSaveInput, 'workspaceId' | 'pageId' | 'subject'>,
-): string {
+export function contentSaveKey(input: ContentSaveTarget): string {
   return `${input.workspaceId}:${input.pageId}:${input.subject}`;
 }
 
@@ -59,7 +59,8 @@ export class ContentSaveOutbox {
   private failedSnapshot: readonly FailedContentSave[] = [];
   private readonly pending = new Map<string, PendingContentSaveInput[]>();
   private readonly eventListeners = new Set<(event: ContentSaveEvent) => void>();
-  private readonly discardedPages = new Set<string>();
+  private readonly discardListeners = new Set<(key: string) => void>();
+  private readonly discardedInputs = new WeakSet<PendingContentSaveInput>();
 
   constructor(options: ContentSaveOutboxOptions = {}) {
     this.retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
@@ -82,15 +83,24 @@ export class ContentSaveOutbox {
     };
   };
 
+  subscribeDiscard(target: ContentSaveTarget, listener: () => void): () => void {
+    const targetKey = contentSaveKey(target);
+    const onDiscard = (key: string): void => {
+      if (key === targetKey) listener();
+    };
+    this.discardListeners.add(onDiscard);
+    return () => {
+      this.discardListeners.delete(onDiscard);
+    };
+  }
+
   readonly getPendingCount = (): number => {
     let count = 0;
     for (const inputs of this.pending.values()) count += inputs.length;
     return count;
   };
 
-  getPending(
-    target: Pick<PendingContentSaveInput, 'workspaceId' | 'pageId' | 'subject'>,
-  ): readonly PendingContentSaveInput[] {
+  getPending(target: ContentSaveTarget): readonly PendingContentSaveInput[] {
     return [...(this.pending.get(contentSaveKey(target)) ?? [])];
   }
 
@@ -99,18 +109,13 @@ export class ContentSaveOutbox {
     return entries.some((entry) => entry.input === input);
   }
 
-  isDiscarded(page: Pick<PendingContentSaveInput, 'workspaceId' | 'pageId'>): boolean {
-    return this.discardedPages.has(`${page.workspaceId}:${page.pageId}`);
-  }
-
-  discardPage(workspaceId: string, pageId: string): void {
-    this.discardedPages.add(`${workspaceId}:${pageId}`);
-    let failedChanged = false;
-    for (const [key, inputs] of [...this.pending]) {
-      const matching = inputs.filter((input) => this.isDiscarded(input));
-      if (matching.length === 0) continue;
-      failedChanged = this.failed.delete(key) || failedChanged;
-      for (const input of matching) this.settle(input, 'discarded');
+  discardPage(target: ContentSaveTarget): void {
+    const key = contentSaveKey(target);
+    for (const listener of [...this.discardListeners]) listener(key);
+    const failedChanged = this.failed.delete(key);
+    for (const input of this.getPending(target)) {
+      this.discardedInputs.add(input);
+      this.settle(input, 'discarded');
     }
     if (failedChanged) {
       this.rebuildSnapshot();
@@ -119,9 +124,6 @@ export class ContentSaveOutbox {
   }
 
   enqueue(input: PendingContentSaveInput): Promise<ContentSaveResult> {
-    if (this.isDiscarded(input)) {
-      return Promise.resolve({ state: 'error', message: 'Page was deleted' });
-    }
     const key = contentSaveKey(input);
     const inputs = this.pending.get(key);
     if (inputs === undefined) this.pending.set(key, [input]);
@@ -146,7 +148,7 @@ export class ContentSaveOutbox {
           continue;
         }
         if (firstError === null) firstError = result.message;
-        if (this.isDiscarded(entry.input)) continue;
+        if (this.discardedInputs.has(entry.input)) continue;
         const messageChanged = entry.message !== result.message;
         entry.message = result.message;
         if (messageChanged) {
@@ -167,7 +169,7 @@ export class ContentSaveOutbox {
 
   private async runWithRetries(input: PendingContentSaveInput): Promise<ContentSaveResult> {
     for (let attempt = 0; ; attempt += 1) {
-      if (this.isDiscarded(input)) return { state: 'error', message: 'Page was deleted' };
+      if (this.discardedInputs.has(input)) return { state: 'error', message: 'Page was deleted' };
       try {
         await input.client.append(input.encoded);
         return { state: 'saved' };
@@ -203,7 +205,7 @@ export class ContentSaveOutbox {
       this.settle(input, 'saved');
       return result;
     }
-    if (this.isDiscarded(input)) return result;
+    if (this.discardedInputs.has(input)) return result;
     const entry: StoredFailure = { input, message: result.message };
     const queue = this.failed.get(key);
     if (queue === undefined) this.failed.set(key, [entry]);

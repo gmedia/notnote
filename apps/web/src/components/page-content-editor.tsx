@@ -135,6 +135,14 @@ export function PageContentEditor({
     setActiveIndex(0);
     const ydoc = new Y.Doc();
     const client = createPageUpdatesClient({ workspaceId, pageId, subject });
+    let pageDeleted = false;
+    const unsubscribeDiscard = contentSaveOutbox.subscribeDiscard(
+      { workspaceId, pageId, subject },
+      () => {
+        pageDeleted = true;
+      },
+    );
+    const syncUnloadGuard = (): void => contentUnloadGuard.syncTracker(tracker, !cancelled);
     const tracker = new ContentSaveTracker({
       getEncoded: () => encodeStateUpdate(ydoc),
       append: (encoded) =>
@@ -144,8 +152,9 @@ export function PageContentEditor({
           () => (session === undefined ? Promise.resolve() : session.flush()),
         ),
       onChange: (next, saving) => {
-        contentUnloadGuard.setHeld(tracker, saving || (!cancelled && tracker.hasUnsavedEdits));
+        syncUnloadGuard();
         if (!cancelled) setStatus(next === 'dirty' && saving ? 'saving' : next);
+        else if (!saving) unsubscribeDiscard();
       },
     });
     const queuedRevisions = new Map<PendingContentSaveInput, number>();
@@ -161,6 +170,7 @@ export function PageContentEditor({
       if (type === 'queued') tracker.markQueued(revision);
       else if (type === 'saved') tracker.markQueueSaved(revision);
       else if (type === 'failed') tracker.markQueueFailed(revision);
+      syncUnloadGuard();
     });
     saveRef.current = () => {
       const revision = tracker.currentRevision;
@@ -168,12 +178,13 @@ export function PageContentEditor({
         save: () => tracker.saveNow(),
         outbox: contentSaveOutbox,
         pending: captureSave(),
-        isAlreadyQueued: () => cancelled && tracker.isQueued(revision),
+        isAlreadyQueued: () => pageDeleted || (cancelled && tracker.isQueued(revision)),
       });
     };
     let editorOnlyChange = false;
     const onDocUpdate = (_update: Uint8Array, origin: unknown): void => {
       if (!editorOnlyChange && isLocalEditOrigin(origin)) tracker.markDirty();
+      syncUnloadGuard();
     };
     const restoreQueued = (): boolean => {
       const queued = contentSaveOutbox.getPending({ workspaceId, pageId, subject });
@@ -310,10 +321,10 @@ export function PageContentEditor({
     void mount();
     return () => {
       cancelled = true;
-      if (tracker.hasUnqueuedEdits && !contentSaveOutbox.isDiscarded({ workspaceId, pageId }))
-        void contentSaveOutbox.enqueue(captureSave());
+      if (tracker.hasUnqueuedEdits && !pageDeleted) void contentSaveOutbox.enqueue(captureSave());
       unsubscribeOutbox();
-      contentUnloadGuard.setHeld(tracker, tracker.isSaving);
+      if (!tracker.isSaving) unsubscribeDiscard();
+      syncUnloadGuard();
       session?.close();
       session = undefined;
       saveRef.current = null;

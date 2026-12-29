@@ -65,6 +65,10 @@ async function holdSaves(page: Page): Promise<() => void> {
   return release;
 }
 
+const nextSave = (page: Page) =>
+  page.waitForResponse(
+    (response) => response.request().method() === 'POST' && UPDATES.test(response.url()),
+  );
 const editorOf = (page: Page) => page.locator('[data-testid="content-editor"] .ProseMirror');
 const statusOf = (page: Page) => page.getByTestId('content-status');
 const saveButton = (page: Page) => page.getByRole('button', { name: 'Save content', exact: true });
@@ -129,11 +133,13 @@ test('text survives switching to another page and back', async ({ page, request 
   await openPage(page, seed.pageA);
   await typeText(page, text);
   expect(saves()).toBe(0);
+  const saved = nextSave(page);
   await openPage(page, seed.pageB);
   await expect(editorOf(page)).not.toContainText(text);
   await openPage(page, seed.pageA);
   await expect(editorOf(page)).toContainText(text);
-  await expect.poll(saves).toBe(1);
+  expect((await saved).status()).toBe(201);
+  expect(saves()).toBe(1);
   await expectStored(page, seed, text);
 });
 
@@ -143,11 +149,13 @@ test('text survives switching the workspace and back', async ({ page, request })
   await selectWorkspace(page, seed.wsA);
   await openPage(page, seed.pageA);
   await typeText(page, text);
+  const saved = nextSave(page);
   await selectWorkspace(page, seed.wsB);
   await expect(editorOf(page)).toHaveCount(0);
   await selectWorkspace(page, seed.wsA);
   await openPage(page, seed.pageA);
   await expect(editorOf(page)).toContainText(text);
+  expect((await saved).status()).toBe(201);
   await expectStored(page, seed, text);
 });
 
@@ -157,9 +165,11 @@ test('text survives switching the user and back', async ({ page, request }) => {
   await selectWorkspace(page, seed.wsA);
   await openPage(page, seed.pageA);
   await typeText(page, text);
-  const saved = page.waitForRequest((sent) => sent.method() === 'POST' && UPDATES.test(sent.url()));
+  const saved = nextSave(page);
   await switchUser(page, 'bob');
-  expect((await saved).headers()['authorization']).toBe('Bearer stub:alice');
+  const response = await saved;
+  expect(response.request().headers()['authorization']).toBe('Bearer stub:alice');
+  expect(response.status()).toBe(201);
   await expect(editorOf(page)).toHaveCount(0);
   await switchUser(page, 'alice');
   await selectWorkspace(page, seed.wsA);
@@ -280,9 +290,7 @@ test('the tab warns while a save is running, also after its editor closed', asyn
   await expectUnloadDialog(page);
   await openPage(page, seed.pageB);
   await expectUnloadDialog(page);
-  const answered = page.waitForResponse(
-    (response) => response.request().method() === 'POST' && UPDATES.test(response.url()),
-  );
+  const answered = nextSave(page);
   release();
   await (await answered).finished();
   await expectNoUnloadDialog(page);
@@ -325,4 +333,28 @@ test('deleting a page with unsaved text leaves no failed save behind', async ({
   await expect(page.getByTestId('pending-content-save-alert')).toHaveCount(0);
   await expectNoUnloadDialog(page);
   expect(saves()).toBe(0);
+});
+
+test('deleting a page while its save is running leaves no failed save behind', async ({
+  page,
+  request,
+}) => {
+  const seed = await seedAndOpen(page, request);
+  const saves = countSaves(page);
+  const release = await holdSaves(page);
+  await selectWorkspace(page, seed.wsA);
+  await openPage(page, seed.pageA);
+  await typeText(page, 'deleted text');
+  await saveButton(page).click();
+  await expect(statusOf(page)).toHaveText('Saving...');
+  await page.getByRole('button', { name: 'Delete page', exact: true }).click();
+  await expect(editorOf(page)).toHaveCount(0);
+  const answered = nextSave(page);
+  release();
+  expect((await answered).status()).toBe(404);
+  await page.waitForFunction(() =>
+    window.dispatchEvent(new Event('beforeunload', { cancelable: true })),
+  );
+  await expectNoUnloadDialog(page);
+  expect(saves()).toBe(1);
 });

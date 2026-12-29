@@ -1,4 +1,5 @@
 import type { ContentSaveOutbox } from './content-save-outbox.js';
+import type { ContentSaveTracker } from './page-content-sync.js';
 
 export type UnloadTarget = Pick<EventTarget, 'addEventListener' | 'removeEventListener'>;
 
@@ -24,6 +25,10 @@ export class UnloadGuard {
     const target = this.getTarget();
     if (this.isActive) target?.addEventListener('beforeunload', onBeforeUnload);
     else target?.removeEventListener('beforeunload', onBeforeUnload);
+  }
+
+  syncTracker(tracker: ContentSaveTracker, editorOpen: boolean): void {
+    this.setHeld(tracker, tracker.isSaving || (editorOpen && tracker.hasUnsavedEdits));
   }
 
   watchOutbox(outbox: ContentSaveOutbox): () => void {

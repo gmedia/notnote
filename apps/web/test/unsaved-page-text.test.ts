@@ -18,6 +18,7 @@ import { createShellStore } from '../src/shell-store.js';
 import { UnloadGuard } from '../src/unload-guard.js';
 
 const SAVED = { seq: '1', createdAt: 'now' };
+const PAGE = { workspaceId: 'ws-1', pageId: 'page-1', subject: 'alice' };
 type AppendResult = typeof SAVED;
 
 function deferred<T>() {
@@ -86,36 +87,51 @@ describe('outbox count', () => {
     expect(outbox.getPending(first)).toEqual([]);
   });
 
-  test('drops waiting and failed saves of a deleted page and refuses new ones', async () => {
+  test('drops waiting and failed saves of a deleted page but not of other users or pages', async () => {
     const append = vi.fn(() => Promise.reject(new Error('404')));
     const keep = vi.fn(() => Promise.reject(new Error('offline')));
     const outbox = makeOutbox();
     await outbox.enqueue(makeInput(append));
     await outbox.enqueue(makeInput(keep, 'page-2'));
-    outbox.discardPage('ws-1', 'page-1');
-    expect(outbox.getPendingCount()).toBe(1);
-    expect(outbox.getFailed().map((failure) => failure.pageId)).toEqual(['page-2']);
-    expect((await outbox.enqueue(makeInput(append))).state).toBe('error');
+    await outbox.enqueue({ ...makeInput(keep), subject: 'bob' });
+    outbox.discardPage(PAGE);
     expect(append).toHaveBeenCalledTimes(1);
-    expect(outbox.getPendingCount()).toBe(1);
+    expect(outbox.getPendingCount()).toBe(2);
+    expect(outbox.getFailed().map(({ pageId, subject }) => [pageId, subject])).toEqual([
+      ['page-2', 'alice'],
+      ['page-1', 'bob'],
+    ]);
   });
 
-  test('an editor that closes after its page was deleted leaves nothing behind', async () => {
-    const append = vi.fn(() => Promise.reject(new Error('404')));
+  test('a deletion does not silently drop text that is queued later', async () => {
+    let offline = true;
+    const append = vi.fn(() =>
+      offline ? Promise.reject(new Error('offline')) : Promise.resolve(SAVED),
+    );
     const outbox = makeOutbox();
-    const guard = new UnloadGuard(() => new EventTarget());
-    const stop = guard.watchOutbox(outbox);
-    const events: ContentSaveEvent[] = [];
-    outbox.subscribeEvents((event) => events.push(event));
-    const input = makeInput(append);
-    expect(outbox.isDiscarded(input)).toBe(false);
-    outbox.discardPage('ws-1', 'page-1');
-    expect(outbox.isDiscarded(input)).toBe(true);
-    await outbox.enqueue(input);
+    outbox.discardPage(PAGE);
+    for (const subject of ['alice', 'bob'])
+      expect(await outbox.enqueue({ ...makeInput(append), subject })).toEqual({
+        state: 'error',
+        message: 'offline',
+      });
+    expect([outbox.getPendingCount(), outbox.getFailed().length]).toEqual([2, 2]);
+    offline = false;
     await outbox.retryAll();
-    expect([append.mock.calls.length, events.length, outbox.getPendingCount()]).toEqual([0, 0, 0]);
-    expect([outbox.getFailed().length, guard.isActive]).toEqual([0, false]);
+    expect([append.mock.calls.length, outbox.getPendingCount()]).toEqual([4, 0]);
+  });
+
+  test('tells only the editor of the same page and user about a deletion', () => {
+    const outbox = makeOutbox();
+    const told: string[] = [];
+    const stop = outbox.subscribeDiscard(PAGE, () => told.push('alice'));
+    outbox.subscribeDiscard({ ...PAGE, subject: 'bob' }, () => told.push('bob'));
+    outbox.subscribeDiscard({ ...PAGE, pageId: 'page-2' }, () => told.push('page-2'));
+    outbox.discardPage(PAGE);
+    expect(told).toEqual(['alice']);
     stop();
+    outbox.discardPage(PAGE);
+    expect(told).toEqual(['alice']);
   });
 
   test('stops retrying a save whose page is deleted while it runs', async () => {
@@ -124,7 +140,7 @@ describe('outbox count', () => {
     const outbox = makeOutbox([1, 1]);
     const result = outbox.enqueue(makeInput(append));
     await Promise.resolve();
-    outbox.discardPage('ws-1', 'page-1');
+    outbox.discardPage(PAGE);
     gate.reject(new Error('404'));
     expect((await result).state).toBe('error');
     expect(append).toHaveBeenCalledTimes(1);
@@ -146,7 +162,7 @@ describe('outbox count', () => {
     await store.deletePage('page-1');
     expect(onPageDeleted).not.toHaveBeenCalled();
     await store.deletePage('page-1');
-    expect(onPageDeleted.mock.calls).toEqual([['ws-1', 'page-1']]);
+    expect(onPageDeleted.mock.calls).toEqual([[PAGE]]);
   });
 });
 
@@ -344,6 +360,39 @@ describe('status after an outbox retry', () => {
 });
 
 describe('UnloadGuard', () => {
+  test('follows unsaved edits and running saves of an editor until both are gone', async () => {
+    const guard = new UnloadGuard(() => new EventTarget());
+    const gate = deferred<AppendResult>();
+    let open = true;
+    const append = vi.fn().mockReturnValueOnce(gate.promise).mockResolvedValue(SAVED);
+    const tracker: ContentSaveTracker = new ContentSaveTracker({
+      getEncoded: () => 'e',
+      append,
+      onChange: () => guard.syncTracker(tracker, open),
+    });
+    guard.syncTracker(tracker, open);
+    expect(guard.isActive).toBe(false);
+    const revision = tracker.restoreQueued(true);
+    expect([tracker.state, guard.isActive]).toEqual(['error', true]);
+    tracker.markQueueSaved(revision);
+    expect(guard.isActive).toBe(false);
+
+    const save = tracker.saveNow();
+    expect([tracker.isSaving, guard.isActive]).toEqual([true, true]);
+    tracker.markDirty();
+    open = false;
+    guard.syncTracker(tracker, open);
+    expect(guard.isActive).toBe(true);
+    gate.resolve(SAVED);
+    await save;
+    expect([tracker.hasUnsavedEdits, guard.isActive]).toEqual([true, false]);
+    open = true;
+    guard.syncTracker(tracker, open);
+    expect(guard.isActive).toBe(true);
+    await tracker.saveNow();
+    expect(guard.isActive).toBe(false);
+  });
+
   test('blocks unload exactly while something holds it, including the outbox', async () => {
     const target = new EventTarget();
     const add = vi.spyOn(target, 'addEventListener');

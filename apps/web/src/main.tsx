@@ -12,7 +12,7 @@ if (rootElement === null) {
 const store = createShellStore({
   subject: 'alice',
   createApi: (subject) => createHttpApiClient({ baseUrl: '', subject }),
-  onPageDeleted: (workspaceId, pageId) => contentSaveOutbox.discardPage(workspaceId, pageId),
+  onPageDeleted: (target) => contentSaveOutbox.discardPage(target),
 });
 void store.loadWorkspaces();
 createRoot(rootElement).render(<App store={store} />);

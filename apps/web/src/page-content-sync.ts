@@ -141,7 +141,7 @@ export class ContentSaveTracker {
     return this.revision;
   }
   get isSaving(): boolean {
-    return this.inFlight !== null;
+    return this.inFlight !== null || this.state === 'saving';
   }
   get hasUnsavedEdits(): boolean {
     return this.savedRevision < this.revision;
