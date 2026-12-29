@@ -244,10 +244,10 @@ it('checks the request in the same order as PUT properties-order', async () => {
       const r = await call('PATCH', `${sourcePath(ws, ds)}/properties/${segment}`, good);
       expect([r.status, codeOf(r)], segment).toEqual([400, 'invalid_body']);
     }
-    for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
+    for (const method of ['GET', 'POST', 'PUT']) {
       const body = method === 'GET' ? undefined : good;
       const r = await call(method, propPath(ws, ds, RENAME_START), body);
-      expect([r.status, r.headers.get('allow')], method).toEqual([405, 'PATCH']);
+      expect([r.status, r.headers.get('allow')], method).toEqual([405, 'PATCH, DELETE']);
     }
     const list = await call('PATCH', sourcePath(ws, ds) + '/properties', good);
     expect([list.status, list.headers.get('allow')]).toEqual([405, 'GET, POST']);

@@ -160,6 +160,7 @@ export interface DatabaseRowsStore {
     propertyName: string,
     body: unknown,
   ): Promise<DatabasePropertyDto>;
+  deleteProperty?(userId: string, ws: string, ds: string, propertyName: string): Promise<void>;
   listDataSourceProperties?(
     userId: string,
     ws: string,

@@ -12,6 +12,12 @@ const mkVal = (t: string, b: string, n: number, c: boolean) => ({
 });
 import { Pool } from 'pg';
 import { DATABASE_PROPERTY_TYPES, resolveStubUserId, runServer } from '../dist/index.js';
+import {
+  DELETE_CASES,
+  DELETE_PROPS,
+  DELETE_ROWS,
+  DELETE_VIEWS,
+} from '../test/database-delete-cases.ts';
 import { RENAME_CASES, RENAME_START } from '../test/database-rename-cases.ts';
 import { SORT_CASES } from '../test/database-sort-cases.ts';
 
@@ -4883,6 +4889,7 @@ test('database access levels over Postgres RLS', { timeout: 120_000 }, async () 
       ['update view', 'PUT', src + '/views/' + view, { name: 'renamed' }],
       ['delete view', 'DELETE', src + '/views/' + view, undefined],
       ['add property', 'POST', src + '/properties', { name: 'x', type: 'text' }],
+      ['delete property', 'DELETE', src + '/properties/x', undefined],
       ['rename property', 'PATCH', src + '/properties/Points', { name: 'Score' }],
       ['append page update', 'POST', root + '/pages/' + row.pageId + '/updates', update],
       ['rename row page', 'PATCH', '/v1/pages/' + row.pageId, { title: 'x' }],
@@ -5399,6 +5406,350 @@ test('database property rename over Postgres RLS', { timeout: 120_000 }, async (
       );
     }
     assert.deepEqual(await stateOf(two.ds), otherBefore);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(running), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    if (done !== undefined) {
+      signals.emit('SIGTERM');
+      await bounded(done);
+    }
+    await adminPool.end();
+    await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+    await maint.end();
+  }
+});
+
+test('database property delete over Postgres RLS', { timeout: 120_000 }, async () => {
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_pdelete_it_' + randomBytes(6).toString('hex');
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: withDb(adminBase, testDb), max: 4 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  const out: string[] = [];
+  const errs: string[] = [];
+  let done: Promise<number> | undefined;
+  const bounded = async <T>(running: Promise<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('shutdown timed out')), 15_000);
+    });
+    try {
+      return await Promise.race([running, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    for (const subj of ['pdelete-alice', 'pdelete-bob'])
+      await adminPool.query(
+        'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)',
+        [resolveStubUserId(subj), 'stub:' + subj, subj],
+      );
+    const ws = randomUUID();
+    await adminPool.query(WS_SQL, [ws, 'PdeleteWS', 'itpd-' + ws.slice(0, 8)]);
+    await adminPool.query(MEM_SQL, [ws, resolveStubUserId('pdelete-alice')]);
+    const running = runServer({
+      env: {
+        API_PORT: '0',
+        DATABASE_URL: withDb(appBase, testDb),
+        DATABASE_ADMIN_URL: withDb(adminBase, testDb),
+      },
+      signals,
+      stdout: { write: (s: string) => void out.push(s) },
+      stderr: { write: (s: string) => void errs.push(s) },
+      stopLimitMs: 2_000,
+    });
+    done = running;
+    for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
+    assert.ok(url !== '', 'server listening URL not found');
+    const call = async (method: string, path: string, body?: unknown, subj = 'pdelete-alice') => {
+      const res = await fetch(url + path, {
+        method,
+        headers: { authorization: 'Bearer stub:' + subj, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, text, json };
+    };
+    const codeOf = (r: { json: unknown }) =>
+      (r.json as { error?: { code?: string } } | undefined)?.error?.code ?? '';
+    const answer = async (request: ReturnType<typeof call>) => {
+      const r = await request;
+      return [r.status, codeOf(r)];
+    };
+    const srcP = (ds: string) => '/v1/workspaces/' + ws + '/data-sources/' + ds;
+    const remove = (ds: string, name: string, subj?: string) =>
+      call('DELETE', srcP(ds) + '/properties/' + encodeURIComponent(name), undefined, subj);
+    const made = async (path: string, body: unknown, key = 'id'): Promise<string> => {
+      const r = await call('POST', path, body);
+      assert.equal(r.status, 201, r.text);
+      return String((r.json as Record<string, unknown>)[key]);
+    };
+    const seed = async (title: string) => {
+      const ds = await made(dbP(ws), { title, properties: DELETE_PROPS }, 'dataSourceId');
+      const rows: string[] = [];
+      for (const values of DELETE_ROWS) rows.push(await made(rp(ws, ds), { values }));
+      const views: string[] = [];
+      for (const view of DELETE_VIEWS) views.push(await made(srcP(ds) + '/views', view));
+      return { ds, rows, views };
+    };
+    const { ds, rows, views } = await seed('Delete 1');
+    const { ds: other } = await seed('Delete 2');
+    // Views of another data source that use the same names must not block a deletion here.
+    const sortBy = (prop: string) => ({ filters: [], sorts: [{ prop, order: 'asc' }] });
+    for (const name of ['a/b %2F', 'First', 'Last'])
+      await made(srcP(other) + '/views', { name: 'Sort ' + name, config: sortBy(name) });
+    const stateOf = async (source: string) => {
+      const read = async (sql: string) =>
+        (await adminPool.query<Record<string, unknown>>(sql, [ws, source])).rows;
+      const own = ' WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY ';
+      return {
+        properties: await read(
+          'SELECT id, name, type, position, config, updated_at FROM properties' + own + 'position',
+        ),
+        rows: await read(
+          'SELECT id, page_id, values::text AS json, updated_at FROM rows' + own + 'id',
+        ),
+        views: await read(
+          'SELECT id, name, position, config::text AS json, updated_at FROM views' + own + 'id',
+        ),
+        pages: await read(
+          'SELECT id, title, updated_at FROM pages WHERE workspace_id = $1 AND id IN (SELECT page_id FROM rows WHERE data_source_id = $2) ORDER BY id',
+        ),
+      };
+    };
+    type State = Awaited<ReturnType<typeof stateOf>>;
+    /** The state without `name`, computed by Postgres for the values so that all digits are kept. */
+    const without = async (state: State, name: string) => {
+      const left = state.properties.filter((prop) => prop['name'] !== name);
+      const stripped = [];
+      for (const { id, page_id, json } of state.rows) {
+        const res = await adminPool.query<{ json: string }>(
+          'SELECT ($1::jsonb - $2::text)::text AS json',
+          [json, name],
+        );
+        stripped.push({ id, page_id, json: res.rows[0]?.json });
+      }
+      return {
+        properties: left.map(({ id, type, name: n }, position) => ({
+          id,
+          type,
+          name: n,
+          position,
+        })),
+        rows: stripped,
+        views: state.views,
+        pages: state.pages,
+      };
+    };
+    const comparable = (state: State) => ({
+      properties: state.properties.map(({ id, type, name, position }) => ({
+        id,
+        type,
+        name,
+        position,
+      })),
+      rows: state.rows.map(({ id, page_id, json }) => ({ id, page_id, json })),
+      views: state.views,
+      pages: state.pages,
+    });
+
+    const start = await stateOf(ds);
+    const otherBefore = await stateOf(other);
+    assert.deepEqual(await answer(remove(ds, 'First', 'pdelete-bob')), [
+      404,
+      'workspace_not_found',
+    ]);
+    assert.deepEqual(await stateOf(ds), start);
+
+    // The positions are written last, so a failure there must undo the column and the rows.
+    await adminPool.query(
+      "CREATE FUNCTION fail_position() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$",
+    );
+    await adminPool.query(
+      'CREATE TRIGGER fail_position BEFORE UPDATE ON properties FOR EACH ROW EXECUTE FUNCTION fail_position()',
+    );
+    assert.deepEqual(await answer(remove(ds, 'First')), [500, 'internal_error']);
+    await adminPool.query('DROP TRIGGER fail_position ON properties');
+    assert.deepEqual(await stateOf(ds), start);
+
+    // The same cases as the in-memory store, each one against the complete stored state.
+    for (const { name, status, result } of DELETE_CASES) {
+      const before = await stateOf(ds);
+      const r = await remove(ds, name);
+      assert.equal(r.status, status, name + r.text);
+      const after = await stateOf(ds);
+      if (typeof result === 'string') {
+        assert.equal(codeOf(r), result, name);
+        assert.deepEqual(after, before, name + ' must not write');
+        continue;
+      }
+      assert.equal(r.text, '', name);
+      assert.deepEqual(
+        after.properties.map((prop) => prop['name']),
+        result,
+      );
+      assert.deepEqual(comparable(after), await without(before, name), name);
+    }
+    assert.deepEqual(await stateOf(other), otherBefore);
+
+    // Numbers that JavaScript cannot hold must survive the rewrite of the row.
+    const digits = '123456789012345678901234567890.5';
+    const otherView = (await stateOf(other)).views.find((view) => view['name'] === 'Sort First');
+    assert.equal(
+      (await call('DELETE', srcP(other) + '/views/' + String(otherView?.['id']))).status,
+      204,
+    );
+    await adminPool.query(
+      `UPDATE rows SET values = values || '{"a/b %2F": ${digits}}' WHERE data_source_id = $1`,
+      [other],
+    );
+    assert.equal((await remove(other, 'First')).status, 204);
+    assert.ok((await stateOf(other)).rows.every((r) => String(r['json']).includes(digits)));
+
+    // A new column with an old name starts empty, also with another type.
+    const addColumn = (name: string, type: string) =>
+      made(srcP(ds) + '/properties', { name, type });
+    const holders = async (name: string) =>
+      countSql(adminPool, CNT + 'rows WHERE data_source_id = $1 AND values ? $2', [ds, name]);
+    for (const type of ['number', 'text']) {
+      await addColumn('First', type);
+      assert.equal(await holders('First'), 0, type);
+      const value = type === 'number' ? 7 : 'seven';
+      const edit = await call('PATCH', rp(ws, ds) + '/' + rows[0], { values: { First: value } });
+      assert.equal(edit.status, 200, edit.text);
+      assert.equal((await remove(ds, 'First')).status, 204);
+    }
+
+    const waitFor = async (count: number, label: string) => {
+      const waiting =
+        "SELECT count(*)::int AS c FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'";
+      let blocked = 0;
+      for (let i = 0; i < 200 && blocked !== count; i += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+        blocked = await countSql(maint, waiting, [testDb]);
+      }
+      assert.equal(blocked, count, label);
+    };
+    /** Holds one stored record, so the request that has to lock it stops in the middle. */
+    const holding = async <T>(
+      table: 'rows' | 'data_sources',
+      id: string | undefined,
+      run: () => Promise<T>,
+    ) => {
+      const holder = await adminPool.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT id FROM ' + table + ' WHERE id = $1 FOR UPDATE', [id]);
+        return await run();
+      } finally {
+        await holder.query('COMMIT');
+        holder.release();
+      }
+    };
+    const rowP = (index: number) => rp(ws, ds) + '/' + rows[index];
+    const late = { values: { Busy: 'late' } };
+    const lateView = { name: 'Late', config: sortBy('Busy') };
+
+    // A deletion that runs: every writer waits for it and then no longer knows the column.
+    await addColumn('Busy', 'text');
+    assert.equal((await call('PATCH', rowP(0), late)).status, 200);
+    const during = await holding('rows', rows[0], async () => {
+      const deleting = remove(ds, 'Busy');
+      await waitFor(1, 'the deletion must wait for the row');
+      const writers = [
+        call('POST', srcP(ds) + '/views', lateView),
+        call('PUT', srcP(ds) + '/views/' + views[1], lateView),
+        call('PATCH', rowP(1), late),
+        call('POST', rp(ws, ds), late),
+        call('POST', srcP(ds) + '/bulk-rows', { items: [late] }),
+        call('PATCH', rowP(0), { values: { T: 'edited' } }),
+      ];
+      await waitFor(1 + writers.length, 'every writer must wait for the deletion');
+      return { deleting, writers };
+    });
+    assert.deepEqual(await answer(during.deleting), [204, '']);
+    assert.deepEqual(await Promise.all(during.writers.map(answer)), [
+      ...Array.from({ length: 5 }, () => [400, 'invalid_body']),
+      [200, ''],
+    ]);
+    assert.equal(await holders('Busy'), 0);
+
+    // An edit that runs: the deletion waits for it and then deletes its value too.
+    await addColumn('Busy', 'text');
+    const edited = await holding('rows', rows[0], async () => {
+      const editing = call('PATCH', rowP(0), late);
+      await waitFor(1, 'the edit must wait for its row');
+      const deleting = remove(ds, 'Busy');
+      await waitFor(2, 'the deletion must wait for the edit');
+      return [editing, deleting];
+    });
+    assert.deepEqual(await Promise.all(edited.map(answer)), [
+      [200, ''],
+      [204, ''],
+    ]);
+    assert.equal(await holders('Busy'), 0);
+
+    // A view that is created while the deletion waits for it prevents the deletion.
+    await addColumn('Busy', 'text');
+    const saved = await holding('data_sources', ds, async () => {
+      const creating = call('POST', srcP(ds) + '/views', lateView);
+      await waitFor(1, 'the new view must wait for its data source');
+      const deleting = remove(ds, 'Busy');
+      await waitFor(2, 'the deletion must wait for the new view');
+      return [creating, deleting];
+    });
+    assert.deepEqual(await Promise.all(saved.map(answer)), [
+      [201, ''],
+      [409, 'property_in_use'],
+    ]);
+    const lateId = (await stateOf(ds)).views.find((view) => view['name'] === 'Late')?.['id'];
+    assert.equal((await call('DELETE', srcP(ds) + '/views/' + String(lateId))).status, 204);
+
+    // All writers at once: no deadlock, no server error, and never a value or view left behind.
+    for (let round = 0; round < 15; round += 1) {
+      const [view, deleted, ...writes] = await Promise.all([
+        call('POST', srcP(ds) + '/views', lateView),
+        remove(ds, 'Busy'),
+        call('POST', rp(ws, ds), late),
+        call('PATCH', rowP(0), late),
+        call('POST', srcP(ds) + '/bulk-rows', { items: [late, late] }),
+        call('PUT', srcP(ds) + '/properties-order', {
+          names: ['Busy', 'T', 'Filtered', 'Sorted'],
+        }),
+      ]);
+      for (const r of writes) assert.ok(r.status < 300 || codeOf(r) === 'invalid_body', r.text);
+      if (view.status === 201) {
+        assert.deepEqual([deleted.status, codeOf(deleted)], [409, 'property_in_use']);
+        const id = (view.json as { id: string }).id;
+        assert.equal((await call('DELETE', srcP(ds) + '/views/' + id)).status, 204);
+        assert.equal((await remove(ds, 'Busy')).status, 204);
+      } else {
+        assert.deepEqual([view.status, codeOf(view)], [400, 'invalid_body']);
+        assert.equal(deleted.status, 204, deleted.text);
+      }
+      assert.equal(await holders('Busy'), 0);
+      const { properties, views: left } = await stateOf(ds);
+      assert.deepEqual(
+        properties.map((prop) => prop['position']),
+        [0, 1, 2],
+      );
+      assert.ok(left.every((item) => !String(item['json']).includes('Busy')));
+      await addColumn('Busy', 'text');
+    }
 
     signals.emit('SIGTERM');
     assert.equal(await bounded(running), 0);
