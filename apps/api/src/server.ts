@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import { parseStubSubject, resolveStubUserId } from './auth.js';
 import {
   parseListRowsQueryParams,
+  parseRowCountBody,
   parseRowsQueryBody,
   parseViewRowsQueryParams,
   serializeDatabaseViewJson,
@@ -108,6 +109,7 @@ type RouteShape =
   | 'dataSourceRows'
   | 'dataSourceBulkRows'
   | 'dataSourceRowsQuery'
+  | 'dataSourceRowsCount'
   | 'dataSourceRow'
   | 'dataSourceProperties'
   | 'dataSourcePropertiesOrder'
@@ -117,6 +119,7 @@ type RouteShape =
   | 'view'
   | 'viewDuplicate'
   | 'viewRows'
+  | 'viewRowsCount'
   | 'import-synthetic'
   | 'page';
 
@@ -402,7 +405,7 @@ function matchRoute(pathname: string): MatchedRoute | null {
       methods: ['GET', 'POST'],
     };
   }
-  // Before the route of a single row, so `query` is never read as a row ID.
+  // Before the route of a single row, so `query` and `count` are never read as a row ID.
   const rowsQueryMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows\/query$/.exec(
     pathname,
   );
@@ -411,6 +414,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
     if (w !== undefined && ds !== undefined)
       return {
         shape: 'dataSourceRowsQuery',
+        param: w,
+        secondParam: ds,
+        allow: 'POST',
+        methods: ['POST'],
+      };
+  }
+  const rowsCountMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows\/count$/.exec(
+    pathname,
+  );
+  if (rowsCountMatch !== null) {
+    const [, w, ds] = rowsCountMatch;
+    if (w !== undefined && ds !== undefined)
+      return {
+        shape: 'dataSourceRowsCount',
         param: w,
         secondParam: ds,
         allow: 'POST',
@@ -479,6 +496,22 @@ function matchRoute(pathname: string): MatchedRoute | null {
     if (w !== undefined && ds !== undefined && v !== undefined)
       return {
         shape: 'viewRows',
+        param: w,
+        secondParam: ds,
+        thirdParam: v,
+        allow: 'GET',
+        methods: ['GET'],
+      };
+  }
+  const viewRowsCountMatch =
+    /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/views\/([^/]+)\/rows\/count$/.exec(
+      pathname,
+    );
+  if (viewRowsCountMatch !== null) {
+    const [, w, ds, v] = viewRowsCountMatch;
+    if (w !== undefined && ds !== undefined && v !== undefined)
+      return {
+        shape: 'viewRowsCount',
         param: w,
         secondParam: ds,
         thirdParam: v,
@@ -1235,6 +1268,39 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           query,
         );
         sendJson(response, 200, toViewRowsResult(result, query.page));
+        return;
+      }
+
+      if (route.shape === 'dataSourceRowsCount' || route.shape === 'viewRowsCount') {
+        const ofView = route.shape === 'viewRowsCount';
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const viewId = ofView ? decodeRouteParam(route.thirdParam ?? '', 'invalid_body') : '';
+        if (ofView) request.resume();
+        if (new URL(request.url ?? '/', 'http://localhost').search !== '')
+          throw new NotNoteError('invalid_query', 'A count takes no query parameters');
+        const source = ofView
+          ? { viewId }
+          : parseRowCountBody(
+              await readJsonObject(
+                request,
+                undefined,
+                undefined,
+                undefined,
+                'invalid_body',
+                'invalid_body',
+              ),
+            );
+        const countRows = databaseRowsStore.countRows;
+        if (!countRows) throw new NotNoteError('data_source_not_found', 'Not found');
+        const count = await countRows.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          source,
+        );
+        sendJson(response, 200, { count });
         return;
       }
 

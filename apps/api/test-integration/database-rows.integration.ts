@@ -20,6 +20,7 @@ import {
   resolveStubUserId,
   runServer,
 } from '../dist/index.js';
+import type { DatabaseViewFilterDto } from '../dist/index.js';
 import {
   DELETE_CASES,
   DELETE_PROPS,
@@ -6470,6 +6471,135 @@ test('row query over Postgres RLS', { timeout: 120_000 }, async (t) => {
         const r = await query('guest', body);
         assert.deepEqual([r.status, r.code], [404, 'workspace_not_found']);
         assert.equal(r.text, listed.text);
+      }
+    });
+  });
+});
+
+test('row count over Postgres RLS', { timeout: 120_000 }, async (t) => {
+  await withAccessServer(async ({ ws, uid, adminPool, call }) => {
+    const root = '/v1/workspaces/' + ws;
+    const made = async (path: string, body: unknown): Promise<Record<string, unknown>> => {
+      const r = await call('owner', 'POST', path, body);
+      assert.equal(r.status, 201, r.text);
+      return r.json as Record<string, unknown>;
+    };
+    const created = await made(dbP(ws), { title: 'Count', properties: QUERY_PROPS });
+    const { id: db, dataSourceId: ds } = created as { id: string; dataSourceId: string };
+    const src = root + '/data-sources/' + ds;
+    const items = QUERY_ROWS.map((values) => ({ values }));
+    const rows = rowsOf(await made(src + '/bulk-rows', { items }));
+    // Another data source with the same rows, which must never be counted.
+    const other = await made(dbP(ws), { title: 'Other', properties: QUERY_PROPS });
+    await made(root + '/data-sources/' + String(other['dataSourceId']) + '/bulk-rows', { items });
+
+    const memory = createInMemoryDatabaseRowsStore();
+    const kept = await memory.createDatabase(uid.owner, ws, {
+      title: 'Count',
+      properties: QUERY_PROPS.map((prop) => ({ ...prop })),
+    });
+    for (const values of QUERY_ROWS) await memory.addRow(uid.owner, ws, kept.dataSourceId, values);
+
+    const count = (who: AccessUser, body: unknown) => call(who, 'POST', src + '/rows/count', body);
+    const countView = (who: AccessUser, view: string) =>
+      call(who, 'GET', src + '/views/' + view + '/rows/count');
+    const collected = async (who: AccessUser, filters: unknown): Promise<string> => {
+      const names: string[] = [];
+      for (let offset: number | null = 0; offset !== null;) {
+        const r = await call(who, 'POST', src + '/rows/query', { filters, limit: 2, offset });
+        assert.equal(r.status, 200, r.text);
+        names.push(...rowsOf(r.json).map((row) => String(row.values['Name'])));
+        offset = (r.json as { nextOffset: number | null }).nextOffset;
+      }
+      return names.sort().join('');
+    };
+    const pageGrant = (pageId: string) => root + '/pages/' + pageId + '/grants/' + uid.guest;
+    const databaseGrant = root + '/databases/' + db + '/grants/' + uid.guest;
+    const put = async (path: string, level: string) =>
+      assert.equal((await call('owner', 'PUT', path, { level })).status, 200);
+    const pageOf = (name: string): string => {
+      const row = rows.find((r) => r.values['Name'] === name);
+      assert.ok(row);
+      return row.pageId;
+    };
+    // `c` is hidden by its own grant and `a` by its folder; `h` is in the folder but opened again.
+    const folder = String((await made(root + '/pages', { title: 'F' }))['id']);
+    for (const name of ['a', 'h'])
+      assert.equal(
+        (await call('owner', 'PATCH', '/v1/pages/' + pageOf(name), { parentId: folder })).status,
+        200,
+      );
+    await put(pageGrant(folder), 'none');
+    await put(pageGrant(pageOf('c')), 'none');
+    await put(pageGrant(pageOf('h')), 'read');
+    const visible = (names: string) => names.replace(/[ac]/g, '');
+
+    const cases = new Map(
+      QUERY_CASES.map(({ config, matches }) => [JSON.stringify(config.filters ?? []), matches]),
+    );
+
+    await t.test('equals the rows of all pages for 12 filter combinations', async () => {
+      assert.equal(cases.size, 12);
+      let fewer = 0;
+      for (const [json, matches] of cases) {
+        const filters = JSON.parse(json) as DatabaseViewFilterDto[];
+        const view = String(
+          (await made(src + '/views', { name: randomUUID(), config: { filters } }))['id'],
+        );
+        for (const [who, expected] of [
+          ['owner', matches],
+          ['guest', visible(matches)],
+        ] as const) {
+          assert.equal(await collected(who, filters), expected, who + ' ' + json);
+          for (const r of [await count(who, { filters }), await countView(who, view)])
+            assert.deepEqual([r.status, r.json], [200, { count: expected.length }], who + json);
+        }
+        if (visible(matches) !== matches) fewer += 1;
+        const inMemory = await memory.countRows?.(uid.owner, ws, kept.dataSourceId, { filters });
+        assert.equal(inMemory, matches.length, json);
+      }
+      assert.ok(fewer >= 6, 'hidden rows must matter in many cases: ' + String(fewer));
+    });
+
+    await t.test('a hidden row is counted like a row that does not exist', async () => {
+      const named = (value: string) => ({ filters: [{ prop: 'Name', op: 'eq', value }] });
+      for (const name of ['a', 'c']) {
+        const hidden = await count('guest', named(name));
+        assert.deepEqual([hidden.status, hidden.text], [200, '{"count":0}']);
+        assert.equal(hidden.text, (await count('guest', named('zz'))).text);
+        assert.deepEqual((await count('owner', named(name))).json, { count: 1 });
+      }
+      assert.deepEqual((await count('guest', named('h'))).json, { count: 1 });
+    });
+
+    await t.test('has the errors of the row routes', async () => {
+      const stale = String((await made(src + '/views', { name: 'Stale' }))['id']);
+      await adminPool.query(
+        'UPDATE views SET config = \'{"filters": [{"prop": "Gone", "op": "is_empty"}]}\' WHERE id = $1',
+        [stale],
+      );
+      const viewRows = src + '/views/' + stale + '/rows';
+      const invalid = await countView('guest', stale);
+      assert.deepEqual([invalid.status, invalid.code], [400, 'invalid_query']);
+      assert.equal(invalid.text, (await call('guest', 'GET', viewRows)).text);
+      const unknown = await count('guest', { filters: [{ prop: 'Gone', op: 'is_empty' }] });
+      assert.deepEqual([unknown.status, unknown.code], [400, 'invalid_body']);
+
+      await put(databaseGrant, 'read');
+      assert.deepEqual((await count('guest', {})).json, { count: rows.length - 2 });
+      await put(databaseGrant, 'none');
+      const listed = async () => (await call('guest', 'GET', src + '/rows')).text;
+      for (const r of [await count('guest', {}), await countView('guest', stale)]) {
+        assert.deepEqual([r.status, r.code], [404, 'data_source_not_found']);
+        assert.equal(r.text, await listed());
+      }
+      await adminPool.query('DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2', [
+        ws,
+        uid.guest,
+      ]);
+      for (const r of [await count('guest', {}), await countView('guest', stale)]) {
+        assert.deepEqual([r.status, r.code], [404, 'workspace_not_found']);
+        assert.equal(r.text, await listed());
       }
     });
   });

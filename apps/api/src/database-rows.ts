@@ -68,6 +68,8 @@ export type DatabaseViewConfigDto = {
 };
 /** Filters and sorts that are not saved. They follow the rules of a view config, and always page. */
 export type RowsQueryInput = DatabaseViewConfigDto & { readonly page: ListRowsPage };
+/** What to count: filters that are not saved, or the config of a saved view. */
+export type RowCountSource = Pick<DatabaseViewConfigDto, 'filters'> | { readonly viewId: string };
 export type DatabaseViewDto = {
   readonly id: string;
   readonly dataSourceId: string;
@@ -139,6 +141,11 @@ export interface DatabaseRowsStore {
     ds: string,
     query: RowsQueryInput,
   ): Promise<ListRowsResult>;
+  /**
+   * Only reads. The result must be the number of rows that `queryRows` returns over all pages for the
+   * same filters, or `listViewRows` for the same view.
+   */
+  countRows?(userId: string, ws: string, ds: string, source: RowCountSource): Promise<number>;
   createView?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabaseViewDto>;
   duplicateView?(
     userId: string,
@@ -256,8 +263,6 @@ const SORTABLE_TYPES: ReadonlySet<DatabasePropertyType> = new Set<DatabaseProper
 export const SORTABLE_DATE_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const OP_SET: ReadonlySet<string> = new Set<string>(ROW_FILTER_OPS);
 const NUL = String.fromCharCode(0);
-const BASE_SQL =
-  'SELECT r.id, r.page_id, r.values FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2';
 
 function bad(code: string, message: string): never {
   throw new NotNoteError(code, message);
@@ -763,6 +768,13 @@ export function parseRowsQueryBody(body: unknown): RowsQueryInput {
   return { ...config, page: validateListRowsPage({ limit, offset }, 'invalid_body') };
 }
 
+/** Checks everything about a count body that does not depend on the columns. */
+export function parseRowCountBody(body: unknown): Pick<DatabaseViewConfigDto, 'filters'> {
+  if (!isPlainObject(body) || !hasOnlyKeys(body, ['filters']))
+    return bad('invalid_body', 'Body must be an object with only filters');
+  return { filters: parseViewConfig(body).filters };
+}
+
 export function parseViewOrderBody(input: unknown): string[] {
   if (!isPlainObject(input) || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'viewIds'))
     return bad('invalid_body', 'Body must be an object with only viewIds');
@@ -884,6 +896,15 @@ export function validateRowsQuery(
 ): ValidatedViewRowsQuery {
   const config = validateViewConfigForTypes(types, { filters, sorts });
   return validateStoredViewRowsQuery(types, config, validateListRowsPage(page, 'invalid_body'));
+}
+
+/** Checks the filters of a count exactly like those of a query. */
+export function validateRowCountFilters(
+  types: ReadonlyMap<string, string>,
+  filters: DatabaseViewConfigDto['filters'],
+): readonly ValidatedListRowsFilter[] {
+  const config = validateViewConfigForTypes(types, { filters });
+  return validateStoredViewRowsQuery(types, config).filters;
 }
 
 const rawViewConfigJson = new WeakMap<DatabaseViewDto, string>();
@@ -1224,6 +1245,29 @@ function limitSql(page: ListRowsPage | undefined, bind: (v: unknown) => string):
 }
 
 /**
+ * Selects from the rows of a data source that match every filter and whose page the reader may see.
+ * Row queries and counts both come from here, so they always agree on the rows. `tail` returns what
+ * follows the conditions and binds its parameters after the filters and before the reader.
+ */
+function selectRowsSql(
+  columns: string,
+  [wsId, dsId, readerId]: readonly [wsId: string, dsId: string, readerId: string | null],
+  filters: readonly ValidatedListRowsFilter[],
+  tail: (bind: (v: unknown) => string) => string,
+): CompiledListRowsSql {
+  const params: unknown[] = [wsId, dsId];
+  const bind = (v: unknown): string => {
+    params.push(v);
+    return '$' + String(params.length);
+  };
+  const from = ' FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2';
+  const where = filters.map((filter) => ' AND ' + filterFragment(filter, bind)).join('');
+  const rest = tail(bind);
+  const visible = readerId === null ? '' : visibleRowSql(bind(readerId));
+  return { sql: 'SELECT ' + columns + from + where + visible + rest, params };
+}
+
+/**
  * Builds the row query of a view config, saved or not: every filter joined with `AND`, the sorts in
  * their order, and `r.id ASC` once as the last tie-break. Placeholders are `$1` = `wsId`, `$2` =
  * `dsId`, then the filter key/value parameters (key only for `is_empty`/`is_not_empty`), then one key
@@ -1240,16 +1284,21 @@ export function buildViewRowsSql(
   query: ValidatedViewRowsQuery,
   readerId: string | null,
 ): CompiledListRowsSql {
-  const params: unknown[] = [wsId, dsId];
-  const bind = (v: unknown): string => {
-    params.push(v);
-    return '$' + String(params.length);
-  };
-  const where = query.filters.map((filter) => ' AND ' + filterFragment(filter, bind)).join('');
-  const order = [...query.sorts.map((sort) => sortFragment(sort, bind)), 'r.id ASC'].join(', ');
-  const limit = limitSql(query.page, bind);
-  const visible = readerId === null ? '' : visibleRowSql(bind(readerId));
-  return { sql: BASE_SQL + where + visible + ' ORDER BY ' + order + limit, params };
+  const target = [wsId, dsId, readerId] as const;
+  return selectRowsSql('r.id, r.page_id, r.values', target, query.filters, (bind) => {
+    const order = [...query.sorts.map((sort) => sortFragment(sort, bind)), 'r.id ASC'].join(', ');
+    return ' ORDER BY ' + order + limitSql(query.page, bind);
+  });
+}
+
+/** Counts the rows that `buildViewRowsSql` returns over all pages for the same filters and reader. */
+export function buildRowCountSql(
+  wsId: string,
+  dsId: string,
+  filters: readonly ValidatedListRowsFilter[],
+  readerId: string,
+): CompiledListRowsSql {
+  return selectRowsSql('count(*)::int AS count', [wsId, dsId, readerId], filters, () => '');
 }
 
 /** The same query for the one optional filter and sort of a row list. */

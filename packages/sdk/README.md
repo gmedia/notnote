@@ -148,3 +148,5 @@ A failed call rejects with a `NotNoteError`, which has a stable `code`. When the
 | `network_error`         | The request could not be sent, or the connection was lost.                                                 |
 
 `client.request()` sends any other request. It does not check the shape of the response.
+
+The other methods call `client.request`, so code that replaces it on the client, for example to log requests, sees their calls too. The exception is `members.add`: it needs the status of the response, which `request` does not return. To see every request, pass your own `fetchImpl` to `createClient`.

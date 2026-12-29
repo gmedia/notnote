@@ -823,6 +823,22 @@ describe('details of typed methods', () => {
     const error = await errorOf(members.add(WORKSPACE_ID, USER_ID));
     expect(error.code).toBe('invalid_response');
   });
+
+  it('calls client.request for every method but members.add, which needs the status', async () => {
+    const direct: string[] = [];
+    for (const method of METHODS) {
+      const fetchImpl = answering(success(method));
+      const client = clientWith(fetchImpl);
+      const request = vi.spyOn(client, 'request');
+      await method.call(client, IDS);
+
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      if (request.mock.calls.length === 0) {
+        direct.push(method.name);
+      }
+    }
+    expect(direct).toEqual(['members.add']);
+  });
 });
 
 describe('property names in a path', () => {
@@ -869,7 +885,7 @@ describe('property names in a path', () => {
     }
   });
 
-  it.each(['', '.', '..', '\ud800'])('refuse %j before a request', async (name) => {
+  it.each(['', '.', '..', '\ud800', 'a\udc00b'])('refuse %j before a request', async (name) => {
     const fetchImpl = answering(() => Response.json(PROPERTY));
     for (const call of callsWith(clientWith(fetchImpl), name)) {
       expect((await errorOf(call())).code).toBe('invalid_property_name');
