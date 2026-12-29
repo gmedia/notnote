@@ -1,4 +1,14 @@
 import { NotNoteError } from '@notnote/shared';
+import type { SendRequest } from './api-call.js';
+import { createPagesApi, type PagesApi } from './pages.js';
+import { createSearchApi, type SearchApi } from './search.js';
+import { createWorkspacesApi, type WorkspacesApi } from './workspaces.js';
+
+export type { SdkReadOptions, SdkWriteOptions } from './api-call.js';
+export { PAGE_KINDS } from './pages.js';
+export type { CreatePageInput, Page, PageBreadcrumbs, PageKind, PagesApi } from './pages.js';
+export type { SearchApi, SearchResult } from './search.js';
+export type { CreateWorkspaceInput, Workspace, WorkspacesApi } from './workspaces.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -44,6 +54,9 @@ export interface NotNoteClient {
   readonly baseUrl: string;
   request<T>(path: string, init?: SdkRequestInit): Promise<T>;
   health(options?: HealthOptions): Promise<HealthResponse>;
+  readonly workspaces: WorkspacesApi;
+  readonly pages: PagesApi;
+  readonly search: SearchApi;
 }
 
 export class NotNoteHttpError extends NotNoteError {
@@ -89,6 +102,8 @@ export function createClient(options: SdkOptions): NotNoteClient {
   }
 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+
+  const send: SendRequest = (path, init) => client.request<unknown>(path, init);
 
   const client: NotNoteClient = {
     baseUrl,
@@ -213,6 +228,9 @@ export function createClient(options: SdkOptions): NotNoteClient {
     async health(options?: HealthOptions): Promise<HealthResponse> {
       return client.request<HealthResponse>('/v1/health', options);
     },
+    workspaces: createWorkspacesApi(send),
+    pages: createPagesApi(send),
+    search: createSearchApi(send),
   };
 
   return client;
