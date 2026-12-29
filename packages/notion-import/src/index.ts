@@ -193,3 +193,14 @@ export type {
   FetchBlockTreeOptions,
   SkippedBlockChildren,
 } from './block-tree.js';
+export { mapNotionBlocks } from './block-mapping.js';
+export type {
+  BlockLinkTotals,
+  BlockLoss,
+  BlockMapping,
+  BlockPlaceholder,
+  LossyBlock,
+  MappedBlock,
+  MappedBlockProps,
+  NotionHostedFile,
+} from './block-mapping.js';
