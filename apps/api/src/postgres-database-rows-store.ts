@@ -9,6 +9,7 @@ import {
   firstTitleProperty,
   isDatabaseGrantLevel,
   isPlainObject,
+  parsePropertyOrderBody,
   parseRowPatchBody,
   readStoredViewConfig,
 } from './database-rows.js';
@@ -108,6 +109,8 @@ export const NEXT_PROPERTY_POSITION_SQL =
   'SELECT COALESCE((SELECT max(position) + 1 FROM properties WHERE workspace_id = $1 AND data_source_id = $2), 0)::int AS position';
 export const INSERT_PROPERTY_COLUMN_SQL =
   'INSERT INTO properties (workspace_id, data_source_id, name, type, position) VALUES ($1, $2, $3, $4, $5) RETURNING name, type, position';
+export const UPDATE_PROPERTY_POSITION_SQL =
+  'UPDATE properties SET position = $3, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND name = $4';
 export const SELECT_DATABASE_ID_SQL =
   'SELECT id FROM databases WHERE workspace_id = $1 AND id = $2';
 export const DATABASE_TARGET_MEMBERSHIP_SQL =
@@ -189,6 +192,16 @@ const PROPERTY_TYPE_SET: ReadonlySet<string> = new Set<string>(DATABASE_PROPERTY
 
 function isDatabasePropertyType(value: unknown): value is DatabasePropertyType {
   return typeof value === 'string' && PROPERTY_TYPE_SET.has(value);
+}
+
+function toPropertyDtos(rows: readonly DbRow[]): DatabasePropertyDto[] {
+  const out: DatabasePropertyDto[] = [];
+  for (const { name, type, position } of rows) {
+    if (typeof name !== 'string' || !isDatabasePropertyType(type)) continue;
+    if (typeof position !== 'number' || !Number.isInteger(position)) continue;
+    out.push({ name, type, position });
+  }
+  return out;
 }
 
 function toCreatedDatabaseDtos(
@@ -632,6 +645,30 @@ export function createPostgresDatabaseRowsStore(
       });
     },
 
+    async reorderProperties(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const names = parsePropertyOrderBody(body);
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, ws, ds);
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const existing = await client.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
+        const existingNames = new Set(existing.rows.map((row) => String(row.name)));
+        if (names.length !== existingNames.size || names.some((name) => !existingNames.has(name))) {
+          throw new NotNoteError(
+            'invalid_body',
+            'names must contain exactly all property names of this data source',
+          );
+        }
+        for (const [position, name] of names.entries()) {
+          await client.query(UPDATE_PROPERTY_POSITION_SQL, [ws, ds, position, name]);
+        }
+        const res = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
+        return toPropertyDtos(res.rows);
+      });
+    },
+
     async listDataSourceProperties(userId, wsId, dsId) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
@@ -639,14 +676,7 @@ export function createPostgresDatabaseRowsStore(
         await member(client, ws, userId);
         await dsProps(client, ws, ds);
         const res = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
-        const out: DatabasePropertyDto[] = [];
-        for (const row of res.rows) {
-          const { name, type, position } = row;
-          if (typeof name !== 'string' || !isDatabasePropertyType(type)) continue;
-          if (typeof position !== 'number' || !Number.isInteger(position)) continue;
-          out.push({ name, type, position });
-        }
-        return out;
+        return toPropertyDtos(res.rows);
       });
     },
 

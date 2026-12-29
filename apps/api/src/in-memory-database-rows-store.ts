@@ -4,6 +4,7 @@ import {
   firstTitleProperty,
   isDatabaseGrantLevel,
   isPlainObject,
+  parsePropertyOrderBody,
   parseRowPatchBody,
   parseViewBody,
   parseViewOrderBody,
@@ -566,6 +567,28 @@ export function createInMemoryDatabaseRowsStore(
       };
       propsByDs.set(key(ws, ds), [...list, rec]);
       return { name: rec.name, type: rec.type, position: rec.position };
+    },
+
+    async reorderProperties(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const names = parsePropertyOrderBody(body);
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const existing = new Map((propsByDs.get(key(ws, ds)) ?? []).map((p) => [p.name, p]));
+      const reordered: PropRec[] = [];
+      for (const [position, name] of names.entries()) {
+        const rec = existing.get(name);
+        if (rec !== undefined) reordered.push({ ...rec, position });
+      }
+      if (names.length !== existing.size || reordered.length !== existing.size) {
+        throw new NotNoteError(
+          'invalid_body',
+          'names must contain exactly all property names of this data source',
+        );
+      }
+      propsByDs.set(key(ws, ds), reordered);
+      return reordered.map((p) => ({ name: p.name, type: p.type, position: p.position }));
     },
 
     async listDataSourceProperties(userId, wsId, dsId) {

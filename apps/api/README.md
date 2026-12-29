@@ -90,7 +90,7 @@ Errors use the envelope `{ "error": { "code": string, "message": string } }` wit
 | `invalid_page_id`         | 400  | Path page id is not a UUID                                                                                                  |
 | `invalid_data_source_id`  | 400  | Path data source id is not a UUID                                                                                           |
 | `invalid_body`            | 400  | Bad field type, blank/NUL field, non-UUID `parentId`, empty PATCH, invalid update base64/size, or oversize update JSON body |
-| `invalid_json`            | 400  | Empty body, malformed JSON, or non-object JSON                                                                              |
+| `invalid_json`            | 400  | Empty body, malformed JSON, or non-object JSON (`invalid_body` on `PUT .../properties-order`)                               |
 | `invalid_query`           | 400  | Invalid `afterSeq`/`limit` or invalid/missing search `q`                                                                    |
 | `payload_too_large`       | 413  | JSON body exceeds 1 MiB (`connection: close`)                                                                               |
 | `method_not_allowed`      | 405  | Wrong method on a matched route (`Allow` header set)                                                                        |
