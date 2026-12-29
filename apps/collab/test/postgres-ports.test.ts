@@ -13,6 +13,7 @@ import {
   createPostgresPersistUpdate,
 } from '../src/postgres-ports';
 import { createRoomRegistry, enqueueRoomTask } from '../src/room';
+import { HONEST, brokenUpdate, honestUpdates, textOf } from './broken-updates';
 
 const WS = '11111111-1111-4111-8111-111111111111';
 const PAGE = '22222222-2222-4222-8222-222222222222';
@@ -273,6 +274,55 @@ describe('room registry and serial queue', () => {
     await first.ready;
     expect(first.doc.getText('content').toString()).toBe('hello world');
     registry.closeAll();
+  });
+
+  it.each([
+    ['good rows', []],
+    ['a row that needs the second pass', [brokenUpdate(HONEST, 5)]],
+  ])('lets other work run while a page with many updates loads: %s', async (_name, broken) => {
+    const [first, second] = honestUpdates();
+    const rows = [first, ...broken, second, ...Array.from({ length: 100 }, () => second)];
+    // Every look at the clock takes 10 ms, so a turn is due after a few rows.
+    let time = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (time += 10));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let turns = 0;
+    let loading = true;
+    const watch = (): void => {
+      turns += 1;
+      if (loading) setImmediate(watch);
+    };
+    try {
+      const room = createRoomRegistry().getOrCreate(WS, PAGE, async () => rows);
+      watch();
+      await room.ready;
+      expect(turns).toBeGreaterThan(rows.length / 4);
+      expect(textOf(room.doc)).toBe('helloabc');
+      expect(errorSpy).toHaveBeenCalledTimes(broken.length);
+    } finally {
+      loading = false;
+      errorSpy.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it('stops loading a page when its room is closed', async () => {
+    const [first] = honestUpdates();
+    let time = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (time += 10));
+    try {
+      const registry = createRoomRegistry();
+      const room = registry.getOrCreate(WS, PAGE, async () =>
+        Array.from({ length: 100 }, () => first),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      const before = time;
+      registry.closeAll();
+      await room.ready;
+      expect(time - before).toBeLessThan(100);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('runs queued tasks serially after ready and evicts empty rooms safely', async () => {

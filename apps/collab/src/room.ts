@@ -3,7 +3,7 @@ import * as Y from 'yjs';
 import { createRoomIntake } from './intake.js';
 import type { RoomIntake } from './intake.js';
 import type { LoadPageUpdatesPort } from './postgres-ports.js';
-import { createDoc, replayUpdates } from './safe-update.js';
+import { createDoc, replaySteps } from './safe-update.js';
 
 export const ROOM_ORIGIN = 'notnote-collab-room-replay';
 
@@ -36,6 +36,26 @@ export function destroyRoom(room: Room): void {
   room.doc.destroy();
 }
 
+/** How long a room load may keep the event loop before others get a turn. */
+const LOAD_SLICE_MS = 20;
+
+let lastTurn: Promise<void> = Promise.resolve();
+
+/**
+ * Waits for a turn of the event loop that no other room task or room load uses. Tasks that wait for nothing
+ * would otherwise run back to back, and frames for many rooms could keep timers, access checks and
+ * the users of other pages waiting for seconds.
+ */
+function ownTurn(): Promise<void> {
+  lastTurn = lastTurn.then(
+    () =>
+      new Promise((resolve) => {
+        setImmediate(resolve);
+      }),
+  );
+  return lastTurn;
+}
+
 async function replayRoomUpdates(
   doc: Y.Doc,
   workspaceId: string,
@@ -46,7 +66,20 @@ async function replayRoomUpdates(
   if (doc.isDestroyed) {
     return;
   }
-  const unreadable = replayUpdates(doc, updates, ROOM_ORIGIN);
+  const steps = replaySteps(doc, updates, ROOM_ORIGIN);
+  let sliceStart = performance.now();
+  let step = steps.next();
+  while (step.done !== true) {
+    if (performance.now() - sliceStart >= LOAD_SLICE_MS) {
+      await ownTurn();
+      if (doc.isDestroyed) {
+        return;
+      }
+      sliceStart = performance.now();
+    }
+    step = steps.next();
+  }
+  const unreadable = step.value;
   if (unreadable > 0) {
     console.error(`[collab] skipped ${unreadable} unreadable updates of page ${pageId}`);
   }
@@ -124,23 +157,6 @@ export function createRoomRegistry(): RoomRegistry {
       return rooms.size;
     },
   };
-}
-
-let lastTurn: Promise<void> = Promise.resolve();
-
-/**
- * Waits for a turn of the event loop that no other room task uses. Tasks that wait for nothing
- * would otherwise run back to back, and frames for many rooms could keep timers, access checks and
- * the users of other pages waiting for seconds.
- */
-function ownTurn(): Promise<void> {
-  lastTurn = lastTurn.then(
-    () =>
-      new Promise((resolve) => {
-        setImmediate(resolve);
-      }),
-  );
-  return lastTurn;
 }
 
 export function enqueueRoomTask(room: Room, task: () => Promise<void> | void): Promise<void> {
