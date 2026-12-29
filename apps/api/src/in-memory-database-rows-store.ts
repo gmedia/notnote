@@ -24,6 +24,7 @@ import {
   matchesValidatedFilter,
   toListRowsResult,
   validateListRowsQuery,
+  validateRowCountFilters,
   validateRowValues,
   validateRowsQuery,
   validateStoredViewRowsQuery,
@@ -256,6 +257,16 @@ export function createInMemoryDatabaseRowsStore(
 
   function readRows(ws: string, ds: string, query: ValidatedViewRowsQuery): ListRowsResult {
     return cutPage(selectRows(ws, ds, query.filters, query.sorts), query.page);
+  }
+
+  function storedQuery(
+    [ws, ds, viewId]: readonly [ws: string, ds: string, viewId: string],
+    page?: ListRowsPage,
+  ): ValidatedViewRowsQuery {
+    const view = views.get(key(ws, viewId));
+    if (view === undefined || view.workspaceId !== ws || view.dataSourceId !== ds)
+      throw new NotNoteError('view_not_found', 'View not found');
+    return validateStoredViewRowsQuery(typeMap(ws, ds), view.config, page);
   }
 
   function databaseDto(ws: string, d: DbRec): CreatedDatabaseDto | undefined {
@@ -512,10 +523,7 @@ export function createInMemoryDatabaseRowsStore(
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
-      const view = views.get(key(ws, vid));
-      if (view === undefined || view.workspaceId !== ws || view.dataSourceId !== ds)
-        throw new NotNoteError('view_not_found', 'View not found');
-      const query = validateStoredViewRowsQuery(typeMap(ws, ds), view.config, page);
+      const query = storedQuery([ws, ds, vid], page);
       const result = readRows(ws, ds, query);
       return query.page === undefined ? result.rows : result;
     },
@@ -526,6 +534,22 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
       return readRows(ws, ds, validateRowsQuery(typeMap(ws, ds), query));
+    },
+
+    async countRows(userId, wsId, dsId, source) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const wanted =
+        'viewId' in source
+          ? { viewId: requireUuid(source.viewId, 'invalid_body', 'View ID') }
+          : source;
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'read');
+      const filters =
+        'viewId' in wanted
+          ? storedQuery([ws, ds, wanted.viewId]).filters
+          : validateRowCountFilters(typeMap(ws, ds), wanted.filters);
+      return selectRows(ws, ds, filters, []).length;
     },
 
     async createView(userId, wsId, dsId, body: unknown) {
