@@ -73,6 +73,42 @@ describe('listViewRowsPage', () => {
   });
 });
 
+describe('queryRowsPage', () => {
+  const config = { filters: [], sorts: [] };
+  const page = { limit: 200, offset: 0 };
+  const apiError = { error: { code: 'invalid_body', message: 'Bad filter' } };
+
+  it.each<[string, number, unknown, string | null, string]>([
+    ['an API error', 400, apiError, 'invalid_body', 'Bad filter'],
+    ['an error without details', 404, { rows: [] }, null, 'Request failed with status 404'],
+    [
+      'an error that looks like a page',
+      500,
+      { rows: [row('a')], nextOffset: null },
+      null,
+      'Request failed with status 500',
+    ],
+  ])('reports the status of %s', async (_label, status, body, code, message) => {
+    const { client } = clientReturning(body, status);
+    const error: unknown = await client
+      .queryRowsPage('ds', config, page)
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ApiClientError);
+    expect(error).toMatchObject({ status, code, message });
+  });
+
+  it.each<[string, unknown]>([
+    ['an error', apiError],
+    ['a missing nextOffset', { rows: [] }],
+  ])('rejects a 200 response with %s as invalid_response', async (_label, body) => {
+    const { client } = clientReturning(body);
+    await expect(client.queryRowsPage('ds', config, page)).rejects.toMatchObject({
+      status: 200,
+      code: 'invalid_response',
+    });
+  });
+});
+
 describe('several filters and sorts', () => {
   const query = {
     filters: [

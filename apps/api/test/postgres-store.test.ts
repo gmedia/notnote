@@ -13,6 +13,7 @@ import {
   INSERT_MEMBERSHIP_SQL,
   INSERT_PAGE_SQL,
   INSERT_WORKSPACE_SQL,
+  LOCK_ROW_OF_PAGE_SQL,
   LOCK_WORKSPACE_SQL,
   MEMBERSHIP_SQL,
   PAGE_ID_SQL,
@@ -115,6 +116,7 @@ const DOMAIN_SQL_SET = new Set(
     CHILD_PAGE_SQL,
     INSERT_PAGE_SQL,
     UPDATE_PAGE_SQL,
+    LOCK_ROW_OF_PAGE_SQL,
     DELETE_PAGE_SQL,
     INSERT_ANCESTOR_SQL,
     DELETE_ANCESTORS_SQL,
@@ -442,6 +444,8 @@ class FakePool {
               rowCount: 1,
             };
           }
+          case normalizeSql(LOCK_ROW_OF_PAGE_SQL):
+            return { rows: [], rowCount: 0 };
           case normalizeSql(DELETE_PAGE_SQL): {
             if (
               state.pages.some(

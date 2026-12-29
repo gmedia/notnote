@@ -6604,3 +6604,229 @@ test('row count over Postgres RLS', { timeout: 120_000 }, async (t) => {
     });
   });
 });
+
+test('bulk row changes over Postgres RLS', { timeout: 180_000 }, async (t) => {
+  await withAccessServer(async ({ ws, uid, adminPool, call, duringLock }) => {
+    const root = '/v1/workspaces/' + ws;
+    const made = async (path: string, body: unknown): Promise<Record<string, unknown>> => {
+      const r = await call('owner', 'POST', path, body);
+      assert.equal(r.status, 201, r.text);
+      return r.json as Record<string, unknown>;
+    };
+    const props = [p('Name', 'title'), p('Points', 'number')];
+    const { dataSourceId } = await made(dbP(ws), { title: 'Bulk', properties: props });
+    const src = root + '/data-sources/' + String(dataSourceId);
+    const add = async (count: number): Promise<RowDto[]> => {
+      const items = Array.from({ length: count }, (_, i) => ({
+        values: { Name: 'n' + String(i), Points: i },
+      }));
+      return rowsOf(await made(src + '/bulk-rows', { items }));
+    };
+    const update = (who: AccessUser, rows: readonly RowDto[], values: object) =>
+      call(who, 'POST', src + '/bulk-rows/update', {
+        items: rows.map((row) => ({ rowId: row.id, values })),
+      });
+    const remove = (who: AccessUser, rows: readonly RowDto[]) =>
+      call(who, 'POST', src + '/bulk-rows/delete', { rowIds: rows.map((row) => row.id) });
+    const state = async () =>
+      (
+        await adminPool.query(
+          "SELECT 'row' AS kind, id, xmin::text FROM rows UNION ALL SELECT 'page', id, xmin::text FROM pages ORDER BY kind, id",
+        )
+      ).rows;
+    const failed = (r: AccessReply, status: number, code: string, index?: number) => {
+      const error = (r.json as { error: { index?: number } }).error;
+      assert.deepEqual([r.status, r.code, error.index], [status, code, index], r.text);
+    };
+    const statuses = (replies: readonly AccessReply[]) => replies.map((r) => r.status);
+    const pageGrant = (row: RowDto) => root + '/pages/' + row.pageId + '/grants/' + uid.guest;
+    const grant = async (row: RowDto, level: string) =>
+      assert.equal((await call('owner', 'PUT', pageGrant(row), { level })).status, 200);
+    const missing: RowDto = { id: randomUUID(), pageId: randomUUID(), values: {} };
+
+    await t.test('updates 50 rows and their titles, then deletes them', async () => {
+      const [kept] = await add(1);
+      assert.ok(kept);
+      const rows = (await add(50)).reverse();
+      const items = rows.map((row, i) => ({
+        rowId: row.id,
+        values: i % 2 === 0 ? { Name: 'new ' + String(i) } : { Points: -i },
+      }));
+      const r = await call('guest', 'POST', src + '/bulk-rows/update', { items });
+      assert.equal(r.status, 200, r.text);
+      const expected = rows.map((row, i) => ({
+        ...row,
+        values: { ...row.values, ...items[i]?.values },
+      }));
+      assert.deepEqual(rowsOf(r.json), expected);
+      const stored = await adminPool.query<{ id: string; name: string; title: string }>(
+        "SELECT r.id, r.values ->> 'Name' AS name, p.title FROM rows r JOIN pages p ON p.id = r.page_id WHERE r.id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], r.id)",
+        [rows.map((row) => row.id)],
+      );
+      assert.deepEqual(
+        stored.rows,
+        expected.map(({ id, values: { Name: name } }) => ({ id, name, title: name })),
+      );
+      const deleted = await remove('guest', rows);
+      assert.deepEqual([deleted.status, deleted.text], [204, '']);
+      const left = await adminPool.query('SELECT id FROM pages WHERE id = ANY($1::uuid[])', [
+        [kept, ...rows].map((row) => row.pageId),
+      ]);
+      assert.deepEqual(left.rows, [{ id: kept.pageId }]);
+      assert.deepEqual(rowsOf((await call('owner', 'GET', src + '/rows')).json), [kept]);
+    });
+
+    await t.test(
+      'changes nothing when one row fails, and hides rows like missing ones',
+      async () => {
+        const [a, b, hidden, readOnly] = await add(4);
+        assert.ok(a && b && hidden && readOnly);
+        await grant(hidden, 'none');
+        await grant(readOnly, 'read');
+        const before = await state();
+        const good = { Points: 7 };
+        const late = [
+          { rowId: a.id, values: good },
+          { rowId: b.id, values: { Points: 'text' } },
+        ];
+        failed(
+          await call('guest', 'POST', src + '/bulk-rows/update', { items: late }),
+          400,
+          'invalid_body',
+          1,
+        );
+        for (const send of [
+          (rows: RowDto[]) => update('guest', rows, good),
+          (rows: RowDto[]) => update('guest', rows, { Gone: 1 }),
+          (rows: RowDto[]) => remove('guest', rows),
+        ]) {
+          const [unseen, absent] = [await send([hidden, a, b]), await send([missing, a, b])];
+          failed(unseen, 404, 'row_not_found', 0);
+          assert.equal(unseen.text, absent.text);
+        }
+        for (const send of [
+          await update('guest', [a, b, hidden], good),
+          await remove('guest', [a, b, hidden]),
+        ])
+          failed(send, 404, 'row_not_found', 2);
+        failed(await update('guest', [a, readOnly, hidden], good), 403, 'forbidden', 1);
+        failed(await remove('guest', [a, readOnly, hidden]), 403, 'forbidden', 1);
+        assert.deepEqual(await state(), before);
+        assert.equal((await update('owner', [a, hidden, readOnly], good)).status, 200);
+        assert.equal((await remove('owner', [a, b, hidden, readOnly])).status, 204);
+      },
+    );
+
+    await t.test('deletes a row with child pages only after its children', async () => {
+      const [a, parent, child] = await add(3);
+      assert.ok(a && parent && child);
+      const nested = await made(root + '/pages', { title: 'Nested', parentId: parent.pageId });
+      const before = await state();
+      failed(await remove('owner', [a, parent]), 409, 'page_has_children', 1);
+      failed(await remove('owner', [child, parent]), 409, 'page_has_children', 1);
+      assert.deepEqual(await state(), before);
+      assert.equal(
+        (await call('owner', 'DELETE', '/v1/pages/' + String(nested['id']))).status,
+        204,
+      );
+      const move = { parentId: parent.pageId };
+      assert.equal((await call('owner', 'PATCH', '/v1/pages/' + child.pageId, move)).status, 200);
+      failed(await remove('owner', [a, parent, child]), 409, 'page_has_children', 1);
+      assert.equal((await remove('owner', [child, parent, a])).status, 204);
+    });
+
+    await t.test('overlapping requests in opposite order all finish', async () => {
+      const rows = await add(20);
+      const reversed = [...rows].reverse();
+      const middle = rows[10];
+      assert.ok(middle);
+      const waited = await duringLock(
+        ['SELECT id FROM rows WHERE id = $1 FOR UPDATE', [middle.id]],
+        () => [
+          update('owner', rows, { Name: 'first' }),
+          update('guest', reversed, { Name: 'second' }),
+          call('guest', 'PATCH', src + '/rows/' + middle.id, { values: { Points: 1 } }),
+        ],
+        async () => undefined,
+      );
+      assert.deepEqual(statuses(waited), [200, 200, 200]);
+      for (let round = 0; round < 15; round += 1) {
+        const replies = await Promise.all([
+          update('owner', rows, { Name: 'a' + String(round) }),
+          update('guest', reversed, { Name: 'b' + String(round) }),
+          call('owner', 'PATCH', src + '/rows/' + middle.id, { values: { Name: 'c' } }),
+          update('guest', reversed.slice(5), { Points: round }),
+        ]);
+        assert.deepEqual(statuses(replies), [200, 200, 200, 200]);
+      }
+      const names = rowsOf((await call('owner', 'GET', src + '/rows')).json)
+        .filter((row) => rows.some(({ id }) => id === row.id && id !== middle.id))
+        .map((row) => row.values['Name']);
+      assert.equal(new Set(names).size, 1, 'one request must win for all of its rows');
+
+      const mixed = await Promise.all([
+        remove('owner', rows),
+        remove('guest', reversed),
+        update('guest', reversed, { Points: 0 }),
+      ]);
+      assert.deepEqual(statuses(mixed.slice(0, 2)).sort(), [204, 404]);
+      assert.ok([200, 404].includes(mixed[2]?.status ?? 0), mixed[2]?.text);
+    });
+
+    await t.test('an update and the deletion of one of its row pages both finish', async () => {
+      const [low, high] = (await add(2)).sort((a, b) => (a.id < b.id ? -1 : 1));
+      assert.ok(low && high);
+      const replies = await duringLock(
+        ['SELECT id FROM rows WHERE id = $1 FOR UPDATE', [high.id]],
+        () => [
+          update('owner', [high, low], { Name: 'late' }),
+          // Starts when the update already holds the lower row and waits for the higher one.
+          new Promise((resolve) => setTimeout(resolve, 500)).then(() =>
+            call('owner', 'DELETE', '/v1/pages/' + low.pageId),
+          ),
+        ],
+        async () => undefined,
+      );
+      assert.deepEqual(statuses(replies), [200, 204]);
+    });
+
+    await t.test('sees a revocation that is committed during the wait', async () => {
+      const [a, b] = await add(2);
+      assert.ok(a && b);
+      const deny = (row: RowDto) => (holder: PoolClient) =>
+        holder.query(
+          "INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, 'none')",
+          [ws, row.pageId, uid.guest],
+        );
+      const [edit] = await duringLock(
+        ['SELECT id FROM rows WHERE id = $1 FOR UPDATE', [a.id]],
+        () => [update('guest', [a, b], { Points: 9 })],
+        deny(b),
+      );
+      assert.ok(edit);
+      failed(edit, 404, 'row_not_found', 1);
+      const [removal] = await duringLock(
+        ['SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [ws]],
+        () => [remove('guest', [a, b])],
+        deny(a),
+      );
+      assert.ok(removal);
+      failed(removal, 404, 'row_not_found', 0);
+    });
+
+    await t.test('a non-member gets the answer of the rows endpoint', async () => {
+      await adminPool.query('DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2', [
+        ws,
+        uid.guest,
+      ]);
+      const before = await state();
+      const listed = await call('guest', 'GET', src + '/rows');
+      const rows = rowsOf((await call('owner', 'GET', src + '/rows')).json);
+      for (const r of [await update('guest', rows, { Points: 9 }), await remove('guest', rows)]) {
+        failed(r, 404, 'workspace_not_found');
+        assert.equal(r.text, listed.text);
+      }
+      assert.deepEqual(await state(), before);
+    });
+  });
+});

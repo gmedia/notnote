@@ -391,7 +391,8 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     listViewRowsPage: (dataSourceId, viewId, page) =>
       requestRowsPage(`${viewPath(dataSourceId, viewId)}/rows`, new URLSearchParams(), page),
     queryRowsPage: async (dataSourceId, { filters, sorts }, { limit, offset }) => {
-      // This only reads, so a failure must not be reported as a lost change.
+      // `request` throws the API error for every status that is not 2xx, as for all other calls.
+      // `requestJson` would also report a failed POST as a lost change, but this one only reads.
       const body = { filters, sorts, limit, offset };
       const res = await request(`${rowsPath(dataSourceId)}/query`, 'POST', body);
       return readRowsPage(await res.json());
