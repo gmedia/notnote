@@ -71,6 +71,8 @@ export type {
 } from './row-edit-model.js';
 export { DatabasePanel, boardCandidatesFor } from './components/database-panel.js';
 export type { GroupCandidate } from './components/database-panel.js';
+export { RenameDatabaseForm } from './components/rename-database-form.js';
+export type { RenameDatabaseFormProps } from './components/rename-database-form.js';
 export { groupRowsForBoard, pickBoardGroupProperty } from './board-model.js';
 export type { BoardColumn, BoardRowLike } from './board-model.js';
 export {
