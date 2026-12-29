@@ -13,6 +13,7 @@ import { createRevalidationManager, parseRevalidateInterval } from './revalidati
 import type { ScheduleRevalidation } from './revalidation.js';
 import { parseLivenessInterval, createLivenessManager } from './liveness.js';
 import type { ScheduleLiveness } from './liveness.js';
+import { MAX_FRAME_BYTES } from './protocol.js';
 import { createRoomRegistry } from './room.js';
 import {
   conciseErrorMessage,
@@ -79,13 +80,14 @@ export async function createCollabServer(
     options.persistUpdate ?? createPostgresPersistUpdate(pool);
   const loadPageUpdates: LoadPageUpdatesPort =
     options.loadPageUpdates ?? createPostgresLoadPageUpdates(pool);
+  const now = options.now ?? (() => performance.now());
   const revalidation = createRevalidationManager({
     authorize,
     intervalMs: revalidateIntervalMs,
     ...(options.scheduleRevalidation !== undefined
       ? { scheduleRevalidation: options.scheduleRevalidation }
       : {}),
-    ...(options.now !== undefined ? { now: options.now } : {}),
+    now,
   });
   const liveness = createLivenessManager({
     intervalMs: livenessIntervalMs,
@@ -95,18 +97,18 @@ export async function createCollabServer(
   });
 
   const rooms = createRoomRegistry();
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES });
   const httpServer = createServer(handleHttpRequest);
   let closing = false;
   let closePromise: Promise<void> | null = null;
   const sessions = createSessionManager({
     rooms,
-    authorize,
     loadPageUpdates,
     persistUpdate,
     revalidation,
     liveness,
     isClosing: () => closing,
+    now,
   });
 
   httpServer.on('upgrade', (request, rawSocket: Duplex, head: Buffer) => {
@@ -176,10 +178,9 @@ export async function createCollabServer(
       wss,
       sockets: sessions.sockets,
       rooms,
-      stopTimers: () => {
-        revalidation.stopAll();
-        liveness.stopAll();
-      },
+      hasUnsavedUpdates: sessions.hasUnsavedUpdates,
+      stopLiveness: () => liveness.stopAll(),
+      stopRevalidation: () => revalidation.stopAll(),
       closePool: () => serverPool.close(),
     });
   };

@@ -293,8 +293,8 @@ describe('room registry and serial queue', () => {
     const secondTask = enqueueRoomTask(room, () => {
       order.push('second');
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(order).toEqual(['start']));
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(order).toEqual(['start']);
     unblock?.();
     await Promise.all([firstTask, secondTask]);
