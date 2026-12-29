@@ -219,7 +219,7 @@ function plainSpan(text: string, link: string | null = null): RichTextSpan {
   return { text, annotations: PLAIN, link };
 }
 
-function plainText(spans: readonly RichTextSpan[] = []): string {
+export function plainText(spans: readonly RichTextSpan[] = []): string {
   return spans.map((span) => span.text).join('');
 }
 
@@ -378,13 +378,13 @@ function linkLines({ type, text = [], url = '' }: MarkdownBlock): string[] | nul
   );
 }
 
-interface TableParts {
+export interface TableParts {
   readonly rows: readonly MarkdownBlock[];
   /** Blocks that cannot be in a Markdown table. They follow it. */
   readonly rest: readonly MarkdownBlock[];
 }
 
-function splitTable(block: MarkdownBlock): TableParts {
+export function splitTable(block: MarkdownBlock): TableParts {
   if (block.type === 'table_row') return { rows: [block], rest: block.children ?? [] };
   const rows: MarkdownBlock[] = [];
   const rest: MarkdownBlock[] = [];

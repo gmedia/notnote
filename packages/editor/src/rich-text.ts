@@ -24,6 +24,18 @@ export function isSafeLink(link: string): boolean {
   }
 }
 
+export function escapeText(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('\u00a0', '&nbsp;');
+}
+
+export function escapeAttribute(value: string): string {
+  return escapeText(value).replaceAll('"', '&quot;');
+}
+
 export function sameAnnotations(
   left: RichTextSpan['annotations'],
   right: RichTextSpan['annotations'],
