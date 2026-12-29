@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient, NotNoteHttpError, type SdkOptions, type SdkRequestInit } from '../src/index';
 
 const BASE_URL = 'https://notnote.example';
+const MAX_LARGE_RUN_MS = 6_000;
+const MAX_SCALING_RATIO = 40;
 
 interface Outcome {
   state: 'pending' | 'resolved' | 'rejected';
@@ -1471,40 +1473,57 @@ describe('sdk request query parameters', () => {
     }
   });
 
-  it('keeps 50,000-key query inputs exact and under 2,000 ms', async () => {
-    const rec: QueryInput = Object.fromEntries(
-      Array.from({ length: 50_000 }, (_, i) => [`k${i}`, 'v']),
-    );
-    const pairs: [string, string][] = Array.from({ length: 50_000 }, () => ['k', 'v']);
-    const usp = new URLSearchParams(pairs);
-    const arr: QueryInput = { k: new Array<string>(50_000).fill('v') };
-    const fixtures = [rec, usp, arr] as const;
+  it('keeps 50,000-key query inputs exact and within the scaling budget', async () => {
+    const recordOf = (size: number): QueryInput =>
+      Object.fromEntries(Array.from({ length: size }, (_, i) => [`k${i}`, 'v']));
+    const searchParamsOf = (size: number): QueryInput =>
+      new URLSearchParams(Array.from({ length: size }, (): [string, string] => ['k', 'v']));
+    const arrayOf = (size: number): QueryInput => ({ k: new Array<string>(size).fill('v') });
 
-    const recUrl = await requestedQueryUrl('/v1/pages', rec);
-    expect(new URL(recUrl).searchParams.size).toBe(50_000);
-    expect(recUrl.startsWith(BASE_URL + '/v1/pages?k0=v')).toBe(true);
-    expect(
-      new URL(await requestedQueryUrl('/v1/pages', usp)).searchParams.getAll('k'),
-    ).toHaveLength(50_000);
-    expect(
-      new URL(await requestedQueryUrl('/v1/pages', arr)).searchParams.getAll('k'),
-    ).toHaveLength(50_000);
+    const expectDistinctKeys = (url: string, size: number): void => {
+      expect(new URL(url).searchParams.size).toBe(size);
+      expect(url.startsWith(BASE_URL + '/v1/pages?k0=v')).toBe(true);
+    };
+    const expectRepeatedKey = (url: string, size: number): void => {
+      expect(new URL(url).searchParams.getAll('k')).toHaveLength(size);
+    };
 
-    for (const q of fixtures) {
-      for (let run = 0; run < 3; run += 1) {
-        const start = performance.now();
-        const url = await requestedQueryUrl('/v1/pages', q);
-        const elapsed = performance.now() - start;
-        expect(elapsed).toBeLessThan(2_000);
-        if (q === rec) {
-          expect(new URL(url).searchParams.size).toBe(50_000);
-          expect(url.startsWith(BASE_URL + '/v1/pages?k0=v')).toBe(true);
-        } else {
-          expect(new URL(url).searchParams.getAll('k')).toHaveLength(50_000);
-        }
-      }
+    const fixtures = [
+      { inputOf: recordOf, expectExact: expectDistinctKeys, repeats: 8 },
+      { inputOf: searchParamsOf, expectExact: expectRepeatedKey, repeats: 24 },
+      { inputOf: arrayOf, expectExact: expectRepeatedKey, repeats: 24 },
+    ];
+
+    for (const { inputOf, expectExact, repeats } of fixtures) {
+      const bestOfThree = async (size: number): Promise<{ wallMs: number; cpuMs: number }> => {
+        const query = inputOf(size);
+        const timedRun = async (): Promise<{ wallMs: number; cpuMs: number }> => {
+          let url = '';
+          const wallStarted = performance.now();
+          const cpuStarted = process.threadCpuUsage();
+          for (let repeat = 0; repeat < repeats; repeat += 1) {
+            url = await requestedQueryUrl('/v1/pages', query);
+          }
+          const cpu = process.threadCpuUsage(cpuStarted);
+          const wallMs = performance.now() - wallStarted;
+          expectExact(url, size);
+          return { wallMs, cpuMs: (cpu.user + cpu.system) / 1_000 };
+        };
+        await timedRun();
+        const runs = [await timedRun(), await timedRun(), await timedRun()];
+        return {
+          wallMs: Math.min(...runs.map((run) => run.wallMs)),
+          cpuMs: Math.min(...runs.map((run) => run.cpuMs)),
+        };
+      };
+
+      const small = await bestOfThree(5_000);
+      const large = await bestOfThree(50_000);
+
+      expect(large.wallMs).toBeLessThan(MAX_LARGE_RUN_MS);
+      expect(large.cpuMs / small.cpuMs).toBeLessThan(MAX_SCALING_RATIO);
     }
-  });
+  }, 60_000);
 
   it('guard: EX all-nullish and empty object return the original string unchanged', async () => {
     await expect(

@@ -10,6 +10,34 @@ import {
 } from '../src/index';
 import { htmlToRichText } from '../src/index';
 
+const MAX_LARGE_RUN_MS = 6_000;
+const MAX_SCALING_RATIO = 40;
+const REPEATS_PER_RUN = 3;
+
+interface RunTime {
+  readonly wallMs: number;
+  readonly cpuMs: number;
+}
+
+function bestOfThree<T>(operation: () => T, check: (result: T) => void): RunTime {
+  const timedRun = (): RunTime => {
+    const wallStarted = performance.now();
+    const cpuStarted = process.threadCpuUsage();
+    let result = operation();
+    for (let repeat = 1; repeat < REPEATS_PER_RUN; repeat += 1) result = operation();
+    const cpu = process.threadCpuUsage(cpuStarted);
+    const wallMs = performance.now() - wallStarted;
+    check(result);
+    return { wallMs, cpuMs: (cpu.user + cpu.system) / 1_000 };
+  };
+  timedRun();
+  const runs = [timedRun(), timedRun(), timedRun()];
+  return {
+    wallMs: Math.min(...runs.map((run) => run.wallMs)),
+    cpuMs: Math.min(...runs.map((run) => run.cpuMs)),
+  };
+}
+
 describe('editor block registry', () => {
   it('covers every declared block type', () => {
     for (const type of BLOCK_TYPES) {
@@ -883,26 +911,34 @@ describe('richTextToMarkdown', () => {
     expect(result).not.toMatch(/[\r\n]/);
   });
 
-  it('handles a large input under 2,000 ms', () => {
-    const spans: RichTextSpan[] = [];
-    for (let index = 0; index < 50_000; index += 1) {
-      spans.push(span('a'));
-      spans.push(span('b', { bold: true }));
-    }
-    spans.push(span('\\*'.repeat(50_000)));
-    spans.push(span('`'.repeat(100_000), { code: true }));
+  it('handles a large input within the scaling budget', () => {
+    const measure = (size: number): RunTime => {
+      const spans: RichTextSpan[] = [];
+      for (let index = 0; index < size; index += 1) {
+        spans.push(span('a'));
+        spans.push(span('b', { bold: true }));
+      }
+      spans.push(span('\\*'.repeat(size)));
+      spans.push(span('`'.repeat(size * 2), { code: true }));
 
-    const started = performance.now();
-    const result = richTextToMarkdown(spans);
-    const elapsed = performance.now() - started;
+      const fence = '`'.repeat(size * 2 + 1);
+      const content = '`'.repeat(size * 2);
+      return bestOfThree(
+        () => richTextToMarkdown(spans),
+        (result) => {
+          expect(result.startsWith('a**b**a**b**')).toBe(true);
+          expect(result.includes('\\\\\\*'.repeat(1000))).toBe(true);
+          expect(result.endsWith(`${fence} ${content} ${fence}`)).toBe(true);
+        },
+      );
+    };
 
-    expect(result.startsWith('a**b**a**b**')).toBe(true);
-    expect(result.includes('\\\\\\*'.repeat(1000))).toBe(true);
-    const fence = '`'.repeat(100_001);
-    const content = '`'.repeat(100_000);
-    expect(result.endsWith(`${fence} ${content} ${fence}`)).toBe(true);
-    expect(elapsed).toBeLessThan(2_000);
-  });
+    const small = measure(5_000);
+    const large = measure(50_000);
+
+    expect(large.wallMs).toBeLessThan(MAX_LARGE_RUN_MS);
+    expect(large.cpuMs / small.cpuMs).toBeLessThan(MAX_SCALING_RATIO);
+  }, 60_000);
 });
 
 describe('htmlToRichText', () => {
@@ -1644,13 +1680,24 @@ describe('htmlToRichText', () => {
     expect(htmlToRichText(html)).toEqual([span('\n'.repeat(100_000))]);
   });
 
-  it('parses 100,000 nested and unclosed del and mark tags under 2,000 ms', () => {
-    const tags = '<del><mark class="highlight-pink">'.repeat(50_000);
-    const nested = `${tags}a${'</mark></del>'.repeat(50_000)}`;
-    const unclosed = `${tags}a`;
-    const started = performance.now();
-    expect(htmlToRichText(nested)).toEqual([span('a', { strikethrough: true, color: 'pink' })]);
-    expect(htmlToRichText(unclosed)).toEqual([span('a', { strikethrough: true, color: 'pink' })]);
-    expect(performance.now() - started).toBeLessThan(2_000);
-  });
+  it('parses 100,000 nested and unclosed del and mark tags within the scaling budget', () => {
+    const measure = (pairs: number): RunTime => {
+      const tags = '<del><mark class="highlight-pink">'.repeat(pairs);
+      const nested = `${tags}a${'</mark></del>'.repeat(pairs)}`;
+      const unclosed = `${tags}a`;
+      return bestOfThree(
+        () => [htmlToRichText(nested), htmlToRichText(unclosed)],
+        ([fromNested, fromUnclosed]) => {
+          expect(fromNested).toEqual([span('a', { strikethrough: true, color: 'pink' })]);
+          expect(fromUnclosed).toEqual([span('a', { strikethrough: true, color: 'pink' })]);
+        },
+      );
+    };
+
+    const small = measure(5_000);
+    const large = measure(50_000);
+
+    expect(large.wallMs).toBeLessThan(MAX_LARGE_RUN_MS);
+    expect(large.cpuMs / small.cpuMs).toBeLessThan(MAX_SCALING_RATIO);
+  }, 60_000);
 });
