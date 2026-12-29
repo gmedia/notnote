@@ -96,6 +96,12 @@ export interface DatabaseClient {
     viewId: string,
     page: RowsPageRequest,
   ): Promise<DatabaseRowsPage>;
+  /** The server applies filters and sorts that are not saved. */
+  queryRowsPage(
+    dataSourceId: string,
+    config: DatabaseViewConfigDto,
+    page: RowsPageRequest,
+  ): Promise<DatabaseRowsPage>;
   addProperty(
     dataSourceId: string,
     input: { readonly name: string; readonly type: DatabaseType },
@@ -340,6 +346,12 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     }
     return view;
   };
+  const readRowsPage = (body: unknown): DatabaseRowsPage => {
+    if (!isRowsPage(body)) {
+      throw new ApiClientError('The API returned invalid rows', 200, 'invalid_response');
+    }
+    return { rows: body.rows, nextOffset: body.nextOffset };
+  };
   const requestRowsPage = async (
     path: string,
     query: URLSearchParams,
@@ -347,11 +359,7 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
   ): Promise<DatabaseRowsPage> => {
     query.set('limit', String(page.limit));
     query.set('offset', String(page.offset));
-    const body = await requestJson<unknown>(`${path}?${query}`, 'GET');
-    if (!isRowsPage(body)) {
-      throw new ApiClientError('The API returned invalid rows', 200, 'invalid_response');
-    }
-    return { rows: body.rows, nextOffset: body.nextOffset };
+    return readRowsPage(await requestJson<unknown>(`${path}?${query}`, 'GET'));
   };
   return {
     listDatabases: async () => {
@@ -382,6 +390,12 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
       requestRowsPage(rowsPath(dataSourceId), new URLSearchParams(buildRowsQuery(params)), page),
     listViewRowsPage: (dataSourceId, viewId, page) =>
       requestRowsPage(`${viewPath(dataSourceId, viewId)}/rows`, new URLSearchParams(), page),
+    queryRowsPage: async (dataSourceId, { filters, sorts }, { limit, offset }) => {
+      // This only reads, so a failure must not be reported as a lost change.
+      const body = { filters, sorts, limit, offset };
+      const res = await request(`${rowsPath(dataSourceId)}/query`, 'POST', body);
+      return readRowsPage(await res.json());
+    },
     addProperty: async (dataSourceId, input) => {
       const path = `${dataSourcePath(dataSourceId)}/properties`;
       const created = await requestJson<unknown>(path, 'POST', input);

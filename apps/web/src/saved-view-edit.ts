@@ -10,12 +10,19 @@ export interface ViewUpdateResult {
   readonly error: string | null;
 }
 
+export interface ViewReplacement {
+  /** The active lines; without them the single filter and sort are stored. */
+  readonly lines?: DatabaseViewConfigDto | null;
+  /** Says why the stored config must be kept, or null when it may be replaced. */
+  readonly refusal?: (stored: DatabaseViewConfigDto) => string | null;
+}
+
 /** Says why the filter and sort of the table must not replace the config, or null when they may. */
 export function viewUpdateRefusal(config: DatabaseViewConfigDto): string | null {
   for (const key of ['filters', 'sorts'] as const) {
     const count = config[key].length;
     if (count > 1) {
-      return `This view cannot be updated: it has ${count} ${key}, but the table supports only one`;
+      return `This view cannot be updated: it has ${count} ${key}, but the single filter and sort hold only one. Use Apply view to change all of them`;
     }
   }
   return null;
@@ -48,16 +55,18 @@ export async function updateStoredView(
   dataSourceId: string,
   viewId: string,
   controls: ViewControls,
+  { lines = null, refusal }: ViewReplacement = {},
 ): Promise<ViewUpdateResult> {
   const views = await client.listViews(dataSourceId);
   const stored = views.find((view) => view.id === viewId);
   if (stored === undefined) throw viewGone();
-  const error = viewUpdateRefusal(stored.config);
+  const tooMany = lines === null ? viewUpdateRefusal(stored.config) : null;
+  const error = tooMany ?? refusal?.(stored.config) ?? null;
   if (error !== null) return { views, error };
   const updated = await client
     .updateView(dataSourceId, viewId, {
       name: stored.name,
-      config: controlsToViewConfig(controls),
+      config: lines ?? controlsToViewConfig(controls),
     })
     .catch((err: unknown) => {
       throw isViewNotFound(err) ? viewGone() : err;

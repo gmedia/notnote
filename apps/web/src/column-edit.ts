@@ -4,10 +4,12 @@ import type {
   DatabaseClient,
   DatabasePropertyDto,
   DatabaseRowDto,
+  DatabaseViewConfigDto,
   DatabaseViewDto,
   RowFilterParams,
 } from './database-client.js';
 import type { RowsSource } from './rows-source.js';
+import type { ViewLines } from './view-lines.js';
 
 /** The column `from` is now called `to`, or it is gone when `to` is null. */
 export interface ColumnChange {
@@ -90,13 +92,35 @@ export function changeFilter<T extends RowFilterParams>(params: T, { from, to }:
   return next;
 }
 
+function changeItems<T extends { readonly prop: string }>(
+  items: readonly T[],
+  { from, to }: ColumnChange,
+): readonly T[] {
+  return items.flatMap((item) => {
+    if (item.prop !== from) return [item];
+    return to === null ? [] : [{ ...item, prop: to }];
+  });
+}
+
+/** The lines of a deleted column are removed; the other ones stay. */
+export function changeLines({ filters, sorts }: ViewLines, change: ColumnChange): ViewLines {
+  return { filters: changeItems(filters, change), sorts: changeItems(sorts, change) };
+}
+
+function changeQuery(
+  { filters, sorts }: DatabaseViewConfigDto,
+  change: ColumnChange,
+): DatabaseViewConfigDto | undefined {
+  const next = { filters: changeItems(filters, change), sorts: changeItems(sorts, change) };
+  return next.filters.length + next.sorts.length === 0 ? undefined : next;
+}
+
 /** The server never changes a view when a column is deleted, so only a new name is applied. */
-export function changeView(view: DatabaseViewDto, { from, to }: ColumnChange): DatabaseViewDto {
-  if (to === null) return view;
-  const rename = <T extends { readonly prop: string }>(item: T): T =>
-    item.prop === from ? { ...item, prop: to } : item;
+export function changeView(view: DatabaseViewDto, change: ColumnChange): DatabaseViewDto {
+  if (change.to === null) return view;
   const { filters, sorts } = view.config;
-  return { ...view, config: { filters: filters.map(rename), sorts: sorts.map(rename) } };
+  const config = { filters: changeItems(filters, change), sorts: changeItems(sorts, change) };
+  return { ...view, config };
 }
 
 export function changeViews(
@@ -107,11 +131,12 @@ export function changeViews(
 }
 
 export function changeRowsSource<T extends RowsSource>(source: T, change: ColumnChange): T {
-  const { params, view } = source;
+  const { params, view, query } = source;
   return {
     ...source,
     ...(params === undefined ? {} : { params: changeFilter(params, change) }),
     ...(view === undefined ? {} : { view: changeView(view, change) }),
+    ...(query === undefined ? {} : { query: changeQuery(query, change) }),
   };
 }
 

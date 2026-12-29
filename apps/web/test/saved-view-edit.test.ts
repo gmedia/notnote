@@ -55,7 +55,7 @@ describe('viewUpdateRefusal', () => {
     ['3 sorts', { filters: [filter], sorts: [sort, sort, sort] }],
   ])('refuses a view with %s and says why', (label, config) => {
     expect(viewUpdateRefusal(config)).toBe(
-      `This view cannot be updated: it has ${label}, but the table supports only one`,
+      `This view cannot be updated: it has ${label}, but the single filter and sort hold only one. Use Apply view to change all of them`,
     );
   });
 });
@@ -120,6 +120,21 @@ describe('updateStoredView', () => {
     expect(result.views).toEqual(stored);
     expect(result.error).toContain('it has 2 filters');
     expect(updates).toEqual([]);
+  });
+
+  it('stores several lines unless the stored config must be kept', async () => {
+    const lines = { filters: [filter, filter], sorts: [sort, sort] };
+    const stored = [view('a', 0, { filters: [filter, filter], sorts: [] })];
+    const { client, updates } = fakeClient(stored);
+    const refused = await updateStoredView(client, 'ds', 'a', controls, {
+      lines,
+      refusal: () => 'Kept',
+    });
+    expect(refused).toEqual({ views: stored, error: 'Kept' });
+    expect(updates).toEqual([]);
+    const result = await updateStoredView(client, 'ds', 'a', controls, { lines });
+    expect(result.error).toBeNull();
+    expect(updates).toEqual([['ds', 'a', { name: 'View a', config: lines }]]);
   });
 
   it('reports a view that is gone without an update', async () => {

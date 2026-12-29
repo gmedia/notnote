@@ -159,7 +159,6 @@ async function openTable(page: Page) {
     count: panel.getByTestId('db-rows-count'),
     status: panel.getByTestId('active-view-status'),
     error: panel.getByTestId('db-error'),
-    viewError: panel.getByTestId('saved-view-error'),
     loadMore: button('Load more rows'),
     row: (name: string) => panel.locator('tbody tr').filter({ hasText: name }),
     apply: async (label: string) => {
@@ -387,10 +386,6 @@ test('renaming the active view changes the status line and deleting it ends the 
   const ui = await openTable(page);
   await ui.applyRange();
   await ui.control('Saved view name').fill('Middle');
-  for (const name of ['Save view', 'Update view']) {
-    await ui.button(name).click();
-    await expect(ui.viewError).toContainText('The view "Range" is active. Use Clear view');
-  }
   await ui.button('Rename view').click();
   await expect(ui.status).toHaveText(RANGE_STATUS.replace('Range', 'Middle'));
   await expect(ui.count).toHaveText('200');

@@ -7,6 +7,7 @@ import {
   loadFirstRows,
   loadRowsPage,
 } from '../src/index.js';
+import { databaseChanges } from '../src/database-changes.js';
 import type { DatabaseRowDto, DatabaseViewDto } from '../src/index.js';
 
 const row = (id: string): DatabaseRowDto => ({ id, pageId: `page-${id}`, values: { Name: id } });
@@ -23,12 +24,14 @@ const viewRowsPath = '/v1/workspaces/ws%2F1/data-sources/ds%2F1/views/v%2F1/rows
 
 function clientReturning(body: unknown, status = 200) {
   const sent: string[] = [];
+  const bodies: unknown[] = [];
   const fetchImpl: typeof fetch = (input, init) => {
     sent.push(`${init?.method} ${String(input)}`);
+    if (init?.body !== undefined) bodies.push(JSON.parse(String(init.body)));
     return Promise.resolve(new Response(JSON.stringify(body), { status }));
   };
   const client = createDatabaseClient({ workspaceId: 'ws/1', subject: 'alice', fetchImpl });
-  return { client, sent };
+  return { client, sent, bodies };
 }
 
 describe('listViewRowsPage', () => {
@@ -67,6 +70,55 @@ describe('listViewRowsPage', () => {
       code: 'view_not_found',
       message: 'View not found',
     });
+  });
+});
+
+describe('several filters and sorts', () => {
+  const query = {
+    filters: [
+      { prop: 'Score', op: 'gt', value: '2' },
+      { prop: 'Name', op: 'is_not_empty' },
+    ],
+    sorts: [{ prop: 'Name', order: 'desc' }],
+  } as const;
+
+  it('are sent together for the first and every later page', async () => {
+    const { client, sent, bodies } = clientReturning({ rows: [row('a')], nextOffset: 200 });
+    const page = await loadFirstRows(client, 'ds/1', { query });
+    expect(page).toEqual({ rows: [row('a')], nextOffset: 200 });
+    const paging = firstPagePaging(page, { query });
+    expect(paging).toEqual({
+      params: undefined,
+      query,
+      nextOffset: 200,
+      busy: false,
+      error: null,
+    });
+    await loadRowsPage(client, 'ds/1', paging, { limit: 200, offset: 200 });
+    expect(sent).toEqual([`POST ${rowsPath}/query`, `POST ${rowsPath}/query`]);
+    expect(bodies).toEqual([
+      { ...query, limit: 200, offset: 0 },
+      { ...query, limit: 200, offset: 200 },
+    ]);
+  });
+
+  it('report an error to the caller, but not as a lost change', async () => {
+    const failures: unknown[] = [];
+    const unsubscribe = databaseChanges.subscribe((failed) => failures.push(failed));
+    try {
+      const body = { error: { code: 'invalid_body', message: 'Bad filter' } };
+      const { client } = clientReturning(body, 400);
+      await expect(loadFirstRows(client, 'ds', { query })).rejects.toMatchObject({
+        status: 400,
+        code: 'invalid_body',
+      });
+      await expect(
+        loadFirstRows(clientReturning({ rows: [] }).client, 'ds', { query }),
+      ).rejects.toMatchObject({ code: 'invalid_response' });
+    } finally {
+      unsubscribe();
+    }
+    expect(failures).toEqual([]);
   });
 });
 

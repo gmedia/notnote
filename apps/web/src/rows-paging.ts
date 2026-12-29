@@ -1,6 +1,7 @@
 import type {
   DatabaseRowDto,
   DatabaseRowsPage,
+  DatabaseViewConfigDto,
   DatabaseViewDto,
   RowFilterParams,
 } from './database-client.js';
@@ -12,6 +13,8 @@ export interface RowsPaging {
   readonly params: RowFilterParams | undefined;
   /** Set while the server applies a saved view; `params` are not used then. */
   readonly view?: DatabaseViewDto;
+  /** Set while several filters and sorts of the table are active; `params` are not used then. */
+  readonly query?: DatabaseViewConfigDto | undefined;
   readonly nextOffset: number | null;
   readonly busy: boolean;
   readonly error: string | null;

@@ -3,6 +3,7 @@ import { ApiClientError } from '../src/api.js';
 import {
   changeDrafts,
   changeFilter,
+  changeLines,
   changeProperties,
   changeRows,
   changeRowsSource,
@@ -215,6 +216,28 @@ describe('a column change in the state of the table', () => {
     expect(changed.params).toEqual(changeFilter(FILTER, RENAME));
     expect(changed.view).toEqual(changeViews([VIEW], RENAME)[0]);
     expect(changeRowsSource({}, RENAME)).toEqual({});
+  });
+
+  it('renames the lines of the table and removes those of a deleted column', () => {
+    const [notes, score] = VIEW.config.filters;
+    const lines = {
+      filters: [
+        { prop: 'Notes', op: 'eq', value: 'Notes' },
+        { prop: 'Score', op: 'gt', value: '1' },
+      ],
+      sorts: [{ prop: 'Notes', order: 'desc' }],
+    } as const;
+    const renamed = {
+      filters: [{ ...notes, prop: 'Text' }, score],
+      sorts: [{ prop: 'Text', order: 'desc' }],
+    };
+    const left = { filters: [score], sorts: [] };
+    expect(changeLines(lines, RENAME)).toEqual(renamed);
+    expect(changeLines(lines, DELETION)).toEqual(left);
+    expect(changeRowsSource({ query: lines }, RENAME)).toEqual({ query: renamed });
+    expect(changeRowsSource({ query: lines }, DELETION)).toEqual({ query: left });
+    const onlyNotes = { filters: [], sorts: lines.sorts };
+    expect(changeRowsSource({ query: onlyNotes }, DELETION).query).toBeUndefined();
   });
 });
 

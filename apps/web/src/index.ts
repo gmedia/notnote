@@ -110,6 +110,7 @@ export type { FilterOperator, FilterValueControl, FilterValueResult } from './fi
 export { controlsToViewConfig, viewConfigToControls } from './saved-view-model.js';
 export type { ViewControlOptions, ViewControls, ViewControlsResult } from './saved-view-model.js';
 export {
+  describeConfig,
   describeView,
   filterRequestFor,
   isViewRefused,
@@ -119,6 +120,27 @@ export {
 export type { FilterRequest, ViewPlan } from './active-view.js';
 export { NO_ROWS, firstPagePaging, loadFirstRows, loadRowsPage } from './rows-source.js';
 export type { RowsClient, RowsSource } from './rows-source.js';
+export {
+  MAX_FILTER_LINES,
+  MAX_SORT_LINES,
+  NO_LINES,
+  changeFilterLineColumn,
+  linesStatus,
+  linesToViewConfig,
+  moveLineUp,
+  sortLineColumns,
+  storedViewRefusal,
+  viewConfigToLines,
+} from './view-lines.js';
+export type {
+  FilterLine,
+  LinesConfigResult,
+  LinesStatus,
+  ViewLines,
+  ViewLinesResult,
+} from './view-lines.js';
+export { MoreFiltersAndSorts } from './components/more-filters-and-sorts.js';
+export type { MoreFiltersAndSortsProps } from './components/more-filters-and-sorts.js';
 export { ActiveViewStatus } from './components/active-view-status.js';
 export type { ActiveViewStatusProps } from './components/active-view-status.js';
 export { SavedViews } from './components/saved-views.js';

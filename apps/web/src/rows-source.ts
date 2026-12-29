@@ -1,6 +1,7 @@
 import type {
   DatabaseClient,
   DatabaseRowsPage,
+  DatabaseViewConfigDto,
   DatabaseViewDto,
   RowFilterParams,
   RowsPageRequest,
@@ -8,13 +9,17 @@ import type {
 import { ROWS_PAGE_SIZE, firstRowsPaging } from './rows-paging.js';
 import type { RowsPaging } from './rows-paging.js';
 
-/** Where the rows of the table come from: a saved view applied by the server, or else the controls. */
+/** Where the rows of the table come from: a saved view, else several lines, else the controls. */
 export interface RowsSource {
   readonly params?: RowFilterParams | undefined;
   readonly view?: DatabaseViewDto;
+  readonly query?: DatabaseViewConfigDto | undefined;
 }
 
-export type RowsClient = Pick<DatabaseClient, 'listRows' | 'listRowsPage' | 'listViewRowsPage'>;
+export type RowsClient = Pick<
+  DatabaseClient,
+  'listRows' | 'listRowsPage' | 'listViewRowsPage' | 'queryRowsPage'
+>;
 
 export const NO_ROWS: DatabaseRowsPage = { rows: [], nextOffset: null };
 
@@ -24,9 +29,10 @@ export function loadRowsPage(
   source: RowsSource,
   page: RowsPageRequest,
 ): Promise<DatabaseRowsPage> {
-  return source.view === undefined
-    ? client.listRowsPage(dataSourceId, source.params, page)
-    : client.listViewRowsPage(dataSourceId, source.view.id, page);
+  const { params, view, query } = source;
+  if (view !== undefined) return client.listViewRowsPage(dataSourceId, view.id, page);
+  if (query !== undefined) return client.queryRowsPage(dataSourceId, query, page);
+  return client.listRowsPage(dataSourceId, params, page);
 }
 
 export async function loadFirstRows(
@@ -34,7 +40,7 @@ export async function loadFirstRows(
   dataSourceId: string,
   source: RowsSource,
 ): Promise<DatabaseRowsPage> {
-  if (source.view !== undefined) {
+  if (source.view !== undefined || source.query !== undefined) {
     return loadRowsPage(client, dataSourceId, source, { limit: ROWS_PAGE_SIZE, offset: 0 });
   }
   const rows = await client.listRows(dataSourceId, source.params);
@@ -46,5 +52,6 @@ export function firstPagePaging(page: DatabaseRowsPage, source: RowsSource): Row
     ...firstRowsPaging(page.rows.length, source.params),
     nextOffset: page.nextOffset,
     ...(source.view === undefined ? {} : { view: source.view }),
+    ...(source.query === undefined ? {} : { query: source.query }),
   };
 }
