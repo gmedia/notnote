@@ -229,29 +229,49 @@ test('loads the columns again when another user added one, and the next try work
   await ui.panel.getByTestId('edit-row-button').first().click();
   await ui.panel.getByLabel('Edit Notes').fill('edited');
   await ui.panel.getByLabel('Row Notes').fill('unsaved');
-  await seedPost(`/v1/workspaces/${ui.wsId}/data-sources/${ui.dsId}/properties`, {
-    name: 'Done',
-    type: 'checkbox',
+  const dsPath = `/v1/workspaces/${ui.wsId}/data-sources/${ui.dsId}`;
+  for (const [name, type] of [
+    ['Done', 'checkbox'],
+    ['Extra', 'text'],
+  ]) {
+    await seedPost(`${dsPath}/properties`, { name, type });
+  }
+  const rowId = await ui.panel.locator('tr[data-row-id]').first().getAttribute('data-row-id');
+  const checked = await fetch(`${apiOrigin}${dsPath}/rows/${rowId}`, {
+    method: 'PATCH',
+    headers: { authorization: 'Bearer stub:alice', 'content-type': 'application/json' },
+    body: JSON.stringify({ values: { Done: true } }),
   });
+  expect(checked.status).toBe(200);
 
   await ui.move('Name', 'right').click();
   await expect(ui.alert).toContainText('The columns were loaded again');
-  await ui.expectOrder(['Name', 'Notes', 'Score', 'Done']);
+  await ui.expectOrder(['Name', 'Notes', 'Score', 'Done', 'Extra']);
   await expect(ui.move('Name', 'right')).toBeFocused();
   await expect(ui.panel.getByLabel('Row Notes')).toHaveValue('unsaved');
 
   await ui.move('Name', 'right').click();
-  await ui.expectSettled(['Notes', 'Name', 'Score', 'Done']);
-  await ui.expectOrder(['Notes', 'Name', 'Score', 'Done']);
+  await ui.expectSettled(['Notes', 'Name', 'Score', 'Done', 'Extra']);
+  await ui.expectOrder(['Notes', 'Name', 'Score', 'Done', 'Extra']);
   await expect(ui.alert).toHaveCount(0);
   await expect(ui.panel.getByLabel('Row Notes')).toHaveValue('unsaved');
   await expect(ui.panel.getByLabel('Edit Notes')).toHaveValue('edited');
+  await ui.panel.getByLabel('Edit Extra').fill('added later');
 
   const patch = page.waitForRequest((request) => request.method() === 'PATCH');
   await ui.panel.getByTestId('save-row-edit-button').click();
   const { values } = (await patch).postDataJSON() as { values: Record<string, unknown> };
-  expect(Object.keys(values).sort()).toEqual(['Name', 'Notes', 'Score']);
+  expect(values).toEqual({
+    Name: expect.any(String),
+    Notes: 'edited',
+    Score: expect.any(Number),
+    Extra: 'added later',
+  });
   await expect(ui.panel.getByTestId('edit-row-form')).toHaveCount(0);
+  const saved = ui.panel.locator(`tr[data-row-id="${rowId}"]`);
+  await expect(saved.locator('td[data-column="Notes"]')).toHaveText('edited');
+  await expect(saved.locator('td[data-column="Extra"]')).toHaveText('added later');
+  await expect(saved.locator('td[data-column="Done"]')).toHaveText('true');
 });
 
 test('a late response does not touch another database, workspace or user', async ({ page }) => {
