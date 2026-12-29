@@ -29,6 +29,7 @@ import {
 } from '../test/database-delete-cases.ts';
 import { RENAME_CASES, RENAME_START } from '../test/database-rename-cases.ts';
 import { SORT_CASES } from '../test/database-sort-cases.ts';
+import { COPY_INVALID, COPY_PROPS, COPY_TITLES, COPY_VALUES } from '../test/row-duplicate-cases.ts';
 import { QUERY_CASES, QUERY_PROPS, QUERY_ROWS } from '../test/row-query-cases.ts';
 
 type RowDto = { id: string; pageId: string; values: Record<string, unknown> };
@@ -6826,6 +6827,198 @@ test('bulk row changes over Postgres RLS', { timeout: 180_000 }, async (t) => {
         failed(r, 404, 'workspace_not_found');
         assert.equal(r.text, listed.text);
       }
+      assert.deepEqual(await state(), before);
+    });
+  });
+});
+
+test('row duplicate over Postgres RLS', { timeout: 120_000 }, async (t) => {
+  await withAccessServer(async ({ ws, uid, adminPool, call, duringLock }) => {
+    const root = '/v1/workspaces/' + ws;
+    const made = async (path: string, body: unknown): Promise<Record<string, unknown>> => {
+      const r = await call('owner', 'POST', path, body);
+      assert.equal(r.status, 201, r.text);
+      return r.json as Record<string, unknown>;
+    };
+    const created = await made(dbP(ws), { title: 'Copy', properties: COPY_PROPS });
+    const ds = String(created['dataSourceId']);
+    const src = root + '/data-sources/' + ds;
+    const add = async (values: unknown) => (await made(src + '/rows', { values })) as RowDto;
+    const copyPath = (rowId: string) => src + '/rows/' + rowId + '/duplicate';
+    const copy = (who: AccessUser, rowId: string, body?: unknown) =>
+      call(who, 'POST', copyPath(rowId), body);
+    const copied = (r: AccessReply | undefined): RowDto => {
+      assert.equal(r?.status, 201, r?.text);
+      return r?.json as RowDto;
+    };
+    const stored = async (rowId: string) =>
+      (
+        await adminPool.query(
+          'SELECT r.id, r.page_id AS "pageId", r.values, p.title, p.kind, p.parent_id FROM rows r JOIN pages p ON p.id = r.page_id WHERE r.id = $1',
+          [rowId],
+        )
+      ).rows[0];
+    const state = async () =>
+      (
+        await adminPool.query(
+          "SELECT 'row' AS kind, id, xmin::text FROM rows UNION ALL SELECT 'page', id, xmin::text FROM pages ORDER BY kind, id",
+        )
+      ).rows;
+    const grantPath = (pageId: string) => root + '/pages/' + pageId + '/grants/' + uid.guest;
+    const grant = async (pageId: string, level: string) =>
+      assert.equal((await call('owner', 'PUT', grantPath(pageId), { level })).status, 200);
+    /** Waits until one request of this database waits for a lock. */
+    const oneWaits = async (): Promise<void> => {
+      const waiting =
+        "SELECT count(*)::int AS c FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+      for (let i = 0; i < 200; i += 1) {
+        if ((await countSql(adminPool, waiting, [])) === 1) return;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.fail('the first request must wait for the lock');
+    };
+
+    await t.test('copies all types, but no content, child pages, or parent page', async () => {
+      const original = await add(COPY_VALUES);
+      const folder = String((await made(root + '/pages', { title: 'Folder' }))['id']);
+      const move = await call('owner', 'PATCH', '/v1/pages/' + original.pageId, {
+        parentId: folder,
+      });
+      assert.equal(move.status, 200, move.text);
+      await made(root + '/pages', { title: 'Child', parentId: original.pageId });
+      await made(root + '/pages/' + original.pageId + '/updates', { update: 'AAA=' });
+      await grant(original.pageId, 'read');
+      const before = await stored(original.id);
+
+      for (const body of [undefined, {}]) {
+        const row = copied(await copy('guest', original.id, body));
+        assert.notEqual(row.id, original.id);
+        assert.notEqual(row.pageId, original.pageId);
+        assert.deepEqual(row.values, { ...COPY_VALUES, Name: 'Plan (copy)' });
+        assert.deepEqual(await stored(row.id), {
+          ...row,
+          title: 'Plan (copy)',
+          kind: 'database_row',
+          parent_id: null,
+        });
+        for (const of of [
+          'pages WHERE parent_id = $1',
+          'doc_updates WHERE page_id = $1',
+          'grants WHERE page_id = $1',
+        ]) {
+          assert.equal(await countSql(adminPool, CNT + of, [row.pageId]), 0, of);
+          assert.equal(await countSql(adminPool, CNT + of, [original.pageId]), 1, of);
+        }
+      }
+      assert.deepEqual(await stored(original.id), before);
+    });
+
+    await t.test('gives the titles of the in-memory store', async () => {
+      for (const [label, title, expected] of COPY_TITLES) {
+        const row = copied(await copy('owner', (await add({ Name: title })).id));
+        const { values, title: pageTitle } = await stored(row.id);
+        assert.deepEqual([values, pageTitle], [{ Name: expected }, expected], label);
+      }
+      const untitled = copied(await copy('owner', (await add({ Score: 1 })).id));
+      assert.deepEqual([untitled.values, (await stored(untitled.id)).title], [{ Score: 1 }, '']);
+    });
+
+    await t.test('refuses stored values that are no longer valid', async () => {
+      const row = await add({});
+      for (const [prop, value] of COPY_INVALID) {
+        await adminPool.query('UPDATE rows SET values = $2::jsonb WHERE id = $1', [
+          row.id,
+          JSON.stringify({ ...COPY_VALUES, [prop]: value }),
+        ]);
+        const before = await state();
+        const r = await copy('owner', row.id);
+        assert.deepEqual([r.status, r.code], [400, 'invalid_body'], prop);
+        assert.deepEqual(await state(), before, prop);
+      }
+    });
+
+    await t.test('a hidden row looks exactly like a missing one', async () => {
+      const row = await add({ Name: 'secret' });
+      await grant(row.pageId, 'none');
+      const before = await state();
+      for (const body of [undefined, { nonsense: true }]) {
+        const hidden = await copy('guest', row.id, body);
+        assert.deepEqual([hidden.status, hidden.code], [404, 'row_not_found']);
+        assert.equal(hidden.text, (await copy('guest', randomUUID(), body)).text);
+      }
+      assert.deepEqual(await state(), before);
+      copied(await copy('owner', row.id));
+
+      // The level is read after the locks, so a revocation during the wait applies.
+      const open = await add({ Name: 'open' });
+      const [late] = await duringLock(
+        ['SELECT id FROM data_sources WHERE id = $1 FOR UPDATE', [ds]],
+        () => [copy('guest', open.id)],
+        (holder) =>
+          holder.query(
+            "INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, 'none')",
+            [ws, open.pageId, uid.guest],
+          ),
+      );
+      assert.deepEqual([late?.status, late?.code], [404, 'row_not_found']);
+    });
+
+    await t.test('a rename of a column at the same time never leaves the old name', async () => {
+      const row = await add({ Name: 'r', Notes: 'kept' });
+      const rename = (from: string, name: string) =>
+        call('owner', 'PATCH', src + '/properties/' + from, { name });
+
+      // The rename holds the columns and waits for the row, so the copy waits for the rename.
+      const [first, after] = await duringLock(
+        ['SELECT id FROM rows WHERE id = $1 FOR UPDATE', [row.id]],
+        () => [rename('Notes', 'Memo'), oneWaits().then(() => copy('guest', row.id))],
+        async () => undefined,
+      );
+      assert.equal(first?.status, 200, first?.text);
+      const second = copied(after);
+      assert.deepEqual(second.values, { Name: 'r (copy)', Memo: 'kept' });
+
+      // The copy has read the columns and waits before it writes, so the rename waits for the copy.
+      const [before, last] = await duringLock(
+        ['LOCK TABLE rows IN SHARE MODE', []],
+        () => [copy('guest', row.id), oneWaits().then(() => rename('Memo', 'Text'))],
+        async () => undefined,
+      );
+      assert.equal(last?.status, 200, last?.text);
+      const third = copied(before);
+      assert.deepEqual(third.values, { Name: 'r (copy)', Memo: 'kept' });
+      for (const { id } of [second, third])
+        assert.deepEqual((await stored(id)).values, { Name: 'r (copy)', Text: 'kept' });
+      assert.equal((await rename('Text', 'Notes')).status, 200);
+    });
+
+    await t.test('writes no page when the row cannot be written', async () => {
+      const row = await add(COPY_VALUES);
+      const before = await state();
+      await adminPool.query(
+        "CREATE FUNCTION fail_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$",
+      );
+      await adminPool.query(
+        'CREATE TRIGGER fail_row BEFORE INSERT ON rows FOR EACH ROW EXECUTE FUNCTION fail_row()',
+      );
+      const failed = await copy('owner', row.id);
+      assert.deepEqual([failed.status, failed.code], [500, 'internal_error']);
+      assert.ok(!failed.text.includes('injected'));
+      await adminPool.query('DROP TRIGGER fail_row ON rows');
+      assert.deepEqual(await state(), before);
+      copied(await copy('owner', row.id));
+    });
+
+    await t.test('a non-member gets the answer of the rows endpoint', async () => {
+      const row = await add({ Name: 'x' });
+      await adminPool.query('DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2', [
+        ws,
+        uid.guest,
+      ]);
+      const before = await state();
+      const r = await copy('guest', row.id);
+      assert.deepEqual([r.status, r.code], [404, 'workspace_not_found']);
+      assert.equal(r.text, (await call('guest', 'GET', src + '/rows')).text);
       assert.deepEqual(await state(), before);
     });
   });

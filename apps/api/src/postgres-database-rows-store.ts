@@ -10,6 +10,7 @@ import {
   buildListRowsSql,
   buildRowCountSql,
   buildViewRowsSql,
+  copyRowValues,
   isDatabaseGrantLevel,
   isPlainObject,
   mergeRowPatch,
@@ -18,6 +19,7 @@ import {
   parsePropertyOrderBody,
   parseRowPatchBody,
   readStoredViewConfig,
+  requireNoCopyOptions,
   toListRowsResult,
 } from './database-rows.js';
 import {
@@ -47,6 +49,7 @@ import type {
   ListRowsResult,
   RowChange,
   RowValues,
+  ValidatedRowValues,
   ValidatedViewRowsQuery,
 } from './database-rows.js';
 import { requireManagerKept } from './page-grants.js';
@@ -440,6 +443,29 @@ export function createPostgresDatabaseRowsStore(
     return found;
   }
 
+  /** Reads one row without a lock. A row whose page the caller may not see counts as missing. */
+  async function visibleRow(
+    client: PoolClient,
+    [ws, ds, rowId, userId]: readonly [ws: string, ds: string, rowId: string, userId: string],
+  ): Promise<DbRow> {
+    const found = await client.query<RowWithChain>(SELECT_ROW_SQL, [ws, ds, rowId, userId]);
+    const row = found.rows[0];
+    if (row === undefined || pageLevelOf(row.page_chain, userId) === 'none')
+      throw new NotNoteError('row_not_found', 'Row not found');
+    return row;
+  }
+
+  /** Writes a new row together with its page. `shareColumns` and the checks must run before it. */
+  async function insertRow(
+    client: PoolClient,
+    [ws, ds]: readonly [ws: string, ds: string],
+    { values, pageTitle }: ValidatedRowValues,
+  ): Promise<DatabaseRowDto> {
+    const page = await client.query<DbRow>(INSERT_ROW_PAGE_SQL, [ws, pageTitle]);
+    const params = [ws, ds, oneId(page.rows), JSON.stringify(values)];
+    return toRowDto((await client.query<DbRow>(INSERT_DATABASE_ROW_SQL, params)).rows[0]);
+  }
+
   async function storeRowChange(
     client: PoolClient,
     [ws, ds, rowId]: readonly [ws: string, ds: string, rowId: string],
@@ -541,11 +567,21 @@ export function createPostgresDatabaseRowsStore(
         await member(client, ws, userId);
         await shareColumns(client, [ws, ds], 'insert');
         const valid = validateRowValues(values, await dsProps(client, [ws, ds, userId], 'edit'));
-        const pgRes = await client.query<DbRow>(INSERT_ROW_PAGE_SQL, [ws, valid.pageTitle]);
-        const pageId = oneId(pgRes.rows);
-        const json = JSON.stringify(valid.values);
-        const ins = await client.query<DbRow>(INSERT_DATABASE_ROW_SQL, [ws, ds, pageId, json]);
-        return toRowDto(ins.rows[0]);
+        return insertRow(client, [ws, ds], valid);
+      });
+    },
+
+    async duplicateRow(userId, wsId, dsId, rowId, body?: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await shareColumns(client, [ws, ds], 'insert');
+        const types = await dsProps(client, [ws, ds, userId], 'edit');
+        const original = await visibleRow(client, [ws, ds, rid, userId]);
+        requireNoCopyOptions(body);
+        return insertRow(client, [ws, ds], copyRowValues(original.values, types));
       });
     },
 
@@ -558,13 +594,7 @@ export function createPostgresDatabaseRowsStore(
         const types = await dsProps(client, [ws, ds, userId], 'edit');
         const validatedItems = validateBulkRowItems(body, types);
         const created: DatabaseRowDto[] = [];
-        for (const vi of validatedItems) {
-          const pgRes = await client.query<DbRow>(INSERT_ROW_PAGE_SQL, [ws, vi.pageTitle]);
-          const pageId = oneId(pgRes.rows);
-          const json = JSON.stringify(vi.values);
-          const ins = await client.query<DbRow>(INSERT_DATABASE_ROW_SQL, [ws, ds, pageId, json]);
-          created.push(toRowDto(ins.rows[0]));
-        }
+        for (const valid of validatedItems) created.push(await insertRow(client, [ws, ds], valid));
         return created;
       });
     },
@@ -663,11 +693,7 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
         await dsProps(client, [ws, ds, userId], 'read');
-        const found = await client.query<RowWithChain>(SELECT_ROW_SQL, [ws, ds, rid, userId]);
-        const row = found.rows[0];
-        if (row === undefined || pageLevelOf(row.page_chain, userId) === 'none')
-          throw new NotNoteError('row_not_found', 'Row not found');
-        return toRowDto(row);
+        return toRowDto(await visibleRow(client, [ws, ds, rid, userId]));
       });
     },
 

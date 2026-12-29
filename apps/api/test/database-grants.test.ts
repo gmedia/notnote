@@ -352,6 +352,7 @@ it('in-memory store applies the caller level to every database method', async ()
     ['addRow', (u) => store.addRow(u, ws, ds, { Name: 'x' })],
     ['bulkAddRows', (u) => store.bulkAddRows?.(u, ws, ds, { items: [{ values: {} }] })],
     ['updateRow', (u) => store.updateRow?.(u, ws, ds, row.id, { values: { Name: 'x' } })],
+    ['duplicateRow', (u) => store.duplicateRow?.(u, ws, ds, row.id)],
     ['bulkUpdateRows', (u) => store.bulkUpdateRows?.(u, ws, ds, { items: [patch] })],
     ['bulkDeleteRows', (u) => store.bulkDeleteRows?.(u, ws, ds, { rowIds: [second.id] })],
     ['createView', (u) => store.createView?.(u, ws, ds, { name: 'New' })],
