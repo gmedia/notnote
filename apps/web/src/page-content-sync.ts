@@ -50,18 +50,23 @@ export function applyLogToDoc(document: Y.Doc, entries: readonly LogEntry[]): st
   if (unreadable > 0) console.error(`Skipped ${unreadable} unreadable page updates`);
   return sorted[sorted.length - 1]?.seq ?? '0';
 }
+/**
+ * Reads the whole update log of a page. The log has no length limit, because live editing stores
+ * one row per keystroke. Each answer has to move the cursor forward, so the loop always ends.
+ */
 export async function loadPageContent(doc: Y.Doc, pageFn: FetchFn, limit = 500): Promise<string> {
   let afterSeq = '0';
   let maxSeq = '0';
-  for (let pages = 0; pages < 200; pages += 1) {
+  for (;;) {
     const p = await pageFn(afterSeq, limit);
     const max = applyLogToDoc(doc, p.updates);
     if (p.updates.length > 0 && BigInt(max) > BigInt(maxSeq)) maxSeq = max;
-    if (p.updates.length === 0 || p.updates.length < limit || p.nextAfterSeq === afterSeq)
-      return maxSeq;
+    if (p.updates.length < limit) return maxSeq;
+    // More rows may follow, so stopping here would show an incomplete page as complete.
+    if (BigInt(p.nextAfterSeq) <= BigInt(afterSeq))
+      throw new Error('Page update cursor did not advance');
     afterSeq = p.nextAfterSeq;
   }
-  throw new Error('Page update replay exceeded 200 pages');
 }
 export async function loadPageContentAtOnce(
   doc: Y.Doc,

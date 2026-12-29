@@ -239,7 +239,11 @@ export function PageContentEditor({
     const mount = async (): Promise<void> => {
       const restored = restoreQueued();
       const load = restored ? loadPageContentAtOnce : loadPageContent;
-      const loading = load(ydoc, (after, limit) => client.replay(after, limit));
+      const loading = load(ydoc, async (after, limit) => {
+        // A long page takes many requests, so stop asking once the page is closed.
+        if (cancelled) throw new Error('The page was closed while it loaded');
+        return client.replay(after, limit);
+      });
       const onLoadError = (error: unknown): void => {
         if (cancelled) return;
         setStatus('error');
