@@ -339,6 +339,8 @@ it('in-memory store applies the caller level to every database method', async ()
     ['getView', (u) => store.getView?.(u, ws, ds, view)],
     ['listViewRows', (u) => store.listViewRows?.(u, ws, ds, view)],
     ['queryRows', (u) => store.queryRows?.(u, ws, ds, everyRow)],
+    ['countRows', (u) => store.countRows?.(u, ws, ds, { filters: [] })],
+    ['countRows of a view', (u) => store.countRows?.(u, ws, ds, { viewId: view })],
     ['listProperties', (u) => store.listDataSourceProperties?.(u, ws, ds)],
   ];
   const edits: readonly Case[] = [
