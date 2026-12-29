@@ -6231,6 +6231,17 @@ test(
           assert.deepEqual((await stored("It's")).titles, ['allowed', 'allowed', true]);
           for (const path of [onPage, onDatabase])
             assert.equal((await call('owner', 'DELETE', path)).status, 204);
+
+          // The level from a parent page also counts for a row page, so a move there can cost `manage`.
+          const made = await call('owner', 'POST', base + '/pages', { title: 'Edit only' });
+          const folder = (made.json as { id: string }).id;
+          const onFolder = base + '/pages/' + folder + '/grants/' + uid.guest;
+          assert.equal((await call('owner', 'PUT', onFolder, { level: 'edit' })).status, 200);
+          assert.equal((await call('owner', 'PUT', onDatabase, { level: 'manage' })).status, 200);
+          const refused = await call('guest', 'PATCH', pagePath, { parentId: folder });
+          assert.equal(refused.status, 409, refused.text);
+          for (const path of [onFolder, onDatabase])
+            assert.equal((await call('owner', 'DELETE', path)).status, 204);
         },
       );
 

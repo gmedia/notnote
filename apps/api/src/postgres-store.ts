@@ -738,6 +738,12 @@ export function createPostgresWorkspacePageStore(
               if (row === undefined) {
                 throw new Error('Page update returned no row');
               }
+              if (acl && nextParent !== currentParent) {
+                const moved = await chainGrantsInTx(client, workspaceId, normalizedPageId, userId);
+                requireManagerKept(
+                  effectivePageAccess(moved.grantsByPageId, moved.pageIdChain, userId),
+                );
+              }
               const value = toPageDto(row);
               // A new parent was checked above; an unchanged one may be hidden from the caller.
               const parentHidden =

@@ -539,6 +539,9 @@ export function createInMemoryWorkspacePageStore(
         throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
       }
 
+      if (nextParent !== page.parentId)
+        requireManagerKept(pageLevel(page.workspaceId, afterMap, normalizedPageId, userId));
+
       page.title = patch.title ?? page.title;
       page.parentId = nextParent;
       const chain = pageChainFromParents(afterMap, normalizedPageId);
