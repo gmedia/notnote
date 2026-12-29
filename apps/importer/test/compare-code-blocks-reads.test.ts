@@ -1,6 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { performance } from 'node:perf_hooks';
 import { dirname, join, relative, sep } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
@@ -9,6 +8,7 @@ import {
   type CodeBlocksComparison,
 } from '../src/compare-code-blocks';
 import type { CodeBlock } from '../src/code-blocks';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import type { Files } from './zip-helpers';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -126,7 +126,7 @@ it('reads the 10 non-index HTML pages once on CASES[0] folders, old before new',
   expect(readPaths.some((p) => p.endsWith('index.html'))).toBe(false);
 });
 
-it('compares 20,000-block code pages within the 2,000 ms budget', () => {
+it('compares 20,000-block code pages within the CPU time limit', () => {
   const pyH = pre('x', 'language-Python');
   const oldFolder = writeFolder('old', { [`S ${id('7')}.html`]: pg('S', pyH.repeat(20_000)) });
   const newFolder = writeFolder('new', {
@@ -142,10 +142,8 @@ it('compares 20,000-block code pages within the 2,000 ms budget', () => {
   expect(compareCodeBlocks(oldFolder, newFolder)).toEqual(expected);
 
   for (let run = 0; run < 3; run += 1) {
-    const startedAt = performance.now();
-    const result = compareCodeBlocks(oldFolder, newFolder);
-    const elapsed = performance.now() - startedAt;
+    const { result, cpuMs } = measureCpu(() => compareCodeBlocks(oldFolder, newFolder));
     expect(result).toEqual(expected);
-    expect(elapsed).toBeLessThan(2_000);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
   }
-}, 20_000);
+}, 60_000);

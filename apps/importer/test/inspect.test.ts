@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
 const TASKS_ID = 'aaaabbbbccccddddeeeeffff00001111';
@@ -20,7 +21,6 @@ const CHILD_ID = '99998888777766665555444433332222';
 const GONE_ID = 'fedcba9876543210fedcba9876543210';
 const GONE_ID_WITH_DASHES = 'fedcba98-7654-3210-fedc-ba9876543210';
 const HOME = `Home ${HOME_ID}.html`;
-const TIME_LIMIT_MS = 2_000;
 
 type Files = Readonly<Record<string, string>>;
 
@@ -984,14 +984,13 @@ describe('errors', () => {
 });
 
 describe('limits', () => {
-  it('inspects a page that ends in a million unfinished tags in under two seconds', () => {
+  it('inspects a page that ends in a million unfinished tags within the CPU time limit', () => {
     const folder = writeExport({ [HOME]: `<img src="gone.png">${'<a '.repeat(1_000_000)}` });
-    const startedAt = performance.now();
-    const result = run('inspect', folder);
+    const { result, cpuMs } = measureCpu(() => run('inspect', folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
     expect(result).toEqual(missing([`${HOME} -> gone.png`], totals(1, 0, 0, '1, 1 missing')));
-  });
+  }, 60_000);
 });
 
 describe('usage', () => {

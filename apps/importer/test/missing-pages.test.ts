@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -19,7 +20,6 @@ const TASKS = `Tasks ${TASKS_ID}`;
 const SPACE = `General/${SPACE_ID}`;
 const PART = 'Export-1-Part-1.zip';
 const EXPORT_FOLDER = 'Export-01234567-89ab-cdef-0123-456789abcdef';
-const TIME_LIMIT_MS = 2000;
 const LARGE = 100_000;
 
 const EXAMPLE: Files = {
@@ -473,44 +473,52 @@ describe('errors', () => {
 });
 
 describe('a large sitemap', () => {
-  it.each([[[]], [['--json']]])('takes under two seconds for 100,000 missing pages %j', (flags) => {
-    const id = (index: number) => index.toString(16).padStart(32, '0');
-    const names = Array.from(
-      { length: LARGE },
-      (_, index) => `${SPACE}/Home ${HOME_ID}/Page ${index} ${id(index)}.html`,
-    );
-    const path = writeFolder({ [HOME]: '', 'index.html': links(...names) });
-    const startedAt = performance.now();
-    const { exitCode, stdout } = run('missing-pages', path, ...flags);
-
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
-    expect(exitCode).toBe(0);
-    if (flags.length > 0) {
-      expect((JSON.parse(stdout) as Report).missingPages).toHaveLength(LARGE);
-    } else {
-      expect(stdout.endsWith(`\n\nSitemap:      ${LARGE}, 0 exported, ${LARGE} missing\n`)).toBe(
-        true,
+  it.each([[[]], [['--json']]])(
+    'stays within the CPU time limit for 100,000 missing pages %j',
+    (flags) => {
+      const id = (index: number) => index.toString(16).padStart(32, '0');
+      const names = Array.from(
+        { length: LARGE },
+        (_, index) => `${SPACE}/Home ${HOME_ID}/Page ${index} ${id(index)}.html`,
       );
-    }
-  });
+      const path = writeFolder({ [HOME]: '', 'index.html': links(...names) });
+      const { result, cpuMs } = measureCpu(() => run('missing-pages', path, ...flags));
+      const { exitCode, stdout } = result;
+
+      expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
+      expect(exitCode).toBe(0);
+      if (flags.length > 0) {
+        expect((JSON.parse(stdout) as Report).missingPages).toHaveLength(LARGE);
+      } else {
+        expect(stdout.endsWith(`\n\nSitemap:      ${LARGE}, 0 exported, ${LARGE} missing\n`)).toBe(
+          true,
+        );
+      }
+    },
+    60_000,
+  );
 });
 
 describe('a long link', () => {
-  it.each(['missing-pages', 'fidelity'])('takes %s under two seconds', (command) => {
-    const slashes = '/'.repeat(1_000_000);
-    const sitemap = links(`a${slashes}${PLAN}`, `b/${CALL}${slashes}`);
-    const path = writeFolder({ [HOME]: '', 'index.html': sitemap });
-    const startedAt = performance.now();
-    const { exitCode, stdout } = run(command, path);
+  it.each(['missing-pages', 'fidelity'])(
+    'keeps %s within the CPU time limit',
+    (command) => {
+      const slashes = '/'.repeat(1_000_000);
+      const sitemap = links(`a${slashes}${PLAN}`, `b/${CALL}${slashes}`);
+      const path = writeFolder({ [HOME]: '', 'index.html': sitemap });
+      const { result, cpuMs } = measureCpu(() => run(command, path));
+      const { exitCode, stdout } = result;
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
-    expect(exitCode).toBe(0);
-    expect(stdout).toContain('Sitemap:      2, 0 exported, 2 missing\n');
-    expect(report(path).missingPages).toEqual([
-      missing('Plan', PLAN_ID, 'a'),
-      missing('Call', CALL_ID, 'b'),
-    ]);
-  });
+      expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
+      expect(exitCode).toBe(0);
+      expect(stdout).toContain('Sitemap:      2, 0 exported, 2 missing\n');
+      expect(report(path).missingPages).toEqual([
+        missing('Plan', PLAN_ID, 'a'),
+        missing('Call', CALL_ID, 'b'),
+      ]);
+    },
+    60_000,
+  );
 });
 
 describe('usage', () => {

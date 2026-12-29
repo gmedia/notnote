@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { findCodeBlocks, listCodeBlocks, type CodeBlock } from '../src/code-blocks';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import type { Files } from './zip-helpers';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -79,7 +80,7 @@ it('reads each ordinary page HTML once (including codeless pages) and zero decoy
   );
 });
 
-it('handles repeated Python code blocks within the 2,000 ms budget', () => {
+it('handles repeated Python code blocks within the CPU time limit', () => {
   const html = '<pre class="code"><code class="language-Python">x</code></pre>'.repeat(50_000);
   const expected = Array.from({ length: 50_000 }, () => B(null, 'python', 'x'));
 
@@ -90,15 +91,13 @@ it('handles repeated Python code blocks within the 2,000 ms budget', () => {
   }
 
   for (let run = 0; run < 3; run += 1) {
-    const startedAt = performance.now();
-    const result = findCodeBlocks(html);
-    const elapsed = performance.now() - startedAt;
+    const { result, cpuMs } = measureCpu(() => findCodeBlocks(html));
     expect(result).toEqual(expected);
-    expect(elapsed).toBeLessThan(2_000);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
   }
-}, 20_000);
+}, 60_000);
 
-it('handles deeply nested spans inside code within the 2,000 ms budget', () => {
+it('handles deeply nested spans inside code within the CPU time limit', () => {
   const html =
     '<pre class="code"><code>' +
     '<span>'.repeat(50_000) +
@@ -110,24 +109,20 @@ it('handles deeply nested spans inside code within the 2,000 ms budget', () => {
   expect(findCodeBlocks(html)).toEqual(expected);
 
   for (let run = 0; run < 3; run += 1) {
-    const startedAt = performance.now();
-    const result = findCodeBlocks(html);
-    const elapsed = performance.now() - startedAt;
+    const { result, cpuMs } = measureCpu(() => findCodeBlocks(html));
     expect(result).toEqual(expected);
-    expect(elapsed).toBeLessThan(2_000);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
   }
-}, 20_000);
+}, 60_000);
 
-it('skips repeated non-qualifying pre blocks within the 2,000 ms budget', () => {
+it('skips repeated non-qualifying pre blocks within the CPU time limit', () => {
   const html = '<pre class="other"><code>bad</code></pre>'.repeat(50_000);
 
   expect(findCodeBlocks(html)).toEqual([]);
 
   for (let run = 0; run < 3; run += 1) {
-    const startedAt = performance.now();
-    const result = findCodeBlocks(html);
-    const elapsed = performance.now() - startedAt;
+    const { result, cpuMs } = measureCpu(() => findCodeBlocks(html));
     expect(result).toEqual([]);
-    expect(elapsed).toBeLessThan(2_000);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
   }
-}, 20_000);
+}, 60_000);

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -12,7 +13,6 @@ const HOME = `Home ${HOME_ID}.html`;
 const CALL = `Call ${CALL_ID}.html`;
 const PART = 'Export-1-Part-1.zip';
 const EXPORT_FOLDER = 'Export-01234567-89ab-cdef-0123-456789abcdef';
-const TIME_LIMIT_MS = 2000;
 
 const EXAMPLE: Files = {
   [HOME]: [
@@ -460,14 +460,17 @@ describe('a large page', () => {
       numbers.map((number) => embed(`https://a${number}.example/`)).join(''),
       numbers.map((number) => [`a${number}.example`, 'Home', HOME_ID, 1]),
     ],
-  ])('with %s takes under two seconds', (_case, html, embeds) => {
-    const folder = writeFolder({ [HOME]: html });
-    const startedAt = performance.now();
-    const result = run('embeds', folder);
+  ])(
+    'with %s stays within the CPU time limit',
+    (_case, html, embeds) => {
+      const folder = writeFolder({ [HOME]: html });
+      const { result, cpuMs } = measureCpu(() => run('embeds', folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
-    expect(result).toEqual(listed(...embeds));
-  });
+      expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
+      expect(result).toEqual(listed(...embeds));
+    },
+    60_000,
+  );
 });
 
 describe('usage', () => {

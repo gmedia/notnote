@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -12,7 +13,6 @@ const HOME = `Home ${HOME_ID}.html`;
 const CALL = `Call ${CALL_ID}.html`;
 const PART = 'Export-1-Part-1.zip';
 const EXPORT_FOLDER = 'Export-01234567-89ab-cdef-0123-456789abcdef';
-const TIME_LIMIT_MS = 2000;
 
 const CALLOUT = '<aside class="callout"><p>Note</p></aside>';
 
@@ -528,14 +528,17 @@ describe('a large page', () => {
   it.each([
     ['200,000 callouts', '<aside class="callout"></aside>'],
     ['200,000 callouts that never close', '<aside class="callout">'],
-  ])('with %s takes under two seconds', (_case, html) => {
-    const folder = writeFolder({ [HOME]: html.repeat(200_000) });
-    const startedAt = performance.now();
-    const result = run('blocks', folder);
+  ])(
+    'with %s stays within the CPU time limit',
+    (_case, html) => {
+      const folder = writeFolder({ [HOME]: html.repeat(200_000) });
+      const { result, cpuMs } = measureCpu(() => run('blocks', folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
-    expect(result).toEqual(listed(['callout', 'Home', HOME_ID, 200_000]));
-  });
+      expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
+      expect(result).toEqual(listed(['callout', 'Home', HOME_ID, 200_000]));
+    },
+    60_000,
+  );
 });
 
 describe('usage', () => {

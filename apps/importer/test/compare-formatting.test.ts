@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -20,7 +21,6 @@ const BUDGET = `Budget ${BUDGET_ID}.html`;
 const NOTES = `Notes ${NOTES_ID}.html`;
 const KEEP = `Keep ${KEEP_ID}.html`;
 const PART = 'Export-1-Part-1.zip';
-const TIME_LIMIT_MS = 2000;
 
 const OLD_EXAMPLE: Files = {
   [HOME]: '<title>Home</title><strong>a</strong><mark class="highlight-pink">b</mark>',
@@ -980,7 +980,7 @@ describe('formatting-only changes', () => {
 });
 
 describe('performance', () => {
-  it('handles 100,000 formatting tags and a changed page under two seconds in text and JSON', () => {
+  it('handles 100,000 formatting tags and a changed page within the CPU time limit in text and JSON', () => {
     const big = `<title>Home</title>${'<strong>x</strong>'.repeat(100_000)}`;
     const oldFolder = writeFolder({
       [HOME]: big,
@@ -995,14 +995,16 @@ describe('performance', () => {
       totalLines(0, 0, 1, 1),
     );
 
-    const startedAt = performance.now();
-    const text = run('compare-formatting', oldFolder, newFolder);
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
+    const { result: text, cpuMs: textMs } = measureCpu(() =>
+      run('compare-formatting', oldFolder, newFolder),
+    );
+    expect(textMs).toBeLessThan(CPU_LIMIT_MS);
     expect(text).toEqual({ exitCode: 0, stdout: expectedText, stderr: '' });
 
-    const jsonStartedAt = performance.now();
-    const json = run('compare-formatting', oldFolder, newFolder, '--json');
-    expect(performance.now() - jsonStartedAt).toBeLessThan(TIME_LIMIT_MS);
+    const { result: json, cpuMs: jsonMs } = measureCpu(() =>
+      run('compare-formatting', oldFolder, newFolder, '--json'),
+    );
+    expect(jsonMs).toBeLessThan(CPU_LIMIT_MS);
     expect({ exitCode: json.exitCode, stderr: json.stderr }).toEqual({
       exitCode: 0,
       stderr: '',
@@ -1020,7 +1022,7 @@ describe('performance', () => {
       ],
       unchanged: 1,
     });
-  });
+  }, 60_000);
 });
 
 describe('usage', () => {

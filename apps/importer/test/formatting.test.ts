@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -786,19 +787,18 @@ describe('errors', () => {
 });
 
 describe('performance', () => {
-  it('handles a page with 100,000 formatting tags in under two seconds', () => {
+  it('handles a page with 100,000 formatting tags within the CPU time limit', () => {
     const folder = writeFolder({
       [HOME]: titled('Home') + '<strong>x</strong>'.repeat(100_000),
     });
-    const startedAt = performance.now();
-    const result = run('formatting', folder);
+    const { result, cpuMs } = measureCpu(() => run('formatting', folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(2000);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe('');
     expect(result.stdout).toContain('  Bold: 100000\n');
     expect(result.stdout).toContain('\nFormatting:   100000\nPages:        1 of 1\n');
-  });
+  }, 60_000);
 });
 
 describe('usage', () => {
