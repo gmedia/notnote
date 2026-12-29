@@ -38,20 +38,22 @@ Tokens are supplied as `Authorization: Bearer stub:<rawSubject>`.
 
 All workspace and page endpoints require the bearer stub token above. Cross-workspace and non-member access returns `404` (anti-enumeration), never another tenant's rows.
 
-| Method | Path                                                                           | Request JSON                                                       | Success response                                               |
-| ------ | ------------------------------------------------------------------------------ | ------------------------------------------------------------------ | -------------------------------------------------------------- |
-| GET    | `/v1/workspaces`                                                               | —                                                                  | `200` bare array of `WorkspaceDto`                             |
-| POST   | `/v1/workspaces`                                                               | `{ "name": string, "slug": string }`                               | `201` `WorkspaceDto`                                           |
-| GET    | `/v1/workspaces/:workspaceId/pages`                                            | —                                                                  | `200` bare array of `PageDto`                                  |
-| GET    | `/v1/workspaces/:workspaceId/search?q=<query>`                                 | —                                                                  | `200` `{ "pages": PageDto[] }`                                 |
-| POST   | `/v1/workspaces/:workspaceId/pages`                                            | `{ "title": string, "parentId"?: string \| null }`                 | `201` `PageDto`                                                |
-| PATCH  | `/v1/pages/:pageId`                                                            | `{ "title"?: string, "parentId"?: string \| null }` (at least one) | `200` `PageDto`                                                |
-| DELETE | `/v1/pages/:pageId`                                                            | —                                                                  | `204` empty body                                               |
-| GET    | `/v1/workspaces/:workspaceId/pages/:pageId/grants`                             | —                                                                  | `200` `{ "grants": [{ "pageId", "userId", "level" }] }`        |
-| PUT    | `/v1/workspaces/:workspaceId/pages/:pageId/grants/:userId`                     | `{ "level": "none" \| "read" \| "comment" \| "edit" \| "manage" }` | `200` `{ "pageId", "userId", "level" }`                        |
-| DELETE | `/v1/workspaces/:workspaceId/pages/:pageId/grants/:userId`                     | —                                                                  | `204` empty body                                               |
-| POST   | `/v1/workspaces/:workspaceId/pages/:pageId/updates`                            | `{ "update": "<base64>" }`                                         | `201` `{ "seq", "createdAt" }` (string `seq`, ISO `createdAt`) |
-| GET    | `/v1/workspaces/:workspaceId/pages/:pageId/updates?afterSeq=<int>&limit=<int>` | —                                                                  | `200` `{ "updates", "nextAfterSeq" }`                          |
+| Method | Path                                                                           | Request JSON                                                       | Success response                                                  |
+| ------ | ------------------------------------------------------------------------------ | ------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| GET    | `/v1/workspaces`                                                               | —                                                                  | `200` bare array of `WorkspaceDto`                                |
+| POST   | `/v1/workspaces`                                                               | `{ "name": string, "slug": string }`                               | `201` `WorkspaceDto`                                              |
+| GET    | `/v1/workspaces/:workspaceId/members`                                          | —                                                                  | `200` `{ "members": [{ "userId", "displayName", "createdAt" }] }` |
+| POST   | `/v1/workspaces/:workspaceId/members`                                          | `{ "userId": "<uuid>" }`                                           | `201` or `200` `{ "userId", "displayName", "createdAt" }`         |
+| GET    | `/v1/workspaces/:workspaceId/pages`                                            | —                                                                  | `200` bare array of `PageDto`                                     |
+| GET    | `/v1/workspaces/:workspaceId/search?q=<query>`                                 | —                                                                  | `200` `{ "pages": PageDto[] }`                                    |
+| POST   | `/v1/workspaces/:workspaceId/pages`                                            | `{ "title": string, "parentId"?: string \| null }`                 | `201` `PageDto`                                                   |
+| PATCH  | `/v1/pages/:pageId`                                                            | `{ "title"?: string, "parentId"?: string \| null }` (at least one) | `200` `PageDto`                                                   |
+| DELETE | `/v1/pages/:pageId`                                                            | —                                                                  | `204` empty body                                                  |
+| GET    | `/v1/workspaces/:workspaceId/pages/:pageId/grants`                             | —                                                                  | `200` `{ "grants": [{ "pageId", "userId", "level" }] }`           |
+| PUT    | `/v1/workspaces/:workspaceId/pages/:pageId/grants/:userId`                     | `{ "level": "none" \| "read" \| "comment" \| "edit" \| "manage" }` | `200` `{ "pageId", "userId", "level" }`                           |
+| DELETE | `/v1/workspaces/:workspaceId/pages/:pageId/grants/:userId`                     | —                                                                  | `204` empty body                                                  |
+| POST   | `/v1/workspaces/:workspaceId/pages/:pageId/updates`                            | `{ "update": "<base64>" }`                                         | `201` `{ "seq", "createdAt" }` (string `seq`, ISO `createdAt`)    |
+| GET    | `/v1/workspaces/:workspaceId/pages/:pageId/updates?afterSeq=<int>&limit=<int>` | —                                                                  | `200` `{ "updates", "nextAfterSeq" }`                             |
 
 Shapes and semantics:
 
@@ -103,7 +105,22 @@ Errors use the envelope `{ "error": { "code": string, "message": string } }` wit
 | `page_has_children`       | 409  | Non-leaf page delete rejected                                                                                               |
 | `workspace_slug_conflict` | 409  | Slug already exists globally                                                                                                |
 | `user_not_provisioned`    | 403  | Membership user FK failed backstop (rolled back)                                                                            |
+| `user_not_found`          | 404  | User to add as a member has no `users` row                                                                                  |
 | `internal_error`          | 500  | Unexpected server or database failure (no internal details serialized)                                                      |
+
+## Workspace members
+
+Any member may list the members of a workspace. A member without restrictions may add an existing user. There are no roles, invitations or email lookup, and there is no endpoint that removes a member.
+
+- `GET /v1/workspaces/:workspaceId/members` returns `200` `{ "members": [...] }`, ordered by `created_at ASC, user_id ASC`. Each item is exactly `{ userId, displayName, createdAt }`, where `createdAt` is the time the user became a member. `oidc_subject` and `email` are never returned.
+- `POST /v1/workspaces/:workspaceId/members` takes exactly `{ "userId": "<uuid>" }`; extra or missing keys and invalid UUIDs return `400 invalid_body`. It returns `201` with the member when the user was added, and `200` with the same member when the user already was one. Concurrent requests for the same user give one `201`; the others give `200`.
+- An unknown workspace and a caller who is not a member both return `404 workspace_not_found`. This is checked before the keys of the body and the target user, so the answer reveals nothing about the target. Other methods return `405` with `Allow: GET, POST`.
+- **Who can add members:** only a member whose own grants in this workspace, on pages and databases, are all `manage`, or who has none. Everyone else gets `403 forbidden`, also for a user who is already a member. A new member starts with `manage`, so a restricted member could otherwise add a second account and use it to get around the restriction.
+- **Who can be added:** only a user who already has a row in `users`; otherwise the answer is `404 user_not_found` and nothing is written. This endpoint never creates users. The API creates a `users` row in one place only: `POST /v1/workspaces` with a valid body, for the caller (see [Postgres user bootstrap](#local-oidc-bearer-token-stub)). The row stays even if that request then fails with `409 workspace_slug_conflict`. So a user can be added after they have tried to create a workspace of their own, or after an operator has inserted the row. Signing in or sending `GET` requests is not enough. A row made by the API has the user ID as `display_name`.
+- **Access of a new member:** the default of every member, which is `manage` on each page and database without a grant that says otherwise. Add a `none` grant or a lower level to restrict it; this is possible only after the user is a member.
+- **Leftover grants:** grants are not tied to the membership row. If a user was a member before and page or database grants for them still exist, those grants apply again as soon as the user is added. For example, an old `none` still denies, and an old `read` still limits the user to reading.
+- **Postgres:** each request runs in one `withWorkspaceTransaction` on the RLS pool and never uses the admin pool. `notnote_app` has `SELECT` on `users`, but the row-level security policy shows only users who are members of the current workspace. A `SELECT` therefore cannot tell whether a user who is not a member exists. The store inserts the membership with `ON CONFLICT DO NOTHING` and turns a violation of `memberships_user_fk` into `user_not_found`; the transaction is rolled back. After the insert the row in `users` is visible, and the store reads `display_name` in the same transaction.
+- **Store seam:** optional `WorkspacePageStore.listWorkspaceMembers?` and `addWorkspaceMember?`, implemented by both built-in stores. Custom stores without them get `404 workspace_not_found`. The in-memory store has no `users` table. It knows all seeded members, everyone who sent a valid `POST /v1/workspaces`, and the IDs in the option `InMemoryStoreOptions.knownUserIds`. Its `displayName` is the user ID.
 
 ## Page Yjs update log endpoints
 

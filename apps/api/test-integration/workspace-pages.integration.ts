@@ -2137,3 +2137,293 @@ test('workspace detail and rename over Postgres RLS', { timeout: 120_000 }, asyn
     }
   }
 });
+
+test('workspace members over Postgres RLS', { timeout: 120_000 }, async () => {
+  const baseAppUrl = requireEnv('DATABASE_URL');
+  const baseAdminUrl = requireEnv('DATABASE_ADMIN_URL');
+  const testDb = `notnote_api_wm_it_${randomBytes(6).toString('hex')}`;
+  assert.match(testDb, /^notnote_api_wm_it_[0-9a-f]{12}$/);
+  const adminTestUrl = withDatabaseName(baseAdminUrl, testDb);
+  const appTestUrl = withDatabaseName(baseAppUrl, testDb);
+
+  const maintenancePool = new Pool({ connectionString: baseAdminUrl, max: 1 });
+  const adminPool = new Pool({ connectionString: adminTestUrl, max: 2 });
+  const poolErrors: Error[] = [];
+  for (const p of [maintenancePool, adminPool]) {
+    p.on('error', (err: Error) => poolErrors.push(err));
+  }
+
+  const signals = new EventEmitter();
+  const outChunks: string[] = [];
+  const errChunks: string[] = [];
+  let createdDb = false;
+  let srvDone: Promise<number> | undefined;
+
+  try {
+    await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+    createdDb = true;
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+
+    srvDone = runServer({
+      env: {
+        API_HOST: '127.0.0.1',
+        API_PORT: '0',
+        DATABASE_URL: appTestUrl,
+        DATABASE_ADMIN_URL: adminTestUrl,
+      },
+      signals,
+      stdout: { write: (chunk: string) => outChunks.push(chunk) },
+      stderr: { write: (chunk: string) => errChunks.push(chunk) },
+      stopLimitMs: 2_000,
+    });
+
+    let baseUrl = '';
+    for (let i = 0; i < 200 && baseUrl === ''; i += 1) {
+      const line = outChunks
+        .join('')
+        .split('\n')
+        .find((l) => l.startsWith('Listening on http://'));
+      baseUrl = line === undefined ? '' : line.slice('Listening on '.length).trim();
+      if (baseUrl === '') await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.notEqual(baseUrl, '', 'runServer must print Listening URL');
+
+    interface MemberShape {
+      userId: string;
+      displayName: string;
+      createdAt: string;
+    }
+    const call = (user: string, method: string, path: string, body?: unknown) =>
+      requestJson(baseUrl, tokenFor(user), method, path, body);
+    const ok = async (user: string, method: string, path: string, body?: unknown) => {
+      const res = await call(user, method, path, body);
+      assert.ok(res.status === 200 || res.status === 201, `${method} ${path}: ${res.text}`);
+      return res.json;
+    };
+    const errCodeOf = (body: unknown) => (body as { error: { code: string } }).error.code;
+    const listMembers = async (user: string, wsId: string) => {
+      const json = await ok(user, 'GET', `/v1/workspaces/${wsId}/members`);
+      assert.deepEqual(Object.keys(json as object), ['members']);
+      return (json as { members: MemberShape[] }).members;
+    };
+    const snapshot = async () => {
+      const users = await adminPool.query('SELECT * FROM users ORDER BY id');
+      const memberships = await adminPool.query(
+        'SELECT * FROM memberships ORDER BY workspace_id, user_id',
+      );
+      return { users: users.rows, memberships: memberships.rows };
+    };
+
+    const owner = randomUUID();
+    const stranger = randomUUID();
+    const carol = randomUUID();
+    const racer = randomUUID();
+    const returning = randomUUID();
+    const ghost = randomUUID();
+    const wsA = (
+      (await ok(owner, 'POST', '/v1/workspaces', { name: 'A', slug: 'mem-a' })) as {
+        id: string;
+      }
+    ).id;
+    const wsB = (
+      (await ok(stranger, 'POST', '/v1/workspaces', { name: 'B', slug: 'mem-b' })) as {
+        id: string;
+      }
+    ).id;
+    const base = `/v1/workspaces/${wsA}`;
+    const membersA = `${base}/members`;
+    await adminPool.query(
+      'INSERT INTO users (id, oidc_subject, display_name, email) VALUES ($1, $2, $3, $4)',
+      [carol, 'secret-subject-carol', 'Carol', 'carol@secret.test'],
+    );
+    await insertUser(adminPool, racer, `stub:${racer}`, 'Racer');
+    await insertUser(adminPool, returning, `stub:${returning}`, 'Returning');
+
+    const openPage = (await ok(owner, 'POST', `${base}/pages`, { title: 'Open' })) as PageShape;
+    const hiddenPage = (await ok(owner, 'POST', `${base}/pages`, { title: 'Hidden' })) as PageShape;
+    const createDb = async (title: string) =>
+      (await ok(owner, 'POST', `${base}/databases`, {
+        title,
+        properties: [{ name: 'Name', type: 'title' }],
+      })) as { id: string; dataSourceId: string };
+    const openDb = await createDb('Open DB');
+    const hiddenDb = await createDb('Hidden DB');
+    const dbIdsFor = async (user: string) =>
+      ((await ok(user, 'GET', `${base}/databases`)) as { databases: { id: string }[] }).databases
+        .map((db) => db.id)
+        .sort();
+
+    // List, and callers who are not members.
+    const [creator, ...others] = await listMembers(owner, wsA);
+    assert.deepEqual(others, []);
+    assert.deepEqual(Object.keys(creator ?? {}), ['userId', 'displayName', 'createdAt']);
+    assert.equal(creator?.userId, owner);
+    assert.equal(creator?.displayName, owner);
+
+    const before = await snapshot();
+    const noAccess = await call(stranger, 'GET', membersA);
+    assert.equal(noAccess.status, 404, noAccess.text);
+    assert.equal(errCodeOf(noAccess.json), 'workspace_not_found');
+    for (const path of [membersA, `/v1/workspaces/${randomUUID()}/members`]) {
+      for (const body of [{ userId: carol }, { userId: owner }, { userId: ghost }, {}]) {
+        const denied = await call(stranger, 'POST', path, body);
+        assert.equal(denied.status, 404, denied.text);
+        assert.deepEqual(denied.json, noAccess.json, 'nothing about the target is revealed');
+      }
+    }
+    const crossTenant = await call(owner, 'POST', `/v1/workspaces/${wsB}/members`, {
+      userId: owner,
+    });
+    assert.equal(crossTenant.status, 404, crossTenant.text);
+    assert.deepEqual(crossTenant.json, noAccess.json);
+
+    // Unknown users and invalid bodies write nothing.
+    const unknown = await call(owner, 'POST', membersA, { userId: ghost });
+    assert.equal(unknown.status, 404, unknown.text);
+    assert.equal(errCodeOf(unknown.json), 'user_not_found');
+    for (const body of [{}, { userId: 'x' }, { userId: carol, role: 'owner' }]) {
+      const invalid = await call(owner, 'POST', membersA, body);
+      assert.equal(invalid.status, 400, invalid.text);
+      assert.equal(errCodeOf(invalid.json), 'invalid_body');
+    }
+    assert.deepEqual(await snapshot(), before, 'users and memberships are unchanged');
+
+    // Add and repeat.
+    const added = await call(owner, 'POST', membersA, { userId: carol });
+    assert.equal(added.status, 201, added.text);
+    const carolMember = added.json as MemberShape;
+    assert.deepEqual(Object.keys(carolMember), ['userId', 'displayName', 'createdAt']);
+    assert.equal(carolMember.userId, carol);
+    assert.equal(carolMember.displayName, 'Carol');
+    assert.equal(new Date(carolMember.createdAt).toISOString(), carolMember.createdAt);
+    for (const [caller, userId] of [
+      [owner, carol.toUpperCase()],
+      [carol, carol],
+    ] as const) {
+      const repeat = await call(caller, 'POST', membersA, { userId });
+      assert.equal(repeat.status, 200, repeat.text);
+      assert.deepEqual(repeat.json, carolMember);
+    }
+    assert.deepEqual(await listMembers(carol, wsA), [creator, carolMember]);
+    const listedText = (await call(owner, 'GET', membersA)).text;
+    assert.ok(!listedText.includes('secret'), 'oidc_subject and email are never returned');
+
+    // Two concurrent adds. An uncommitted insert of the same row holds both until its rollback,
+    // so they are certain to overlap.
+    const holder = await adminPool.connect();
+    let race: ReturnType<typeof call>[] = [];
+    try {
+      await holder.query('BEGIN');
+      await holder.query('INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)', [
+        wsA,
+        racer,
+      ]);
+      race = [1, 2].map(() => call(owner, 'POST', membersA, { userId: racer }));
+      let waiting = 0;
+      for (let i = 0; i < 200 && waiting < 2; i += 1) {
+        waiting = await countFor(
+          maintenancePool,
+          "SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock' AND state = 'active'",
+          [testDb],
+        );
+        if (waiting < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(waiting, 2, 'both adds wait for the same membership row');
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+    const raced = await Promise.all(race);
+    assert.deepEqual(raced.map((res) => res.status).sort(), [200, 201]);
+    assert.deepEqual(raced[0]?.json, raced[1]?.json);
+    assert.equal((await listMembers(owner, wsA)).filter((m) => m.userId === racer).length, 1);
+
+    // A new member has `manage` on pages and databases without grants.
+    const carolPages = (await ok(carol, 'GET', `${base}/pages`)) as PageShape[];
+    assert.deepEqual(
+      carolPages.map((p) => p.id),
+      [openPage.id, hiddenPage.id],
+    );
+    await ok(carol, 'GET', `${base}/pages/${openPage.id}/grants`);
+    await ok(carol, 'PATCH', `/v1/pages/${openPage.id}`, { title: 'Edited by Carol' });
+    assert.deepEqual(await dbIdsFor(carol), [openDb.id, hiddenDb.id].sort());
+    await ok(carol, 'GET', `${base}/databases/${openDb.id}/grants`);
+    await ok(carol, 'POST', `${base}/data-sources/${openDb.dataSourceId}/rows`, {
+      values: { Name: 'Row by Carol' },
+    });
+
+    // Grants that were left behind for a user apply again when the user is added.
+    await adminPool.query(
+      "INSERT INTO grants (workspace_id, page_id, database_id, user_id, level) VALUES ($1, $2, NULL, $4, 'none'), ($1, NULL, $3, $4, 'none')",
+      [wsA, hiddenPage.id, hiddenDb.id, returning],
+    );
+    assert.equal((await call(returning, 'GET', `${base}/pages`)).status, 404);
+    assert.equal((await call(owner, 'POST', membersA, { userId: returning })).status, 201);
+    const returningPages = (await ok(returning, 'GET', `${base}/pages`)) as PageShape[];
+    const returningIds = returningPages.map((p) => p.id);
+    assert.ok(returningIds.includes(openPage.id));
+    assert.ok(!returningIds.includes(hiddenPage.id), 'a leftover none grant hides the page');
+    const hiddenUpdates = await call(returning, 'GET', `${base}/pages/${hiddenPage.id}/updates`);
+    assert.equal(hiddenUpdates.status, 404, hiddenUpdates.text);
+    assert.equal(errCodeOf(hiddenUpdates.json), 'page_not_found');
+    assert.deepEqual(await dbIdsFor(returning), [openDb.id]);
+    const hiddenDatabase = await call(returning, 'GET', `${base}/databases/${hiddenDb.id}`);
+    assert.equal(hiddenDatabase.status, 404, hiddenDatabase.text);
+    assert.equal(errCodeOf(hiddenDatabase.json), 'database_not_found');
+
+    // A restricted member cannot add a second account that would start with `manage`.
+    const secondAccount = randomUUID();
+    await insertUser(adminPool, secondAccount, `stub:${secondAccount}`, 'Second');
+    const restrictedState = await snapshot();
+    for (const kind of ['pages/' + openPage.id, 'databases/' + openDb.id]) {
+      const grantPath = `${base}/${kind}/grants/${racer}`;
+      await ok(owner, 'PUT', grantPath, { level: 'none' });
+      for (const userId of [secondAccount, carol, ghost]) {
+        const refused = await call(racer, 'POST', membersA, { userId });
+        assert.equal(refused.status, 403, refused.text);
+        assert.deepEqual(refused.json, { error: 'forbidden' });
+      }
+      assert.equal((await call(owner, 'DELETE', grantPath)).status, 204);
+    }
+    assert.deepEqual(await snapshot(), restrictedState);
+    assert.equal((await call(racer, 'POST', membersA, { userId: carol })).status, 200);
+
+    // The workspace of the other tenant is unaffected.
+    assert.deepEqual(
+      (await listMembers(stranger, wsB)).map((m) => m.userId),
+      [stranger],
+    );
+    const foreign = await call(carol, 'GET', `/v1/workspaces/${wsB}/members`);
+    assert.equal(foreign.status, 404, foreign.text);
+    assert.deepEqual(foreign.json, noAccess.json);
+
+    // Order: created_at first, then user_id for equal times.
+    await adminPool.query(
+      "UPDATE memberships SET created_at = CASE WHEN user_id = $2 THEN timestamptz '2026-01-02' ELSE timestamptz '2026-01-01' END WHERE workspace_id = $1",
+      [wsA, owner],
+    );
+    assert.deepEqual(
+      (await listMembers(owner, wsA)).map((m) => m.userId),
+      [...[carol, racer, returning].sort(), owner],
+    );
+
+    assert.deepEqual(poolErrors, []);
+    assert.equal(errChunks.join(''), '');
+  } finally {
+    try {
+      if (srvDone !== undefined) {
+        signals.emit('SIGTERM');
+        assert.equal(await srvDone, 0);
+      }
+    } finally {
+      try {
+        await adminPool.end();
+        if (createdDb) {
+          await maintenancePool.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+        }
+      } finally {
+        await maintenancePool.end();
+      }
+    }
+  }
+});

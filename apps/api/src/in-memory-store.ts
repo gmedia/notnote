@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { atLeast, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
-import { validateRenameWorkspaceName } from './database-rows.js';
+import { validateAddMemberUserId, validateRenameWorkspaceName } from './database-rows.js';
 import {
   canWriteUnderParent,
   effectivePageAccess,
@@ -15,6 +15,7 @@ import {
   isValidTitle,
   isValidWorkspaceField,
   sortByCreatedThenId,
+  type AddWorkspaceMemberResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
   type PageDto,
@@ -22,6 +23,7 @@ import {
   type PageKind,
   type UpdatePageInput,
   type WorkspaceDto,
+  type WorkspaceMemberDto,
   type WorkspacePageStore,
 } from './repository.js';
 import { wouldCreateCycle } from './tree.js';
@@ -52,6 +54,8 @@ export interface InMemoryStoreOptions {
   readonly workspaces?: readonly InMemoryWorkspaceSeed[];
   readonly grants?: readonly InMemoryPageGrantSeed[];
   readonly pages?: readonly InMemoryPageSeed[];
+  /** Users that exist without being a member anywhere, like a `users` row without memberships. */
+  readonly knownUserIds?: readonly string[];
 }
 
 interface MemoryWorkspace {
@@ -59,7 +63,8 @@ interface MemoryWorkspace {
   name: string;
   readonly slug: string;
   readonly createdAt: string;
-  readonly members: Set<string>;
+  /** User ID to the time the membership was created. */
+  readonly members: Map<string, string>;
 }
 
 interface MemoryPage {
@@ -89,6 +94,11 @@ function toPageDto(page: MemoryPage): PageDto {
   };
 }
 
+function toMemberDto(userId: string, createdAt: string): WorkspaceMemberDto {
+  // Postgres provisions stub users with their ID as display name, so this store shows the same.
+  return { userId, displayName: userId, createdAt };
+}
+
 const EMPTY_GRANTS: GrantsByPageId = new Map();
 
 function normalizePageParent(value: string | null | undefined): string | null {
@@ -111,6 +121,8 @@ export function createInMemoryWorkspacePageStore(
   const grantsByWorkspace = new Map<string, Map<string, Map<string, AccessLevel>>>();
 
   const slugsInUse = new Set<string>();
+  // Stands in for the `users` table: only these users can be added to a workspace.
+  const knownUsers = new Set((options.knownUserIds ?? []).map((id) => id.toLowerCase()));
 
   for (const seed of options.workspaces ?? []) {
     if (!isUuid(seed.id)) {
@@ -123,16 +135,18 @@ export function createInMemoryWorkspacePageStore(
       throw new NotNoteError('workspace_slug_conflict', 'Workspace slug already exists');
     }
     const id = seed.id.toLowerCase();
-    const members = new Set<string>();
+    const createdAt = now().toISOString();
+    const members = new Map<string, string>();
     for (const memberId of seed.memberIds) {
-      members.add(memberId);
+      members.set(memberId, createdAt);
+      knownUsers.add(memberId.toLowerCase());
     }
     slugsInUse.add(seed.slug);
     workspaces.set(id, {
       id,
       name: seed.name,
       slug: seed.slug,
-      createdAt: now().toISOString(),
+      createdAt,
       members,
     });
   }
@@ -266,6 +280,8 @@ export function createInMemoryWorkspacePageStore(
       if (!isValidWorkspaceField(input?.name) || !isValidWorkspaceField(input?.slug)) {
         throw new NotNoteError('invalid_body', 'Workspace name and slug must be non-blank strings');
       }
+      // Postgres commits the caller's user row before the workspace, so it survives a slug conflict.
+      knownUsers.add(userId.toLowerCase());
       if (slugsInUse.has(input.slug)) {
         throw new NotNoteError('workspace_slug_conflict', 'Workspace slug already exists');
       }
@@ -273,12 +289,13 @@ export function createInMemoryWorkspacePageStore(
       if (!isUuid(id)) {
         throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
       }
+      const createdAt = now().toISOString();
       const workspace: MemoryWorkspace = {
         id,
         name: input.name,
         slug: input.slug,
-        createdAt: now().toISOString(),
-        members: new Set([userId]),
+        createdAt,
+        members: new Map([[userId, createdAt]]),
       };
       workspaces.set(id, workspace);
       slugsInUse.add(input.slug);
@@ -303,6 +320,47 @@ export function createInMemoryWorkspacePageStore(
       const workspace = requireMembership(userId, workspaceId.toLowerCase());
       workspace.name = validateRenameWorkspaceName(body);
       return toWorkspaceDto(workspace);
+    },
+
+    async listWorkspaceMembers(
+      userId: string,
+      workspaceId: string,
+    ): Promise<readonly WorkspaceMemberDto[]> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      const workspace = requireMembership(userId, workspaceId.toLowerCase());
+      const members = [...workspace.members].map(([id, createdAt]) => ({ id, createdAt }));
+      return sortByCreatedThenId(members).map(({ id, createdAt }) => toMemberDto(id, createdAt));
+    },
+
+    async addWorkspaceMember(
+      userId: string,
+      workspaceId: string,
+      body: unknown,
+    ): Promise<AddWorkspaceMemberResult> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      const workspace = requireMembership(userId, workspaceId.toLowerCase());
+      const targetId = validateAddMemberUserId(body);
+      // The same rule as in Postgres. This store has no database grants.
+      const caller = userId.toLowerCase();
+      for (const levels of grantsForWorkspace(workspace.id).values()) {
+        const level = levels.get(caller);
+        if (level !== undefined && level !== 'manage')
+          throw new NotNoteError('forbidden', 'Forbidden');
+      }
+      const existing = workspace.members.get(targetId);
+      if (existing !== undefined) {
+        return { member: toMemberDto(targetId, existing), added: false };
+      }
+      if (!knownUsers.has(targetId)) {
+        throw new NotNoteError('user_not_found', 'User not found');
+      }
+      const createdAt = now().toISOString();
+      workspace.members.set(targetId, createdAt);
+      return { member: toMemberDto(targetId, createdAt), added: true };
     },
 
     async listPages(userId: string, workspaceId: string): Promise<readonly PageDto[]> {
