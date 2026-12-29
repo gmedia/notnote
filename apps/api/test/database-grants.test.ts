@@ -350,6 +350,7 @@ it('in-memory store applies the caller level to every database method', async ()
     ['duplicateView', (u) => store.duplicateView?.(u, ws, ds, view, { name: 'Copy' })],
     ['updateView', (u) => store.updateView?.(u, ws, ds, view, { name: 'Renamed' })],
     ['addProperty', (u) => store.addProperty?.(u, ws, ds, { name: 'Notes', type: 'text' })],
+    ['deleteProperty', (u) => store.deleteProperty?.(u, ws, ds, 'Notes')],
     ['deleteView', (u) => store.deleteView?.(u, ws, ds, view)],
     ['deleteRow', (u) => store.deleteRow?.(u, ws, ds, row.id)],
   ];
