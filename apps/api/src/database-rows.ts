@@ -46,8 +46,13 @@ export type CreatedDatabaseDto = {
 export type DatabaseRowDto = { id: string; pageId: string; values: RowValues };
 export type ListRowsFilterInput = { prop: string; op: string; value: string };
 export type ListRowsSortInput = { prop: string; order: string };
-export type ListRowsQuery = { filter?: ListRowsFilterInput; sort?: ListRowsSortInput };
-export type ListRowsResult = { rows: readonly DatabaseRowDto[] };
+export type ListRowsPage = { limit: number; offset: number };
+export type ListRowsQuery = {
+  filter?: ListRowsFilterInput;
+  sort?: ListRowsSortInput;
+  page?: ListRowsPage;
+};
+export type ListRowsResult = { rows: readonly DatabaseRowDto[]; nextOffset?: number | null };
 export type DatabaseViewFilterDto = {
   readonly prop: string;
   readonly op: RowFilterOp;
@@ -192,7 +197,11 @@ export type ListRowsSort = {
   order: RowSortOrder;
   type?: DatabasePropertyType;
 };
-export type ValidatedListRowsQuery = { filter?: ValidatedListRowsFilter; sort?: ListRowsSort };
+export type ValidatedListRowsQuery = {
+  filter?: ValidatedListRowsFilter;
+  sort?: ListRowsSort;
+  page?: ListRowsPage;
+};
 export type CompiledListRowsSql = { sql: string; params: readonly unknown[] };
 export type ValidatedRowValues = { values: RowValues; pageTitle: string };
 
@@ -523,6 +532,36 @@ function validateFilter(
   return bad('invalid_query', 'Bad filter prop type');
 }
 
+export const MAX_LIST_ROWS_LIMIT = 200;
+const MAX_LIST_ROWS_OFFSET = 1_000_000;
+const UNSIGNED_INTEGER_PATTERN = /^[0-9]+$/;
+
+function validateListRowsPage({ limit, offset }: ListRowsPage): ListRowsPage {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_ROWS_LIMIT)
+    return bad('invalid_query', 'limit must be an integer from 1 to 200');
+  if (!Number.isInteger(offset) || offset < 0 || offset > MAX_LIST_ROWS_OFFSET)
+    return bad('invalid_query', 'offset must be an integer from 0 to 1000000');
+  return { limit, offset };
+}
+
+function parsePageNumber(raw: string | null, name: string, fallback: number): number {
+  if (raw === null) return fallback;
+  if (!UNSIGNED_INTEGER_PATTERN.test(raw))
+    return bad('invalid_query', name + ' must be a decimal integer');
+  return Number(raw);
+}
+
+export function toListRowsResult(
+  rows: readonly DatabaseRowDto[],
+  page: ListRowsPage | undefined,
+): ListRowsResult {
+  if (page === undefined) return { rows };
+  return {
+    rows: rows.slice(0, page.limit),
+    nextOffset: rows.length > page.limit ? page.offset + page.limit : null,
+  };
+}
+
 export function validateListRowsQuery(
   types: ReadonlyMap<string, string>,
   query: ListRowsQuery,
@@ -538,7 +577,11 @@ export function validateListRowsQuery(
       return bad('invalid_query', 'Bad order');
     sort = { prop: query.sort.prop, order: query.sort.order, type: t };
   }
-  return { ...(filter === undefined ? {} : { filter }), ...(sort === undefined ? {} : { sort }) };
+  return {
+    ...(filter === undefined ? {} : { filter }),
+    ...(sort === undefined ? {} : { sort }),
+    ...(query.page === undefined ? {} : { page: validateListRowsPage(query.page) }),
+  };
 }
 
 function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): boolean {
@@ -736,7 +779,20 @@ export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): List
   }
   const sort: ListRowsSortInput | undefined =
     sortProp === null ? undefined : { prop: sortProp, order };
-  return { ...(filter === undefined ? {} : { filter }), ...(sort === undefined ? {} : { sort }) };
+  const limit = sp.get('limit');
+  const offset = sp.get('offset');
+  const page =
+    limit === null && offset === null
+      ? undefined
+      : validateListRowsPage({
+          limit: parsePageNumber(limit, 'limit', MAX_LIST_ROWS_LIMIT),
+          offset: parsePageNumber(offset, 'offset', 0),
+        });
+  return {
+    ...(filter === undefined ? {} : { filter }),
+    ...(sort === undefined ? {} : { sort }),
+    ...(page === undefined ? {} : { page }),
+  };
 }
 
 function numericSqlOp(kind: Kind): string | null {
@@ -927,7 +983,8 @@ export function matchesValidatedFilter(
 /**
  * Builds parameterized list SQL starting from `params = [wsId, dsId]`.
  * Placeholders map to `params` in push order: `$1` = `wsId`, `$2` = `dsId`, then filter key/value
- * parameters (key only for `is_empty`/`is_not_empty`), then the sort key parameter last.
+ * parameters (key only for `is_empty`/`is_not_empty`), then the sort key parameter, then
+ * `limit + 1` and `offset` when a page is requested (the extra row only tells that more exist).
  * Key placeholders are bound once and reused in SQL so max `$n` always equals `params.length`.
  */
 export function buildListRowsSql(
@@ -962,5 +1019,8 @@ export function buildListRowsSql(
       sql += ' ORDER BY (r.values ->> ' + k + ')' + dir;
     }
   }
-  return { sql: sql + ' LIMIT 200', params };
+  if (query.page === undefined) return { sql: sql + ' LIMIT 200', params };
+  const limit = bind(query.page.limit + 1);
+  const offset = bind(query.page.offset);
+  return { sql: sql + ' LIMIT ' + limit + ' OFFSET ' + offset, params };
 }

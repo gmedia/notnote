@@ -12,6 +12,7 @@ import {
   parsePropertyOrderBody,
   parseRowPatchBody,
   readStoredViewConfig,
+  toListRowsResult,
 } from './database-rows.js';
 import {
   parseViewBody,
@@ -401,9 +402,13 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
         const types = await dsProps(client, ws, ds);
-        const compiled = buildListRowsSql(ws, ds, validateListRowsQuery(types, query));
+        const validated = validateListRowsQuery(types, query);
+        const compiled = buildListRowsSql(ws, ds, validated);
         const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
-        return { rows: res.rows.map((row) => toRowDto(row)) };
+        return toListRowsResult(
+          res.rows.map((row) => toRowDto(row)),
+          validated.page,
+        );
       });
     },
 

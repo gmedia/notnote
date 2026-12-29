@@ -16,7 +16,9 @@ import {
   validateViewConfigForTypes,
 } from './database-rows.js';
 import {
+  MAX_LIST_ROWS_LIMIT,
   matchesValidatedFilter,
+  toListRowsResult,
   validateListRowsQuery,
   validateRowValues,
 } from './database-rows.js';
@@ -342,7 +344,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       await requireMembership(userId, ws);
       requireDs(ws, ds);
-      const { filter, sort } = validateListRowsQuery(typeMap(ws, ds), query);
+      const { filter, sort, page } = validateListRowsQuery(typeMap(ws, ds), query);
       const matched = [...rows.values()].filter(
         (r) =>
           r.workspaceId === ws &&
@@ -350,7 +352,9 @@ export function createInMemoryDatabaseRowsStore(
           (!filter || matchesValidatedFilter(r.values, filter)),
       );
       matched.sort((a, b) => compareRows(a, b, sort));
-      return { rows: matched.slice(0, 200).map(toRowDto) };
+      const start = page?.offset ?? 0;
+      const count = page === undefined ? MAX_LIST_ROWS_LIMIT : page.limit + 1;
+      return toListRowsResult(matched.slice(start, start + count).map(toRowDto), page);
     },
 
     async listDatabases(userId, wsId) {
