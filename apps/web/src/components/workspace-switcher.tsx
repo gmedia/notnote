@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { isValidStubSubject } from '../api.js';
 import type { ShellStore } from '../shell-store.js';
 import type { ShellState } from '../shell-state.js';
+import { RenameWorkspaceForm } from './rename-workspace-form.js';
 
 interface WorkspaceSwitcherProps {
   readonly state: ShellState;
@@ -88,6 +89,10 @@ function CreateWorkspaceForm(props: { readonly store: ShellStore; readonly disab
 }
 
 export function WorkspaceSwitcher({ state, store }: WorkspaceSwitcherProps) {
+  const selectedWorkspace = state.workspaces.find(
+    (workspace) => workspace.id === state.selectedWorkspaceId,
+  );
+
   return (
     <div className="nn-workspace-switcher">
       <SubjectForm key={state.subject} initialSubject={state.subject} store={store} />
@@ -124,6 +129,14 @@ export function WorkspaceSwitcher({ state, store }: WorkspaceSwitcherProps) {
             ))}
           </select>
         </div>
+      ) : null}
+      {selectedWorkspace !== undefined ? (
+        <RenameWorkspaceForm
+          key={selectedWorkspace.id}
+          currentName={selectedWorkspace.name}
+          disabled={state.mutationStatus === 'pending'}
+          onRename={(name) => store.renameWorkspace(selectedWorkspace.id, name)}
+        />
       ) : null}
       <CreateWorkspaceForm store={store} disabled={state.mutationStatus === 'pending'} />
     </div>

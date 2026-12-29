@@ -11,6 +11,7 @@ export interface ShellStore {
   loadWorkspaces(): Promise<void>;
   selectWorkspace(workspaceId: string | null): Promise<void>;
   createWorkspace(input: { readonly name: string; readonly slug: string }): Promise<boolean>;
+  renameWorkspace(workspaceId: string, name: string): Promise<boolean>;
   createPage(input: { readonly title: string; readonly parentId: string | null }): Promise<void>;
   renamePage(pageId: string, title: string): Promise<void>;
   movePage(pageId: string, parentId: string | null): Promise<void>;
@@ -27,8 +28,10 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
   let state = createInitialShellState(options.subject ?? 'alice');
   let activeApi = options.createApi(state.subject);
   let seq = 0;
+  let subjectEpoch = 0;
   const listeners = new Set<() => void>();
   const pageMutationTails = new Map<string, Promise<void>>();
+  const workspaceRenameTails = new Map<string, Promise<boolean>>();
 
   const nextSeq = (): number => {
     seq += 1;
@@ -163,6 +166,44 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
     });
   };
 
+  const renameWorkspace = (workspaceId: string, name: string): Promise<boolean> => {
+    const api = activeApi;
+    const epoch = subjectEpoch;
+    const sendIfCurrent = (event: ShellEvent): void => {
+      if (epoch === subjectEpoch) send(event);
+    };
+
+    const execute = async (): Promise<boolean> => {
+      const mutationId = nextSeq();
+      sendIfCurrent({ type: 'mutation/started', mutationId, workspaceId });
+      try {
+        if (api.renameWorkspace === undefined) {
+          throw new Error('Workspace rename is not supported');
+        }
+        const workspace = await api.renameWorkspace(workspaceId, name);
+        sendIfCurrent({ type: 'workspace-rename/succeeded', mutationId, workspace });
+        return true;
+      } catch (error) {
+        sendIfCurrent({
+          type: 'mutation/failed',
+          mutationId,
+          workspaceId,
+          message: formatRequestError(error),
+        });
+        return false;
+      }
+    };
+
+    const previous = workspaceRenameTails.get(workspaceId);
+    const queued = previous === undefined ? execute() : previous.then(execute, execute);
+    workspaceRenameTails.set(workspaceId, queued);
+    return queued.finally(() => {
+      if (workspaceRenameTails.get(workspaceId) === queued) {
+        workspaceRenameTails.delete(workspaceId);
+      }
+    });
+  };
+
   return {
     getState,
     subscribe,
@@ -189,6 +230,7 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
         return false;
       }
     },
+    renameWorkspace,
     createPage: (input) =>
       runPageMutation('create', null, (api, workspaceId) =>
         api.createPage(workspaceId, { title: input.title, parentId: input.parentId }),
@@ -201,6 +243,7 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
     changeSubject: async (nextSubject) => {
       if (!isValidStubSubject(nextSubject)) return;
       activeApi = options.createApi(nextSubject);
+      subjectEpoch += 1;
       send({ type: 'subject/changed', subject: nextSubject, requestId: nextSeq() });
       await loadWorkspaces();
     },

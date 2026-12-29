@@ -112,6 +112,11 @@ export type ShellEvent =
       readonly type: 'workspace-create/succeeded';
       readonly mutationId: number;
       readonly workspace: WorkspaceDto;
+    }
+  | {
+      readonly type: 'workspace-rename/succeeded';
+      readonly mutationId: number;
+      readonly workspace: WorkspaceDto;
     };
 
 function resetTreeSelection(): Partial<ShellState> {
@@ -376,5 +381,22 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
         activeMutationId: null,
         mutationError: null,
       };
+    case 'workspace-rename/succeeded': {
+      const renamed = state.workspaces.some((item) => item.id === event.workspace.id)
+        ? {
+            ...state,
+            workspaces: state.workspaces.map((item) =>
+              item.id === event.workspace.id ? event.workspace : item,
+            ),
+          }
+        : state;
+      if (event.mutationId !== state.activeMutationId) return renamed;
+      return {
+        ...renamed,
+        mutationStatus: 'idle',
+        activeMutationId: null,
+        mutationError: null,
+      };
+    }
   }
 }
