@@ -19,13 +19,18 @@ export type RowFilterOp = (typeof ROW_FILTER_OPS)[number];
 export const ROW_SORT_ORDERS = ['asc', 'desc'] as const;
 export type RowSortOrder = (typeof ROW_SORT_ORDERS)[number];
 
+export type RowFilterValue = string | number | boolean | null;
+
 export interface RowFilter {
   /** Name of the property. */
   readonly prop: string;
   /** The API decides which operators a property type supports. */
   readonly op: RowFilterOp;
-  /** Always text, such as `'10'` or `'true'`. Only `is_empty` and `is_not_empty` work without it. */
-  readonly value?: string | undefined;
+  /**
+   * Sent as text, because the API takes only text: `10` as `'10'`, and `null` as `'null'`. To find
+   * rows without a value, use `is_empty`. Only `is_empty` and `is_not_empty` work without a `value`.
+   */
+  readonly value?: RowFilterValue | undefined;
 }
 
 export interface RowSort {
@@ -56,6 +61,10 @@ export interface ViewConfig {
 }
 
 type QueryParams = Readonly<Record<string, string>>;
+
+interface SentFilter extends RowFilter {
+  readonly value?: string;
+}
 
 export function rowsParams(query: RowsQuery = {}): QueryParams {
   assertFields('query', query, ['filter', 'sort']);
@@ -106,7 +115,16 @@ function isRowFilter(value: unknown): value is RowFilter {
     isRecord(value) &&
     typeof value['prop'] === 'string' &&
     ROW_FILTER_OPS.some((op) => op === value['op']) &&
-    (value['value'] === undefined || typeof value['value'] === 'string')
+    (value['value'] === undefined || isRowFilterValue(value['value']))
+  );
+}
+
+function isRowFilterValue(value: unknown): value is RowFilterValue {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    Number.isFinite(value)
   );
 }
 
@@ -118,15 +136,18 @@ function isRowSort(value: unknown): value is RowSort {
   );
 }
 
-function checkedFilter(filter: RowFilter): RowFilter {
+function checkedFilter(filter: RowFilter): SentFilter {
   assertFields('filter', filter, ['prop', 'op', 'value']);
   const { prop, op, value } = filter;
   assertText('prop of a filter', prop);
   assertOneOf('op of a filter', op, ROW_FILTER_OPS);
-  if (value !== undefined && typeof value !== 'string') {
-    throw invalidQuery('value of a filter must be a string');
+  if (value === undefined) {
+    return { prop, op };
   }
-  return { prop, op, ...(value !== undefined && { value }) };
+  if (!isRowFilterValue(value)) {
+    throw invalidQuery('value of a filter must be a string, a finite number, a boolean or null');
+  }
+  return { prop, op, value: String(value) };
 }
 
 function checkedSort(sort: RowSort): RowSort {

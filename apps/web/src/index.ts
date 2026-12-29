@@ -109,6 +109,18 @@ export {
 export type { FilterOperator, FilterValueControl, FilterValueResult } from './filter-operators.js';
 export { controlsToViewConfig, viewConfigToControls } from './saved-view-model.js';
 export type { ViewControlOptions, ViewControls, ViewControlsResult } from './saved-view-model.js';
+export {
+  describeView,
+  filterRequestFor,
+  isViewRefused,
+  planView,
+  rowsErrorMessage,
+} from './active-view.js';
+export type { FilterRequest, ViewPlan } from './active-view.js';
+export { NO_ROWS, firstPagePaging, loadFirstRows, loadRowsPage } from './rows-source.js';
+export type { RowsClient, RowsSource } from './rows-source.js';
+export { ActiveViewStatus } from './components/active-view-status.js';
+export type { ActiveViewStatusProps } from './components/active-view-status.js';
 export { SavedViews } from './components/saved-views.js';
 export type { SavedViewsClient, SavedViewsProps } from './components/saved-views.js';
 export { groupRowsForBoard, pickBoardGroupProperty } from './board-model.js';

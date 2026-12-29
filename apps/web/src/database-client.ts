@@ -90,6 +90,12 @@ export interface DatabaseClient {
     params: RowFilterParams | undefined,
     page: RowsPageRequest,
   ): Promise<DatabaseRowsPage>;
+  /** The server applies every filter and sort of the stored view. */
+  listViewRowsPage(
+    dataSourceId: string,
+    viewId: string,
+    page: RowsPageRequest,
+  ): Promise<DatabaseRowsPage>;
   addProperty(
     dataSourceId: string,
     input: { readonly name: string; readonly type: DatabaseType },
@@ -319,6 +325,19 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     }
     return view;
   };
+  const requestRowsPage = async (
+    path: string,
+    query: URLSearchParams,
+    page: RowsPageRequest,
+  ): Promise<DatabaseRowsPage> => {
+    query.set('limit', String(page.limit));
+    query.set('offset', String(page.offset));
+    const body = await requestJson<unknown>(`${path}?${query}`, 'GET');
+    if (!isRowsPage(body)) {
+      throw new ApiClientError('The API returned invalid rows', 200, 'invalid_response');
+    }
+    return { rows: body.rows, nextOffset: body.nextOffset };
+  };
   return {
     listDatabases: async () => {
       const b = await requestJson<{ databases: readonly DatabaseItemDto[] }>(databasesPath, 'GET');
@@ -344,16 +363,10 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
       const b = await requestJson<{ rows: readonly DatabaseRowDto[] }>(path, 'GET');
       return b.rows;
     },
-    listRowsPage: async (dataSourceId, params, page) => {
-      const query = new URLSearchParams(buildRowsQuery(params));
-      query.set('limit', String(page.limit));
-      query.set('offset', String(page.offset));
-      const body = await requestJson<unknown>(`${rowsPath(dataSourceId)}?${query}`, 'GET');
-      if (!isRowsPage(body)) {
-        throw new ApiClientError('The API returned invalid rows', 200, 'invalid_response');
-      }
-      return { rows: body.rows, nextOffset: body.nextOffset };
-    },
+    listRowsPage: (dataSourceId, params, page) =>
+      requestRowsPage(rowsPath(dataSourceId), new URLSearchParams(buildRowsQuery(params)), page),
+    listViewRowsPage: (dataSourceId, viewId, page) =>
+      requestRowsPage(`${viewPath(dataSourceId, viewId)}/rows`, new URLSearchParams(), page),
     addProperty: async (dataSourceId, input) => {
       const path = `${dataSourcePath(dataSourceId)}/properties`;
       const created = await requestJson<unknown>(path, 'POST', input);

@@ -3,8 +3,8 @@ import type { FormEvent, ReactElement } from 'react';
 import { formatRequestError } from '../api.js';
 import type { DatabaseClient, DatabaseViewDto } from '../database-client.js';
 import { isViewNotFound, putView, updateStoredView } from '../saved-view-edit.js';
-import { controlsToViewConfig, viewConfigToControls } from '../saved-view-model.js';
-import type { ViewControlOptions, ViewControls } from '../saved-view-model.js';
+import { controlsToViewConfig } from '../saved-view-model.js';
+import type { ViewControls } from '../saved-view-model.js';
 import { SavedViewEditButtons } from './saved-view-edit-buttons.js';
 
 export type SavedViewsClient = Pick<
@@ -17,9 +17,10 @@ export interface SavedViewsProps {
   readonly dataSourceId: string;
   readonly controls: ViewControls;
   readonly controlsError?: string | null;
-  readonly options: ViewControlOptions;
   readonly visible: boolean;
-  readonly onApply: (dataSourceId: string, controls: ViewControls) => Promise<void>;
+  readonly onApply: (view: DatabaseViewDto) => Promise<void>;
+  /** Called after a view got a new name, or with `null` after it was deleted. */
+  readonly onViewChange: (viewId: string, view: DatabaseViewDto | null) => void;
 }
 
 export function SavedViews({
@@ -27,9 +28,9 @@ export function SavedViews({
   dataSourceId,
   controls,
   controlsError = null,
-  options,
   visible,
   onApply,
+  onViewChange,
 }: SavedViewsProps): ReactElement | null {
   const [views, setViews] = useState<readonly DatabaseViewDto[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -59,6 +60,7 @@ export function SavedViews({
   const removeView = (viewId: string): void => {
     setViews((current) => current.filter((view) => view.id !== viewId));
     setSelectedId((current) => (current === viewId ? '' : current));
+    onViewChange(viewId, null);
   };
 
   const run = async (action: () => Promise<void>, viewId?: string): Promise<void> => {
@@ -105,12 +107,7 @@ export function SavedViews({
       setError('This view cannot be applied: it belongs to another database');
       return;
     }
-    const result = viewConfigToControls(selected.config, options);
-    if (!result.ok) {
-      setError(result.message);
-      return;
-    }
-    void run(() => onApply(selected.dataSourceId, result.controls));
+    void run(() => onApply(selected));
   };
 
   const handleDelete = (): void => {
@@ -130,6 +127,7 @@ export function SavedViews({
     void run(async () => {
       const renamed = await client.updateView(dataSourceId, viewId, { name: viewName });
       setViews((current) => putView(current, renamed));
+      onViewChange(viewId, renamed);
       setName('');
     }, viewId);
   };

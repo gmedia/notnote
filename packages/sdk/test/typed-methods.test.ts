@@ -132,7 +132,7 @@ const WRONG_VIEWS: readonly unknown[] = [
   { ...VIEW, config: null },
   { ...VIEW, config: { filters: [] } },
   { ...VIEW, config: { ...CONFIG, filters: [{ prop: 'Name', op: MARKER }] } },
-  { ...VIEW, config: { ...CONFIG, filters: [{ prop: 'Name', op: 'eq', value: 1 }] } },
+  { ...VIEW, config: { ...CONFIG, filters: [{ prop: 'Name', op: 'eq', value: [MARKER] }] } },
   { ...VIEW, config: { ...CONFIG, filters: [{ op: 'is_empty' }] } },
   { ...VIEW, config: { ...CONFIG, sorts: [{ prop: 'Name', order: MARKER }] } },
   { ...VIEW, config: { ...CONFIG, sorts: [{ order: 'asc' }] } },

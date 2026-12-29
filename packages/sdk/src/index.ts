@@ -26,6 +26,7 @@ export type {
   PageQuery,
   RowFilter,
   RowFilterOp,
+  RowFilterValue,
   RowSort,
   RowSortOrder,
   RowsPageQuery,

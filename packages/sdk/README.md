@@ -73,7 +73,7 @@ await client.rows.addMany(workspace.id, dataSourceId, [
 await client.rows.update(workspace.id, dataSourceId, row.id, { Done: true });
 
 const query = {
-  filter: { prop: 'Cost', op: 'gte', value: '10' },
+  filter: { prop: 'Cost', op: 'gte', value: 10 },
   sort: { prop: 'Cost', order: 'desc' },
 } as const;
 for await (const { values } of client.rows.all(workspace.id, dataSourceId, query)) {
@@ -85,7 +85,7 @@ for await (const { values } of client.rows.all(workspace.id, dataSourceId, query
 - `listPage` also takes `limit` (at most 200) and `offset`, and returns `nextOffset`, which is `null` on the last page.
 - `list` returns at most 200 rows and does not tell whether there are more.
 
-The `value` of a filter is always text. `ROW_FILTER_OPS` lists all operators; `is_empty` and `is_not_empty` need no value.
+The `value` of a filter is a string, a finite number, a boolean or `null`, and is sent as text: `10` as `'10'`, and `null` as `'null'`. To find rows without a value, use `is_empty`. `ROW_FILTER_OPS` lists all operators; `is_empty` and `is_not_empty` need no value.
 
 ## Views
 

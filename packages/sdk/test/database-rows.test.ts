@@ -199,6 +199,49 @@ describe('queries for rows', () => {
     ]);
   });
 
+  it.each([
+    ['x', 'x'],
+    ['', ''],
+    [10, '10'],
+    [-1.5, '-1.5'],
+    [0, '0'],
+    [true, 'true'],
+    [false, 'false'],
+    [null, 'null'],
+  ])('send the filter value %j as text, also in the config of a view', async (value, text) => {
+    const page = pageOf([], null);
+    const filter = { prop: 'Cost', op: 'eq', value } as const;
+    const config = { filters: [filter], sorts: [] };
+    const saved = { id: VIEW_ID, dataSourceId: SOURCE_ID, name: 'Open', config, position: 0 };
+    const view = () => Response.json(saved);
+    const fetchImpl = answering(page, page, page, view, view);
+    const { rows, views } = clientWith(fetchImpl);
+    await rows.list(WORKSPACE_ID, SOURCE_ID, { filter });
+    await rows.listPage(WORKSPACE_ID, SOURCE_ID, { filter });
+    await collect(rows.all(WORKSPACE_ID, SOURCE_ID, { filter }));
+    const input = { name: 'Open', config };
+    await expect(views.create(WORKSPACE_ID, SOURCE_ID, input)).resolves.toEqual(saved);
+    await expect(views.update(WORKSPACE_ID, SOURCE_ID, VIEW_ID, input)).resolves.toEqual(saved);
+
+    const params = { filterProp: 'Cost', op: 'eq', value: text };
+    expect(paramsOf(fetchImpl).slice(0, 3)).toEqual([
+      params,
+      { ...params, offset: '0' },
+      { ...params, limit: '200', offset: '0' },
+    ]);
+    const sent = { name: 'Open', config: { filters: [{ ...filter, value: text }], sorts: [] } };
+    const bodies = fetchImpl.mock.calls.slice(3).map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies).toEqual([sent, sent]);
+  });
+
+  it('leave out a filter value that is undefined', async () => {
+    const fetchImpl = answering(pageOf([], null));
+    const filter = { prop: 'Due', op: 'is_empty', value: undefined } as const;
+    await clientWith(fetchImpl).rows.list(WORKSPACE_ID, SOURCE_ID, { filter });
+
+    expect(paramsOf(fetchImpl)).toEqual([{ filterProp: 'Due', op: 'is_empty' }]);
+  });
+
   const WRONG_FILTERS: readonly unknown[] = [
     null,
     'Name',
@@ -212,8 +255,12 @@ describe('queries for rows', () => {
     { prop: 'Name', op: 'EQ', value: 'x' },
     { prop: '', op: 'eq', value: 'x' },
     { op: 'eq', value: 'x' },
-    { prop: 'Name', op: 'eq', value: null },
-    { prop: 'Name', op: 'eq', value: 1 },
+    { prop: '', op: 'eq', value: null },
+    { prop: 'Name', value: 1 },
+    { prop: 'Name', op: 'eq', value: Number.NaN },
+    { prop: 'Name', op: 'eq', value: Number.POSITIVE_INFINITY },
+    { prop: 'Name', op: 'eq', value: ['x'] },
+    { prop: 'Name', op: 'eq', value: { text: 'x' } },
     { prop: 'Name', op: 'eq', value: 'x', caseSensitive: true },
   ];
   const WRONG_SORTS: readonly unknown[] = [
