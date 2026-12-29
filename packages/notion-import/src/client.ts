@@ -1,4 +1,5 @@
 import { NotNoteError } from '@notnote/shared';
+import { comparableId } from './block-tree.js';
 
 const BASE_URL = 'https://api.notion.com';
 const NOTION_VERSION = '2022-06-28';
@@ -56,6 +57,11 @@ export interface NotionClient {
   ) => Promise<NotionObject[]>;
   readonly retrievePage: (pageId: string) => Promise<NotionPage>;
   readonly listUsers: (options?: NotionListOptions) => Promise<NotionUser[]>;
+  /**
+   * Lists every page and database that is shared with the integration. An object that Notion
+   * returns again while the result changes keeps its first place and ID and gets the newest content.
+   */
+  readonly search: (options?: NotionListOptions) => Promise<NotionObject[]>;
 }
 
 interface ValidatedListOptions {
@@ -359,6 +365,15 @@ export function createNotionClient(options: NotionClientOptions): NotionClient {
         listOptions.startCursor,
       );
     },
+    async search(options?: NotionListOptions): Promise<NotionObject[]> {
+      const listOptions = validateListOptions(options);
+      const objects = await paginate(
+        listOptions.maxPages,
+        (cursor) => fetchListPage('/v1/search', 'POST', undefined, cursor, listOptions.pageSize),
+        listOptions.startCursor,
+      );
+      return withoutRepeatedIds(objects);
+    },
   };
 }
 
@@ -471,6 +486,27 @@ function parseListPage(data: unknown): ListPage {
     }
   }
   return { items, hasMore, nextCursor };
+}
+
+function withoutRepeatedIds(objects: readonly NotionObject[]): NotionObject[] {
+  const unique: NotionObject[] = [];
+  const firstByKey = new Map<string, { readonly index: number; readonly id: string }>();
+  for (const object of objects) {
+    const { id } = object;
+    if (typeof id !== 'string') {
+      unique.push(object);
+      continue;
+    }
+    const key = comparableId(id);
+    const first = firstByKey.get(key);
+    if (first === undefined) {
+      firstByKey.set(key, { index: unique.length, id });
+      unique.push(object);
+    } else {
+      unique[first.index] = { ...object, id: first.id };
+    }
+  }
+  return unique;
 }
 
 function isRetryableStatus(status: number): boolean {

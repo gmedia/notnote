@@ -250,7 +250,7 @@ function reasonNotToRead(
  * Notion accepts a UUID with or without dashes, so a page ID can differ in form from block IDs.
  * Any other ID is compared exactly as it is, because its dashes and case could matter.
  */
-function comparableId(id: string): string {
+export function comparableId(id: string): string {
   const compact = id.replaceAll('-', '').toLowerCase();
   return COMPACT_UUID.test(compact) ? compact : id;
 }
