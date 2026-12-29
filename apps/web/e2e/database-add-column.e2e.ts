@@ -200,14 +200,19 @@ test('server conflicts, filters, and multi_select on added columns', async ({ pa
   await addRow.click();
   await expect(count).toHaveText('3');
   await expect(cellOf(table, 'Tagged', 'Tags')).toHaveText('red, blue');
-  await expect(panel.getByLabel('Filter property').locator('option[value="Tags"]')).toHaveCount(0);
+  await expect(panel.getByLabel('Filter property').locator('option[value="Tags"]')).toHaveCount(1);
 
   await column.name.fill('State');
   await column.type.selectOption('status');
   await column.submit.click();
   await expect(column.header('State')).toBeVisible();
   await panel.getByLabel('Filter property').selectOption('State');
-  await expect(panel.getByLabel('Filter operator').locator('option')).toHaveText(['eq']);
+  await expect(panel.getByLabel('Filter operator').locator('option')).toHaveText([
+    'equals',
+    'does not equal',
+    'is empty',
+    'is not empty',
+  ]);
   await panel.getByLabel('Filter value').fill('nothing');
   await apply.click();
   await expect(count).toHaveText('0');

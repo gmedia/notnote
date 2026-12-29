@@ -11,6 +11,7 @@ export interface SavedViewsProps {
   readonly client: SavedViewsClient;
   readonly dataSourceId: string;
   readonly controls: ViewControls;
+  readonly controlsError?: string | null;
   readonly options: ViewControlOptions;
   readonly visible: boolean;
   readonly onApply: (dataSourceId: string, controls: ViewControls) => Promise<void>;
@@ -20,6 +21,7 @@ export function SavedViews({
   client,
   dataSourceId,
   controls,
+  controlsError = null,
   options,
   visible,
   onApply,
@@ -67,6 +69,10 @@ export function SavedViews({
     const viewName = name.trim();
     if (viewName === '') {
       setError('View name must not be empty');
+      return;
+    }
+    if (controlsError !== null) {
+      setError(controlsError);
       return;
     }
     void run(async () => {

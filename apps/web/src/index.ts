@@ -35,7 +35,7 @@ export type { TreeKeyResult, TreeNavigationKey, VisibleTreeNode } from './tree-m
 export { createInitialShellState, transition } from './shell-state.js';
 export type { ShellEvent, ShellState } from './shell-state.js';
 export { createShellStore } from './shell-store.js';
-export type { ShellStore, ShellStoreOptions } from './shell-store.js';
+export type { PagesScope, ShellStore, ShellStoreOptions } from './shell-store.js';
 export { SHELL_CSS } from './shell-styles.js';
 export { SLASH_COMMANDS, filterSlashCommands, parseSlashTrigger } from './slash-menu.js';
 export type { SlashCommand, SlashCommandId, SlashTrigger } from './slash-menu.js';
@@ -62,6 +62,7 @@ export type {
   CreateDatabaseRequest,
   CreateDatabaseViewRequest,
   DatabaseClient,
+  DatabaseRowsPage,
   DatabaseType,
   DatabaseViewConfigDto,
   DatabaseViewDto,
@@ -69,7 +70,17 @@ export type {
   DatabaseViewSortDto,
   RowFilterParams,
   RowValues,
+  RowsPageRequest,
 } from './database-client.js';
+export {
+  ROWS_PAGE_SIZE,
+  appendNewRows,
+  failRowsRequest,
+  finishRowsPage,
+  firstRowsPaging,
+  startRowsRequest,
+} from './rows-paging.js';
+export type { RowsPaging } from './rows-paging.js';
 export { buildUpdateValues, findClearError, initialEditDrafts } from './row-edit-model.js';
 export type {
   BuildUpdateValuesResult,
@@ -81,6 +92,17 @@ export { DatabasePanel, boardCandidatesFor } from './components/database-panel.j
 export type { GroupCandidate } from './components/database-panel.js';
 export { RenameDatabaseForm } from './components/rename-database-form.js';
 export type { RenameDatabaseFormProps } from './components/rename-database-form.js';
+export {
+  FILTER_OPERATOR_LABELS,
+  filterControlValue,
+  filterOperatorLabel,
+  filterOperatorsFor,
+  filterValueControl,
+  keepOrFirstOperator,
+  operatorNeedsValue,
+  resolveFilterValue,
+} from './filter-operators.js';
+export type { FilterOperator, FilterValueControl, FilterValueResult } from './filter-operators.js';
 export { controlsToViewConfig, viewConfigToControls } from './saved-view-model.js';
 export type { ViewControlOptions, ViewControls, ViewControlsResult } from './saved-view-model.js';
 export { SavedViews } from './components/saved-views.js';
