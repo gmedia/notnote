@@ -47,10 +47,15 @@ test.afterEach(async () => {
   if (ids.length > 0) await runSql('DELETE FROM workspaces WHERE id = ANY($1::uuid[])', [ids]);
 });
 
-async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function send<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  subject = 'alice',
+): Promise<T> {
   const res = await fetch(`${apiOrigin}${path}`, {
     method,
-    headers: { authorization: 'Bearer stub:alice', 'content-type': 'application/json' },
+    headers: { authorization: `Bearer stub:${subject}`, 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const text = await res.text();
@@ -64,17 +69,24 @@ interface StoredView {
   readonly config: unknown;
 }
 
-async function openTable(page: Page) {
+async function createWorkspace(subject?: string): Promise<string> {
   const slug = `ws-multi-filter-${randomBytes(4).toString('hex')}`;
-  const { id: wsId } = await send<{ id: string }>('POST', '/v1/workspaces', { name: slug, slug });
-  workspacesToClean.push(wsId);
-  const createDatabase = async (title: string): Promise<string> => {
-    const body = { title, properties: PROPERTIES };
-    const path = `/v1/workspaces/${wsId}/databases`;
-    return (await send<{ dataSourceId: string }>('POST', path, body)).dataSourceId;
-  };
-  const dataSourceId = await createDatabase('Scores');
-  const otherDataSourceId = await createDatabase('Other');
+  const body = { name: slug, slug };
+  const { id } = await send<{ id: string }>('POST', '/v1/workspaces', body, subject);
+  workspacesToClean.push(id);
+  return id;
+}
+
+async function createDatabase(wsId: string, title: string, subject?: string): Promise<string> {
+  const body = { title, properties: PROPERTIES };
+  const path = `/v1/workspaces/${wsId}/databases`;
+  return (await send<{ dataSourceId: string }>('POST', path, body, subject)).dataSourceId;
+}
+
+async function openTable(page: Page) {
+  const wsId = await createWorkspace();
+  const dataSourceId = await createDatabase(wsId, 'Scores');
+  const otherDataSourceId = await createDatabase(wsId, 'Other');
   const path = `/v1/workspaces/${wsId}/data-sources/${dataSourceId}`;
   for (let start = 0; start < ROW_COUNT; start += BULK_LIMIT) {
     const items = ITEMS.slice(start, start + BULK_LIMIT).map((values) => ({ values }));
@@ -117,6 +129,13 @@ async function openTable(page: Page) {
     viewStatus: panel.getByTestId('active-view-status'),
     linesError: panel.getByTestId('lines-error'),
     viewError: panel.getByTestId('saved-view-error'),
+    exportNames: async (): Promise<(string | undefined)[]> => {
+      const started = page.waitForEvent('download');
+      await button('Export CSV').click();
+      const csv = await readFile(await (await started).path(), 'utf8');
+      const lines = csv.slice(1).split('\r\n').slice(1, -1);
+      return lines.map((line) => line.split(',')[0]);
+    },
     views: async () => (await send<{ views: StoredView[] }>('GET', `${path}/views`)).views,
     addFilter: async (line: number, column: string, op: string, value: string) => {
       await button('Add filter').click();
@@ -163,21 +182,29 @@ async function openTable(page: Page) {
     },
   };
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
   const switcher = page.locator('#workspace-switcher');
-  const openWorkspace = async (): Promise<void> => {
-    await expect(switcher.locator(`option[value="${wsId}"]`)).toHaveCount(1);
-    await switcher.selectOption(wsId);
+  const switchUser = async (subject: string): Promise<void> => {
+    await page.getByLabel('Stub user subject').fill(subject);
+    await page.getByRole('button', { name: 'Switch user', exact: true }).click();
   };
+  const openWorkspace = async (id = wsId): Promise<void> => {
+    await expect(switcher.locator(`option[value="${id}"]`)).toHaveCount(1);
+    await switcher.selectOption(id);
+  };
+  const openDatabase = async (id = dataSourceId): Promise<void> => {
+    await expect(ui.database.locator(`option[value="${id}"]`)).toHaveCount(1);
+    await ui.database.selectOption(id);
+  };
+  await switchUser('alice');
   await openWorkspace();
-  await expect(ui.database.locator(`option[value="${dataSourceId}"]`)).toHaveCount(1);
-  await ui.database.selectOption(dataSourceId);
+  await openDatabase();
   await ui.expectPlainTable();
   expect(lists).toEqual(['/rows']);
   return {
     ...ui,
-    dataSourceId,
+    switchUser,
+    openWorkspace,
+    openDatabase,
     reload: async () => {
       lists.length = 0;
       queries.length = 0;
@@ -207,11 +234,7 @@ test('applies, pages and exports two filters and two sorts, removes one and clea
   expect(queries).toEqual([query(RANGE), query(RANGE, 200)]);
 
   queries.length = 0;
-  const started = page.waitForEvent('download');
-  await button('Export CSV').click();
-  const csv = await readFile(await (await started).path(), 'utf8');
-  const lines = csv.slice(1).split('\r\n').slice(1, -1);
-  expect(lines.map((line) => line.split(',')[0])).toEqual(RANGE_NAMES);
+  expect(await ui.exportNames()).toEqual(RANGE_NAMES);
   expect(queries).toEqual([query(RANGE), query(RANGE, 200)]);
 
   queries.length = 0;
@@ -361,7 +384,28 @@ test('reloads after a change of a row or column use the active lines', async ({ 
     'These lines are active. Filters: none. Sorts: Team descending.',
   );
   await expect(ui.filterLines).toHaveCount(0);
-  await expect.poll(() => queries.at(-1)).toEqual(query({ filters: [], sorts: [BY_TEAM] }));
+  const left = { filters: [], sorts: [BY_TEAM] };
+  await expect.poll(() => queries.at(-1)).toEqual(query(left));
+  await expect(control('Column of sort 1')).toHaveValue('Team');
+  await expect(ui.sortLines).toHaveCount(1);
+
+  queries.length = 0;
+  await expect(ui.count).toHaveText('200');
+  await button('Load more rows').click();
+  await expect(ui.count).toHaveText(String(ROW_COUNT));
+  expect(await ui.exportNames()).toEqual(await titles.allTextContents());
+  expect(queries).toEqual([query(left, 200), query(left), query(left, 200)]);
+  await control('Saved view name').fill('Left');
+  await button('Save view').click();
+  await expect.poll(async () => (await ui.views()).map((view) => view.config)).toEqual([left]);
+
+  await control('Column to change').selectOption('Due');
+  await button('Delete column').click();
+  await button('Confirm delete column').click();
+  await expect(control('Row Due')).toHaveCount(0);
+  await expect.poll(() => queries.length).toBe(4);
+  expect(queries.at(-1)).toEqual(query(left));
+  await expect(ui.sortLines).toHaveCount(1);
 });
 
 test('a view with an operator that the table does not know is shown but never changed', async ({
@@ -398,29 +442,82 @@ test('a view with an operator that the table does not know is shown but never ch
   expect((await ui.views()).map((view) => view.config)).toEqual([config]);
 });
 
-test('a late answer for several lines does not reach another database', async ({ page }) => {
+test('a view that sorts by a type without a sort in the table is never changed', async ({
+  page,
+}) => {
   const ui = await openTable(page);
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  let held = false;
-  await page.route('**/rows/query', async (route) => {
-    const response = await route.fetch();
-    held = true;
-    await gate;
-    await route.fulfill({ response });
-  });
-  await ui.typeRange();
-  await ui.button('Apply').click();
-  await expect.poll(() => held).toBe(true);
-  await ui.database.selectOption(ui.otherDataSourceId);
-  await expect(ui.count).toHaveText('0');
+  const { button, control } = ui;
+  const config = { filters: RANGE.filters, sorts: [{ prop: 'Due', order: 'desc' }, BY_SCORE] };
+  const { id } = await send<StoredView>('POST', `${ui.path}/views`, { name: 'By date', config });
+  await ui.reload();
+  await ui.openView('By date');
+  await expect(ui.titles.first()).toHaveText('Item 240');
+  expect(ui.lists.at(-1)).toBe(`/views/${id}/rows?limit=200&offset=0`);
   await expect(ui.filterLines).toHaveCount(0);
-  const late = page.waitForResponse('**/rows/query');
-  release();
-  await (await late).finished();
-  await page.waitForTimeout(300);
-  await expect(ui.count).toHaveText('0');
-  await expect(ui.active).toHaveCount(0);
-  await ui.database.selectOption(ui.dataSourceId);
+  await expect(ui.sortLines).toHaveCount(0);
+  await expect(button('Apply')).toBeDisabled();
+  await button('Update view').click();
+  await expect(ui.viewError).toContainText('The view "By date" is active. Use Clear view');
+  await button('Clear view').click();
   await ui.expectPlainTable();
+  await ui.applyRange();
+  await button('Update view').click();
+  await expect(ui.viewError).toContainText('the table cannot sort by the column "Due"');
+  await button('Clear').click();
+  await button('Add sort').click();
+  await expect(control('Column of sort 1').locator('option')).toHaveText([
+    'Select a column',
+    'Name',
+    'Team',
+    'Score',
+  ]);
+  expect((await ui.views()).map((view) => view.config)).toEqual([config]);
 });
+
+for (const target of ['database', 'workspace', 'user'] as const) {
+  test(`a late answer for several lines does not reach another ${target}`, async ({ page }) => {
+    const subject = target === 'user' ? 'bob' : 'alice';
+    const otherWorkspaceId = await createWorkspace(subject);
+    const elsewhere = await createDatabase(otherWorkspaceId, 'Elsewhere', subject);
+    const ui = await openTable(page);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let held = false;
+    await page.route('**/rows/query', async (route) => {
+      const response = await route.fetch();
+      held = true;
+      await gate;
+      await route.fulfill({ response });
+    });
+    const expectEmpty = async (): Promise<void> => {
+      await expect(ui.count).toHaveText('0');
+      await expect(ui.titles).toHaveCount(0);
+      await expect(ui.filterLines).toHaveCount(0);
+      await expect(ui.sortLines).toHaveCount(0);
+      await expect(ui.active).toHaveCount(0);
+      await expect(ui.button('Load more rows')).toHaveCount(0);
+      await expect(ui.panel.getByRole('alert')).toHaveCount(0);
+      await expect(ui.control('Filter property')).toBeEnabled();
+    };
+    await ui.typeRange();
+    await ui.button('Apply').click();
+    await expect.poll(() => held).toBe(true);
+    if (target === 'user') await ui.switchUser('bob');
+    if (target !== 'database') await ui.openWorkspace(otherWorkspaceId);
+    await ui.openDatabase(target === 'database' ? ui.otherDataSourceId : elsewhere);
+    await expectEmpty();
+
+    const late = page.waitForResponse('**/rows/query');
+    release();
+    const { rows } = (await (await late).json()) as { rows: unknown[] };
+    expect(rows).toHaveLength(200);
+    await page.waitForTimeout(300);
+    await expectEmpty();
+    expect(ui.queries).toEqual([query(RANGE)]);
+
+    if (target === 'user') await ui.switchUser('alice');
+    if (target !== 'database') await ui.openWorkspace();
+    await ui.openDatabase();
+    await ui.expectPlainTable();
+  });
+}

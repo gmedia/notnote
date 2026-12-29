@@ -6,9 +6,11 @@ import type {
   DatabaseRowDto,
   DatabaseViewConfigDto,
   DatabaseViewDto,
+  DatabaseViewSortDto,
   RowFilterParams,
 } from './database-client.js';
 import type { RowsSource } from './rows-source.js';
+import { NO_LINES } from './view-lines.js';
 import type { ViewLines } from './view-lines.js';
 
 /** The column `from` is now called `to`, or it is gone when `to` is null. */
@@ -102,25 +104,40 @@ function changeItems<T extends { readonly prop: string }>(
   });
 }
 
-/** The lines of a deleted column are removed; the other ones stay. */
-export function changeLines({ filters, sorts }: ViewLines, change: ColumnChange): ViewLines {
+interface FiltersAndSorts<T> {
+  readonly filters: readonly T[];
+  readonly sorts: readonly DatabaseViewSortDto[];
+}
+
+/** The one rule for lines, queries and views: items of a deleted column go, the other ones stay. */
+function changeItemsOf<T extends { readonly prop: string }>(
+  { filters, sorts }: FiltersAndSorts<T>,
+  change: ColumnChange,
+): FiltersAndSorts<T> {
   return { filters: changeItems(filters, change), sorts: changeItems(sorts, change) };
 }
 
+/**
+ * Keeps the lines in step with `source`, which the rows on screen were loaded with. A view keeps a
+ * deleted column, so the lines cannot show it any more, and they never show a part of a view.
+ */
+export function changeLines(lines: ViewLines, source: RowsSource, change: ColumnChange): ViewLines {
+  const { filters = [], sorts = [] } = source.view?.config ?? {};
+  const isUsed = [...filters, ...sorts].some(({ prop }) => prop === change.from);
+  return change.to === null && isUsed ? NO_LINES : changeItemsOf(lines, change);
+}
+
 function changeQuery(
-  { filters, sorts }: DatabaseViewConfigDto,
+  query: DatabaseViewConfigDto,
   change: ColumnChange,
 ): DatabaseViewConfigDto | undefined {
-  const next = { filters: changeItems(filters, change), sorts: changeItems(sorts, change) };
+  const next = changeItemsOf(query, change);
   return next.filters.length + next.sorts.length === 0 ? undefined : next;
 }
 
 /** The server never changes a view when a column is deleted, so only a new name is applied. */
 export function changeView(view: DatabaseViewDto, change: ColumnChange): DatabaseViewDto {
-  if (change.to === null) return view;
-  const { filters, sorts } = view.config;
-  const config = { filters: changeItems(filters, change), sorts: changeItems(sorts, change) };
-  return { ...view, config };
+  return change.to === null ? view : { ...view, config: changeItemsOf(view.config, change) };
 }
 
 export function changeViews(

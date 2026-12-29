@@ -48,7 +48,7 @@ import {
 import { NO_ROWS, firstPagePaging, loadFirstRows, loadRowsPage } from '../rows-source.js';
 import type { RowsSource } from '../rows-source.js';
 import { useColumnChange } from '../use-column-change.js';
-import { NO_LINES, linesStatus, viewConfigToLines } from '../view-lines.js';
+import { NO_LINES, linesStatus, sortLineColumns, viewConfigToLines } from '../view-lines.js';
 import { ActiveViewStatus } from './active-view-status.js';
 import { ChangeColumnForm } from './change-column-form.js';
 import { ColumnHeads } from './column-heads.js';
@@ -284,14 +284,15 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     }
   };
   const applyColumnChange = (change: ColumnChange): void => {
-    rowsSourceRef.current = changeRowsSource(rowsSourceRef.current, change);
+    const source = rowsSourceRef.current;
+    rowsSourceRef.current = changeRowsSource(source, change);
     setPaging((prev) => changeRowsSource(prev, change));
     setRows((prev) => changeRows(prev, change));
     setTextDrafts((prev) => changeDrafts(prev, change));
     setCbDrafts((prev) => changeDrafts(prev, change));
     setEditDrafts((prev) => changeDrafts(prev, change));
     setFilter((prev) => changeFilter(prev, change));
-    setLines((prev) => changeLines(prev, change));
+    setLines((prev) => changeLines(prev, source, change));
     setGroupProp((prev) => (prev === change.from ? (change.to ?? '') : prev));
     setBoardRefreshSeq((n) => n + 1);
   };
@@ -771,9 +772,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const viewOptions = useMemo(
     () => ({
       filterOps: new Map(orderedProps.map((p) => [p.name, filterOperatorsFor(p.type)] as const)),
-      sortProps: orderedProps
-        .filter((p) => p.type === 'title' || p.type === 'text' || p.type === 'number')
-        .map((p) => p.name),
+      sortProps: sortLineColumns(orderedProps),
     }),
     [orderedProps],
   );

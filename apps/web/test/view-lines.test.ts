@@ -32,11 +32,12 @@ const VALUES: Readonly<Record<AddColumnType, string>> = {
   email: 'a@example.com',
   phone: '+62 21 555',
 };
+const SORT_TYPES: readonly AddColumnType[] = ['title', 'text', 'number'];
 const columns = ADD_COLUMN_TYPES.map((type, position) => ({ name: `My ${type}`, type, position }));
 const score = (op: string, value: string) => ({ prop: 'My number', op, value });
 const byTitle = { prop: 'My title', order: 'asc' } as const;
-const byDate = { prop: 'My date', order: 'desc' } as const;
-const range = { filters: [score('gt', '2'), score('lt', '8')], sorts: [byDate, byTitle] };
+const byNumber = { prop: 'My number', order: 'desc' } as const;
+const range = { filters: [score('gt', '2'), score('lt', '8')], sorts: [byNumber, byTitle] };
 const view = (config: DatabaseViewConfigDto) => ({
   id: 'v1',
   dataSourceId: 'ds',
@@ -51,7 +52,7 @@ describe('lines and a view config', () => {
     const value = (op: string) => (operatorNeedsValue(op) ? VALUES[type] : '');
     const lines: ViewLines = {
       filters: ops.map((op) => ({ prop: name, op, value: value(op) })),
-      sorts: type === 'multi_select' ? [] : [{ prop: name, order: 'desc' }, byTitle],
+      sorts: SORT_TYPES.includes(type) ? [{ prop: name, order: 'desc' }, byTitle] : [byTitle],
     };
     const config = {
       filters: ops.map((op) => ({
@@ -67,10 +68,10 @@ describe('lines and a view config', () => {
 
   it('keep the order and an empty text, and write a number like the input does', () => {
     const filters = [score('gt', '+2'), { prop: 'My text', op: 'eq', value: '' }];
-    const opened = viewConfigToLines({ filters, sorts: [byDate, byTitle] }, columns);
+    const opened = viewConfigToLines({ filters, sorts: [byNumber, byTitle] }, columns);
     expect(opened).toEqual({
       ok: true,
-      lines: { filters: [score('gt', '2'), filters[1]], sorts: [byDate, byTitle] },
+      lines: { filters: [score('gt', '2'), filters[1]], sorts: [byNumber, byTitle] },
     });
     expect(linesToViewConfig(NO_LINES, columns)).toEqual({ ok: true, config: NO_LINES });
   });
@@ -96,7 +97,7 @@ describe('lines and a view config', () => {
     ],
     [
       'a sort without a column',
-      { filters: [], sorts: [byDate, { prop: '', order: 'asc' }] },
+      { filters: [], sorts: [byNumber, { prop: '', order: 'asc' }] },
       'Sort 2 needs a column',
     ],
     [
@@ -104,14 +105,36 @@ describe('lines and a view config', () => {
       { filters: [{ prop: 'Gone', op: 'eq', value: '' }], sorts: [] },
       'Filter 1: the table has no column "Gone"',
     ],
-    [
-      'a sort that no row has one value for',
-      { filters: [], sorts: [{ prop: 'My multi_select', order: 'asc' }] },
-      'Sort 1: the table cannot sort by the column "My multi_select"',
-    ],
   ])('name %s', (_label, lines, message) => {
     expect(linesToViewConfig(lines, columns)).toEqual({ ok: false, message });
     expect(viewConfigToLines(lines, columns)).toEqual({ ok: false, message });
+  });
+
+  it.each(columns.filter(({ type }) => !SORT_TYPES.includes(type)))(
+    'leave a view that sorts by $type to the server',
+    ({ name }) => {
+      const config = { ...range, sorts: [byTitle, { prop: name, order: 'desc' as const }] };
+      const message = `Sort 2: the table cannot sort by the column "${name}"`;
+      expect(viewConfigToLines(config, columns)).toEqual({ ok: false, message });
+      expect(linesStatus(NO_LINES, columns, { view: view(config) })).toMatchObject({
+        editable: false,
+        config: null,
+      });
+      expect(storedViewRefusal(config, columns, config)).toContain(message);
+    },
+  );
+
+  it('open and save a view that is exactly at the limits, also after a line was removed', () => {
+    const full = {
+      filters: Array.from({ length: MAX_FILTER_LINES }, (_, i) => score('gt', String(i))),
+      sorts: Array.from({ length: MAX_SORT_LINES }, () => byTitle),
+    };
+    const less = { filters: full.filters.slice(1), sorts: full.sorts.slice(1) };
+    for (const config of [full, less]) {
+      const opened = viewConfigToLines(config, columns);
+      expect(opened).toEqual({ ok: true, lines: config });
+      expect(linesToViewConfig(config, columns)).toEqual({ ok: true, config });
+    }
   });
 
   it.each<[string, DatabaseViewConfigDto]>([
@@ -132,9 +155,8 @@ describe('lines and a view config', () => {
 });
 
 describe('editing lines', () => {
-  it('offers every column but multi_select for a sort', () => {
-    const names = columns.map(({ name }) => name).filter((name) => name !== 'My multi_select');
-    expect(sortLineColumns(columns)).toEqual(names);
+  it('offers the columns of the single sort for a sort', () => {
+    expect(sortLineColumns(columns)).toEqual(['My title', 'My text', 'My number']);
   });
 
   it('keeps the operator of another column when it has it, and always the value', () => {
@@ -181,7 +203,7 @@ describe('linesStatus', () => {
 
   it.each<[string, ViewLines, Parameters<typeof linesStatus>[2]]>([
     ['typed lines without a request', lines, {}],
-    ['a changed line', { ...lines, sorts: [byTitle, byDate] }, { query: range }],
+    ['a changed line', { ...lines, sorts: [byTitle, byNumber] }, { query: range }],
     ['a changed line of a view', { ...lines, sorts: [] }, { view: view(range) }],
     ['removed lines', NO_LINES, { query: range }],
   ])('refuses to save %s', (_label, typed, source) => {
@@ -236,7 +258,7 @@ describe('MoreFiltersAndSorts', () => {
   it('shows the active lines and the input of each type', () => {
     const html = render(range);
     expect(html).toContain('<legend>More filters and sorts</legend>');
-    expect(html).toContain('Sorts: My date descending, then My title ascending.');
+    expect(html).toContain('Sorts: My number descending, then My title ascending.');
     expect(html).toContain('aria-label="Value of filter 2" type="number"');
     expect(html).toContain('<button type="button" disabled="">Move sort 1 up</button>');
     expect(html).toContain('<button type="button">Move sort 2 up</button>');

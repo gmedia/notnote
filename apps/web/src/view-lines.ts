@@ -43,14 +43,15 @@ export const MAX_SORT_LINES = 5;
 export const NO_LINES: ViewLines = { filters: [], sorts: [] };
 export const NEW_FILTER_LINE: FilterLine = { prop: '', op: 'eq', value: '' };
 export const NEW_SORT_LINE: DatabaseViewSortDto = { prop: '', order: 'asc' };
+const SORT_TYPES: ReadonlySet<string> = new Set(['title', 'text', 'number']);
 const NOT_APPLIED =
   'The lines under "More filters and sorts" are not applied. Use Apply or Clear before you save';
 
 const typeOf = (columns: Columns, prop: string) => columns.find((c) => c.name === prop)?.type;
 
-/** The API sorts by every type with one value, so by all of them except `multi_select`. */
+/** The single sort and the lines offer the same columns. Any other sort is left to the server. */
 export function sortLineColumns(columns: Columns): readonly string[] {
-  return columns.filter((c) => c.type !== 'multi_select').map((c) => c.name);
+  return columns.filter((c) => SORT_TYPES.has(c.type)).map((c) => c.name);
 }
 
 export function changeFilterLineColumn(

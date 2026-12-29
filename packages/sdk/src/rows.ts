@@ -130,37 +130,7 @@ export function createRowsApi(send: SendRequest): RowsApi {
     },
     async *all(workspaceId, dataSourceId, query, options) {
       const path = rowsPath(workspaceId, dataSourceId);
-      const params = rowsParams(query);
-      const seen = new Set<string>();
-      let offset: number | null = 0;
-
-      while (offset !== null) {
-        const page: RowsPage = await read(
-          send,
-          {
-            name: 'rows.all',
-            path,
-            query: { ...params, ...pageParams({ limit: LARGEST_PAGE, offset }) },
-            accepts: isRowsPage,
-          },
-          options,
-        );
-        if (page.nextOffset !== null && page.nextOffset <= offset) {
-          throw new NotNoteError(
-            'invalid_response',
-            'rows.all received a nextOffset that does not grow',
-          );
-        }
-
-        for (const row of page.rows) {
-          options?.signal?.throwIfAborted();
-          if (!seen.has(row.id)) {
-            seen.add(row.id);
-            yield row;
-          }
-        }
-        offset = page.nextOffset;
-      }
+      yield* readAllRows(send, { name: 'rows.all', path, query: rowsParams(query) }, options);
     },
     async get(workspaceId, dataSourceId, rowId, options) {
       return read(
@@ -225,6 +195,50 @@ export function createRowsApi(send: SendRequest): RowsApi {
       );
     },
   };
+}
+
+interface AllRowsRead {
+  readonly name: string;
+  readonly path: string;
+  readonly query?: Readonly<Record<string, string>>;
+}
+
+/** Reads the pages of `path` one by one and yields each row ID once. */
+export async function* readAllRows(
+  send: SendRequest,
+  { name, path, query }: AllRowsRead,
+  options?: SdkReadOptions,
+): AsyncGenerator<DatabaseRow, void, undefined> {
+  const seen = new Set<string>();
+  let offset: number | null = 0;
+
+  while (offset !== null) {
+    const page: RowsPage = await read(
+      send,
+      {
+        name,
+        path,
+        query: { ...query, ...pageParams({ limit: LARGEST_PAGE, offset }) },
+        accepts: isRowsPage,
+      },
+      options,
+    );
+    if (page.nextOffset !== null && page.nextOffset <= offset) {
+      throw new NotNoteError(
+        'invalid_response',
+        `${name} received a nextOffset that does not grow`,
+      );
+    }
+
+    for (const row of page.rows) {
+      options?.signal?.throwIfAborted();
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        yield row;
+      }
+    }
+    offset = page.nextOffset;
+  }
 }
 
 function rowsPath(workspaceId: string, dataSourceId: string): string {
