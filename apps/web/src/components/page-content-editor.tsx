@@ -4,6 +4,7 @@ import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { Collaboration, isChangeOrigin } from '@tiptap/extension-collaboration';
 import * as Y from 'yjs';
+import { createDoc } from '../safe-update.js';
 import { ContentSaveTracker, createPageUpdatesClient } from '../page-content-sync.js';
 import {
   CONTENT_FIELD,
@@ -137,7 +138,10 @@ export function PageContentEditor({
     let dismissedTrigger: { readonly from: number; readonly query: string } | null = null;
     setMenu(null);
     setActiveIndex(0);
-    const ydoc = new Y.Doc();
+    const ydoc = createDoc();
+    // Declared before the stored updates are applied: items that a broken update detached would
+    // otherwise keep the untyped root as parent, and every later save would fail.
+    ydoc.getXmlFragment(CONTENT_FIELD);
     const client = createPageUpdatesClient({ workspaceId, pageId, subject });
     let pageDeleted = false;
     const unsubscribeDiscard = contentSaveOutbox.subscribeDiscard(

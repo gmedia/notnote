@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { ApiClientError } from '../src/api';
 import * as S from '../src/page-content-sync.js';
+import { HONEST, brokenUpdate, honestUpdates, textOf } from './broken-updates.js';
 const srcDoc = new Y.Doc();
 srcDoc.getText('t').insert(0, 'hi');
 const U = S.encodeStateUpdate(srcDoc);
@@ -127,4 +128,20 @@ it('tracker errors on reject then retries to saved', async () => {
   expect(t.state).toBe('error');
   await t.saveNow();
   expect([t.state, send.mock.calls.length]).toEqual(['saved', 2]);
+});
+it('loadPageContent opens a page with an unreadable stored update', async () => {
+  const [first, second] = honestUpdates();
+  const updates = [first, brokenUpdate(HONEST, 5), second].map((update, i) => ({
+    ...item(i + 1),
+    update: S.encodeBase64(update),
+  }));
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const doc = new Y.Doc();
+  try {
+    expect(await S.loadPageContent(doc, async () => ({ updates, nextAfterSeq: '3' }))).toBe('3');
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    errorSpy.mockRestore();
+  }
+  expect(textOf(doc)).toBe('helloabc');
 });
