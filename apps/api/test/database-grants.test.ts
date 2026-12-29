@@ -329,6 +329,7 @@ it('in-memory store applies the caller level to every database method', async ()
   const { id: db, dataSourceId: ds } = made;
   const row = await store.addRow(USER_A, ws, ds, { Name: 'secret' });
   const view = (await store.createView?.(USER_A, ws, ds, { name: 'Main' }))?.id ?? '';
+  const everyRow = { filters: [], sorts: [], page: { limit: 200, offset: 0 } };
   type Case = readonly [name: string, run: (user: string) => Promise<unknown> | undefined];
   const reads: readonly Case[] = [
     ['getDatabase', (u) => store.getDatabase?.(u, ws, db)],
@@ -337,6 +338,7 @@ it('in-memory store applies the caller level to every database method', async ()
     ['listViews', (u) => store.listViews?.(u, ws, ds)],
     ['getView', (u) => store.getView?.(u, ws, ds, view)],
     ['listViewRows', (u) => store.listViewRows?.(u, ws, ds, view)],
+    ['queryRows', (u) => store.queryRows?.(u, ws, ds, everyRow)],
     ['listProperties', (u) => store.listDataSourceProperties?.(u, ws, ds)],
   ];
   const edits: readonly Case[] = [

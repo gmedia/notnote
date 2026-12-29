@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import { parseStubSubject, resolveStubUserId } from './auth.js';
 import {
   parseListRowsQueryParams,
+  parseRowsQueryBody,
   parseViewRowsQueryParams,
   serializeDatabaseViewJson,
   serializeDatabaseViewListJson,
@@ -106,6 +107,7 @@ type RouteShape =
   | 'databaseGrant'
   | 'dataSourceRows'
   | 'dataSourceBulkRows'
+  | 'dataSourceRowsQuery'
   | 'dataSourceRow'
   | 'dataSourceProperties'
   | 'dataSourcePropertiesOrder'
@@ -400,6 +402,21 @@ function matchRoute(pathname: string): MatchedRoute | null {
       methods: ['GET', 'POST'],
     };
   }
+  // Before the route of a single row, so `query` is never read as a row ID.
+  const rowsQueryMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows\/query$/.exec(
+    pathname,
+  );
+  if (rowsQueryMatch !== null) {
+    const [, w, ds] = rowsQueryMatch;
+    if (w !== undefined && ds !== undefined)
+      return {
+        shape: 'dataSourceRowsQuery',
+        param: w,
+        secondParam: ds,
+        allow: 'POST',
+        methods: ['POST'],
+      };
+  }
   const rsmItem = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows\/([^/]+)$/.exec(
     pathname,
   );
@@ -569,6 +586,7 @@ function readJsonObject(
   oversizeCode = 'payload_too_large',
   oversizeMessage = 'Request body exceeds the 1 MiB JSON limit',
   nonObjectCode = 'invalid_json',
+  malformedCode = 'invalid_json',
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -602,14 +620,14 @@ function readJsonObject(
       }
       const text = Buffer.concat(chunks).toString('utf8');
       if (text.trim() === '') {
-        reject(new NotNoteError('invalid_json', 'Request body must be a non-empty JSON object'));
+        reject(new NotNoteError(malformedCode, 'Request body must be a non-empty JSON object'));
         return;
       }
       let parsed: unknown;
       try {
         parsed = JSON.parse(text);
       } catch {
-        reject(new NotNoteError('invalid_json', 'Request body is not valid JSON'));
+        reject(new NotNoteError(malformedCode, 'Request body is not valid JSON'));
         return;
       }
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -1190,6 +1208,33 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         }
         const created = await databaseRowsStore.addRow(userId, workspaceId, dataSourceId, values);
         sendJson(response, 201, created);
+        return;
+      }
+
+      if (route.shape === 'dataSourceRowsQuery') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        if (new URL(request.url ?? '/', 'http://localhost').search !== '')
+          throw new NotNoteError('invalid_query', 'Send filters, sorts, and paging in the body');
+        const body = await readJsonObject(
+          request,
+          undefined,
+          undefined,
+          undefined,
+          'invalid_body',
+          'invalid_body',
+        );
+        const query = parseRowsQueryBody(body);
+        const queryRows = databaseRowsStore.queryRows;
+        if (!queryRows) throw new NotNoteError('data_source_not_found', 'Not found');
+        const result = await queryRows.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          query,
+        );
+        sendJson(response, 200, toViewRowsResult(result, query.page));
         return;
       }
 
