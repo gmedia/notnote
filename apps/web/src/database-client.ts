@@ -104,6 +104,13 @@ export interface DatabaseClient {
     dataSourceId: string,
     names: readonly string[],
   ): Promise<readonly DatabasePropertyDto[]>;
+  renameProperty(
+    dataSourceId: string,
+    propertyName: string,
+    name: string,
+  ): Promise<DatabasePropertyDto>;
+  /** Deletes the values of the column in every row too. They cannot be restored. */
+  deleteProperty(dataSourceId: string, propertyName: string): Promise<void>;
   listViews(dataSourceId: string): Promise<readonly DatabaseViewDto[]>;
   createView(dataSourceId: string, input: CreateDatabaseViewRequest): Promise<DatabaseViewDto>;
   updateView(
@@ -310,6 +317,14 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
   const rowsPath = (dataSourceId: string): string => `${dataSourcePath(dataSourceId)}/rows`;
   const rowPath = (dataSourceId: string, rowId: string): string =>
     `${rowsPath(dataSourceId)}/${encodeURIComponent(rowId)}`;
+  const propertyPath = (dataSourceId: string, propertyName: string): string => {
+    // URL parsers drop these two path segments, even when they are encoded.
+    if (propertyName === '.' || propertyName === '..') {
+      const message = `The API cannot change a column with the name "${propertyName}"`;
+      throw new ApiClientError(message, 0, 'unsupported_name');
+    }
+    return `${dataSourcePath(dataSourceId)}/properties/${encodeURIComponent(propertyName)}`;
+  };
   const viewsPath = (dataSourceId: string): string => `${dataSourcePath(dataSourceId)}/views`;
   const viewPath = (dataSourceId: string, viewId: string): string =>
     `${viewsPath(dataSourceId)}/${encodeURIComponent(viewId)}`;
@@ -384,6 +399,16 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
       }
       return properties;
     },
+    renameProperty: async (dataSourceId, propertyName, name) => {
+      const path = propertyPath(dataSourceId, propertyName);
+      const renamed = await requestJson<unknown>(path, 'PATCH', { name });
+      if (!isPropertyDto(renamed)) {
+        throw new ApiClientError('The API returned an invalid column', 200, 'invalid_response');
+      }
+      return { name: renamed.name, type: renamed.type, position: renamed.position };
+    },
+    deleteProperty: async (dataSourceId, propertyName) =>
+      requestVoid(propertyPath(dataSourceId, propertyName), 'DELETE'),
     listViews: async (dataSourceId) => {
       const body = await requestJson<unknown>(viewsPath(dataSourceId), 'GET');
       const views: unknown = isRecord(body) ? body['views'] : undefined;

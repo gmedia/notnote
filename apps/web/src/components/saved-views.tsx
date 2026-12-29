@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { formatRequestError } from '../api.js';
+import { changeViews } from '../column-edit.js';
+import type { ColumnChange } from '../column-edit.js';
 import type { DatabaseClient, DatabaseViewDto } from '../database-client.js';
 import { isViewNotFound, putView, updateStoredView } from '../saved-view-edit.js';
 import { controlsToViewConfig } from '../saved-view-model.js';
@@ -18,6 +20,11 @@ export interface SavedViewsProps {
   readonly controls: ViewControls;
   readonly controlsError?: string | null;
   readonly visible: boolean;
+  /** The last change of a column. A new one puts the new name into the views and loads them again. */
+  readonly columnChange: ColumnChange | null;
+  /** Set while a column is changed, because a request with the old name would fail. */
+  readonly locked: boolean;
+  readonly onRunningChange: (running: boolean) => void;
   readonly onApply: (view: DatabaseViewDto) => Promise<void>;
   /** Called after a view got a new name, or with `null` after it was deleted. */
   readonly onViewChange: (viewId: string, view: DatabaseViewDto | null) => void;
@@ -29,18 +36,24 @@ export function SavedViews({
   controls,
   controlsError = null,
   visible,
+  columnChange,
+  locked,
+  onRunningChange,
   onApply,
   onViewChange,
 }: SavedViewsProps): ReactElement | null {
   const [views, setViews] = useState<readonly DatabaseViewDto[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [name, setName] = useState('');
-  const [pending, setPending] = useState(true);
+  const [running, setRunning] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const pending = running || locked;
   const selected = views.find((view) => view.id === selectedId);
 
   useEffect(() => {
     let cancelled = false;
+    setRunning(true);
+    if (columnChange !== null) setViews((current) => changeViews(current, columnChange));
     const load = async (): Promise<void> => {
       try {
         const loaded = await client.listViews(dataSourceId);
@@ -48,14 +61,16 @@ export function SavedViews({
       } catch (err) {
         if (!cancelled) setError(formatRequestError(err));
       } finally {
-        if (!cancelled) setPending(false);
+        if (!cancelled) setRunning(false);
       }
     };
     void load();
     return () => {
       cancelled = true;
     };
-  }, [client, dataSourceId]);
+  }, [client, dataSourceId, columnChange]);
+
+  useEffect(() => onRunningChange(running), [running, onRunningChange]);
 
   const removeView = (viewId: string): void => {
     setViews((current) => current.filter((view) => view.id !== viewId));
@@ -65,14 +80,14 @@ export function SavedViews({
 
   const run = async (action: () => Promise<void>, viewId?: string): Promise<void> => {
     setError(null);
-    setPending(true);
+    setRunning(true);
     try {
       await action();
     } catch (err) {
       setError(formatRequestError(err));
       if (viewId !== undefined && isViewNotFound(err)) removeView(viewId);
     } finally {
-      setPending(false);
+      setRunning(false);
     }
   };
 

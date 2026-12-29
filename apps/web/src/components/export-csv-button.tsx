@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { formatRequestError } from '../api.js';
 import { downloadCsv } from '../csv-download.js';
@@ -12,6 +12,9 @@ export interface ExportCsvButtonProps {
   readonly loadPage: (page: RowsPageRequest) => Promise<DatabaseRowsPage>;
   /** While `false`, only a running export and its error are shown. */
   readonly visible: boolean;
+  /** Set while a column is changed, because all pages of one file must use the same names. */
+  readonly locked: boolean;
+  readonly onRunningChange: (running: boolean) => void;
 }
 
 /** Mount it with a key per database, workspace and user: unmounting it cancels the export. */
@@ -20,6 +23,8 @@ export function ExportCsvButton({
   columns,
   loadPage,
   visible,
+  locked,
+  onRunningChange,
 }: ExportCsvButtonProps): ReactElement {
   const [loadedCount, setLoadedCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -28,6 +33,8 @@ export function ExportCsvButton({
 
   // A layout effect is cleaned up in the same commit that shows the other database.
   useLayoutEffect(() => () => runRef.current?.abort(), []);
+
+  useEffect(() => onRunningChange(running), [running, onRunningChange]);
 
   const finish = (): void => {
     runRef.current = null;
@@ -59,7 +66,7 @@ export function ExportCsvButton({
   return (
     <div>
       {visible ? (
-        <button type="button" disabled={running} onClick={() => void handleExport()}>
+        <button type="button" disabled={running || locked} onClick={() => void handleExport()}>
           Export CSV
         </button>
       ) : null}
