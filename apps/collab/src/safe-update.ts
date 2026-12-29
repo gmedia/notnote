@@ -58,24 +58,46 @@ export function tryApplyUpdate(doc: Y.Doc, update: Uint8Array, origin?: unknown)
  * Applies stored updates in order and returns how many are unreadable. Stored updates cannot be
  * deleted, so one bad row must not make a page unopenable. The second pass restores good updates
  * that Yjs dropped together with a broken parked one; applying an update twice changes nothing.
+ *
+ * It stops after every update, because a page can hold rows that take seconds to apply together.
  */
+export function* replaySteps(
+  doc: Y.Doc,
+  updates: readonly Uint8Array[],
+  origin?: unknown,
+): Generator<void, number, void> {
+  const readable: Uint8Array[] = [];
+  let failed = false;
+  for (const update of updates) {
+    if (isReadable(update)) {
+      readable.push(update);
+      try {
+        Y.applyUpdate(doc, update, origin);
+      } catch {
+        failed = true;
+      }
+    }
+    yield;
+  }
+  let unreadable = updates.length - readable.length;
+  if (!failed) return unreadable;
+  for (const update of readable) {
+    if (!tryApplyUpdate(doc, update, origin)) unreadable += 1;
+    yield;
+  }
+  return unreadable;
+}
+
+/** `replaySteps` without stops. */
 export function replayUpdates(
   doc: Y.Doc,
   updates: readonly Uint8Array[],
   origin?: unknown,
 ): number {
-  const readable = updates.filter(isReadable);
-  let failed = false;
-  for (const update of readable) {
-    try {
-      Y.applyUpdate(doc, update, origin);
-    } catch {
-      failed = true;
-    }
-  }
-  const unreadable = updates.length - readable.length;
-  if (!failed) return unreadable;
-  return unreadable + readable.filter((update) => !tryApplyUpdate(doc, update, origin)).length;
+  const steps = replaySteps(doc, updates, origin);
+  let step = steps.next();
+  while (step.done !== true) step = steps.next();
+  return step.value;
 }
 
 /**
