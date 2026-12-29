@@ -148,6 +148,12 @@ export interface DatabaseRowsStore {
     ws: string,
     databaseId: string,
   ): Promise<readonly DatabaseGrantDto[]>;
+  deleteDatabaseGrant?(
+    userId: string,
+    ws: string,
+    databaseId: string,
+    targetUserId: string,
+  ): Promise<void>;
 }
 
 type Kind =

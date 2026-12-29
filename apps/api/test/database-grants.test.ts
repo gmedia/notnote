@@ -255,7 +255,7 @@ it('rejects bad bodies, non-member targets, bad database IDs, cross-workspace an
 
     const postItem = await api(base, 'POST', itemPath(wsA, dbA, USER_C), TOK_A, { level: 'read' });
     expect(postItem.status).toBe(405);
-    expect(postItem.headers.get('allow')).toBe('PUT');
+    expect(postItem.headers.get('allow')).toBe('PUT, DELETE');
     for (const m of ['PUT', 'POST']) {
       const r = await api(base, m, grantsPath(wsA, dbA), TOK_A, { level: 'read' });
       expect(r.status).toBe(405);

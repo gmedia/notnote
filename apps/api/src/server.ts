@@ -347,8 +347,8 @@ function matchRoute(pathname: string): MatchedRoute | null {
         param: w,
         secondParam: db,
         thirdParam: u,
-        allow: 'PUT',
-        methods: ['PUT'],
+        allow: 'PUT, DELETE',
+        methods: ['PUT', 'DELETE'],
       };
   }
   const bulkRowsMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/bulk-rows$/.exec(
@@ -1033,9 +1033,26 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           sendJson(response, 200, granted);
           return;
         }
+        if (method === 'DELETE') {
+          request.resume();
+          const deleteDatabaseGrant = databaseRowsStore.deleteDatabaseGrant;
+          if (!deleteDatabaseGrant)
+            throw new NotNoteError('database_not_found', 'Database not found');
+          await deleteDatabaseGrant.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            databaseId,
+            targetUserId,
+          );
+          response.statusCode = 204;
+          response.setHeader('cache-control', 'no-store');
+          response.end();
+          return;
+        }
         request.resume();
         sendErrorEnvelope(response, 405, 'method_not_allowed', 'Method not allowed', {
-          allow: 'PUT',
+          allow: 'PUT, DELETE',
         });
         return;
       }

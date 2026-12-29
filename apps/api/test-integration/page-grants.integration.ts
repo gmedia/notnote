@@ -838,3 +838,162 @@ test('database user grants over Postgres RLS', { timeout: 120_000 }, async () =>
     }
   }
 });
+
+test('database grant revoke over Postgres RLS', { timeout: 120_000 }, async () => {
+  const baseApp = requireEnv('DATABASE_URL');
+  const baseAdmin = requireEnv('DATABASE_ADMIN_URL');
+  const testDb = `notnote_api_db_revoke_it_${randomBytes(6).toString('hex')}`;
+  const maint = new Pool({ connectionString: baseAdmin, max: 1 });
+  const appU = dbUrl(baseApp, testDb);
+  const admU = dbUrl(baseAdmin, testDb);
+  const adminPool = new Pool({ connectionString: admU, max: 4 });
+  const appPool = new Pool({ connectionString: appU, max: 4 });
+  const poolErrors: Error[] = [];
+  for (const p of [maint, adminPool, appPool]) p.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  const stdout = new Out();
+  const errOut = new Out();
+  const env = {
+    API_HOST: '127.0.0.1',
+    API_PORT: '0',
+    DATABASE_URL: appU,
+    DATABASE_ADMIN_URL: admU,
+  };
+  let srvDone: Promise<number> | undefined;
+  try {
+    await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
+    let base = '';
+    for (let i = 0; i < 200 && base === ''; i += 1) {
+      base = /Listening on (http:\/\/[^\s]+)/.exec(stdout.text)?.[1] ?? '';
+      if (base === '') await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.notEqual(base, '', 'server must print Listening URL');
+
+    const [uA, uB, uC, uE] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [ws1, ws2] = [randomUUID(), randomUUID()];
+    for (const u of [uA, uB, uC, uE])
+      await adminPool.query(
+        'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1,$2,$3)',
+        [u, `stub:${u}`, 'Revoke IT user'],
+      );
+    for (const w of [ws1, ws2])
+      await adminPool.query('INSERT INTO workspaces (id, name, slug) VALUES ($1,$2,$3)', [
+        w,
+        'Revoke WS',
+        w,
+      ]);
+    for (const [w, u] of [
+      [ws1, uA],
+      [ws1, uB],
+      [ws1, uC],
+      [ws2, uA],
+      [ws2, uB],
+    ])
+      await adminPool.query('INSERT INTO memberships (workspace_id, user_id) VALUES ($1,$2)', [
+        w,
+        u,
+      ]);
+
+    const aTok = `Bearer stub:${uA}`;
+    const eTok = `Bearer stub:${uE}`;
+    const api = (tok: string, m: string, p: string, body?: unknown) => req(base, tok, m, p, body);
+    const createDb = async (ws: string, title: string) => {
+      const body = { title, properties: [{ name: 'Name', type: 'title' }] };
+      const r = await st(api(aTok, 'POST', `/v1/workspaces/${ws}/databases`, body), 201);
+      return (r.json() as { id: string }).id;
+    };
+    const db1 = await createDb(ws1, 'Revoke DB 1');
+    const db2 = await createDb(ws1, 'Revoke DB 2');
+    const dbOther = await createDb(ws2, 'Revoke DB other workspace');
+    const itemUrl = (ws: string, db: string, u: string) =>
+      `/v1/workspaces/${ws}/databases/${db}/grants/${u}`;
+    const page = (
+      await st(api(aTok, 'POST', pagesUrl(ws1), { title: 'revoke-page' }), 201)
+    ).json() as PageShape;
+    await st(api(aTok, 'PUT', putUrl(ws1, page.id, uB), { level: 'comment' }), 200);
+    for (const [ws, db, u, level] of [
+      [ws1, db1, uB, 'read'],
+      [ws1, db1, uC, 'edit'],
+      [ws1, db2, uB, 'manage'],
+      [ws2, dbOther, uB, 'edit'],
+    ] as const)
+      await st(api(aTok, 'PUT', itemUrl(ws, db, u), { level }), 200);
+    await withWorkspaceTransaction(appPool, ws1, async (client) => {
+      const groupId = randomUUID();
+      await client.query('INSERT INTO groups (workspace_id, id, name) VALUES ($1,$2,$3)', [
+        ws1,
+        groupId,
+        'revoke-group',
+      ]);
+      await client.query(
+        'INSERT INTO grants (workspace_id, database_id, group_id, level) VALUES ($1,$2,$3,$4)',
+        [ws1, db1, groupId, 'manage'],
+      );
+    });
+
+    type GrantRow = { id: string; database_id: string | null; user_id: string | null };
+    const allGrants = async () =>
+      (await adminPool.query<GrantRow>('SELECT * FROM grants ORDER BY id')).rows;
+    const without = (rows: GrantRow[], db: string, u: string) =>
+      rows.filter((r) => !(r.database_id === db && r.user_id === u));
+    const errCode = (r: Res) => (r.json() as { error?: { code?: string } } | null)?.error?.code;
+    const before = await allGrants();
+    assert.equal(before.length, 6);
+
+    const outsider = await st(api(eTok, 'DELETE', itemUrl(ws1, db1, uB)), 404);
+    assert.equal(errCode(outsider), 'workspace_not_found');
+    for (const [ws, db] of [
+      [ws1, dbOther],
+      [ws2, db1],
+      [ws1, randomUUID()],
+    ] as const) {
+      const r = await st(api(aTok, 'DELETE', itemUrl(ws, db, uB)), 404);
+      assert.equal(errCode(r), 'database_not_found');
+    }
+    assert.deepEqual(await allGrants(), before);
+
+    const afterB = without(before, db1, uB);
+    assert.equal(afterB.length, before.length - 1);
+    for (let i = 0; i < 2; i += 1) {
+      const r = await st(api(aTok, 'DELETE', itemUrl(ws1, db1, uB)), 204);
+      assert.equal(r.text, '');
+      assert.deepEqual(await allGrants(), afterB);
+    }
+    const listed = await st(api(aTok, 'GET', `/v1/workspaces/${ws1}/databases/${db1}/grants`), 200);
+    assert.deepEqual(listed.json(), { grants: [{ databaseId: db1, userId: uC, level: 'edit' }] });
+
+    await adminPool.query('DELETE FROM memberships WHERE workspace_id=$1 AND user_id=$2', [
+      ws1,
+      uC,
+    ]);
+    assert.deepEqual(await allGrants(), afterB);
+    await st(api(aTok, 'DELETE', itemUrl(ws1, db1, uC)), 204);
+    assert.deepEqual(await allGrants(), without(afterB, db1, uC));
+    assert.equal(errOut.text, '');
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    try {
+      if (srvDone !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(srvDone, 10_000), 0);
+      }
+    } finally {
+      try {
+        await Promise.all([appPool.end(), adminPool.end()]);
+      } finally {
+        try {
+          await maint.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+          const lc = await maint.query<{ n: number }>(
+            'SELECT count(*)::int AS n FROM pg_database WHERE datname = $1',
+            [testDb],
+          );
+          assert.equal(Number(lc.rows[0]?.n ?? -1), 0);
+        } finally {
+          await maint.end();
+        }
+      }
+    }
+  }
+});
