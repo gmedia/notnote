@@ -5,13 +5,16 @@ import type { Pool, PoolClient } from 'pg';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
   DATABASE_PROPERTY_TYPES,
+  atBulkItem,
   attachRawViewConfigJson,
   buildListRowsSql,
   buildRowCountSql,
   buildViewRowsSql,
-  firstTitleProperty,
   isDatabaseGrantLevel,
   isPlainObject,
+  mergeRowPatch,
+  parseBulkRowIds,
+  parseBulkRowPatches,
   parsePropertyOrderBody,
   parseRowPatchBody,
   readStoredViewConfig,
@@ -42,6 +45,7 @@ import type {
   DatabaseViewDto,
   ListRowsPage,
   ListRowsResult,
+  RowChange,
   RowValues,
   ValidatedViewRowsQuery,
 } from './database-rows.js';
@@ -82,6 +86,13 @@ export const SELECT_ROW_FOR_UPDATE_SQL =
   'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 FOR UPDATE';
 export const SELECT_ROW_PAGE_FOR_UPDATE_SQL =
   'SELECT id, page_id FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 FOR UPDATE';
+// Every bulk change locks its rows in this order, so two of them never wait for each other in a circle.
+export const LOCK_ROWS_SQL =
+  'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = ANY($3::uuid[]) ORDER BY id ASC FOR UPDATE';
+export const PAGE_CHAINS_SQL = `SELECT t.page_id, (SELECT COALESCE(json_agg(chain), '[]'::json) FROM (${chainGrantsSql('t.page_id', '$3')}) chain) AS page_chain FROM unnest($2::uuid[]) AS t (page_id)`;
+// `$2` has the order of the request. A child page that is deleted before its parent does not count.
+export const PAGES_WITH_CHILDREN_SQL =
+  'SELECT DISTINCT parent_id FROM pages WHERE workspace_id = $1 AND parent_id = ANY($2::uuid[]) AND COALESCE(array_position($2::uuid[], id) > array_position($2::uuid[], parent_id), true)';
 export const UPDATE_ROW_VALUES_SQL =
   'UPDATE rows SET values = $4::jsonb, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, page_id, values';
 export const SYNC_ROW_PAGE_TITLE_SQL =
@@ -188,6 +199,11 @@ type DbRow = {
   access_level?: unknown;
 };
 type RowWithChain = DbRow & { page_chain: readonly ChainGrantRow[] };
+type LockedRow = {
+  readonly pageId: string;
+  readonly values: unknown;
+  readonly chain: readonly ChainGrantRow[];
+};
 
 function requireUuid(value: unknown, code: string, label: string): string {
   if (!isUuid(value)) throw new NotNoteError(code, `${label} must be a valid UUID`);
@@ -205,6 +221,30 @@ function toRowDto(row: DbRow | undefined): DatabaseRowDto {
   const id = String(row.id).toLowerCase();
   const pageId = String(row.page_id).toLowerCase();
   return { id, pageId, values: structuredClone(row.values) };
+}
+
+/** The database of a row, read again after the locks. A closed one must look like a missing one. */
+function requireDatabaseEdit(granted: unknown): void {
+  const level = databaseAccessLevel(granted);
+  if (level === 'none') throw new NotNoteError('data_source_not_found', 'Not found');
+  requireDatabaseLevel(level, 'edit');
+}
+
+function requirePageEdit(chain: readonly ChainGrantRow[], userId: string): void {
+  const level = pageLevelOf(chain, userId);
+  // A hidden row must look exactly like a missing one.
+  if (level === 'none') throw new NotNoteError('row_not_found', 'Row not found');
+  requireDatabaseLevel(level, 'edit');
+}
+
+function requireLockedRow(row: LockedRow | undefined, userId: string): LockedRow {
+  if (row === undefined) throw new NotNoteError('row_not_found', 'Row not found');
+  requirePageEdit(row.chain, userId);
+  return row;
+}
+
+function requireNoChildPages(hasChildren: boolean): void {
+  if (hasChildren) throw new NotNoteError('page_has_children', 'Page has child pages');
 }
 
 function parseDatabaseGrantLevel(value: unknown): AccessLevel {
@@ -367,13 +407,49 @@ export function createPostgresDatabaseRowsStore(
     [ws, pageId, userId]: readonly [ws: string, pageId: string, userId: string],
   ): Promise<void> {
     const chain = await client.query<ChainGrantRow>(CHAIN_GRANTS_CTE_SQL, [ws, pageId, userId]);
-    const databaseLevel = databaseAccessLevel(chain.rows[0]?.database_level);
-    if (databaseLevel === 'none') throw new NotNoteError('data_source_not_found', 'Not found');
-    requireDatabaseLevel(databaseLevel, 'edit');
-    const level = pageLevelOf(chain.rows, userId);
-    // A hidden row must look exactly like a missing one.
-    if (level === 'none') throw new NotNoteError('row_not_found', 'Row not found');
-    requireDatabaseLevel(level, 'edit');
+    requireDatabaseEdit(chain.rows[0]?.database_level);
+    requirePageEdit(chain.rows, userId);
+  }
+
+  /**
+   * Locks the rows of a bulk change and then reads the access to their pages, like `requireRowEdit`.
+   * It must run after every other lock. Missing rows are left out, and the caller still has to check
+   * each row with `requireLockedRow`.
+   */
+  async function lockRows(
+    client: PoolClient,
+    [ws, ds, userId]: readonly [ws: string, ds: string, userId: string],
+    rowIds: readonly string[],
+  ): Promise<ReadonlyMap<string, LockedRow>> {
+    const locked = await client.query<DbRow>(LOCK_ROWS_SQL, [ws, ds, rowIds]);
+    const pageIds = locked.rows.map((row) => String(row.page_id).toLowerCase());
+    const read = await client.query<RowWithChain>(PAGE_CHAINS_SQL, [ws, pageIds, userId]);
+    const chains = new Map<string, readonly ChainGrantRow[]>();
+    for (const { page_id: pageId, page_chain: chain } of read.rows) {
+      // All rows belong to one database, so this is not the error of a single row.
+      requireDatabaseEdit(chain[0]?.database_level);
+      chains.set(String(pageId).toLowerCase(), chain);
+    }
+    const found = new Map<string, LockedRow>();
+    for (const [index, { id, values }] of locked.rows.entries()) {
+      const pageId = pageIds[index];
+      const chain = pageId === undefined ? undefined : chains.get(pageId);
+      if (pageId === undefined || chain === undefined) throw new Error('Expected a row page');
+      found.set(String(id).toLowerCase(), { pageId, values, chain });
+    }
+    return found;
+  }
+
+  async function storeRowChange(
+    client: PoolClient,
+    [ws, ds, rowId]: readonly [ws: string, ds: string, rowId: string],
+    { values, pageTitle }: RowChange,
+  ): Promise<DatabaseRowDto> {
+    const params = [ws, ds, rowId, JSON.stringify(values)];
+    const updated = toRowDto((await client.query<DbRow>(UPDATE_ROW_VALUES_SQL, params)).rows[0]);
+    if (pageTitle !== undefined)
+      await client.query(SYNC_ROW_PAGE_TITLE_SQL, [ws, updated.pageId, pageTitle]);
+    return updated;
   }
 
   /**
@@ -505,22 +581,31 @@ export function createPostgresDatabaseRowsStore(
         const currentRow = locked.rows[0];
         if (currentRow === undefined) throw new NotNoteError('row_not_found', 'Row not found');
         await requireRowEdit(client, [ws, String(currentRow.page_id).toLowerCase(), userId]);
-        const patchValues = parseRowPatchBody(body);
-        const currentValues = isPlainObject(currentRow.values) ? currentRow.values : {};
-        const merged: RowValues = { ...currentValues, ...patchValues };
-        const validated = validateRowValues(merged, types);
-        const upd = await client.query<DbRow>(UPDATE_ROW_VALUES_SQL, [
-          ws,
-          ds,
-          rid,
-          JSON.stringify(validated.values),
-        ]);
-        const updatedDto = toRowDto(upd.rows[0]);
-        const titleProp = firstTitleProperty(types);
-        if (titleProp !== undefined && Object.hasOwn(patchValues, titleProp)) {
-          await client.query(SYNC_ROW_PAGE_TITLE_SQL, [ws, updatedDto.pageId, validated.pageTitle]);
-        }
-        return updatedDto;
+        const change = mergeRowPatch(currentRow.values, parseRowPatchBody(body), types);
+        return storeRowChange(client, [ws, ds, rid], change);
+      });
+    },
+
+    async bulkUpdateRows(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await shareColumns(client, [ws, ds], 'update');
+        const types = await dsProps(client, [ws, ds, userId], 'edit');
+        const items = parseBulkRowPatches(body);
+        const rowIds = items.map((item) => item.rowId);
+        const locked = await lockRows(client, [ws, ds, userId], rowIds);
+        const changes = items.map(({ rowId, patch }, index) =>
+          atBulkItem(index, () => {
+            const row = requireLockedRow(locked.get(rowId), userId);
+            return { rowId, change: mergeRowPatch(row.values, patch, types) };
+          }),
+        );
+        const updated: DatabaseRowDto[] = [];
+        for (const { rowId, change } of changes)
+          updated.push(await storeRowChange(client, [ws, ds, rowId], change));
+        return updated;
       });
     },
 
@@ -538,9 +623,36 @@ export function createPostgresDatabaseRowsStore(
         const pageId = String(currentRow.page_id).toLowerCase();
         await requireRowEdit(client, [ws, pageId, userId]);
         const children = await client.query(CHILD_PAGE_SQL, [ws, pageId]);
-        if (children.rows.length > 0)
-          throw new NotNoteError('page_has_children', 'Page has child pages');
+        requireNoChildPages(children.rows.length > 0);
         await client.query(DELETE_PAGE_SQL, [ws, pageId]);
+      });
+    },
+
+    async bulkDeleteRows(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, [ws, ds, userId], 'edit');
+        const rowIds = parseBulkRowIds(body);
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const locked = await lockRows(client, [ws, ds, userId], rowIds);
+        const inOrder = rowIds.flatMap((rowId) => locked.get(rowId)?.pageId ?? []);
+        const parents = await client.query<{ parent_id: unknown }>(PAGES_WITH_CHILDREN_SQL, [
+          ws,
+          inOrder,
+        ]);
+        const withChildren = new Set(
+          parents.rows.map((row) => String(row.parent_id).toLowerCase()),
+        );
+        const pageIds = rowIds.map((rowId, index) =>
+          atBulkItem(index, () => {
+            const { pageId } = requireLockedRow(locked.get(rowId), userId);
+            requireNoChildPages(withChildren.has(pageId));
+            return pageId;
+          }),
+        );
+        for (const pageId of pageIds) await client.query(DELETE_PAGE_SQL, [ws, pageId]);
       });
     },
 

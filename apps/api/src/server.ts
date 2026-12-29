@@ -4,6 +4,7 @@ import { NotNoteError } from '@notnote/shared';
 import { Pool } from 'pg';
 import { parseStubSubject, resolveStubUserId } from './auth.js';
 import {
+  BulkItemError,
   parseListRowsQueryParams,
   parseRowCountBody,
   parseRowsQueryBody,
@@ -64,6 +65,7 @@ const POOL_CLOSE_GRACE_MAX_MS = 250;
 
 const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   invalid_token: 401,
+  forbidden: 403,
   invalid_workspace_id: 400,
   invalid_page_id: 400,
   invalid_data_source_id: 400,
@@ -108,6 +110,8 @@ type RouteShape =
   | 'databaseGrant'
   | 'dataSourceRows'
   | 'dataSourceBulkRows'
+  | 'dataSourceBulkUpdate'
+  | 'dataSourceBulkDelete'
   | 'dataSourceRowsQuery'
   | 'dataSourceRowsCount'
   | 'dataSourceRow'
@@ -389,6 +393,19 @@ function matchRoute(pathname: string): MatchedRoute | null {
     if (w !== undefined && ds !== undefined)
       return {
         shape: 'dataSourceBulkRows',
+        param: w,
+        secondParam: ds,
+        allow: 'POST',
+        methods: ['POST'],
+      };
+  }
+  const bulkChangeMatch =
+    /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/bulk-rows\/(update|delete)$/.exec(pathname);
+  if (bulkChangeMatch !== null) {
+    const [, w, ds, change] = bulkChangeMatch;
+    if (w !== undefined && ds !== undefined)
+      return {
+        shape: change === 'update' ? 'dataSourceBulkUpdate' : 'dataSourceBulkDelete',
         param: w,
         secondParam: ds,
         allow: 'POST',
@@ -840,11 +857,16 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
       return;
     }
     if (error instanceof NotNoteError) {
-      if (error.code === 'forbidden') {
+      if (error.code === 'forbidden' && !(error instanceof BulkItemError)) {
         sendJson(response, 403, { error: 'forbidden' });
         return;
       }
       const status = DOMAIN_STATUS[error.code];
+      if (status !== undefined && error instanceof BulkItemError) {
+        const { code, message, index } = error;
+        sendJson(response, status, { error: { code, message, index } });
+        return;
+      }
       if (status !== undefined) {
         const extraHeaders: Record<string, string> = {};
         if (error.code === 'invalid_token') {
@@ -1220,6 +1242,33 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           body,
         );
         sendJson(response, 201, { rows: created });
+        return;
+      }
+
+      if (route.shape === 'dataSourceBulkUpdate' || route.shape === 'dataSourceBulkDelete') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const body = await readJsonObject(
+          request,
+          undefined,
+          undefined,
+          undefined,
+          'invalid_body',
+          'invalid_body',
+        );
+        const target = [userId, workspaceId, dataSourceId, body] as const;
+        const { bulkUpdateRows, bulkDeleteRows } = databaseRowsStore;
+        if (route.shape === 'dataSourceBulkUpdate') {
+          if (!bulkUpdateRows) throw new NotNoteError('data_source_not_found', 'Not found');
+          const rows = await bulkUpdateRows.call(databaseRowsStore, ...target);
+          sendJson(response, 200, { rows });
+          return;
+        }
+        if (!bulkDeleteRows) throw new NotNoteError('data_source_not_found', 'Not found');
+        await bulkDeleteRows.call(databaseRowsStore, ...target);
+        response.statusCode = 204;
+        response.setHeader('cache-control', 'no-store');
+        response.end();
         return;
       }
 

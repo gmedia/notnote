@@ -328,6 +328,8 @@ it('in-memory store applies the caller level to every database method', async ()
   });
   const { id: db, dataSourceId: ds } = made;
   const row = await store.addRow(USER_A, ws, ds, { Name: 'secret' });
+  const second = await store.addRow(USER_A, ws, ds, { Name: 'second' });
+  const patch = { rowId: second.id, values: { Name: 'x' } };
   const view = (await store.createView?.(USER_A, ws, ds, { name: 'Main' }))?.id ?? '';
   const everyRow = { filters: [], sorts: [], page: { limit: 200, offset: 0 } };
   type Case = readonly [name: string, run: (user: string) => Promise<unknown> | undefined];
@@ -350,6 +352,8 @@ it('in-memory store applies the caller level to every database method', async ()
     ['addRow', (u) => store.addRow(u, ws, ds, { Name: 'x' })],
     ['bulkAddRows', (u) => store.bulkAddRows?.(u, ws, ds, { items: [{ values: {} }] })],
     ['updateRow', (u) => store.updateRow?.(u, ws, ds, row.id, { values: { Name: 'x' } })],
+    ['bulkUpdateRows', (u) => store.bulkUpdateRows?.(u, ws, ds, { items: [patch] })],
+    ['bulkDeleteRows', (u) => store.bulkDeleteRows?.(u, ws, ds, { rowIds: [second.id] })],
     ['createView', (u) => store.createView?.(u, ws, ds, { name: 'New' })],
     ['duplicateView', (u) => store.duplicateView?.(u, ws, ds, view, { name: 'Copy' })],
     ['updateView', (u) => store.updateView?.(u, ws, ds, view, { name: 'Renamed' })],

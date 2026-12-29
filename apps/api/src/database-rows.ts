@@ -105,6 +105,15 @@ export interface DatabaseRowsStore {
     body: unknown,
   ): Promise<DatabaseRowDto>;
   deleteRow?(userId: string, ws: string, ds: string, rowId: string): Promise<void>;
+  /** All or nothing. A store reports the item that failed with a `BulkItemError`. */
+  bulkUpdateRows?(
+    userId: string,
+    ws: string,
+    ds: string,
+    body: unknown,
+  ): Promise<readonly DatabaseRowDto[]>;
+  /** All or nothing, like `bulkUpdateRows`. */
+  bulkDeleteRows?(userId: string, ws: string, ds: string, body: unknown): Promise<void>;
   getRow?(userId: string, ws: string, ds: string, rowId: string): Promise<DatabaseRowDto>;
   listRows(userId: string, ws: string, ds: string, query: ListRowsQuery): Promise<ListRowsResult>;
   listDatabases?(userId: string, ws: string): Promise<readonly CreatedDatabaseDto[]>;
@@ -468,20 +477,94 @@ export function parseRowPatchBody(body: unknown): RowValues {
   return patch;
 }
 
+/** What a change of one row stores. `pageTitle` is set only when its page needs a new title. */
+export type RowChange = { values: RowValues; pageTitle?: string };
+
+export function mergeRowPatch(
+  stored: unknown,
+  patch: RowValues,
+  types: ReadonlyMap<string, string>,
+): RowChange {
+  const merged: RowValues = { ...(isPlainObject(stored) ? stored : {}), ...patch };
+  const { values, pageTitle } = validateRowValues(merged, types);
+  const titleProp = firstTitleProperty(types);
+  return titleProp !== undefined && Object.hasOwn(patch, titleProp)
+    ? { values, pageTitle }
+    : { values };
+}
+
 export const BULK_ROWS_MAX_ITEMS = 50;
+
+/** The error of one item of a bulk request, with its position in the request. */
+export class BulkItemError extends NotNoteError {
+  constructor(
+    readonly index: number,
+    cause: NotNoteError,
+  ) {
+    super(cause.code, cause.message, { cause });
+    this.name = 'BulkItemError';
+  }
+}
+
+/** Runs the rules for one row on one item, so a broken rule also names the item. */
+export function atBulkItem<T>(index: number, check: () => T): T {
+  try {
+    return check();
+  } catch (error) {
+    throw error instanceof NotNoteError ? new BulkItemError(index, error) : error;
+  }
+}
+
+function bulkList(body: unknown, key: 'items' | 'rowIds'): readonly unknown[] {
+  if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, key))
+    return bad('invalid_body', `Body must be an object with only ${key}`);
+  const list: unknown = body[key];
+  if (!Array.isArray(list) || list.length < 1 || list.length > BULK_ROWS_MAX_ITEMS)
+    return bad('invalid_body', `${key} must be an array of 1..${BULK_ROWS_MAX_ITEMS} items`);
+  return list;
+}
+
+function newRowId(value: unknown, seen: Set<string>): string {
+  if (!isUuid(value)) return bad('invalid_body', 'Row ID must be a valid UUID');
+  const rowId = value.toLowerCase();
+  if (seen.has(rowId)) return bad('invalid_body', 'Row ID is repeated');
+  seen.add(rowId);
+  return rowId;
+}
+
+export type BulkRowPatch = { rowId: string; patch: RowValues };
+
+/** Checks everything that does not depend on the columns or on the stored rows. */
+export function parseBulkRowPatches(body: unknown): BulkRowPatch[] {
+  const seen = new Set<string>();
+  return Array.from(bulkList(body, 'items'), (item, index) =>
+    atBulkItem(index, () => {
+      if (
+        !isPlainObject(item) ||
+        Object.keys(item).length !== 2 ||
+        !Object.hasOwn(item, 'rowId') ||
+        !Object.hasOwn(item, 'values')
+      )
+        return bad('invalid_body', 'Each item must be an object with only rowId and values');
+      const rowId = newRowId(item['rowId'], seen);
+      return { rowId, patch: parseRowPatchBody({ values: item['values'] }) };
+    }),
+  );
+}
+
+export function parseBulkRowIds(body: unknown): string[] {
+  const seen = new Set<string>();
+  return Array.from(bulkList(body, 'rowIds'), (rowId, index) =>
+    atBulkItem(index, () => newRowId(rowId, seen)),
+  );
+}
 
 export function validateBulkRowItems(
   body: unknown,
   types: ReadonlyMap<string, string>,
 ): ValidatedRowValues[] {
-  if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'items'))
-    return bad('invalid_body', 'Body must be an object with only items');
-  const rawItems: unknown = body['items'];
-  if (!Array.isArray(rawItems) || rawItems.length < 1 || rawItems.length > BULK_ROWS_MAX_ITEMS)
-    return bad('invalid_body', 'items must be an array of 1..50 items');
-  const items: readonly unknown[] = rawItems;
   const validated: ValidatedRowValues[] = [];
-  for (const item of items) {
+  for (const item of bulkList(body, 'items')) {
     if (!isPlainObject(item) || Object.keys(item).length !== 1 || !Object.hasOwn(item, 'values'))
       return bad('invalid_body', 'Each item must be an object with only values');
     validated.push(validateRowValues(item['values'], types));

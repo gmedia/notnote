@@ -70,6 +70,10 @@ export const UPDATE_PAGE_SQL =
 export const SYNC_ROW_TITLE_VALUE_SQL =
   "UPDATE rows SET values = CASE WHEN $3::text = '' THEN rows.values - t.name ELSE rows.values || jsonb_build_object(t.name, $3::text) END, updated_at = now() FROM properties t WHERE rows.workspace_id = $1 AND rows.page_id = $2 AND t.workspace_id = $1 AND t.data_source_id = rows.data_source_id AND t.type = 'title'";
 export const DELETE_PAGE_SQL = 'DELETE FROM pages WHERE workspace_id = $1 AND id = $2';
+// The deletion of a row page reaches its row last. An edit of the row locks the two the other way
+// round, so without this lock they could wait for each other.
+export const LOCK_ROW_OF_PAGE_SQL =
+  'SELECT id FROM rows WHERE workspace_id = $1 AND page_id = $2 FOR UPDATE';
 export const INSERT_ANCESTOR_SQL =
   'INSERT INTO page_ancestors (workspace_id, page_id, ancestor_id, depth) VALUES ($1, $2, $3, $4)';
 export const DELETE_ANCESTORS_SQL =
@@ -807,6 +811,7 @@ export function createPostgresWorkspacePageStore(
               if (children.rows.length > 0) {
                 throw new NotNoteError('page_has_children', 'Page has child pages');
               }
+              await client.query(LOCK_ROW_OF_PAGE_SQL, [workspaceId, normalizedPageId]);
               await client.query(DELETE_PAGE_SQL, [workspaceId, normalizedPageId]);
               return { found: true, value: undefined };
             },

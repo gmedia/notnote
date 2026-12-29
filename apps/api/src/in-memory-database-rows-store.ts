@@ -3,9 +3,12 @@ import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
-  firstTitleProperty,
+  atBulkItem,
   isDatabaseGrantLevel,
   isPlainObject,
+  mergeRowPatch,
+  parseBulkRowIds,
+  parseBulkRowPatches,
   parsePropertyOrderBody,
   parseRowPatchBody,
   parseViewBody,
@@ -43,6 +46,7 @@ import type {
   ListRowsQuery,
   ListRowsResult,
   ListRowsSort,
+  RowChange,
   RowValues,
   ValidatedListRowsFilter,
   ValidatedViewRowsQuery,
@@ -239,6 +243,36 @@ export function createInMemoryDatabaseRowsStore(
     return new Map((propsByDs.get(key(wsId, dsId)) ?? []).map((p) => [p.name, p.type]));
   }
 
+  function requireRow(ws: string, ds: string, rowId: string): RowRec {
+    const row = rows.get(key(ws, rowId));
+    if (row === undefined || row.workspaceId !== ws || row.dataSourceId !== ds)
+      throw new NotNoteError('row_not_found', 'Row not found');
+    return row;
+  }
+
+  function storeRowChange(row: RowRec, change: RowChange): DatabaseRowDto {
+    const pageKey = key(row.workspaceId, row.pageId);
+    const page = pages.get(pageKey);
+    if (change.pageTitle !== undefined && page !== undefined)
+      pages.set(pageKey, { ...page, title: change.pageTitle });
+    const updated: RowRec = { ...row, values: structuredClone(change.values) };
+    rows.set(key(row.workspaceId, row.id), updated);
+    return toRowDto(updated);
+  }
+
+  /** `gone` holds the pages that the same request deletes before this one. */
+  function requireNoChildPages(row: RowRec, gone?: ReadonlySet<string>): void {
+    for (const page of pages.values()) {
+      if (page.workspaceId !== row.workspaceId || page.parentId !== row.pageId) continue;
+      if (!gone?.has(page.id)) throw new NotNoteError('page_has_children', 'Page has child pages');
+    }
+  }
+
+  function removeRow(row: RowRec): void {
+    rows.delete(key(row.workspaceId, row.id));
+    pages.delete(key(row.workspaceId, row.pageId));
+  }
+
   function selectRows(
     ws: string,
     ds: string,
@@ -376,22 +410,24 @@ export function createInMemoryDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'edit');
-      const existing = rows.get(key(ws, rid));
-      if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
-        throw new NotNoteError('row_not_found', 'Row not found');
-      const patchValues = parseRowPatchBody(body);
+      const existing = requireRow(ws, ds, rid);
+      const patch = parseRowPatchBody(body);
+      return storeRowChange(existing, mergeRowPatch(existing.values, patch, typeMap(ws, ds)));
+    },
+
+    async bulkUpdateRows(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'edit');
       const types = typeMap(ws, ds);
-      const merged: RowValues = { ...existing.values, ...patchValues };
-      const validated = validateRowValues(merged, types);
-      const updated: RowRec = { ...existing, values: structuredClone(validated.values) };
-      const titleProp = firstTitleProperty(types);
-      if (titleProp !== undefined && Object.hasOwn(patchValues, titleProp)) {
-        const pageKey = key(ws, existing.pageId);
-        const page = pages.get(pageKey);
-        if (page !== undefined) pages.set(pageKey, { ...page, title: validated.pageTitle });
-      }
-      rows.set(key(ws, rid), updated);
-      return toRowDto(updated);
+      const changes = parseBulkRowPatches(body).map(({ rowId, patch }, index) =>
+        atBulkItem(index, () => {
+          const row = requireRow(ws, ds, rowId);
+          return { row, change: mergeRowPatch(row.values, patch, types) };
+        }),
+      );
+      return changes.map(({ row, change }) => storeRowChange(row, change));
     },
 
     async deleteRow(userId, wsId, dsId, rowId) {
@@ -400,15 +436,26 @@ export function createInMemoryDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'edit');
-      const existing = rows.get(key(ws, rid));
-      if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
-        throw new NotNoteError('row_not_found', 'Row not found');
-      for (const page of pages.values()) {
-        if (page.workspaceId === ws && page.parentId === existing.pageId)
-          throw new NotNoteError('page_has_children', 'Page has child pages');
-      }
-      rows.delete(key(ws, rid));
-      pages.delete(key(ws, existing.pageId));
+      const existing = requireRow(ws, ds, rid);
+      requireNoChildPages(existing);
+      removeRow(existing);
+    },
+
+    async bulkDeleteRows(userId, wsId, dsId, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'edit');
+      const gone = new Set<string>();
+      const found = parseBulkRowIds(body).map((rowId, index) =>
+        atBulkItem(index, () => {
+          const row = requireRow(ws, ds, rowId);
+          requireNoChildPages(row, gone);
+          gone.add(row.pageId);
+          return row;
+        }),
+      );
+      for (const row of found) removeRow(row);
     },
 
     async getRow(userId, wsId, dsId, rowId) {
@@ -417,10 +464,7 @@ export function createInMemoryDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
-      const existing = rows.get(key(ws, rid));
-      if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
-        throw new NotNoteError('row_not_found', 'Row not found');
-      return toRowDto(existing);
+      return toRowDto(requireRow(ws, ds, rid));
     },
 
     async listRows(userId, wsId, dsId, query: ListRowsQuery) {
