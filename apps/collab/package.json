@@ -21,7 +21,8 @@
     "dev": "tsc -b --watch --preserveWatchOutput",
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run --passWithNoTests",
-    "clean": "rm -rf dist .turbo"
+    "clean": "rm -rf dist .turbo",
+    "test:integration": "pnpm --filter @notnote/collab... build && node --test test-integration/page-trash.integration.ts"
   },
   "dependencies": {
     "@notnote/shared": "workspace:*",

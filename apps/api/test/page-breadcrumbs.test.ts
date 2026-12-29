@@ -12,7 +12,7 @@ import {
 import type { PageDto, WorkspacePageStore } from '../src/repository';
 import { runServer } from '../src/server';
 
-const PAGE_KEYS = ['id', 'kind', 'parentId', 'title'];
+const PAGE_KEYS = ['cover', 'icon', 'id', 'kind', 'parentId', 'title'];
 const SET_WORKSPACE_SQL = "SELECT set_config('app.workspace_id', $1, true)";
 
 interface ApiResult {
@@ -142,7 +142,9 @@ it('returns root-first ancestors with exact PageDto keys and tracks moves over H
   expect(rCrumb).toEqual([]);
 
   const cCrumb = ancestorsOf(await req(ctx, tokA, 'GET', crumbPath(ws.id, c.id)));
-  expect(cCrumb).toEqual([{ id: r.id, title: r.title, parentId: null, kind: 'page' }]);
+  expect(cCrumb).toEqual([
+    { id: r.id, title: r.title, parentId: null, kind: 'page', icon: null, cover: null },
+  ]);
   expect(cCrumb[0]?.title).toBe('Root Page');
 
   const gCrumb = ancestorsOf(await req(ctx, tokA, 'GET', crumbPath(ws.id, g.id)));

@@ -303,7 +303,9 @@ describe('Postgres PageUpdatesStore SQL and transaction contract (fake Pool, no 
     expect(MEMBERSHIP_SQL).toBe(
       'SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2',
     );
-    expect(PAGE_ID_SQL).toBe('SELECT id FROM pages WHERE workspace_id = $1 AND id = $2');
+    expect(PAGE_ID_SQL).toBe(
+      'SELECT id FROM pages WHERE workspace_id = $1 AND id = $2 AND pages.trash_root_id IS NULL',
+    );
     expect(INSERT_PAGE_UPDATE_SQL).not.toContain('(workspace_id, page_id, seq');
     expect(INSERT_PAGE_UPDATE_SQL).not.toContain('), (');
     expect(INSERT_PAGE_UPDATE_SQL).not.toContain('::text');

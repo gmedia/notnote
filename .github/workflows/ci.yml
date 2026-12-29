@@ -87,6 +87,9 @@ jobs:
           pnpm --filter @notnote/api test:integration:grants
           pnpm --filter @notnote/api test:integration:database
 
+      - name: Collaboration integration suite
+        run: pnpm --filter @notnote/collab test:integration
+
       - name: Web HTTP integration suite
         run: pnpm --filter @notnote/web test:integration
 

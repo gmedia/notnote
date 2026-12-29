@@ -471,3 +471,21 @@ describe('room registry and serial queue', () => {
     registry.closeAll();
   });
 });
+
+describe('pages in the trash', () => {
+  it('are missing for the page check and denied in the access chain', async () => {
+    expect(PAGE_SQL).toContain('pages.trash_root_id IS NULL');
+    expect(CHAIN_GRANTS_CTE_SQL).toContain(
+      "CASE WHEN pc.trash_root_id IS NULL THEN g.level ELSE 'none' END AS level",
+    );
+    // The page check runs first, so a page that goes to the trash in between is still refused.
+    const db = makeFakePool((sql) => {
+      if (sql === MEMBERSHIP_SQL) return { rows: [{ ok: 1 }] };
+      if (sql === PAGE_SQL) return { rows: [{ id: PAGE }] };
+      return { rows: [{ page_id: PAGE, depth: 0, level: 'none' }] };
+    });
+    await expect(createPostgresAuthorize(db.pool)(info())).rejects.toMatchObject({
+      code: 'forbidden',
+    });
+  });
+});

@@ -17,6 +17,7 @@ import {
   LOCK_WORKSPACE_SQL,
   MEMBERSHIP_SQL,
   PAGE_ID_SQL,
+  PAGE_TREE_SQL,
   PROVISION_USER_SQL,
   UPDATE_PAGE_SQL,
   WORKSPACE_BY_ID_SQL,
@@ -113,6 +114,7 @@ const DOMAIN_SQL_SET = new Set(
     INSERT_MEMBERSHIP_SQL,
     ALL_PAGES_SQL,
     PAGE_ID_SQL,
+    PAGE_TREE_SQL,
     CHILD_PAGE_SQL,
     INSERT_PAGE_SQL,
     UPDATE_PAGE_SQL,
@@ -350,6 +352,7 @@ class FakePool {
             state.memberships.push({ workspace_id: p0, user_id: p1 });
             return { rows: [], rowCount: 1 };
           }
+          case normalizeSql(PAGE_TREE_SQL):
           case normalizeSql(ALL_PAGES_SQL): {
             const rows = state.pages
               .filter((page) => page.workspace_id === p0 && page.workspace_id === guc)

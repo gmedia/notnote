@@ -8,6 +8,9 @@ const MAX_WORKSPACE_SLUG_LENGTH = 100;
 export const INVALID_TITLE_MESSAGE = `title must be a string of at most ${MAX_PAGE_TITLE_LENGTH} characters without NUL characters`;
 export const INVALID_WORKSPACE_MESSAGE = `name and slug must be non-blank strings without NUL, name at most ${MAX_WORKSPACE_NAME_LENGTH} and slug at most ${MAX_WORKSPACE_SLUG_LENGTH} characters`;
 
+export const EMPTY_PAGE_PATCH_MESSAGE =
+  'At least one of title, parentId, icon, or cover is required';
+
 export type PageKind = 'page' | 'database_row';
 
 export interface WorkspaceDto {
@@ -22,6 +25,27 @@ export interface PageDto {
   readonly title: string;
   readonly parentId: string | null;
   readonly kind: PageKind;
+  /** One emoji. */
+  readonly icon: string | null;
+  /** An http or https URL. Load it only with `<img referrerpolicy="no-referrer">`. */
+  readonly cover: string | null;
+}
+
+export interface TrashedPageDto {
+  readonly id: string;
+  readonly title: string;
+  readonly icon: string | null;
+  readonly trashedAt: string;
+  /** `displayName` is null for a user who is no longer a member. */
+  readonly trashedBy: { readonly userId: string; readonly displayName: string | null } | null;
+  /** Null when a restore goes to the root or the caller may not know the parent. */
+  readonly parentId: string | null;
+  /**
+   * A restore now would move the page to the root, because its parent is in the trash too. It would
+   * then have the access of a root page. False for a page that was at the root before, and for a
+   * parent that is only hidden from the caller.
+   */
+  readonly restoresToRoot: boolean;
 }
 
 export interface CreateWorkspaceInput {
@@ -32,11 +56,15 @@ export interface CreateWorkspaceInput {
 export interface CreatePageInput {
   readonly title: string;
   readonly parentId?: string | null;
+  readonly icon?: string | null;
+  readonly cover?: string | null;
 }
 
 export interface UpdatePageInput {
   readonly title?: string;
   readonly parentId?: string | null;
+  readonly icon?: string | null;
+  readonly cover?: string | null;
 }
 
 export interface PageGrantDto {
@@ -77,7 +105,21 @@ export interface WorkspacePageStore {
   ): Promise<readonly PageDto[]>;
   createPage(userId: string, workspaceId: string, input: CreatePageInput): Promise<PageDto>;
   updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto>;
+  /** Deletes a page without children that is not in the trash. */
   deletePage(userId: string, pageId: string): Promise<void>;
+  trashPage?(userId: string, pageId: string): Promise<void>;
+  restorePage?(userId: string, pageId: string): Promise<PageDto>;
+  /** Deletes a page in the trash with everything below it, for good. */
+  deleteTrashedPage?(userId: string, pageId: string): Promise<void>;
+  listTrash?(userId: string, workspaceId: string): Promise<readonly TrashedPageDto[]>;
+  listFavorites?(userId: string, workspaceId: string): Promise<readonly PageDto[]>;
+  addFavorite?(userId: string, workspaceId: string, pageId: string): Promise<void>;
+  removeFavorite?(userId: string, workspaceId: string, pageId: string): Promise<void>;
+  reorderFavorites?(
+    userId: string,
+    workspaceId: string,
+    body: unknown,
+  ): Promise<readonly PageDto[]>;
   pageAccessLevel?(userId: string, workspaceId: string, pageId: string): Promise<AccessLevel>;
   putPageGrant?(
     userId: string,

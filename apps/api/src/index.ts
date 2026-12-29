@@ -12,6 +12,7 @@ export type {
   PageDto,
   PageGrantDto,
   PageKind,
+  TrashedPageDto,
   UpdatePageInput,
   WorkspaceDto,
   WorkspaceMemberDto,
