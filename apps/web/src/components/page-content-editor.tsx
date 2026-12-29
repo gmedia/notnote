@@ -3,20 +3,16 @@ import type { ReactElement } from 'react';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { Collaboration, isChangeOrigin } from '@tiptap/extension-collaboration';
-import * as Y from 'yjs';
 import { createDoc } from '../safe-update.js';
 import { isAccessDenied } from '../api.js';
 import { PageAccess } from '../page-access.js';
-import { ContentSaveTracker, createPageUpdatesClient } from '../page-content-sync.js';
 import {
-  CONTENT_FIELD,
-  CONTENT_LOAD_ORIGIN,
-  decodeBase64,
-  encodeStateUpdate,
-  isLocalEditOrigin,
-  loadPageContent,
-  loadPageContentAtOnce,
+  APPEND_TIMEOUT_MS,
+  ContentSaveTracker,
+  createPageUpdatesClient,
 } from '../page-content-sync.js';
+import { CONTENT_FIELD, isLocalEditOrigin } from '../page-content-sync.js';
+import type { ReplayPage } from '../page-content-sync.js';
 import { CollabSession, buildCollabUrl, resolveCollabBaseUrl } from '../collab-client.js';
 import type { CollabStatus } from '../collab-client.js';
 import {
@@ -25,6 +21,7 @@ import {
   recoverFailedContentSave,
 } from '../content-save-outbox.js';
 import type { PendingContentSaveInput } from '../content-save-outbox.js';
+import { PageSaves } from '../page-saves.js';
 import { contentUnloadGuard } from '../unload-guard.js';
 import { filterSlashCommands, parseSlashTrigger } from '../slash-menu.js';
 import type { SlashCommandId, SlashTrigger } from '../slash-menu.js';
@@ -117,6 +114,7 @@ export function PageContentEditor({
   const collabTarget =
     rawCollabBase !== undefined && rawCollabBase.trim() !== '' ? rawCollabBase.trim() : null;
   const [loaded, setLoaded] = useState(false);
+  const [readingLog, setReadingLog] = useState(false);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [toolbarEditor, setToolbarEditor] = useState<Editor | null>(null);
@@ -149,9 +147,11 @@ export function PageContentEditor({
     let editor: Editor | undefined;
     let session: CollabSession | undefined;
     let removeMenuListeners: (() => void) | undefined;
+    let allowSaveTimer: ReturnType<typeof setTimeout> | undefined;
     let dismissedTrigger: { readonly from: number; readonly query: string } | null = null;
     setMenu(null);
     setActiveIndex(0);
+    setReadingLog(false);
     const ydoc = createDoc();
     // Declared before the stored updates are applied: items that a broken update detached would
     // otherwise keep the untyped root as parent, and every later save would fail.
@@ -178,13 +178,16 @@ export function PageContentEditor({
       onReadDenied: () => onReadDeniedRef.current?.(pageId),
     });
     const syncUnloadGuard = (): void => contentUnloadGuard.syncTracker(tracker, !cancelled);
-    const tracker = new ContentSaveTracker({
-      getEncoded: () => encodeStateUpdate(ydoc),
-      append: (encoded) =>
+    const target = { workspaceId, pageId, subject };
+    const saves = new PageSaves({ doc: ydoc, target, client, outbox: contentSaveOutbox });
+    const captureSave = (): PendingContentSaveInput => saves.capture(tracker.currentRevision);
+    const tracker = new ContentSaveTracker<PendingContentSaveInput>({
+      getEncoded: captureSave,
+      append: (pending) =>
         appendWithConcurrentFlush(
-          encoded,
-          (value) =>
-            client.append(value).catch((error: unknown) => {
+          pending,
+          (input) =>
+            saves.send(input).catch((error: unknown) => {
               if (isAccessDenied(error)) access.editDenied();
               throw error;
             }),
@@ -196,27 +199,23 @@ export function PageContentEditor({
         else if (!saving) unsubscribeDiscard();
       },
     });
-    const queuedRevisions = new Map<PendingContentSaveInput, number>();
-    const captureSave = (): PendingContentSaveInput => {
-      const encoded = encodeStateUpdate(ydoc);
-      const pending = { workspaceId, pageId, subject, encoded, client };
-      queuedRevisions.set(pending, tracker.currentRevision);
-      return pending;
-    };
     const unsubscribeOutbox = contentSaveOutbox.subscribeEvents(({ type, input }) => {
-      const revision = queuedRevisions.get(input);
+      const revision = saves.revisionOf(input);
       if (revision === undefined) return;
       if (type === 'queued') tracker.markQueued(revision);
-      else if (type === 'saved') tracker.markQueueSaved(revision);
-      else if (type === 'failed') tracker.markQueueFailed(revision);
+      else if (type === 'saved') {
+        saves.confirm(input);
+        tracker.markQueueSaved(revision);
+      } else if (type === 'failed') tracker.markQueueFailed(revision);
       syncUnloadGuard();
     });
     saveRef.current = () => {
       const revision = tracker.currentRevision;
+      const pending = captureSave();
       void recoverFailedContentSave({
-        save: () => tracker.saveNow(),
+        save: () => tracker.saveNow(pending),
         outbox: contentSaveOutbox,
-        pending: captureSave(),
+        pending,
         isAlreadyQueued: () => pageDeleted || (cancelled && tracker.isQueued(revision)),
       });
     };
@@ -228,29 +227,31 @@ export function PageContentEditor({
       }
       syncUnloadGuard();
     };
-    const restoreQueued = (): boolean => {
-      const queued = contentSaveOutbox.getPending({ workspaceId, pageId, subject });
-      for (const input of queued) {
-        Y.applyUpdate(ydoc, decodeBase64(input.encoded), CONTENT_LOAD_ORIGIN);
-        queuedRevisions.set(input, tracker.restoreQueued(contentSaveOutbox.isFailed(input)));
-      }
-      return queued.length > 0;
-    };
     const mount = async (): Promise<void> => {
-      const restored = restoreQueued();
-      const load = restored ? loadPageContentAtOnce : loadPageContent;
-      const loading = load(ydoc, async (after, limit) => {
+      const restored = saves.restoreQueued((input) =>
+        tracker.restoreQueued(contentSaveOutbox.isFailed(input)),
+      );
+      const fetchPage = async (after: string, limit: number): Promise<ReplayPage> => {
         // A long page takes many requests, so stop asking once the page is closed.
         if (cancelled) throw new Error('The page was closed while it loaded');
         return client.replay(after, limit);
-      });
+      };
+      const loading = saves.load(fetchPage);
       const onLoadError = (error: unknown): void => {
         if (cancelled) return;
         setStatus('error');
         if (isAccessDenied(error)) access.readDenied();
       };
       if (restored) {
-        loading.catch(onLoadError);
+        // Before the log is read, a save has to send everything. That is better than no save at all,
+        // so a request that hangs does not block the button for long.
+        setReadingLog(true);
+        const allowSave = (): void => {
+          clearTimeout(allowSaveTimer);
+          if (!cancelled) setReadingLog(false);
+        };
+        allowSaveTimer = setTimeout(allowSave, APPEND_TIMEOUT_MS);
+        void loading.catch(onLoadError).then(allowSave);
       } else {
         try {
           await loading;
@@ -373,6 +374,7 @@ export function PageContentEditor({
     void mount();
     return () => {
       cancelled = true;
+      clearTimeout(allowSaveTimer);
       window.removeEventListener('online', onOnline);
       access.stop();
       if (tracker.hasUnqueuedEdits && !pageDeleted) {
@@ -406,6 +408,7 @@ export function PageContentEditor({
   }, [toolbarEditor]);
   const disabled =
     readOnly !== null ||
+    readingLog ||
     status === 'loading' ||
     status === 'saving' ||
     (status === 'error' && !loaded);

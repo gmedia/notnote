@@ -1,4 +1,6 @@
-import { isAccessDenied } from './api.js';
+import { ApiClientError, isAccessDenied } from './api.js';
+import { ContentTooLargeError, TOO_LARGE_MESSAGE } from './content-changes.js';
+import type { ContentChanges } from './content-changes.js';
 import type { PageUpdatesClient } from './page-content-sync.js';
 
 export type ContentSaveResult =
@@ -8,7 +10,12 @@ export interface PendingContentSaveInput {
   readonly workspaceId: string;
   readonly pageId: string;
   readonly subject: string;
+  /** The whole content. A reopened editor shows it, also before the page has loaded. */
   readonly encoded: string;
+  /** What to send. Without it, `encoded` is sent. */
+  readonly changes?: ContentChanges;
+  /** Older saves whose content this one contains, so they are done when this one is. */
+  readonly replaces?: readonly PendingContentSaveInput[];
   readonly client: PageUpdatesClient;
 }
 
@@ -20,6 +27,8 @@ export interface FailedContentSave {
   readonly pageId: string;
   readonly subject: string;
   readonly message: string;
+  /** Another attempt cannot succeed, because the change does not fit in the requests of the API. */
+  readonly tooLarge: boolean;
 }
 
 export interface ContentSaveOutboxOptions {
@@ -35,21 +44,31 @@ export interface ContentSaveEvent {
 interface StoredFailure {
   readonly input: PendingContentSaveInput;
   message: string;
-  /** The server refuses this user, so only the user may cause another attempt. */
-  denied: boolean;
+  /** The same request would get the same answer, so only the user may cause another attempt. */
+  permanent: boolean;
+  tooLarge: boolean;
 }
 
 interface FailedAttempt {
   readonly state: 'error';
   readonly message: string;
-  readonly denied: boolean;
+  readonly permanent: boolean;
+  readonly tooLarge: boolean;
 }
 
 const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1_000];
 const HELD_MESSAGE =
   'You lost access before the server confirmed this text, so it may not have been saved.';
 
+const PERMANENT_STATUSES: ReadonlySet<number> = new Set([400, 403, 404, 413]);
+
+function isPermanentFailure(error: unknown): boolean {
+  if (error instanceof ApiClientError) return PERMANENT_STATUSES.has(error.status);
+  return error instanceof ContentTooLargeError;
+}
+
 function describeError(error: unknown): string {
+  if (error instanceof ApiClientError && error.status === 413) return TOO_LARGE_MESSAGE;
   return error instanceof Error && error.message !== '' ? error.message : 'Request failed';
 }
 
@@ -59,6 +78,14 @@ function defaultLogFailure(failure: FailedContentSave): void {
 
 export function contentSaveKey(input: ContentSaveTarget): string {
   return `${input.workspaceId}:${input.pageId}:${input.subject}`;
+}
+
+export async function sendContentSave(
+  { changes, encoded }: Pick<PendingContentSaveInput, 'changes' | 'encoded'>,
+  append: PageUpdatesClient['append'],
+): Promise<void> {
+  if (changes === undefined) await append(encoded);
+  else await changes.send(append);
 }
 
 export class ContentSaveOutbox {
@@ -72,6 +99,7 @@ export class ContentSaveOutbox {
   private readonly eventListeners = new Set<(event: ContentSaveEvent) => void>();
   private readonly discardListeners = new Set<(key: string) => void>();
   private readonly discardedInputs = new WeakSet<PendingContentSaveInput>();
+  private readonly replacedInputs = new WeakSet<PendingContentSaveInput>();
 
   constructor(options: ContentSaveOutboxOptions = {}) {
     this.retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
@@ -139,34 +167,52 @@ export class ContentSaveOutbox {
     return this.schedule(key, () => this.runNew(key, input));
   }
 
-  /** Keeps text of a user who lost access: it is reported like a failed save but never sent. */
-  hold(input: PendingContentSaveInput): ContentSaveResult {
+  /**
+   * Keeps text that is not sent again without a user action: it is reported like a failed save.
+   * Without an error, the user has lost access.
+   */
+  hold(input: PendingContentSaveInput, error?: unknown): ContentSaveResult {
     const key = contentSaveKey(input);
+    const message = error === undefined ? HELD_MESSAGE : describeError(error);
+    const tooLarge = error instanceof ContentTooLargeError;
     this.addPending(key, input);
-    this.addFailure(key, { input, message: HELD_MESSAGE, denied: true });
-    return { state: 'error', message: HELD_MESSAGE };
+    this.addFailure(key, { input, message, permanent: true, tooLarge });
+    return { state: 'error', message };
   }
 
-  retry(key: string): Promise<ContentSaveResult> {
+  /**
+   * Ends the older saves that `input` contains. Without this, a change that was too large would stay
+   * reported as unsaved after the user made it smaller and saved the page.
+   */
+  settleReplaced(input: PendingContentSaveInput): void {
+    const key = contentSaveKey(input);
+    for (const older of input.replaces ?? []) {
+      this.replacedInputs.add(older);
+      const entry = this.failed.get(key)?.find((failure) => failure.input === older);
+      if (entry !== undefined) this.settleFailure(key, entry);
+    }
+  }
+
+  retry(key: string, includePermanent = true): Promise<ContentSaveResult> {
     if (!this.failed.has(key)) return Promise.resolve({ state: 'saved' });
     return this.schedule(key, async () => {
-      const queued = [...(this.failed.get(key) ?? [])];
+      const queued = (this.failed.get(key) ?? []).filter(
+        ({ permanent }) => includePermanent || !permanent,
+      );
       let firstError: string | null = null;
       for (const entry of queued) {
         const result = await this.runWithRetries(entry.input);
         if (result.state === 'saved') {
-          if (this.removeEntry(key, entry)) {
-            this.rebuildSnapshot();
-            this.notify();
-            this.settle(entry.input, 'saved');
-          }
+          this.settleFailure(key, entry);
+          this.settleReplaced(entry.input);
           continue;
         }
         if (firstError === null) firstError = result.message;
         if (this.discardedInputs.has(entry.input)) continue;
         const messageChanged = entry.message !== result.message;
         entry.message = result.message;
-        entry.denied = result.denied;
+        entry.permanent = result.permanent;
+        entry.tooLarge = result.tooLarge;
         if (messageChanged) {
           this.rebuildSnapshot();
           this.notify();
@@ -178,15 +224,21 @@ export class ContentSaveOutbox {
     });
   }
 
-  async retryAll(): Promise<void> {
-    const keys = [...this.failed.keys()];
-    await Promise.all(keys.map((key) => this.retry(key)));
+  /** With a subject, the saves of other users stay as they are. */
+  async retryAll(subject?: string): Promise<void> {
+    await this.retryFailed(subject, true);
   }
 
   /** For retries without a user action. */
-  async retryAllowed(): Promise<void> {
-    const allowed = [...this.failed].filter(([, entries]) => !entries.some(({ denied }) => denied));
-    await Promise.all(allowed.map(([key]) => this.retry(key)));
+  async retryAllowed(subject?: string): Promise<void> {
+    await this.retryFailed(subject, false);
+  }
+
+  private async retryFailed(subject: string | undefined, includePermanent: boolean): Promise<void> {
+    const keys = [...this.failed]
+      .filter(([, entries]) => subject === undefined || entries[0]?.input.subject === subject)
+      .map(([key]) => key);
+    await Promise.all(keys.map((key) => this.retry(key, includePermanent)));
   }
 
   private async runWithRetries(
@@ -194,15 +246,19 @@ export class ContentSaveOutbox {
   ): Promise<{ readonly state: 'saved' } | FailedAttempt> {
     for (let attempt = 0; ; attempt += 1) {
       if (this.discardedInputs.has(input))
-        return { state: 'error', message: 'Page was deleted', denied: true };
+        return { state: 'error', message: 'Page was deleted', permanent: true, tooLarge: false };
+      if (this.replacedInputs.has(input)) return { state: 'saved' };
       try {
-        await input.client.append(input.encoded);
+        await sendContentSave(input, input.client.append);
         return { state: 'saved' };
       } catch (error) {
+        if (this.replacedInputs.has(input)) return { state: 'saved' };
         const message = describeError(error);
-        const denied = isAccessDenied(error);
+        const permanent = isPermanentFailure(error);
+        const tooLarge = error instanceof ContentTooLargeError;
         const delay = this.retryDelaysMs[attempt];
-        if (denied || delay === undefined) return { state: 'error', message, denied };
+        if (permanent || delay === undefined)
+          return { state: 'error', message, permanent, tooLarge };
         await new Promise<void>((resolve) => setTimeout(resolve, delay));
       }
     }
@@ -229,11 +285,12 @@ export class ContentSaveOutbox {
     const result = await this.runWithRetries(input);
     if (result.state === 'saved') {
       this.settle(input, 'saved');
+      this.settleReplaced(input);
       return result;
     }
-    const { message, denied } = result;
+    const { message, permanent, tooLarge } = result;
     if (!this.discardedInputs.has(input)) {
-      const entry: StoredFailure = { input, message, denied };
+      const entry: StoredFailure = { input, message, permanent, tooLarge };
       this.addFailure(key, entry);
       this.onFailure(this.toFailedSave(key, entry));
     }
@@ -270,14 +327,16 @@ export class ContentSaveOutbox {
     for (const listener of [...this.eventListeners]) listener(event);
   }
 
-  private removeEntry(key: string, entry: StoredFailure): boolean {
+  /** Does nothing if the entry is already gone, for example because its page was deleted. */
+  private settleFailure(key: string, entry: StoredFailure): void {
     const queue = this.failed.get(key);
-    if (queue === undefined) return false;
-    const index = queue.indexOf(entry);
-    if (index === -1) return false;
+    const index = queue?.indexOf(entry) ?? -1;
+    if (queue === undefined || index === -1) return;
     queue.splice(index, 1);
     if (queue.length === 0) this.failed.delete(key);
-    return true;
+    this.rebuildSnapshot();
+    this.notify();
+    this.settle(entry.input, 'saved');
   }
 
   private rebuildSnapshot(): void {
@@ -297,6 +356,7 @@ export class ContentSaveOutbox {
       pageId: entry.input.pageId,
       subject: entry.input.subject,
       message: entry.message,
+      tooLarge: entry.tooLarge,
     };
   }
 
@@ -307,9 +367,9 @@ export class ContentSaveOutbox {
 
 export const contentSaveOutbox = new ContentSaveOutbox();
 
-export function appendWithConcurrentFlush<T>(
-  encoded: string,
-  append: (encoded: string) => Promise<T>,
+export function appendWithConcurrentFlush<T, E = string>(
+  encoded: E,
+  append: (encoded: E) => Promise<T>,
   flush: () => Promise<void>,
 ): Promise<T> {
   const appended = append(encoded);
@@ -335,6 +395,7 @@ export async function recoverFailedContentSave(
       return { state: 'error', message: describeError(error) };
     }
     if (isAccessDenied(error)) return options.outbox.hold(options.pending);
+    if (isPermanentFailure(error)) return options.outbox.hold(options.pending, error);
     return options.outbox.enqueue(options.pending);
   }
 }

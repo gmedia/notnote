@@ -10,6 +10,16 @@ const item = (seq: number) => ({ seq: String(seq), update: U, createdAt: 't' });
 const b = (n: number, next: string, f = 1): S.ReplayPage => {
   return { updates: Array.from({ length: n }, (_, i) => item(f + i)), nextAfterSeq: next };
 };
+const LARGE = { timeout: 60_000 };
+function randomFrom(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
 const baseOpts = { workspaceId: 'w', pageId: 'p', subject: 'alice' };
 function deferred<T>() {
   let resolve: (v: T) => void = () => {};
@@ -82,6 +92,79 @@ it.each([
   expect(textOf(doc)).toBe(textOf(author));
 });
 it.each([
+  ['loadPageContent', S.loadPageContent],
+  ['loadPageContentAtOnce', S.loadPageContentAtOnce],
+])('%s keeps rows of an earlier answer that Yjs drops with a broken one', async (_name, load) => {
+  const author = new Y.Doc();
+  author.clientID = 5;
+  const typed: Uint8Array[] = [];
+  author.on('update', (update: Uint8Array) => typed.push(update));
+  for (const [index, letter] of [...'abcd'].entries())
+    author.getText('content').insert(index, letter);
+  const [start, ...rest] = typed;
+  const [hello] = honestUpdates();
+  // All rows but the last two wait for a predecessor. `hello` completes the broken one.
+  const rows = [brokenUpdate(HONEST, 5), ...rest, hello, start ?? hello];
+  const fetchPage = async (after: string, limit: number): Promise<S.ReplayPage> => {
+    const updates = rows
+      .map((update, i) => ({ ...item(i + 1), update: S.encodeBase64(update) }))
+      .slice(Number(after), Number(after) + limit);
+    return { updates, nextAfterSeq: updates.at(-1)?.seq ?? after };
+  };
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const doc = new Y.Doc();
+  try {
+    await load(doc, fetchPage, 2);
+  } finally {
+    errorSpy.mockRestore();
+  }
+  expect([...textOf(doc)].sort().join('')).toBe('abcdehllo');
+});
+it('loadPageContent finds everything around broken rows in random logs', LARGE, async () => {
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    for (let seed = 1; seed <= 1200; seed += 1) {
+      const random = randomFrom(seed);
+      const pick = (count: number): number => Math.floor(random() * count);
+      const rows: Uint8Array[] = [];
+      const authors = [10, 11, 12].map((clientID) => {
+        const doc = new Y.Doc();
+        doc.clientID = clientID;
+        doc.on('update', (update: Uint8Array, origin: unknown) => {
+          if (origin !== 'sync') rows.push(update);
+        });
+        return doc;
+      });
+      const anyAuthor = (): Y.Doc => authors[pick(authors.length)] ?? new Y.Doc();
+      for (let step = 4 + pick(14); step > 0; step -= 1) {
+        const author = anyAuthor();
+        if (random() < 0.4) Y.applyUpdate(author, Y.encodeStateAsUpdate(anyAuthor()), 'sync');
+        const text = author.getText('content');
+        text.insert(pick(text.length + 1), 'abc'.slice(0, 1 + pick(3)));
+      }
+      const complete = new Y.Doc();
+      for (const row of rows) Y.applyUpdate(complete, row);
+      for (let moves = pick(rows.length + 1); moves > 0; moves -= 1)
+        rows.splice(pick(rows.length), 0, ...rows.splice(pick(rows.length), 1));
+      for (let broken = 1 + pick(3); broken > 0; broken -= 1)
+        rows.splice(pick(rows.length + 1), 0, brokenUpdate(10 + pick(3), 1 + pick(8)));
+      const fetchPage = async (after: string, limit: number): Promise<S.ReplayPage> => {
+        const updates = rows
+          .map((update, i) => ({ ...item(i + 1), update: S.encodeBase64(update) }))
+          .slice(Number(after), Number(after) + limit);
+        return { updates, nextAfterSeq: updates.at(-1)?.seq ?? after };
+      };
+      const doc = new Y.Doc();
+      await S.loadPageContent(doc, fetchPage, seed % 5 === 0 ? 500 : 1 + pick(4));
+      const known = Y.decodeStateVector(Y.encodeStateVector(doc));
+      for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(complete)))
+        expect(known.get(client) ?? 0, `seed ${seed}`).toBeGreaterThanOrEqual(clock);
+    }
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+it.each([
   ['stops', '5'],
   ['goes back', '4'],
 ])('loadPageContent fails when the cursor %s after a full answer', async (_name, next) => {
@@ -98,7 +181,12 @@ it('client sends exact GET/POST requests, headers and bodies and parses response
   await expect(makeClient(f.fetchImpl, extra).append('AQ==')).resolves.toEqual(dto);
   expect(f.bodies).toEqual([undefined, { update: 'AQ==' }]);
   expect(f.calls).toEqual([
-    ['GET', '/v1/workspaces/w/pages/p/updates?afterSeq=0&limit=500', 'Bearer stub:alice', null],
+    [
+      'GET',
+      '/v1/workspaces/w/pages/p/updates?afterSeq=0&limit=500&partial=true',
+      'Bearer stub:alice',
+      null,
+    ],
     ['POST', 'http://x/v1/workspaces/w%2F1/pages/p/updates', 'Bearer stub:bob', 'application/json'],
   ]);
 });

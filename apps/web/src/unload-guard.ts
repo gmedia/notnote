@@ -27,7 +27,10 @@ export class UnloadGuard {
     else target?.removeEventListener('beforeunload', onBeforeUnload);
   }
 
-  syncTracker(tracker: ContentSaveTracker, editorOpen: boolean): void {
+  syncTracker(
+    tracker: Pick<ContentSaveTracker, 'isSaving' | 'hasUnsavedEdits'>,
+    editorOpen: boolean,
+  ): void {
     this.setHeld(tracker, tracker.isSaving || (editorOpen && tracker.hasUnsavedEdits));
   }
 

@@ -298,7 +298,7 @@ describe('Postgres PageUpdatesStore SQL and transaction contract (fake Pool, no 
       'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3) RETURNING seq, created_at',
     );
     expect(SELECT_PAGE_UPDATES_SQL).toBe(
-      'SELECT seq, update, created_at FROM doc_updates WHERE workspace_id = $1 AND page_id = $2 AND seq > $3::bigint ORDER BY seq ASC LIMIT $4',
+      'SELECT seq, update, created_at, has_next FROM (SELECT seq, update, created_at, row_number() OVER by_seq AS position, sum(octet_length(update)) OVER by_seq AS total_bytes, lead(seq) OVER by_seq IS NOT NULL AS has_next FROM (SELECT seq, update, created_at FROM doc_updates WHERE workspace_id = $1 AND page_id = $2 AND seq > $3::bigint ORDER BY seq ASC LIMIT $4::bigint + 1) AS candidates WINDOW by_seq AS (ORDER BY seq ASC ROWS UNBOUNDED PRECEDING)) AS measured WHERE position <= $4::bigint AND (position = 1 OR total_bytes <= 8388608) ORDER BY seq ASC',
     );
     expect(MEMBERSHIP_SQL).toBe(
       'SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2',

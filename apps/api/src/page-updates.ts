@@ -6,6 +6,11 @@ export const MAX_PAGE_UPDATE_BASE64_CHARS = 4 * Math.ceil(MAX_PAGE_UPDATE_BYTES 
 export const MAX_UPDATE_JSON_BODY_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_PAGE_UPDATE_LIMIT = 500;
 export const MAX_PAGE_UPDATE_LIMIT = 2_000;
+/**
+ * Update bytes in one reply, before base64. Without it, 2,000 rows of 1 MiB would be one string of
+ * several GB, which fails or exhausts the memory of the process.
+ */
+export const MAX_REPLAY_UPDATE_BYTES = 8 * 1024 * 1024;
 export const MAX_BIGINT_SEQ = BigInt('9223372036854775807');
 export const INSERT_UPDATE_BASE64_MESSAGE =
   'update must be valid standard base64 decoding to 1 to 1048576 bytes';
@@ -27,6 +32,8 @@ export interface AppendUpdateResult {
 export interface ReplayUpdatesResult {
   readonly updates: readonly PageUpdateItem[];
   readonly nextAfterSeq: string;
+  /** Whether stored rows follow the last one. Not set for an empty result. */
+  readonly hasMore?: boolean;
 }
 
 export interface PageUpdatesStore {
@@ -36,6 +43,7 @@ export interface PageUpdatesStore {
     pageId: string,
     update: Buffer,
   ): Promise<AppendUpdateResult>;
+  /** Returns at least one row if there is one, and otherwise stops at MAX_REPLAY_UPDATE_BYTES. */
   replay(
     userId: string,
     workspaceId: string,
@@ -111,4 +119,38 @@ export function parsePageUpdateLimit(raw: string | null): number {
     throw new NotNoteError('invalid_query', 'limit must be an integer from 1 to 2000');
   }
   return value;
+}
+
+export function parsePageUpdatePartial(raw: string | null): boolean {
+  if (raw === null) {
+    return false;
+  }
+  if (raw !== 'true') {
+    throw new NotNoteError('invalid_query', "partial must be 'true' when present");
+  }
+  return true;
+}
+
+/**
+ * Clients without `partial` take a reply with fewer rows than `limit` for the end of the log. A tab
+ * from before the byte budget would show such a reply as the whole page, so it gets an error.
+ */
+export function toReplayReply(
+  replayed: ReplayUpdatesResult,
+  limit: number,
+  partial: boolean,
+): ReplayUpdatesResult {
+  const { updates, nextAfterSeq } = replayed;
+  const isFull = updates.length >= limit;
+  if (partial) {
+    // A custom store may not report `hasMore`; a full reply then costs one more request.
+    return { updates, nextAfterSeq, hasMore: replayed.hasMore ?? isFull };
+  }
+  if (replayed.hasMore === true && !isFull) {
+    throw new NotNoteError(
+      'payload_too_large',
+      'The updates do not fit in one reply. Reload the app, or send partial=true and follow hasMore',
+    );
+  }
+  return { updates, nextAfterSeq };
 }

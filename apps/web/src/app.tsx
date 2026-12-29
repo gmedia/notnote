@@ -95,7 +95,7 @@ export function App({ store }: { readonly store: ShellStore }) {
         <WorkspaceSwitcher state={state} store={store} />
       </aside>
       <main>
-        <PendingContentSaveAlert />
+        <PendingContentSaveAlert subject={state.subject} />
         <section aria-label="Pages">
           {state.mutationError !== null ? (
             <div role="alert" data-state="mutation-error">

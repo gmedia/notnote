@@ -58,11 +58,13 @@ export function tryApplyUpdate(doc: Y.Doc, update: Uint8Array, origin?: unknown)
  * Applies stored updates in order and returns how many are unreadable. Stored updates cannot be
  * deleted, so one bad row must not make a page unopenable. The second pass restores good updates
  * that Yjs dropped together with a broken parked one; applying an update twice changes nothing.
+ * `onFailure` tells that this happened: rows parked by an earlier call may be gone as well.
  */
 export function replayUpdates(
   doc: Y.Doc,
   updates: readonly Uint8Array[],
   origin?: unknown,
+  onFailure?: () => void,
 ): number {
   const readable = updates.filter(isReadable);
   let failed = false;
@@ -75,6 +77,7 @@ export function replayUpdates(
   }
   const unreadable = updates.length - readable.length;
   if (!failed) return unreadable;
+  onFailure?.();
   return unreadable + readable.filter((update) => !tryApplyUpdate(doc, update, origin)).length;
 }
 

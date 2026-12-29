@@ -11,11 +11,16 @@ type UpdateRow = { readonly seq: string; readonly update: string; readonly creat
 type LogEntry = { readonly seq: string; readonly update: string };
 type FetchFn = (afterSeq: string, limit: number) => Promise<ReplayPage>;
 type AppendResult = { readonly seq: string; readonly createdAt: string };
-export type ReplayPage = { readonly updates: readonly UpdateRow[]; readonly nextAfterSeq: string };
+export type ReplayPage = {
+  readonly updates: readonly UpdateRow[];
+  readonly nextAfterSeq: string;
+  /** Missing in answers of an API that never cuts a reply below the limit. */
+  readonly hasMore?: boolean;
+};
 export type ContentSaveState = 'ready' | 'dirty' | 'saving' | 'saved' | 'error';
-export interface ContentSaveTrackerOptions {
-  readonly getEncoded: () => string;
-  readonly append: (encoded: string) => Promise<AppendResult>;
+export interface ContentSaveTrackerOptions<T = string> {
+  readonly getEncoded: () => T;
+  readonly append: (encoded: T) => Promise<unknown>;
   readonly onChange?: (state: ContentSaveState, saving: boolean) => void;
 }
 export function encodeBase64(data: Uint8Array): string {
@@ -36,7 +41,11 @@ export function encodeStateUpdate(document: Y.Doc): string {
 export function isLocalEditOrigin(origin: unknown): boolean {
   return origin !== REMOTE_ORIGIN && origin !== CONTENT_LOAD_ORIGIN;
 }
-export function applyLogToDoc(document: Y.Doc, entries: readonly LogEntry[]): string {
+export function applyLogToDoc(
+  document: Y.Doc,
+  entries: readonly LogEntry[],
+  onFailure?: () => void,
+): string {
   if (entries.length === 0) return '0';
   const sorted = [...entries].sort((a, b) => {
     const diff = BigInt(a.seq) - BigInt(b.seq);
@@ -46,38 +55,68 @@ export function applyLogToDoc(document: Y.Doc, entries: readonly LogEntry[]): st
     document,
     sorted.map((entry) => decodeBase64(entry.update)),
     CONTENT_LOAD_ORIGIN,
+    onFailure,
   );
   if (unreadable > 0) console.error(`Skipped ${unreadable} unreadable page updates`);
   return sorted[sorted.length - 1]?.seq ?? '0';
 }
 /**
+ * Yjs drops all parked rows together with a broken one, also rows of earlier answers. Applying the
+ * whole log again brings them back, unless another broken row takes them along once more, so this
+ * goes on until nothing new appears.
+ */
+function recoverDroppedRows(doc: Y.Doc, rows: readonly LogEntry[]): void {
+  const updates = rows.map((row) => decodeBase64(row.update));
+  let known = '';
+  let failed = true;
+  while (failed && known !== encodeBase64(Y.encodeStateVector(doc))) {
+    known = encodeBase64(Y.encodeStateVector(doc));
+    failed = false;
+    replayUpdates(doc, updates, CONTENT_LOAD_ORIGIN, () => {
+      failed = true;
+    });
+  }
+}
+/**
  * Reads the whole update log of a page. The log has no length limit, because live editing stores
- * one row per keystroke. Each answer has to move the cursor forward, so the loop always ends.
+ * one row per keystroke. Each answer has to move the cursor forward, so the loop always ends. The API
+ * also cuts an answer by its size, so a short one is the end only if `hasMore` does not object.
  */
 export async function loadPageContent(doc: Y.Doc, pageFn: FetchFn, limit = 500): Promise<string> {
   let afterSeq = '0';
   let maxSeq = '0';
+  const rows: LogEntry[] = [];
+  let failed = false;
   for (;;) {
     const p = await pageFn(afterSeq, limit);
-    const max = applyLogToDoc(doc, p.updates);
+    rows.push(...p.updates);
+    const max = applyLogToDoc(doc, p.updates, () => {
+      failed = true;
+    });
     if (p.updates.length > 0 && BigInt(max) > BigInt(maxSeq)) maxSeq = max;
-    if (p.updates.length < limit) return maxSeq;
+    if (!(p.hasMore ?? p.updates.length >= limit)) {
+      if (failed) recoverDroppedRows(doc, rows);
+      return maxSeq;
+    }
     // More rows may follow, so stopping here would show an incomplete page as complete.
     if (BigInt(p.nextAfterSeq) <= BigInt(afterSeq))
       throw new Error('Page update cursor did not advance');
     afterSeq = p.nextAfterSeq;
   }
 }
+/** `onLoaded` gets the state vector of the log, without the other content of `doc`. */
 export async function loadPageContentAtOnce(
   doc: Y.Doc,
   pageFn: FetchFn,
   limit = 500,
+  onLoaded?: (vector: Uint8Array) => void,
 ): Promise<string> {
   const persisted = createDoc();
   try {
     const seq = await loadPageContent(persisted, pageFn, limit);
     if (!tryApplyUpdate(doc, encodeVisibleState(persisted), CONTENT_LOAD_ORIGIN))
       throw new Error('Stored page content cannot be read');
+    onLoaded?.(Y.encodeStateVector(persisted));
     return seq;
   } finally {
     persisted.destroy();
@@ -136,20 +175,25 @@ export function createPageUpdatesClient(options: PageUpdatesClientOptions): Page
   };
   return {
     replay: (a, limit = 500, signal) =>
-      send('GET', `${path}?afterSeq=${encodeURIComponent(a)}&limit=${limit}`, undefined, signal),
+      send(
+        'GET',
+        `${path}?afterSeq=${encodeURIComponent(a)}&limit=${limit}&partial=true`,
+        undefined,
+        signal,
+      ),
     append: (encoded) =>
       withTimeout(APPEND_TIMEOUT_MS, (signal) =>
         send('POST', path, JSON.stringify({ update: encoded }), signal),
       ),
   };
 }
-export class ContentSaveTracker {
+export class ContentSaveTracker<T = string> {
   state: ContentSaveState = 'ready';
   private revision = 0;
   private savedRevision = 0;
   private queuedRevision = -1;
   private inFlight: Promise<void> | null = null;
-  constructor(private readonly options: ContentSaveTrackerOptions) {}
+  constructor(private readonly options: ContentSaveTrackerOptions<T>) {}
   get currentRevision(): number {
     return this.revision;
   }
@@ -186,11 +230,12 @@ export class ContentSaveTracker {
     if (this.inFlight === null && this.hasUnsavedEdits && this.revision === revision)
       this.setState('error');
   }
-  saveNow(): Promise<void> {
+  /** `encoded` replaces a new snapshot. It must contain every edit up to now. */
+  saveNow(encoded?: T): Promise<void> {
     if (this.inFlight !== null) return this.inFlight;
     const captured = this.revision;
     this.setState('saving');
-    const promise = this.options.append(this.options.getEncoded()).then(
+    const promise = this.options.append(encoded ?? this.options.getEncoded()).then(
       () => {
         this.inFlight = null;
         this.savedRevision = Math.max(this.savedRevision, captured);

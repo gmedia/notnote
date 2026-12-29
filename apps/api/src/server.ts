@@ -26,6 +26,8 @@ import {
   decodePageUpdateBase64,
   parsePageUpdateAfterSeq,
   parsePageUpdateLimit,
+  parsePageUpdatePartial,
+  toReplayReply,
   type PageUpdatesStore,
 } from './page-updates.js';
 import { createPostgresDatabaseRowsStore } from './postgres-database-rows-store.js';
@@ -981,6 +983,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           const searchParams = new URL(request.url ?? '/', 'http://localhost').searchParams;
           const afterSeq = parsePageUpdateAfterSeq(searchParams.get('afterSeq'));
           const limit = parsePageUpdateLimit(searchParams.get('limit'));
+          const partial = parsePageUpdatePartial(searchParams.get('partial'));
           const replayed = await pageUpdatesStore.replay(
             userId,
             workspaceId,
@@ -988,10 +991,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
             afterSeq,
             limit,
           );
-          sendJson(response, 200, {
-            updates: replayed.updates,
-            nextAfterSeq: replayed.nextAfterSeq,
-          });
+          sendJson(response, 200, toReplayReply(replayed, limit, partial));
           return;
         }
         const body = await readJsonObject(
