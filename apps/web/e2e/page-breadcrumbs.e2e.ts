@@ -1,6 +1,13 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page, Route } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
+import {
+  chooseWorkspace,
+  expectWorkspace,
+  moveOpenPage,
+  selectedWorkspaceId,
+  switchStubUser,
+} from './shell-helpers.ts';
 
 const auth = (subject: string) => ({ authorization: `Bearer stub:${subject}` });
 
@@ -44,8 +51,7 @@ async function createPage(
 }
 
 async function switchUser(page: Page, subject: string): Promise<void> {
-  await page.getByLabel('Stub user subject').fill(subject);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, subject);
   await expect(page.getByLabel('Stub user subject')).toHaveValue(subject);
   await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
 }
@@ -53,10 +59,10 @@ async function switchUser(page: Page, subject: string): Promise<void> {
 async function selectWorkspace(page: Page, workspaceId: string): Promise<void> {
   const switcher = page.locator('#workspace-switcher');
   await expect(switcher).toBeVisible();
-  if ((await switcher.inputValue()) !== workspaceId) {
-    await switcher.selectOption(workspaceId);
+  if ((await selectedWorkspaceId(page)) !== workspaceId) {
+    await chooseWorkspace(page, workspaceId);
   }
-  await expect(switcher).toHaveValue(workspaceId);
+  await expectWorkspace(page, workspaceId);
   await expect(page.locator('[data-state="pages-loading"]')).toHaveCount(0);
 }
 
@@ -194,7 +200,8 @@ test('page breadcrumbs show loading with no stale ancestors and an alert on erro
   await page.route((url) => url.pathname === childBreadcrumbsPath, routeHandler);
 
   try {
-    await page.locator(`#treeitem-${fixture.childId}`).click();
+    // The row itself: the middle of an open branch is one of its subpages.
+    await page.locator(`#treeitem-${fixture.childId} > .nn-treeitem-row .nn-page-label`).click();
     await arrived;
     await expect(breadcrumbs).toHaveAttribute('data-state', 'loading');
     await expect(page.getByTestId('breadcrumbs-loading')).toBeVisible();
@@ -221,8 +228,7 @@ test('page breadcrumbs refresh when the open page is moved', async ({ page, requ
   const ancestorButtons = breadcrumbs.getByTestId('breadcrumb-ancestor');
   await expect(ancestorButtons).toHaveCount(2);
 
-  await page.getByLabel('Move selected page under').selectOption(fixture.rootId);
-  await page.getByRole('button', { name: 'Move', exact: true }).click();
+  await moveOpenPage(page, fixture.rootId);
 
   await expect(ancestorButtons).toHaveCount(1);
   expect(await ancestorButtons.allTextContents()).toEqual(['RootB Trail']);

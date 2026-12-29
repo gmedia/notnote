@@ -3,6 +3,12 @@ import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  openDatabases,
+  switchStubUser,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 const workspacesToClean: string[] = [];
 
@@ -57,9 +63,9 @@ async function seedDatabase(wsId: string, title: string, rowCount: number): Prom
 }
 
 async function openWorkspace(page: Page, wsId: string): Promise<void> {
-  const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator(`option[value="${wsId}"]`)).toHaveCount(1);
-  await switcher.selectOption(wsId);
+  await expect(workspaceOption(page, wsId)).toHaveCount(1);
+  await chooseWorkspace(page, wsId);
+  await openDatabases(page);
 }
 
 function columnUi(page: Page) {
@@ -98,8 +104,7 @@ async function openTasks(page: Page, rowCount = 2) {
   const wsId = await seedWorkspace();
   const dsId = await seedDatabase(wsId, 'Tasks', rowCount);
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, 'alice');
   await openWorkspace(page, wsId);
   const ui = columnUi(page);
   await expect(ui.select.locator(`option[value="${dsId}"]`)).toHaveCount(1);
@@ -351,9 +356,8 @@ test('a late response does not touch another database, workspace or user', async
   await ui.select.selectOption(ui.dsId);
   await expect(ui.count).toHaveText('2');
   await startMove('Notes');
-  await page.getByLabel('Stub user subject').fill('bob');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
-  await expect(page.locator(`#workspace-switcher option[value="${ui.wsId}"]`)).toHaveCount(0);
+  await switchStubUser(page, 'bob');
+  await expect(workspaceOption(page, ui.wsId)).toHaveCount(0);
   await finishMove(false);
   await expect(ui.alert).toHaveCount(0);
   await expect(ui.moveButtons).toHaveCount(0);

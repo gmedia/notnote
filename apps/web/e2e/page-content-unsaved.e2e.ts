@@ -2,6 +2,13 @@ import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page, Route } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import * as Y from 'yjs';
+import {
+  chooseWorkspace,
+  deleteOpenPage,
+  expectWorkspace,
+  switchStubUser,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 const ALICE = { authorization: 'Bearer stub:alice' };
 const UPDATES = /\/v1\/workspaces\/[^/]+\/pages\/[^/]+\/updates/;
@@ -74,10 +81,9 @@ const statusOf = (page: Page) => page.getByTestId('content-status');
 const saveButton = (page: Page) => page.getByRole('button', { name: 'Save content', exact: true });
 
 async function selectWorkspace(page: Page, workspaceId: string): Promise<void> {
-  const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator(`option[value="${workspaceId}"]`)).toHaveCount(1);
-  await switcher.selectOption(workspaceId);
-  await expect(switcher).toHaveValue(workspaceId);
+  await expect(workspaceOption(page, workspaceId)).toHaveCount(1);
+  await chooseWorkspace(page, workspaceId);
+  await expectWorkspace(page, workspaceId);
 }
 
 async function openPage(page: Page, pageId: string): Promise<void> {
@@ -94,8 +100,7 @@ async function typeText(page: Page, text: string): Promise<void> {
 }
 
 async function switchUser(page: Page, subject: string): Promise<void> {
-  await page.getByLabel('Stub user subject').fill(subject);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, subject);
   await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
 }
 
@@ -368,7 +373,7 @@ test('deleting a page with unsaved text leaves no failed save behind', async ({
   await selectWorkspace(page, seed.wsA);
   await openPage(page, seed.pageA);
   await typeText(page, 'deleted text');
-  await page.getByRole('button', { name: 'Delete page', exact: true }).click();
+  await deleteOpenPage(page);
   await expect(page.locator(`#treeitem-${seed.pageA}`)).toHaveCount(0);
   await expect(editorOf(page)).toHaveCount(0);
   await expect(page.getByTestId('pending-content-save-alert')).toHaveCount(0);
@@ -388,7 +393,7 @@ test('deleting a page while its save is running leaves no failed save behind', a
   await typeText(page, 'deleted text');
   await saveButton(page).click();
   await expect(statusOf(page)).toHaveText('Saving...');
-  await page.getByRole('button', { name: 'Delete page', exact: true }).click();
+  await deleteOpenPage(page);
   await expect(editorOf(page)).toHaveCount(0);
   const answered = nextSave(page);
   release();

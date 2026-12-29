@@ -3,12 +3,20 @@ import type { Locator, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  expectOtherWorkspace,
+  expectWorkspace,
+  openDatabases,
+  openWorkspaceForm,
+  selectedWorkspaceId,
+  switchStubUser,
+} from './shell-helpers.ts';
 
 async function switchToAlice(page: Page): Promise<void> {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, 'alice');
   await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
   await expect(
     page.locator('[data-state="workspaces-empty"], #workspace-switcher').first(),
@@ -17,25 +25,26 @@ async function switchToAlice(page: Page): Promise<void> {
 
 async function createWorkspace(page: Page, name: string, slug: string): Promise<string> {
   const switcher = page.locator('#workspace-switcher');
-  await expect(page.getByLabel('New workspace name')).toBeVisible();
-  const previousValue = (await switcher.count()) === 1 ? await switcher.inputValue() : '';
+  await openWorkspaceForm(page);
+  const previousValue = (await switcher.count()) === 1 ? await selectedWorkspaceId(page) : '';
   await page.getByLabel('New workspace name').fill(name);
   await page.getByLabel('New workspace slug').fill(slug);
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
   await expect(switcher).toBeVisible();
-  await expect(switcher).not.toHaveValue(previousValue);
+  await expectOtherWorkspace(page, previousValue);
   await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
   await expect(page.locator('[data-state="mutation-error"]')).toHaveCount(0);
-  return switcher.inputValue();
+  return selectedWorkspaceId(page);
 }
 
 async function selectWorkspace(page: Page, workspaceId: string): Promise<void> {
   const switcher = page.locator('#workspace-switcher');
   await expect(switcher).toBeVisible();
-  await switcher.selectOption(workspaceId);
-  await expect(switcher).toHaveValue(workspaceId);
+  await chooseWorkspace(page, workspaceId);
+  await expectWorkspace(page, workspaceId);
   await expect(page.locator('[data-state="pages-loading"]')).toHaveCount(0);
   await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
+  await openDatabases(page);
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {

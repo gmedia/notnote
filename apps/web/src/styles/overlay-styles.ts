@@ -1,0 +1,73 @@
+import { fontSizes, radii, spacing } from '@notnote/ui';
+
+export const OVERLAY_CSS = `
+.nn-menu { position: fixed; z-index: 50; max-height: calc(100dvh - 16px); overflow-y: auto; padding: ${spacing[1]}; border-radius: ${radii.md}; background: var(--nn-background); box-shadow: var(--nn-shadow); color: var(--nn-text); font-weight: 400; }
+.nn-shell .nn-menu-item { display: flex; align-items: center; gap: ${spacing[2]}; width: 100%; min-height: 30px; padding: ${spacing[1]} ${spacing[2]}; border: 0; border-radius: ${radii.sm}; background: transparent; text-align: left; }
+.nn-shell .nn-menu-item:hover, .nn-shell .nn-menu-item:focus-visible { background: var(--nn-hover); outline: none; }
+.nn-shell .nn-menu-item:focus-visible { box-shadow: inset 0 0 0 2px var(--nn-accent); }
+.nn-shell .nn-menu-item[data-tone='danger'] { color: var(--nn-danger); }
+
+.nn-modal { width: min(440px, calc(100vw - 32px)); max-height: min(640px, calc(100dvh - 48px)); margin: 14vh auto auto; padding: 0; overflow: auto; border: 0; border-radius: ${radii.lg}; background: var(--nn-background); box-shadow: var(--nn-shadow); color: var(--nn-text); text-align: left; }
+.nn-modal::backdrop { background: rgb(0 0 0 / 0.36); }
+.nn-modal[open] { animation: nn-rise 140ms ease-out; }
+@keyframes nn-rise { from { opacity: 0; translate: 0 6px; } }
+.nn-modal-body { display: flex; flex-direction: column; gap: ${spacing[3]}; padding: ${spacing[4]} 20px 20px; }
+.nn-modal h2 { font-size: ${fontSizes.md}; font-weight: 600; overflow-wrap: anywhere; }
+.nn-modal h3 { margin-top: ${spacing[2]}; padding-top: ${spacing[4]}; border-top: 1px solid var(--nn-line); font-size: ${fontSizes.sm}; }
+.nn-modal-header { display: flex; align-items: center; justify-content: space-between; gap: ${spacing[2]}; }
+.nn-dialog-form, .nn-field { display: flex; flex-direction: column; gap: ${spacing[1]}; }
+.nn-dialog-form { gap: ${spacing[3]}; }
+.nn-field label { color: var(--nn-text-muted); font-size: ${fontSizes.xs}; font-weight: 600; }
+.nn-field-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: ${spacing[2]}; }
+.nn-field-row .nn-field { flex: 1; }
+.nn-modal form[aria-label='Rename workspace'] { display: flex; flex-wrap: wrap; gap: ${spacing[2]}; }
+.nn-modal form[aria-label='Rename workspace'] input { flex: 1; }
+.nn-shell .nn-input { width: 100%; }
+.nn-dialog-actions { display: flex; justify-content: flex-end; gap: ${spacing[2]}; }
+.nn-shell .nn-confirm form button { border-color: var(--nn-danger); background: var(--nn-danger); color: var(--nn-background); }
+.nn-options { max-height: 300px; overflow: auto; }
+.nn-option { display: flex; align-items: center; gap: ${spacing[2]}; min-height: 32px; padding: ${spacing[1]} ${spacing[2]}; border-radius: ${radii.sm}; cursor: pointer; }
+.nn-option[aria-selected='true'] { background: var(--nn-active); }
+.nn-option-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nn-option-path { margin-left: auto; overflow: hidden; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; text-overflow: ellipsis; white-space: nowrap; }
+
+.nn-palette { position: fixed; width: min(620px, calc(100vw - 24px)); margin-top: 12vh; }
+.nn-palette .nn-modal-body { position: relative; gap: 0; padding: ${spacing[2]}; }
+.nn-shell .nn-palette-close { position: absolute; top: 12px; right: ${spacing[2]}; }
+.nn-palette form { display: flex; align-items: center; gap: ${spacing[2]}; margin-right: 36px; padding: ${spacing[1]} ${spacing[2]}; color: var(--nn-text-muted); }
+.nn-palette input[type='search']::-webkit-search-cancel-button { display: none; }
+.nn-shell .nn-palette input { flex: 1; height: 36px; padding: 0; border: 0; outline: none; color: var(--nn-text); font-size: ${fontSizes.md}; }
+.nn-palette [data-testid='page-search-status'] { padding: 0 ${spacing[3]}; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }
+.nn-palette [data-testid='page-search-status'][data-state='done'] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.nn-palette [data-testid='page-search-results'] { max-height: 320px; overflow: auto; border-top: 1px solid var(--nn-line); }
+.nn-palette [data-testid='page-search-results']:not(:empty) { margin-top: ${spacing[1]}; padding-top: ${spacing[1]}; }
+.nn-palette [data-testid='page-search-results']:empty { border: 0; }
+.nn-palette li { color: var(--nn-text-muted); }
+.nn-palette li:not(:has(button)) { padding: ${spacing[2]} ${spacing[3]}; }
+.nn-shell .nn-palette li button { width: 100%; min-height: 34px; border: 0; color: var(--nn-text); overflow: hidden; text-align: left; text-overflow: ellipsis; }
+.nn-shell .nn-palette li button:focus-visible { background: var(--nn-hover); outline-offset: -2px; }
+
+.nn-share { position: absolute; top: 46px; right: ${spacing[3]}; z-index: 40; width: min(380px, calc(100% - 24px)); max-height: calc(100% - 58px); overflow: auto; padding: ${spacing[4]}; border-radius: ${radii.md}; background: var(--nn-background); box-shadow: var(--nn-shadow); }
+.nn-share h2 { margin-bottom: ${spacing[3]}; font-size: ${fontSizes.sm}; font-weight: 600; }
+.nn-share form { display: flex; gap: ${spacing[2]}; }
+.nn-share form input { flex: 1; }
+.nn-share [data-testid='grant-status']:empty { display: none; }
+.nn-share [data-testid='grant-status'] { margin-top: ${spacing[2]}; }
+.nn-share [data-testid='grant-status'][data-state='error'] { color: var(--nn-danger); }
+.nn-share section[aria-label='Current grants'] { margin-top: ${spacing[4]}; padding-top: ${spacing[3]}; border-top: 1px solid var(--nn-line); }
+.nn-share section[aria-label='Current grants'] h2 { margin-bottom: ${spacing[1]}; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }
+.nn-share [data-testid='page-grants-status']:empty { display: none; }
+.nn-share [data-testid='page-grant-row'] { display: flex; flex-wrap: wrap; align-items: center; gap: ${spacing[2]}; padding: ${spacing[1]} 0; }
+.nn-share [data-testid='page-grant-row'] > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nn-share [data-testid='page-grant-level'] { color: var(--nn-text-muted); }
+.nn-share [data-testid='page-grants-empty'] { color: var(--nn-text-muted); }
+
+section[aria-label='Import Notion'] { display: flex; flex-direction: column; align-items: flex-start; gap: ${spacing[2]}; }
+section[aria-label='Import Notion'] [data-testid='import-status']:empty { display: none; }
+[data-testid='import-unmigratable-notice'] { color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }
+[data-testid='import-fidelity-report'] { width: 100%; }
+[data-testid='import-fidelity-report'] dl { display: grid; grid-template-columns: 1fr auto; gap: 2px ${spacing[4]}; margin: ${spacing[2]} 0; }
+[data-testid='import-fidelity-report'] dt { color: var(--nn-text-muted); }
+[data-testid='import-fidelity-report'] dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
+[data-testid='import-fidelity-report'] h4 { margin: ${spacing[2]} 0 2px; }
+`;

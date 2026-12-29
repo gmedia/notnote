@@ -155,9 +155,9 @@ test('exports an empty page, and names the file after an unusual title', async (
   await expect(statusOf(page)).toHaveText('Ready');
 
   const title = `Q1/Q2 "plan" 'b'`;
-  const rename = page.getByRole('form', { name: 'Rename page', exact: true });
-  await rename.getByLabel('Rename selected page').fill(title);
-  await rename.getByRole('button').click();
+  const field = page.getByLabel('Page title', { exact: true });
+  await field.fill(title);
+  await field.press('Enter');
   await expect(page.locator(`#treeitem-${seed.pageId}`)).toContainText(title);
   expect(await exportFile(page, 'Markdown')).toEqual({
     name: `Q1_Q2 _plan_ 'b'.md`,

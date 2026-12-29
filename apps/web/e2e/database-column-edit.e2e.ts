@@ -3,6 +3,12 @@ import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  openDatabases,
+  switchStubUser,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 const workspacesToClean: string[] = [];
 
@@ -67,9 +73,9 @@ async function seedDatabase(wsId: string, title: string, rowCount: number): Prom
 }
 
 async function openWorkspace(page: Page, wsId: string): Promise<void> {
-  const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator(`option[value="${wsId}"]`)).toHaveCount(1);
-  await switcher.selectOption(wsId);
+  await expect(workspaceOption(page, wsId)).toHaveCount(1);
+  await chooseWorkspace(page, wsId);
+  await openDatabases(page);
 }
 
 async function openTasks(page: Page, rowCount = 3) {
@@ -120,8 +126,7 @@ async function openTasks(page: Page, rowCount = 3) {
     },
   };
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, 'alice');
   await openWorkspace(page, wsId);
   await expect(ui.database.locator(`option[value="${dsId}"]`)).toHaveCount(1);
   await ui.database.selectOption(dsId);
@@ -473,9 +478,8 @@ test('a late response does not touch another database, workspace or user', async
   await ui.database.selectOption(ui.dsId);
   await ui.expectColumns(columns);
   await startRename('Notes', 'Last');
-  await page.getByLabel('Stub user subject').fill('bob');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
-  await expect(page.locator(`#workspace-switcher option[value="${ui.wsId}"]`)).toHaveCount(0);
+  await switchStubUser(page, 'bob');
+  await expect(workspaceOption(page, ui.wsId)).toHaveCount(0);
   await finish(false);
   await expect(ui.alert).toHaveCount(0);
   await expect(ui.form).toHaveCount(0);

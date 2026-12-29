@@ -4,6 +4,13 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  expectWorkspace,
+  openDatabases,
+  switchStubUser,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 const ROW_COUNT = 205;
 const BULK_LIMIT = 50;
@@ -98,11 +105,10 @@ async function openSeededTable(page: Page) {
   page.on('download', (download) => downloads.push(download));
   await trackObjectUrls(page);
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
-  const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator(`option[value="${wsId}"]`)).toHaveCount(1);
-  await switcher.selectOption(wsId);
+  await switchStubUser(page, 'alice');
+  await expect(workspaceOption(page, wsId)).toHaveCount(1);
+  await chooseWorkspace(page, wsId);
+  await openDatabases(page);
   const panel = page.locator('section[aria-label="Databases"]');
   const select = panel.locator('#database-select');
   await expect(select.locator(`option[value="${dataSourceId}"]`)).toHaveCount(1);
@@ -114,7 +120,6 @@ async function openSeededTable(page: Page) {
   return {
     panel,
     select,
-    switcher,
     count,
     downloads,
     exportButton,
@@ -273,16 +278,15 @@ const SWITCHES: ReadonlyArray<[string, (page: Page, ui: Ui) => Promise<void>]> =
   ],
   [
     'workspace',
-    async (_page, ui) => {
-      await ui.switcher.selectOption(ui.otherWorkspaceId);
-      await expect(ui.switcher).toHaveValue(ui.otherWorkspaceId);
+    async (page, ui) => {
+      await chooseWorkspace(page, ui.otherWorkspaceId);
+      await expectWorkspace(page, ui.otherWorkspaceId);
     },
   ],
   [
     'user',
     async (page) => {
-      await page.getByLabel('Stub user subject').fill('bob');
-      await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+      await switchStubUser(page, 'bob');
     },
   ],
 ];

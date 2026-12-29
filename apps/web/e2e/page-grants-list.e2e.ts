@@ -3,6 +3,17 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  createPageInShell,
+  expectOtherWorkspace,
+  expectWorkspace,
+  openShare,
+  openWorkspaceForm,
+  selectedWorkspaceId,
+  switchStubUser,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -20,8 +31,7 @@ interface GrantDtoShape {
 }
 
 async function switchUser(page: Page, subject: string) {
-  await page.getByLabel('Stub user subject').fill(subject);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, subject);
   await expect(page.getByLabel('Stub user subject')).toHaveValue(subject);
   await countIs(page.locator('[data-state="workspaces-loading"]'), 0);
   await countIs(page.locator('[data-state="workspaces-error"]'), 0);
@@ -40,32 +50,21 @@ async function switchToAlice(page: Page) {
 async function createWorkspace(page: Page, name: string, slug: string) {
   const switcher = page.locator('#workspace-switcher');
   const nameInput = page.getByLabel('New workspace name');
-  await visible(nameInput);
-  const prev = (await switcher.count()) === 1 ? await switcher.inputValue() : '';
+  await openWorkspaceForm(page);
+  const prev = (await switcher.count()) === 1 ? await selectedWorkspaceId(page) : '';
   await nameInput.fill(name);
   await page.getByLabel('New workspace slug').fill(slug);
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
   await visible(switcher);
-  await expect(switcher).not.toHaveValue(prev);
+  await expectOtherWorkspace(page, prev);
   await visible(page.locator('[data-state="pages-empty"], [role="tree"]').first());
   await countIs(page.locator('[data-state="mutation-error"]'), 0);
-  return switcher.inputValue();
+  return selectedWorkspaceId(page);
 }
 
 async function createPageWithParent(page: Page, title: string, parentId: string | null) {
-  const parentSelect = page.locator('#create-page-parent');
-  const titleInput = page.getByLabel('New page title');
-  await visible(parentSelect);
-  await parentSelect.selectOption(parentId ?? '');
-  await titleInput.fill(title);
-  await page.getByRole('button', { name: 'Create page', exact: true }).click();
-  const item = page.locator('[role="treeitem"][aria-selected="true"]');
-  await countIs(item, 1);
-  await expect(item.locator('.nn-page-label')).toHaveText(title);
-  await expect(titleInput).toHaveValue('');
+  const id = await createPageInShell(page, title, parentId);
   await countIs(page.locator('[data-state="mutation-error"]'), 0);
-  const id = await item.getAttribute('data-page-id');
-  if (!id) throw new Error('Created page missing data-page-id');
   return id;
 }
 
@@ -85,8 +84,8 @@ async function openPageGrantsPanel(
 ): Promise<Locator> {
   const switcher = page.locator('#workspace-switcher');
   await visible(switcher);
-  await switcher.selectOption(workspaceId);
-  await expect(switcher).toHaveValue(workspaceId);
+  await chooseWorkspace(page, workspaceId);
+  await expectWorkspace(page, workspaceId);
   await countIs(page.locator('[data-state="pages-loading"]'), 0);
   const label = labelOf(page, pageId);
   await visible(label);
@@ -94,6 +93,7 @@ async function openPageGrantsPanel(
   await countIs(page.locator(`#treeitem-${pageId}[aria-selected="true"]`), 1);
   const sharing = page.locator('section[aria-label="Page sharing"]');
   await countIs(sharing, 1);
+  await openShare(page);
   await visible(sharing);
   await dataState(page.getByTestId('page-grants-status'), expectedListState);
   return sharing;
@@ -157,9 +157,8 @@ test('page grant list shows, persists, revokes, isolates scope, and hides rows o
 
   await switchToAlice(page);
   const workspaceId = await createWorkspace(page, `ws-grants-${runId}`, `ws-grants-${runId}`);
-  const switcher = page.locator('#workspace-switcher');
-  await switcher.selectOption(workspaceId);
-  await expect(switcher).toHaveValue(workspaceId);
+  await chooseWorkspace(page, workspaceId);
+  await expectWorkspace(page, workspaceId);
   await visible(page.locator('[data-state="pages-empty"]'));
   await countIs(page.locator('[data-state="pages-loading"]'), 0);
 
@@ -254,6 +253,8 @@ test('page grant list shows, persists, revokes, isolates scope, and hides rows o
 
   await labelOf(page, page2Id).click();
   await countIs(page.locator(`#treeitem-${page2Id}[aria-selected="true"]`), 1);
+  // The share popover closed with the click on the other page.
+  await openShare(page);
   await dataState(grantStatusLine, 'ready');
   const page2ApiGrants = await fetchGrantsApi(request, workspaceId, page2Id);
   await countIs(page.getByTestId('page-grant-row'), page2ApiGrants.length);
@@ -265,7 +266,7 @@ test('page grant list shows, persists, revokes, isolates scope, and hides rows o
   await expect(rowFor(page, userCId)).toHaveCount(0);
 
   await switchUser(page, subjectC);
-  await expect(switcher.locator('option[value="' + workspaceId + '"]')).toHaveCount(1);
+  await expect(workspaceOption(page, workspaceId)).toHaveCount(1);
   await openPageGrantsPanel(page, workspaceId, page1Id, 'error');
   const errorAlert = page.getByTestId('grant-list-error');
   await visible(errorAlert);

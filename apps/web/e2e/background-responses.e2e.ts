@@ -3,6 +3,14 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  closeDialog,
+  expectWorkspace,
+  openSettings,
+  openWorkspaceForm,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 const ALICE = { authorization: 'Bearer stub:alice' };
 
@@ -51,9 +59,8 @@ async function seedAndOpen(page: Page, request: APIRequestContext): Promise<Seed
   const parentId = await postForId(request, pagesPath, { title: 'Open page', parentId: null });
   const childId = await postForId(request, pagesPath, { title: 'Child page', parentId });
   await page.goto('/');
-  const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator(`option[value="${workspaceId}"]`)).toHaveCount(1);
-  await switcher.selectOption(workspaceId);
+  await expect(workspaceOption(page, workspaceId)).toHaveCount(1);
+  await chooseWorkspace(page, workspaceId);
   const parent = page.locator(`#treeitem-${parentId}`);
   await parent.getByRole('button', { name: 'Expand node', exact: true }).click();
   await parent.locator('.nn-page-label').first().click();
@@ -102,13 +109,15 @@ async function typeWhileHeld(
   await expect(editorOf(page)).toHaveText(`before ${seed.runId} after`);
   await expect(page.locator(`#treeitem-${seed.parentId}`)).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator(`#treeitem-${seed.childId}`)).toBeVisible();
-  await expect(page.locator('#workspace-switcher')).toHaveValue(seed.workspaceId);
+  await expectWorkspace(page, seed.workspaceId);
 }
 
 test('a finished import keeps the open page and the cursor', async ({ page, request }) => {
   const seed = await seedAndOpen(page, request);
   const held = await holdResponse(page, /\/imports\/synthetic$/);
+  await openSettings(page);
   await page.getByTestId('import-sample-button').click();
+  await closeDialog(page);
   await typeWhileHeld(page, seed, held, async () => {
     await expect(page.getByTestId('import-status')).toHaveAttribute('data-state', 'success');
     await expect(
@@ -120,10 +129,10 @@ test('a finished import keeps the open page and the cursor', async ({ page, requ
 test('a created page only appears in the tree while the user types', async ({ page, request }) => {
   const seed = await seedAndOpen(page, request);
   const held = await holdResponse(page, /\/v1\/workspaces\/[^/]+\/pages$/);
-  await page.getByLabel('New page title').fill('Late page');
-  await page.getByRole('button', { name: 'Create page', exact: true }).click();
+  // The new page has no title yet, so it shows as "Untitled".
+  await page.getByTestId('new-page').click();
   await typeWhileHeld(page, seed, held, async () => {
-    const created = page.locator('[role="treeitem"]').filter({ hasText: 'Late page' });
+    const created = page.locator('[role="treeitem"]').filter({ hasText: 'Untitled' });
     await expect(created).toHaveCount(1);
     await expect(created).toHaveAttribute('aria-selected', 'false');
   });
@@ -136,10 +145,12 @@ test('a created workspace only appears in the list while the user types', async 
   const seed = await seedAndOpen(page, request);
   const held = await holdResponse(page, /\/v1\/workspaces$/);
   const slug = `late-${seed.runId}`;
+  await openWorkspaceForm(page);
   await page.getByLabel('New workspace name').fill(slug);
   await page.getByLabel('New workspace slug').fill(slug);
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
+  await closeDialog(page);
   await typeWhileHeld(page, seed, held, async () => {
-    await expect(page.locator('#workspace-switcher option', { hasText: slug })).toHaveCount(1);
+    await expect(page.locator('[role="menuitemradio"]', { hasText: slug })).toHaveCount(1);
   });
 });

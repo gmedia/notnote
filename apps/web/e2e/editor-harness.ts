@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import * as Y from 'yjs';
 import { pgAdminUrl, webOrigin } from './stack-config.ts';
+import { expectWorkspace, switchStubUser } from './shell-helpers.ts';
 
 /** A page of its own workspace. Other suites expect that alice has none, so it has its own owner. */
 export interface SeededPage {
@@ -74,9 +75,8 @@ export const statusOf = (page: Page): Locator => page.getByTestId('content-statu
 
 export async function openSeeded(page: Page, seed: SeededPage): Promise<void> {
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill(seed.owner);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
-  await expect(page.locator('#workspace-switcher')).toHaveValue(seed.workspaceId);
+  await switchStubUser(page, seed.owner);
+  await expectWorkspace(page, seed.workspaceId);
   await page.locator(`#treeitem-${seed.pageId}`).click();
 }
 

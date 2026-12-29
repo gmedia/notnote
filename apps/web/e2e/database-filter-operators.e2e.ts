@@ -3,6 +3,12 @@ import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  openDatabases,
+  switchStubUser,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 const workspacesToClean: string[] = [];
 
@@ -63,7 +69,6 @@ async function openSeededTable(page: Page) {
   const panel = page.locator('section[aria-label="Databases"]');
   const titles = panel.locator('table[aria-label="Database rows"] td[data-column="Name"]');
   const database = panel.locator('#database-select');
-  const switcher = page.locator('#workspace-switcher');
   const ui = {
     panel,
     requests,
@@ -74,8 +79,9 @@ async function openSeededTable(page: Page) {
     apply: panel.getByRole('button', { name: 'Apply filter and sort', exact: true }),
     alert: panel.getByTestId('db-error'),
     selectWorkspace: async () => {
-      await expect(switcher.locator(`option[value="${wsId}"]`)).toHaveCount(1);
-      await switcher.selectOption(wsId);
+      await expect(workspaceOption(page, wsId)).toHaveCount(1);
+      await chooseWorkspace(page, wsId);
+      await openDatabases(page);
     },
     expectNames: async (...names: readonly string[]) => {
       await expect
@@ -103,8 +109,7 @@ async function openSeededTable(page: Page) {
     },
   };
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, 'alice');
   await ui.selectWorkspace();
   await expect(database.locator(`option[value="${dataSourceId}"]`)).toHaveCount(1);
   await database.selectOption(dataSourceId);

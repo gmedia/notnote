@@ -3,6 +3,7 @@ import type { Page, Route } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
+import { chooseWorkspace, openDatabases, switchStubUser } from './shell-helpers.ts';
 
 const ROW_COUNT = 205;
 const BULK_LIMIT = 50;
@@ -89,11 +90,9 @@ async function openTable(page: Page) {
       page.route('**/rows/count', (route) => handler(route)),
   };
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
-  const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator(`option[value="${wsId}"]`)).toHaveCount(1);
-  await switcher.selectOption(wsId);
+  await switchStubUser(page, 'alice');
+  await chooseWorkspace(page, wsId);
+  await openDatabases(page);
   await expect(ui.database.locator(`option[value="${dataSourceId}"]`)).toHaveCount(1);
   await ui.database.selectOption(dataSourceId);
   await expect(ui.loaded).toHaveText('200');

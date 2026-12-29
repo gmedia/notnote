@@ -3,6 +3,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
+import { closeDialog, openDatabases, openSearch, switchStubUser } from './shell-helpers.ts';
 
 const LIMIT_MS = 10_000;
 const COLLAB = /\/collab\?/;
@@ -66,8 +67,7 @@ async function createWorkspace(request: APIRequestContext): Promise<Workspace> {
 
 async function signInAsBob(page: Page, { bob }: Workspace): Promise<void> {
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill(bob);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, bob);
   await expect(page.locator('[role="tree"]')).toBeVisible();
 }
 
@@ -92,9 +92,11 @@ async function openAsBob(page: Page, request: APIRequestContext): Promise<Seed> 
   await expect(editorOf(page)).toBeVisible();
   await expect(page.getByTestId('breadcrumb-current')).toHaveText(title);
   await expect(grantRows(page)).toHaveCount(1);
+  await openSearch(page);
   await page.getByTestId('page-search-input').fill('Secret plan');
   await page.getByTestId('page-search-input').press('Enter');
   await expect(results(page)).toContainText(title);
+  await closeDialog(page);
   return { title, parentId, pageId, setBobsLevel };
 }
 
@@ -215,6 +217,7 @@ test('a revoked database row leaves the database panel too', async ({ page, requ
   const values = { Name: 'Secret row', Note: 'Secret cell' };
   await workspace.post(`${workspace.path}/data-sources/${dataSourceId}/rows`, { values });
   await signInAsBob(page, workspace);
+  await openDatabases(page);
   await page.locator('#database-select').selectOption(dataSourceId);
   await expect(page.locator('body')).toContainText('Secret cell');
   await page.locator('[role="treeitem"]').filter({ hasText: 'Secret row' }).click();
@@ -250,12 +253,13 @@ test('a row that could not be saved is reported although the database panel rest
     return route.fulfill({ status: 500, json: { error: { code: 'internal', message: 'Down' } } });
   });
   await signInAsBob(page, workspace);
+  await openDatabases(page);
   await page.locator('#database-select').selectOption(dataSourceId);
-  await page.locator(`#treeitem-${pageId}`).click();
-  await expect(editorOf(page)).toBeVisible();
   const draft = page.getByLabel('Row Name', { exact: true });
   await draft.fill('Unsaved row');
   await page.getByRole('button', { name: 'Add row', exact: true }).click();
+  await page.locator(`#treeitem-${pageId}`).click();
+  await expect(editorOf(page)).toBeVisible();
 
   await workspace.setBobsLevel(`pages/${pageId}`, 'none');
   await expect(page.locator('[data-state="page-access-ended"]')).toBeVisible();
@@ -268,6 +272,7 @@ test('a row that could not be saved is reported although the database panel rest
   await expect(alert).toHaveCount(0);
 
   // The panel shows failures of its own changes itself.
+  await page.locator(`[data-data-source-id="${dataSourceId}"]`).click();
   await draft.fill('Unsaved row');
   await page.getByRole('button', { name: 'Add row', exact: true }).click();
   await expect(page.getByTestId('db-error')).toHaveText('Down');

@@ -3,6 +3,14 @@ import type { Locator, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  expectOtherWorkspace,
+  openDatabases,
+  openWorkspaceForm,
+  selectedWorkspaceId,
+  switchStubUser,
+} from './shell-helpers.ts';
 
 let workspaceToClean = '';
 
@@ -21,20 +29,21 @@ async function openWorkspace(page: Page): Promise<string> {
   const slug = `ws-rename-${randomBytes(4).toString('hex')}`;
   const switcher = page.locator('#workspace-switcher');
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, 'alice');
   await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
   await expect(
     page.locator('[data-state="workspaces-empty"], #workspace-switcher').first(),
   ).toBeVisible();
-  const previous = (await switcher.count()) === 1 ? await switcher.inputValue() : '';
+  const previous = (await switcher.count()) === 1 ? await selectedWorkspaceId(page) : '';
+  await openWorkspaceForm(page);
   await page.getByLabel('New workspace name').fill(slug);
   await page.getByLabel('New workspace slug').fill(slug);
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
   await expect(switcher).toBeVisible();
-  await expect(switcher).not.toHaveValue(previous);
-  workspaceToClean = await switcher.inputValue();
+  await expectOtherWorkspace(page, previous);
+  workspaceToClean = await selectedWorkspaceId(page);
   await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
+  await openDatabases(page);
   return workspaceToClean;
 }
 
@@ -135,7 +144,7 @@ test('renames the open database and keeps rows, controls and the title after rel
   expect(sent).toEqual(['PATCH', 'GET', 'PATCH']);
 
   await page.reload();
-  await page.locator('#workspace-switcher').selectOption(workspaceId);
+  await chooseWorkspace(page, workspaceId);
   await expect(select).toHaveValue(ds);
   await expect(option(ds)).toHaveText('Plan');
   await expect(title).toHaveValue('Plan');

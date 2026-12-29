@@ -1,0 +1,80 @@
+import type { ReactElement } from 'react';
+import type { ShellState } from '../shell-state.js';
+import type { ShellStore } from '../shell-store.js';
+import { Icon } from './icons.js';
+import { PageTree } from './page-tree.js';
+import type { PageTreeActions } from './page-tree.js';
+
+export interface SidebarPagesProps {
+  readonly state: ShellState;
+  readonly store: ShellStore;
+  /** `null` unless a page is what the main area shows. */
+  readonly openPageId: string | null;
+  readonly actions: PageTreeActions;
+  readonly isCreating: boolean;
+  readonly onOpenPage: () => void;
+  readonly onNewPage: () => void;
+  readonly onRetry: () => void;
+}
+
+export function SidebarPages(props: SidebarPagesProps): ReactElement {
+  const { state, store } = props;
+  const hasWorkspace = state.selectedWorkspaceId !== null;
+  return (
+    <section aria-label="Pages" className="nn-sidebar-section">
+      <h2>Pages</h2>
+      {hasWorkspace && state.pagesStatus === 'loading' ? (
+        <div role="status" data-state="pages-loading" className="nn-muted nn-sidebar-note">
+          Loading pages...
+        </div>
+      ) : null}
+      {hasWorkspace && state.pagesStatus === 'error' ? (
+        <div className="nn-sidebar-note">
+          <div role="alert" data-state="pages-error">
+            {state.pagesError}
+          </div>
+          <button type="button" className="nn-button" onClick={props.onRetry}>
+            Retry pages
+          </button>
+        </div>
+      ) : null}
+      {hasWorkspace && state.pagesStatus === 'ready' ? (
+        <>
+          {state.pages.length === 0 ? (
+            <p data-state="pages-empty" className="nn-muted nn-sidebar-note">
+              No pages in this workspace
+            </p>
+          ) : (
+            <PageTree
+              pages={state.pages}
+              expandedIds={state.expandedIds}
+              focusedId={state.focusedId}
+              selectedId={props.openPageId}
+              actions={props.actions}
+              onKeyEvent={(key) => {
+                store.send({ type: 'tree/key', key });
+                if (key === 'Enter') props.onOpenPage();
+              }}
+              onSelectNode={(pageId) => {
+                store.send({ type: 'node/selected', pageId });
+                props.onOpenPage();
+              }}
+              onToggleNode={(pageId) => store.send({ type: 'node/toggled', pageId })}
+              onFocusNode={(pageId) => store.send({ type: 'node/focused', pageId })}
+            />
+          )}
+          <button
+            type="button"
+            className="nn-nav-row nn-nav-new"
+            data-testid="new-page"
+            disabled={props.isCreating}
+            onClick={props.onNewPage}
+          >
+            <Icon name="plus" />
+            New page
+          </button>
+        </>
+      ) : null}
+    </section>
+  );
+}

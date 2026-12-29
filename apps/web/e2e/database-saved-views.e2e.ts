@@ -3,6 +3,14 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  expectOtherWorkspace,
+  openDatabases,
+  openWorkspaceForm,
+  selectedWorkspaceId,
+  switchStubUser,
+} from './shell-helpers.ts';
 
 const headers = { authorization: 'Bearer stub:alice' };
 let workspacesToClean: string[] = [];
@@ -24,21 +32,22 @@ async function openWorkspace(page: Page): Promise<string> {
   const slug = `ws-views-${randomBytes(4).toString('hex')}`;
   const switcher = page.locator('#workspace-switcher');
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, 'alice');
   await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
   await expect(
     page.locator('[data-state="workspaces-empty"], #workspace-switcher').first(),
   ).toBeVisible();
-  const previous = (await switcher.count()) === 1 ? await switcher.inputValue() : '';
+  const previous = (await switcher.count()) === 1 ? await selectedWorkspaceId(page) : '';
+  await openWorkspaceForm(page);
   await page.getByLabel('New workspace name').fill(slug);
   await page.getByLabel('New workspace slug').fill(slug);
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
   await expect(switcher).toBeVisible();
-  await expect(switcher).not.toHaveValue(previous);
-  const workspaceId = await switcher.inputValue();
+  await expectOtherWorkspace(page, previous);
+  const workspaceId = await selectedWorkspaceId(page);
   workspacesToClean.push(workspaceId);
   await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
+  await openDatabases(page);
   return workspaceId;
 }
 
@@ -195,7 +204,7 @@ test('saves a view, applies it after a reload and deletes only that view', async
 
   const countedAfterReload = nextCount(page, ds);
   await page.reload();
-  await page.locator('#workspace-switcher').selectOption(workspaceId);
+  await chooseWorkspace(page, workspaceId);
   await expect(ui.database).toHaveValue(ds);
   await expect(titles).toHaveCount(3);
   await expect(select.locator('option')).toHaveText([
@@ -365,7 +374,7 @@ test('a view with two filters is applied by the server and not by the controls',
   expect(created.status()).toBe(201);
   const countedAfterReload = nextCount(page, ds);
   await page.reload();
-  await page.locator('#workspace-switcher').selectOption(workspaceId);
+  await chooseWorkspace(page, workspaceId);
   await expect(titles).toHaveCount(3);
   await countedAfterReload;
   await ui.setControls('Name', 'contains', 'Low', 'Name', 'desc');
@@ -441,11 +450,10 @@ test('a late list of views does not reach another workspace', async ({ page, req
   await createEmptyView(request, workspaceB, dsB, 'View of B');
 
   const list = await holdFirstViewList(page, dsA);
-  const switcher = page.locator('#workspace-switcher');
-  await switcher.selectOption(workspaceA);
+  await chooseWorkspace(page, workspaceA);
   await database.selectOption(dsA);
   await expect.poll(list.isHeld).toBe(true);
-  await switcher.selectOption(workspaceB);
+  await chooseWorkspace(page, workspaceB);
   await database.selectOption(dsB);
   await expect(select.locator('option')).toHaveText(['Select a saved view', 'View of B']);
   await select.selectOption({ label: 'View of B' });
@@ -487,11 +495,9 @@ test('a late list of views does not reach another user', async ({ page, request 
   await expect.poll(list.isHeld).toBe(true);
   expect((await request.delete(oldView, { headers })).status()).toBe(204);
 
-  await page.getByLabel('Stub user subject').fill(memberId);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
-  const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator('option', { hasText: 'ws-views-' })).toHaveCount(1);
-  await switcher.selectOption(workspaceId);
+  await switchStubUser(page, memberId);
+  await expect(page.locator('[role="menuitemradio"]', { hasText: 'ws-views-' })).toHaveCount(1);
+  await chooseWorkspace(page, workspaceId);
   await expect(database).toHaveValue(ds);
   await expect(select.locator('option')).toHaveText(['Select a saved view', 'Current view']);
   await select.selectOption({ label: 'Current view' });

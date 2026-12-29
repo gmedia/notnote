@@ -3,6 +3,16 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  createPageInShell,
+  expectOtherWorkspace,
+  expectWorkspace,
+  openShare,
+  openWorkspaceForm,
+  selectedWorkspaceId,
+  switchStubUser,
+} from './shell-helpers.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -13,8 +23,7 @@ const countIs = (loc: Locator, n: number) => expect(loc).toHaveCount(n);
 const dataState = (loc: Locator, state: string) => expect(loc).toHaveAttribute('data-state', state);
 
 async function switchUser(page: Page, subject: string) {
-  await page.getByLabel('Stub user subject').fill(subject);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, subject);
   await expect(page.getByLabel('Stub user subject')).toHaveValue(subject);
 }
 
@@ -29,32 +38,21 @@ async function switchToAlice(page: Page) {
 async function createWorkspace(page: Page, name: string, slug: string) {
   const switcher = page.locator('#workspace-switcher');
   const nameInput = page.getByLabel('New workspace name');
-  await visible(nameInput);
-  const prev = (await switcher.count()) === 1 ? await switcher.inputValue() : '';
+  await openWorkspaceForm(page);
+  const prev = (await switcher.count()) === 1 ? await selectedWorkspaceId(page) : '';
   await nameInput.fill(name);
   await page.getByLabel('New workspace slug').fill(slug);
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
   await visible(switcher);
-  await expect(switcher).not.toHaveValue(prev);
+  await expectOtherWorkspace(page, prev);
   await visible(page.locator('[data-state="pages-empty"], [role="tree"]').first());
   await countIs(page.locator('[data-state="mutation-error"]'), 0);
-  return switcher.inputValue();
+  return selectedWorkspaceId(page);
 }
 
 async function createPageWithParent(page: Page, title: string, parentId: string | null) {
-  const parentSelect = page.locator('#create-page-parent');
-  const titleInput = page.getByLabel('New page title');
-  await visible(parentSelect);
-  await parentSelect.selectOption(parentId ?? '');
-  await titleInput.fill(title);
-  await page.getByRole('button', { name: 'Create page', exact: true }).click();
-  const item = page.locator('[role="treeitem"][aria-selected="true"]');
-  await countIs(item, 1);
-  await expect(item.locator('.nn-page-label')).toHaveText(title);
-  await expect(titleInput).toHaveValue('');
+  const id = await createPageInShell(page, title, parentId);
   await countIs(page.locator('[data-state="mutation-error"]'), 0);
-  const id = await item.getAttribute('data-page-id');
-  if (!id) throw new Error('Created page missing data-page-id');
   return id;
 }
 
@@ -92,9 +90,8 @@ test('page grant none isolates subtree and blocks non-member access', async ({ p
 
   await switchToAlice(page);
   const workspaceAId = await createWorkspace(page, `ws-share-${runId}`, `ws-share-${runId}`);
-  const switcher = page.locator('#workspace-switcher');
-  await switcher.selectOption(workspaceAId);
-  await expect(switcher).toHaveValue(workspaceAId);
+  await chooseWorkspace(page, workspaceAId);
+  await expectWorkspace(page, workspaceAId);
   await visible(page.locator('[data-state="pages-empty"]'));
   await countIs(page.locator('[data-state="pages-loading"]'), 0);
 
@@ -134,7 +131,6 @@ test('page grant none isolates subtree and blocks non-member access', async ({ p
   await countIs(page.locator(`#treeitem-${secretParentId}[aria-selected="true"]`), 1);
   const sharing = page.locator('section[aria-label="Page sharing"]');
   await countIs(sharing, 1);
-  await visible(sharing);
 
   const contentStatus = page.getByTestId('content-status');
   await dataState(contentStatus, 'ready');
@@ -149,6 +145,8 @@ test('page grant none isolates subtree and blocks non-member access', async ({ p
   const sampleUpdate = seed.b64[0];
   if (sampleUpdate === undefined) throw new Error('Expected seed update');
 
+  await openShare(page);
+  await visible(sharing);
   const grantUserInput = sharing.getByLabel('Grant user ID', { exact: true });
   const grantLevelSelect = sharing.getByLabel('Grant level', { exact: true });
   const grantStatus = page.getByTestId('grant-status');
@@ -183,7 +181,7 @@ test('page grant none isolates subtree and blocks non-member access', async ({ p
   await countIs(page.locator('[data-state="mutation-error"]'), 0);
 
   await switchUser(page, userBId);
-  await expect(switcher).toHaveValue(workspaceAId);
+  await expectWorkspace(page, workspaceAId);
   for (const s of ['workspaces-loading', 'pages-loading'])
     await countIs(page.locator(`[data-state="${s}"]`), 0);
   for (const s of ['workspaces', 'pages', 'mutation'])

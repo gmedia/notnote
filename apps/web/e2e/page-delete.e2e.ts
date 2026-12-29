@@ -1,6 +1,17 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
+import {
+  askToDeleteOpenPage,
+  chooseWorkspace,
+  createPageInShell,
+  deleteOpenPage,
+  expectOtherWorkspace,
+  expectWorkspace,
+  openWorkspaceForm,
+  selectedWorkspaceId,
+  switchStubUser,
+} from './shell-helpers.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -9,8 +20,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 async function switchToAlice(page: Page): Promise<void> {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, 'alice');
   await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
   await expect(
     page.locator('[data-state="workspaces-empty"], #workspace-switcher').first(),
@@ -19,23 +29,23 @@ async function switchToAlice(page: Page): Promise<void> {
 
 async function createWorkspace(page: Page, name: string, slug: string): Promise<string> {
   const switcher = page.locator('#workspace-switcher');
-  await expect(page.getByLabel('New workspace name')).toBeVisible();
-  const previousValue = (await switcher.count()) === 1 ? await switcher.inputValue() : '';
+  await openWorkspaceForm(page);
+  const previousValue = (await switcher.count()) === 1 ? await selectedWorkspaceId(page) : '';
   await page.getByLabel('New workspace name').fill(name);
   await page.getByLabel('New workspace slug').fill(slug);
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
   await expect(switcher).toBeVisible();
-  await expect(switcher).not.toHaveValue(previousValue);
+  await expectOtherWorkspace(page, previousValue);
   await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
   await expect(page.locator('[data-state="mutation-error"]')).toHaveCount(0);
-  return switcher.inputValue();
+  return selectedWorkspaceId(page);
 }
 
 async function selectReadyWorkspace(page: Page, workspaceId: string): Promise<void> {
   const switcher = page.locator('#workspace-switcher');
   await expect(switcher).toBeVisible();
-  await switcher.selectOption(workspaceId);
-  await expect(switcher).toHaveValue(workspaceId);
+  await chooseWorkspace(page, workspaceId);
+  await expectWorkspace(page, workspaceId);
   await expect(page.locator('[data-state="pages-loading"]')).toHaveCount(0);
   await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
 }
@@ -45,26 +55,8 @@ async function createPageWithParent(
   title: string,
   parentId: string | null,
 ): Promise<string> {
-  const selected = page.locator('[role="treeitem"][aria-selected="true"]');
-  const previousId =
-    (await selected.count()) === 1 ? await selected.getAttribute('data-page-id') : null;
-  await expect(page.locator('#create-page-parent')).toBeVisible();
-  await page.locator('#create-page-parent').selectOption(parentId ?? '');
-  await page.getByLabel('New page title').fill(title);
-  await page.getByRole('button', { name: 'Create page', exact: true }).click();
-  const createdSelector =
-    previousId === null
-      ? '[role="treeitem"][aria-selected="true"]'
-      : `[role="treeitem"][aria-selected="true"]:not([data-page-id="${previousId}"])`;
-  const createdItem = page.locator(createdSelector);
-  await expect(createdItem).toHaveCount(1);
-  await expect(createdItem.locator('.nn-page-label')).toHaveText(title);
-  await expect(page.getByLabel('New page title')).toHaveValue('');
+  const createdId = await createPageInShell(page, title, parentId);
   await expect(page.locator('[data-state="mutation-error"]')).toHaveCount(0);
-  const createdId = await createdItem.getAttribute('data-page-id');
-  if (createdId === null || createdId === '') {
-    throw new Error('Created page treeitem is missing data-page-id');
-  }
   return createdId;
 }
 
@@ -103,9 +95,7 @@ test('delete a leaf page and keep it deleted after reload', async ({ page, reque
 
   const pageId = await createPageAtRoot(page, title);
   await expect(page.locator('section[aria-label="Page content"]')).toBeVisible();
-  const deleteButton = page.getByRole('button', { name: 'Delete page', exact: true });
-  await expect(deleteButton).toBeVisible();
-  await deleteButton.click();
+  await deleteOpenPage(page);
 
   await expect(page.locator(`#treeitem-${pageId}`)).toHaveCount(0);
   await expect(page.locator('section[aria-label="Page content"]')).toHaveCount(0);
@@ -146,7 +136,7 @@ test('non-leaf delete conflict is surfaced honestly with zero data loss', async 
     page.locator(`[role="treeitem"][aria-selected="true"][data-page-id="${parentId}"]`),
   ).toBeVisible();
 
-  await page.getByRole('button', { name: 'Delete page', exact: true }).click();
+  await deleteOpenPage(page);
   const alert = page.locator('[data-state="mutation-error"]');
   await expect(alert).toBeVisible();
   await expect(alert).toHaveText(/\S/);
@@ -157,5 +147,7 @@ test('non-leaf delete conflict is surfaced honestly with zero data loss', async 
   const ids = (await listWorkspacePages(request, wsId, 'alice')).map((p) => p['id']);
   expect(ids).toContain(parentId);
   expect(ids).toContain(childId);
+  // The delete can be tried again.
+  await askToDeleteOpenPage(page);
   await expect(page.getByRole('button', { name: 'Delete page', exact: true })).toBeEnabled();
 });

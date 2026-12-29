@@ -3,6 +3,12 @@ import type { Page, Route } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  openDatabases,
+  switchStubUser,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 const ROW_COUNT = 205;
 const BULK_LIMIT = 50;
@@ -54,11 +60,10 @@ async function openSeededTable(page: Page) {
     if (request.method() === 'GET' && url.pathname === rowsPath) requests.push(url.search);
   });
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
-  const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator(`option[value="${wsId}"]`)).toHaveCount(1);
-  await switcher.selectOption(wsId);
+  await switchStubUser(page, 'alice');
+  await expect(workspaceOption(page, wsId)).toHaveCount(1);
+  await chooseWorkspace(page, wsId);
+  await openDatabases(page);
   const panel = page.locator('section[aria-label="Databases"]');
   const select = panel.locator('#database-select');
   await expect(select.locator(`option[value="${dataSourceId}"]`)).toHaveCount(1);

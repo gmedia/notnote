@@ -70,7 +70,12 @@ import { SelectAllRowsHead, SelectRowHead } from './row-selection-cells.js';
 import { RowValueInput } from './row-value-input.js';
 import { SavedViews } from './saved-views.js';
 
-type Props = { readonly workspaceId: string; readonly subject: string };
+type Props = {
+  readonly workspaceId: string;
+  readonly subject: string;
+  /** A database chosen outside the panel. `''` asks for the form of a new one. */
+  readonly openRequest?: { readonly dataSourceId: string };
+};
 type FilterState = Required<RowFilterParams>;
 type OptionPair = readonly [string, string];
 type ViewMode = 'table' | 'board';
@@ -169,7 +174,7 @@ function replaceDbUrlParam(dsId: string): void {
   window.history.replaceState(null, '', url.toString());
 }
 
-export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
+export function DatabasePanel({ workspaceId, subject, openRequest }: Props): ReactElement {
   const api = useMemo(() => createDatabaseClient({ workspaceId, subject }), [workspaceId, subject]);
   const identity = JSON.stringify([workspaceId, subject]);
   const [databasesState, setDatabasesState] = useState<{
@@ -470,6 +475,12 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     }
     void runListRows(nextDataSourceId);
   };
+  useEffect(() => {
+    if (openRequest === undefined) return;
+    // Only the table view has the form for a new database.
+    if (openRequest.dataSourceId === '') setViewMode('table');
+    if (openRequest.dataSourceId !== selectedDs) selectDb(openRequest.dataSourceId);
+  }, [openRequest]);
   const changeFilterProp = (filterProp: string): void => {
     const type = orderedProps.find((p) => p.name === filterProp)?.type ?? 'text';
     setFilter({ ...filter, filterProp, op: keepOrFirstOperator(type, filter.op) });

@@ -3,6 +3,15 @@ import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  createPageInShell,
+  expectOtherWorkspace,
+  expectWorkspace,
+  openWorkspaceForm,
+  selectedWorkspaceId,
+  switchStubUser,
+} from './shell-helpers.ts';
 
 const workspacesToClean: string[] = [];
 
@@ -21,33 +30,27 @@ test.afterEach(async () => {
 
 async function createWs(page: Page, slug: string): Promise<string> {
   const sw = page.locator('#workspace-switcher');
-  const prev = (await sw.count()) === 1 ? await sw.inputValue() : '';
+  const prev = (await sw.count()) === 1 ? await selectedWorkspaceId(page) : '';
+  await openWorkspaceForm(page);
   await page.getByLabel('New workspace name').fill(slug);
   await page.getByLabel('New workspace slug').fill(slug);
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
-  await expect(sw).not.toHaveValue(prev);
+  await expectOtherWorkspace(page, prev);
   await expect(page.locator('[data-state="pages-empty"]')).toBeVisible();
-  const id = await sw.inputValue();
+  const id = await selectedWorkspaceId(page);
   workspacesToClean.push(id);
   return id;
 }
 
 async function createPage(page: Page, title: string): Promise<string> {
-  await page.locator('#create-page-parent').selectOption('');
-  await page.getByLabel('New page title').fill(title);
-  await page.getByRole('button', { name: 'Create page', exact: true }).click();
-  const item = page.locator('[role="treeitem"][aria-selected="true"]');
-  await expect(item.locator('.nn-page-label')).toHaveText(title);
-  const id = await item.getAttribute('data-page-id');
-  if (!id) throw new Error('Created page id missing');
-  return id;
+  return createPageInShell(page, title);
 }
 
 async function openEditor(page: Page, wsId: string, pageId: string) {
   const sw = page.locator('#workspace-switcher');
   await expect(sw).toBeVisible();
-  if ((await sw.inputValue()) !== wsId) await sw.selectOption(wsId);
-  await expect(sw).toHaveValue(wsId);
+  if ((await selectedWorkspaceId(page)) !== wsId) await chooseWorkspace(page, wsId);
+  await expectWorkspace(page, wsId);
   await page.locator(`#treeitem-${pageId}`).click();
   const status = page.locator('[data-testid="content-status"]');
   await expect(status).toHaveAttribute('data-state', 'ready');
@@ -60,8 +63,7 @@ async function openEditor(page: Page, wsId: string, pageId: string) {
 async function openFreshEditor(page: Page, runId: string) {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, 'alice');
   await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
   await expect(
     page.locator('[data-state="workspaces-empty"], #workspace-switcher').first(),

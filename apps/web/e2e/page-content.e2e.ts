@@ -1,31 +1,33 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
+import {
+  chooseWorkspace,
+  createPageInShell,
+  expectOtherWorkspace,
+  expectWorkspace,
+  openWorkspaceForm,
+  selectedWorkspaceId,
+  switchStubUser,
+} from './shell-helpers.ts';
 
 async function createWs(page: Page, slug: string): Promise<string> {
   const sw = page.locator('#workspace-switcher');
-  const prev = (await sw.count()) === 1 ? await sw.inputValue() : '';
+  const prev = (await sw.count()) === 1 ? await selectedWorkspaceId(page) : '';
+  await openWorkspaceForm(page);
   await page.getByLabel('New workspace name').fill(slug);
   await page.getByLabel('New workspace slug').fill(slug);
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
-  await expect(sw).not.toHaveValue(prev);
+  await expectOtherWorkspace(page, prev);
   await expect(page.locator('[data-state="pages-empty"]')).toBeVisible();
-  return sw.inputValue();
+  return selectedWorkspaceId(page);
 }
 async function createPage(page: Page, title: string): Promise<string> {
-  await page.locator('#create-page-parent').selectOption('');
-  await page.getByLabel('New page title').fill(title);
-  await page.getByRole('button', { name: 'Create page', exact: true }).click();
-  const item = page.locator('[role="treeitem"][aria-selected="true"]');
-  await expect(item.locator('.nn-page-label')).toHaveText(title);
-  const id = await item.getAttribute('data-page-id');
-  if (!id) throw new Error('Created page id missing');
-  return id;
+  return createPageInShell(page, title);
 }
 async function openEditor(page: Page, wsId: string, pageId: string) {
-  const sw = page.locator('#workspace-switcher');
-  if ((await sw.inputValue()) !== wsId) await sw.selectOption(wsId);
-  await expect(sw).toHaveValue(wsId);
+  if ((await selectedWorkspaceId(page)) !== wsId) await chooseWorkspace(page, wsId);
+  await expectWorkspace(page, wsId);
   await page.locator(`#treeitem-${pageId}`).click();
   const status = page.locator('[data-testid="content-status"]');
   await expect(status).toHaveAttribute('data-state', 'ready');
@@ -48,13 +50,12 @@ test('page content persists and stays isolated', async ({ page, request }) => {
   }
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
-  await page.getByLabel('Stub user subject').fill('alice');
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, 'alice');
   await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
   await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
   const wsA = await createWs(page, `ws-a-pc-${runId}`);
   const wsB = await createWs(page, `ws-b-pc-${runId}`);
-  await page.locator('#workspace-switcher').selectOption(wsA);
+  await chooseWorkspace(page, wsA);
   const pageA = await createPage(page, `Content Page ${runId}`);
   const first = await openEditor(page, wsA, pageA);
   await first.editor.click();
@@ -75,7 +76,7 @@ test('page content persists and stays isolated', async ({ page, request }) => {
   const third = await openEditor(page, wsA, pageA);
   await expect(third.editor).toContainText(sentence);
   await expect(third.editor).toContainText('plus gamma');
-  await page.locator('#workspace-switcher').selectOption(wsB);
+  await chooseWorkspace(page, wsB);
   const pageB = await createPage(page, `B Page ${runId}`);
   const inB = await openEditor(page, wsB, pageB);
   await expect(inB.editor).not.toContainText(sentence);
