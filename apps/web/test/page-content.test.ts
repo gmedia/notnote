@@ -55,7 +55,6 @@ it.each([
   ['limit 2 partial', 2, [b(2, '2'), b(2, '4', 3), b(1, '5', 5)], ['0:2', '2:2', '4:2'], '5'],
   ['default 500 partial', undefined, [b(499, '499')], ['0:500'], '499'],
   ['empty page', undefined, [b(0, '0')], ['0:500'], '0'],
-  ['non-advancing cursor', 2, [b(2, '2'), b(2, '2', 3)], ['0:2', '2:2'], '4'],
 ])('loadPageContent %s', async (_name, limit, pages, wantSeen, wantMax) => {
   const queue = [...pages];
   const fetchPage = vi.fn((after: string, l: number) =>
@@ -64,11 +63,31 @@ it.each([
   expect(await S.loadPageContent(new Y.Doc(), fetchPage, limit)).toBe(wantMax);
   expect(fetchPage.mock.calls.map(([a, l]) => `${a}:${l}`)).toEqual(wantSeen);
 });
-it('loadPageContent throws Error after 200 full pages', async () => {
-  let n = 0;
-  const fetchPage = async (_a: string) => ({ updates: [item(1)], nextAfterSeq: String(++n) });
-  await expect(S.loadPageContent(new Y.Doc(), fetchPage, 1)).rejects.toThrow(/200/);
-  expect(n).toBe(200);
+it.each([
+  ['loadPageContent', S.loadPageContent],
+  ['loadPageContentAtOnce', S.loadPageContentAtOnce],
+])('%s reads a log of any length', async (_name, load) => {
+  const author = new Y.Doc();
+  const log: S.ReplayPage['updates'][number][] = [];
+  author.on('update', (update: Uint8Array) => {
+    log.push({ ...item(log.length + 1), update: S.encodeBase64(update) });
+  });
+  for (let i = 0; i < 1001; i += 1) author.getText('content').insert(i, String(i % 10));
+  const fetchPage = async (after: string, limit: number): Promise<S.ReplayPage> => {
+    const updates = log.slice(Number(after), Number(after) + limit);
+    return { updates, nextAfterSeq: updates.at(-1)?.seq ?? after };
+  };
+  const doc = new Y.Doc();
+  expect(await load(doc, fetchPage, 2)).toBe('1001');
+  expect(textOf(doc)).toBe(textOf(author));
+});
+it.each([
+  ['stops', '5'],
+  ['goes back', '4'],
+])('loadPageContent fails when the cursor %s after a full answer', async (_name, next) => {
+  const fetchPage = vi.fn(async (after: string) => b(1, after === '0' ? '5' : next));
+  await expect(S.loadPageContent(new Y.Doc(), fetchPage, 1)).rejects.toThrow(/did not advance/);
+  expect(fetchPage).toHaveBeenCalledTimes(2);
 });
 it('client sends exact GET/POST requests, headers and bodies and parses responses', async () => {
   const page: S.ReplayPage = { updates: [item(1)], nextAfterSeq: '1' };

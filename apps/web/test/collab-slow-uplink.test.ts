@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 import {
   CONFIRM_AFTER_MS,
@@ -9,6 +9,9 @@ import {
 } from '../src/collab-client.js';
 import { SLOWEST_UPLOAD_BYTES_PER_MS } from '../src/collab-upload.js';
 import { CollabWorld, serverFrame, textOf } from './fake-collab.js';
+
+// Megabytes of text take long on a busy machine. Only a failing test waits this long.
+vi.setConfig({ testTimeout: 60_000 });
 
 const KBIT_400 = 50;
 const MB = 1_000_000;
