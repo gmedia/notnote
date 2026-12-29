@@ -58,7 +58,7 @@ export { isIsoCalendarDate, matchesValidatedFilter } from './database-rows.js';
 export type { CreateDatabaseInput, CreatedDatabaseDto, DatabaseGrantDto } from './database-rows.js';
 export type { DatabasePropertyType, DatabaseRowDto, DatabaseRowsStore } from './database-rows.js';
 export type { ListRowsPage, ListRowsQuery, ListRowsResult } from './database-rows.js';
-export { validateViewConfigForTypes } from './database-rows.js';
+export { BulkItemError, validateViewConfigForTypes } from './database-rows.js';
 export type {
   DatabaseViewConfigDto,
   DatabaseViewDto,
