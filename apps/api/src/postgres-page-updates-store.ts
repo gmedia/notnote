@@ -8,6 +8,7 @@ import {
   INSERT_UPDATE_BASE64_MESSAGE,
   MAX_PAGE_UPDATE_BYTES,
   MAX_PAGE_UPDATE_LIMIT,
+  MAX_REPLAY_UPDATE_BYTES,
   assertPageUpdateIds,
   type AppendUpdateResult,
   type PageUpdateItem,
@@ -17,8 +18,11 @@ import {
 
 export const INSERT_PAGE_UPDATE_SQL =
   'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3) RETURNING seq, created_at';
-export const SELECT_PAGE_UPDATES_SQL =
-  'SELECT seq, update, created_at FROM doc_updates WHERE workspace_id = $1 AND page_id = $2 AND seq > $3::bigint ORDER BY seq ASC LIMIT $4';
+/**
+ * Reads one row more than the limit only to learn whether it exists. The sizes come from the row
+ * headers, so the database neither loads nor sends the content of rows outside the budget.
+ */
+export const SELECT_PAGE_UPDATES_SQL = `SELECT seq, update, created_at, has_next FROM (SELECT seq, update, created_at, row_number() OVER by_seq AS position, sum(octet_length(update)) OVER by_seq AS total_bytes, lead(seq) OVER by_seq IS NOT NULL AS has_next FROM (SELECT seq, update, created_at FROM doc_updates WHERE workspace_id = $1 AND page_id = $2 AND seq > $3::bigint ORDER BY seq ASC LIMIT $4::bigint + 1) AS candidates WINDOW by_seq AS (ORDER BY seq ASC ROWS UNBOUNDED PRECEDING)) AS measured WHERE position <= $4::bigint AND (position = 1 OR total_bytes <= ${MAX_REPLAY_UPDATE_BYTES}) ORDER BY seq ASC`;
 
 export interface PostgresPageUpdatesStoreOptions {
   readonly pool: Pool;
@@ -34,6 +38,7 @@ type ReplayRow = {
   seq: string | bigint;
   update: Buffer | Uint8Array;
   created_at: Date | string;
+  has_next: boolean;
 };
 
 const AFTER_SEQ_PATTERN = /^[0-9]+$/;
@@ -132,7 +137,9 @@ export function createPostgresPageUpdatesStore(
           }));
           const lastItem = items[items.length - 1];
           const nextAfterSeq = lastItem === undefined ? afterSeq : lastItem.seq;
-          return { updates: items, nextAfterSeq };
+          const lastRow = selected.rows[selected.rows.length - 1];
+          if (lastRow === undefined) return { updates: items, nextAfterSeq };
+          return { updates: items, nextAfterSeq, hasMore: lastRow.has_next };
         },
       );
     },

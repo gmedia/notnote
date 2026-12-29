@@ -40,6 +40,8 @@ export function CurrentGrantsList({
   const [listState, setListState] = useState<GrantsListState>('loading');
   const [listData, setListData] = useState<GrantsListData | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  /** By user ID, so that the result of one revoke does not hide the failure of another. */
+  const [revokeErrors, setRevokeErrors] = useState<ReadonlyMap<string, string>>(new Map());
   const [revokingUserIds, setRevokingUserIds] = useState<readonly string[]>([]);
   const mountedRef = useRef(true);
   const revokingRef = useRef<Set<string>>(new Set());
@@ -61,9 +63,7 @@ export function CurrentGrantsList({
       try {
         const items = await createClient({ workspaceId, subject }).listPageGrants(pageId);
         if (cancelled || fetchSeq !== listFetchSeqRef.current) return;
-        setListData({ key: scopeKey, items });
-        setListState('ready');
-        setErrorMessage(null);
+        showItems(items);
       } catch (error) {
         if (cancelled || fetchSeq !== listFetchSeqRef.current) return;
         showError(error);
@@ -74,6 +74,24 @@ export function CurrentGrantsList({
       cancelled = true;
     };
   }, [scopeKey, reloadToken]);
+
+  function showItems(items: readonly PageGrantItem[]): void {
+    setListData({ key: scopeKey, items });
+    setListState('ready');
+    setErrorMessage(null);
+    // A user without a grant has nothing left to revoke, also if they get a new grant later.
+    const listed = new Set(items.map(({ userId }) => userId));
+    setRevokeErrors((errors) => new Map([...errors].filter(([userId]) => listed.has(userId))));
+  }
+
+  function setRevokeError(userId: string, message: string | null): void {
+    setRevokeErrors((errors) => {
+      const next = new Map(errors);
+      if (message === null) next.delete(userId);
+      else next.set(userId, message);
+      return next;
+    });
+  }
 
   function showError(error: unknown): void {
     if (isAccessDenied(error)) {
@@ -89,9 +107,18 @@ export function CurrentGrantsList({
     if (revokingRef.current.has(targetUserId)) return;
     revokingRef.current.add(targetUserId);
     setRevokingUserIds(Array.from(revokingRef.current));
+    setRevokeError(targetUserId, null);
     try {
       const client = createClient({ workspaceId, subject });
-      await client.deletePageGrant(pageId, targetUserId);
+      try {
+        await client.deletePageGrant(pageId, targetUserId);
+      } catch (error) {
+        if (!mountedRef.current) return;
+        setRevokeError(targetUserId, formatErrorMessage(error));
+        // The refusal removes all rows, and with them the place of the message above.
+        if (isAccessDenied(error)) showError(error);
+        return;
+      }
       const fetchSeq = ++listFetchSeqRef.current;
       if (mountedRef.current) {
         // The grant is gone, even if loading the list again fails.
@@ -103,9 +130,7 @@ export function CurrentGrantsList({
       }
       const items = await client.listPageGrants(pageId);
       if (!mountedRef.current || fetchSeq !== listFetchSeqRef.current) return;
-      setListData({ key: scopeKey, items });
-      setListState('ready');
-      setErrorMessage(null);
+      showItems(items);
     } catch (error) {
       if (!mountedRef.current) return;
       showError(error);
@@ -143,6 +168,11 @@ export function CurrentGrantsList({
             >
               Revoke
             </button>
+            {revokeErrors.has(g.userId) ? (
+              <span role="alert" data-testid="grant-list-error" data-user-id={g.userId}>
+                {revokeErrors.get(g.userId)}
+              </span>
+            ) : null}
           </li>
         ))}
       </ul>

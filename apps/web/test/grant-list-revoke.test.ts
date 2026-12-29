@@ -118,6 +118,10 @@ describe('grant rows', () => {
     return {
       users: withTestId('page-grant-row').map(({ props }) => props['data-user-id']),
       error: withTestId('grant-list-error')[0]?.props['children'],
+      revokeErrors: withTestId('grant-list-error').map(({ props }) => [
+        props['data-user-id'],
+        props['children'],
+      ]),
       save: (): void => {
         (form.props['onSubmit'] as (event: object) => void)({ preventDefault: () => {} });
       },
@@ -214,6 +218,39 @@ describe('grant rows', () => {
     view.revoke('bob');
     await settle();
     expect(show()).toMatchObject({ users: [], error: 'status 403' });
+  });
+
+  it.each([500, 403])('keep the %i of one revoke after another one succeeds', async (status) => {
+    const view = await open();
+    let finishBob: () => void = () => {};
+    remove.mockReturnValueOnce(new Promise((resolve) => (finishBob = () => resolve(undefined))));
+    remove.mockRejectedValueOnce(failure(status));
+    view.revoke('bob');
+    view.revoke('carol');
+    await settle();
+    expect(show().error).toBe(`status ${status}`);
+    list.mockResolvedValue([grant('carol')]);
+    finishBob();
+    await settle();
+    expect(show()).toMatchObject({ users: ['carol'], error: `status ${status}` });
+
+    list.mockResolvedValue([]);
+    show().revoke('carol');
+    expect(show().error).toBeUndefined();
+    await settle();
+    expect(show()).toMatchObject({ users: [], error: undefined });
+  });
+
+  it('keep the errors of two revokes apart', async () => {
+    const view = await open();
+    remove.mockRejectedValueOnce(failure(500)).mockRejectedValueOnce(failure(503));
+    view.revoke('bob');
+    view.revoke('carol');
+    await settle();
+    expect(show().revokeErrors).toEqual([
+      ['bob', 'status 500'],
+      ['carol', 'status 503'],
+    ]);
   });
 
   it('do not come back with an answer that is older than the 403', async () => {

@@ -13,6 +13,7 @@ import {
   runServer,
   type Environment,
 } from '../dist/index.js';
+import { SELECT_PAGE_UPDATES_SQL } from '../dist/postgres-page-updates-store.js';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -906,6 +907,105 @@ test(
       if (!bodyFailed && cleanupErrors.length > 0) {
         throw new AggregateError(cleanupErrors, 'Integration cleanup failed');
       }
+    }
+  },
+);
+
+test(
+  'a replay stops at 8 MiB of updates and says that more follow',
+  { timeout: 180_000 },
+  async () => {
+    const adminUrl = requireEnv('DATABASE_ADMIN_URL');
+    const testDb = `notnote_api_upd_it_${randomBytes(6).toString('hex')}`;
+    const maintenancePool = new Pool({ connectionString: adminUrl, max: 1 });
+    const pools: Pool[] = [];
+    const poolErrors: Error[] = [];
+    let server: Server | undefined;
+    try {
+      await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+      const openPool = (url: string): Pool => {
+        const pool = new Pool({ connectionString: withDatabaseName(url, testDb), max: 2 });
+        // Dropping the database can cut a connection that is still closing.
+        pool.on('error', (error: Error) => poolErrors.push(error));
+        pools.push(pool);
+        return pool;
+      };
+      const adminPool = openPool(adminUrl);
+      const pool = openPool(requireEnv('DATABASE_URL'));
+      await applyMigrations(adminPool);
+      const alice = resolveStubUserId('alice');
+      const [ws, large, small, huge] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+      await seedUser(adminPool, alice, 'stub:alice', 'Alice');
+      await seedWorkspace(adminPool, ws, 'Large', 'large-replies', [alice]);
+      for (const pageId of [large, small, huge]) await seedPage(adminPool, ws, pageId, 'Page');
+      const append = (pageId: string, update: Buffer) =>
+        adminPool.query(
+          'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3)',
+          [ws, pageId, update],
+        );
+      const rows = Array.from({ length: 10 }, () => randomBytes(1_048_576));
+      for (const row of rows) await append(large, row);
+      for (let index = 0; index < 5; index += 1) await append(small, Buffer.from([index]));
+      // Live sync has its own limit, so a row can be larger than an update of this API.
+      await append(huge, randomBytes(9 * 1_048_576));
+      await append(huge, Buffer.from('after'));
+
+      const pageUpdatesStore = createPostgresPageUpdatesStore({ pool });
+      const store = createPostgresWorkspacePageStore({ pool, adminPool });
+      server = createApiServer({ store, pageUpdatesStore });
+      const baseUrl = await listenOnLoopback(server);
+      const get = (pageId: string, query: string) =>
+        requestJson(baseUrl, tokenFor('alice'), 'GET', `${updatesPath(ws, pageId)}?${query}`);
+      const read = async (pageId: string, query: string) => {
+        const res = await get(pageId, `partial=true&${query}`);
+        assert.equal(res.status, 200);
+        const { hasMore, ...rest } = asRecord(res.json);
+        return { hasMore, ...assertReplayShape(rest) };
+      };
+
+      const collected: string[] = [];
+      let afterSeq = '0';
+      let requests = 0;
+      for (let hasMore: unknown = true; hasMore === true; requests += 1) {
+        const reply = await read(large, `afterSeq=${afterSeq}`);
+        collected.push(...reply.updates.map(({ update }) => update));
+        afterSeq = reply.nextAfterSeq;
+        hasMore = reply.hasMore;
+      }
+      assert.equal(requests, 2);
+      assert.deepEqual(
+        collected,
+        rows.map((row) => row.toString('base64')),
+      );
+
+      const refused = await get(large, 'limit=500');
+      assert.equal(refused.status, 413);
+      assert.equal(assertErrorEnvelope(refused.json).code, 'payload_too_large');
+      assert.equal(assertReplayShape((await get(large, 'limit=8')).json).updates.length, 8);
+      assert.equal(assertReplayShape((await get(large, 'afterSeq=5')).json).updates.length, 5);
+
+      const summary = async (pageId: string, query: string) => {
+        const { updates, nextAfterSeq, hasMore } = await read(pageId, query);
+        return [updates.length, nextAfterSeq, hasMore];
+      };
+      assert.deepEqual(await summary(small, 'limit=4'), [4, '4', true]);
+      assert.deepEqual(await summary(small, 'limit=5'), [5, '5', false]);
+      assert.deepEqual(await summary(small, 'afterSeq=9223372036854775807&limit=1'), [
+        0,
+        '9223372036854775807',
+        false,
+      ]);
+      assert.deepEqual(await summary(huge, ''), [1, '1', true]);
+      assert.deepEqual(await summary(huge, 'afterSeq=1'), [1, '2', false]);
+
+      const sent = await adminPool.query(SELECT_PAGE_UPDATES_SQL, [ws, large, '0', 500]);
+      assert.equal(sent.rows.length, 8, 'the database itself must apply the budget');
+      assert.deepEqual(poolErrors, []);
+    } finally {
+      if (server !== undefined) await closeHttpServer(server);
+      for (const pool of pools) await pool.end();
+      await maintenancePool.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+      await maintenancePool.end();
     }
   },
 );

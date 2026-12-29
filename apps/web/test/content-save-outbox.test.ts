@@ -646,7 +646,7 @@ describe('PendingContentSaveAlert', () => {
     };
     const outbox = new ContentSaveOutbox({ retryDelaysMs: [1], onFailure: () => {} });
     const render = (): string =>
-      renderToStaticMarkup(createElement(PendingContentSaveAlert, { outbox }));
+      renderToStaticMarkup(createElement(PendingContentSaveAlert, { outbox, subject: 'alice' }));
 
     expect(render()).toBe('');
     await outbox.enqueue(makeInput('alert-snapshot', append));

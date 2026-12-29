@@ -3,6 +3,7 @@ import {
   INSERT_UPDATE_BASE64_MESSAGE,
   MAX_PAGE_UPDATE_BYTES,
   MAX_PAGE_UPDATE_LIMIT,
+  MAX_REPLAY_UPDATE_BYTES,
   assertPageUpdateIds,
   type PageAccessChecker,
   type PageUpdatesStore,
@@ -69,17 +70,21 @@ export function createInMemoryPageUpdatesStore(
 
       const cursor = BigInt(afterSeq);
       const list = logs.get(ids.workspaceId)?.get(ids.pageId) ?? [];
-      const items = list
-        .filter((entry) => entry.seq > cursor)
-        .slice(0, limit)
-        .map((entry) => ({
-          seq: entry.seq.toString(),
-          update: entry.bytes.toString('base64'),
-          createdAt: entry.createdAt,
-        }));
+      const following = list.filter((entry) => entry.seq > cursor);
+      let bytes = 0;
+      const cut = following.findIndex((entry, index) => {
+        bytes += entry.bytes.length;
+        return index >= limit || (index > 0 && bytes > MAX_REPLAY_UPDATE_BYTES);
+      });
+      const items = (cut === -1 ? following : following.slice(0, cut)).map((entry) => ({
+        seq: entry.seq.toString(),
+        update: entry.bytes.toString('base64'),
+        createdAt: entry.createdAt,
+      }));
       const lastItem = items[items.length - 1];
       const nextAfterSeq = lastItem === undefined ? afterSeq : lastItem.seq;
-      return { updates: items, nextAfterSeq };
+      if (lastItem === undefined) return { updates: items, nextAfterSeq };
+      return { updates: items, nextAfterSeq, hasMore: cut !== -1 };
     },
   };
 }

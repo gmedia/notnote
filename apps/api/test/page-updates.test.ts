@@ -17,6 +17,7 @@ import {
   decodePageUpdateBase64,
   parsePageUpdateAfterSeq,
   parsePageUpdateLimit,
+  toReplayReply,
   type PageUpdatesStore,
 } from '../src/page-updates';
 import type { WorkspacePageStore } from '../src/repository';
@@ -766,6 +767,75 @@ describe('runServer in-memory updates wiring', () => {
     signals.emit('SIGTERM');
     expect(await exitPromise).toBe(0);
     expect(stderr.text).toBe('');
+  });
+});
+
+describe('page updates byte budget of one reply', () => {
+  async function openPage(sizes: readonly number[]) {
+    const store = createInMemoryWorkspacePageStore({ createId: makeIds() });
+    const updates = createInMemoryPageUpdatesStore({ checkPageAccess: accessCheckerFor(store) });
+    const ctx = await startServer({ store, pageUpdatesStore: updates });
+    const ws = await createWorkspaceOverHttp(ctx, 'alice', 'WS', 'byte-budget-ws');
+    const page = await createPageOverHttp(ctx, 'alice', ws.id, 'Page');
+    for (const [index, size] of sizes.entries())
+      await updates.append(resolveStubUserId('alice'), ws.id, page.id, Buffer.alloc(size, index));
+    const get = (query: string) =>
+      api(ctx, 'alice', 'GET', `${updatesPath(ws.id, page.id)}?${query}`);
+    const read = async (query: string) => {
+      const res = await get(`partial=true&${query}`);
+      expect(res.status).toBe(200);
+      const body = JSON.parse(res.text) as {
+        updates: ReplayItemBody[];
+        nextAfterSeq: string;
+        hasMore: boolean;
+      };
+      expect(Object.keys(body).sort()).toEqual(['hasMore', 'nextAfterSeq', 'updates']);
+      return [body.updates.map(({ seq }) => seq), body.nextAfterSeq, body.hasMore];
+    };
+    return { get, read };
+  }
+
+  it('cuts a reply at 8 MiB and tells clients that ask for it', { timeout: 60_000 }, async () => {
+    const { get, read } = await openPage(Array.from({ length: 10 }, () => MAX_PAGE_UPDATE_BYTES));
+    const firstEight = ['1', '2', '3', '4', '5', '6', '7', '8'];
+    expect(await read('')).toEqual([firstEight, '8', true]);
+    expect(await read('limit=8')).toEqual([firstEight, '8', true]);
+    expect(await read('afterSeq=8')).toEqual([['9', '10'], '10', false]);
+    expect(await read('afterSeq=8&limit=2')).toEqual([['9', '10'], '10', false]);
+    expect(await read('afterSeq=8&limit=1')).toEqual([['9'], '9', true]);
+    expect(await read('afterSeq=10')).toEqual([[], '10', false]);
+
+    // Older tabs take a short reply for the whole page, so they must not get one.
+    const refused = await get('limit=500');
+    expect(refused.status).toBe(413);
+    expect(expectErrorEnvelope(refused.text).code).toBe('payload_too_large');
+    expect((await get('afterSeq=0')).status).toBe(413);
+    for (const query of ['limit=8', 'afterSeq=2', 'afterSeq=8&limit=500'])
+      expect(readReplayBody((await get(query)).text).updates.length).toBeGreaterThan(0);
+  });
+
+  it('counts the bytes and not the rows', { timeout: 60_000 }, async () => {
+    const half = MAX_PAGE_UPDATE_BYTES / 2;
+    const exact = await openPage([...Array.from({ length: 16 }, () => half), 1]);
+    expect((await exact.read(''))[1]).toBe('16');
+    const over = await openPage([...Array.from({ length: 15 }, () => half), half + 1, 1]);
+    expect((await over.read(''))[1]).toBe('15');
+  });
+
+  it('rejects other values of partial', async () => {
+    const { get } = await openPage([1]);
+    for (const value of ['', 'false', '1', 'TRUE']) {
+      const res = await get(`partial=${value}`);
+      expect([res.status, expectErrorEnvelope(res.text).code]).toEqual([400, 'invalid_query']);
+    }
+  });
+
+  it('reports more after a full reply of a store that does not know', async () => {
+    const row = { seq: '1', update: 'AA==', createdAt: '2026-01-01T00:00:00.000Z' };
+    const result = { updates: [row], nextAfterSeq: '1' };
+    expect(toReplayReply(result, 1, true).hasMore).toBe(true);
+    expect(toReplayReply(result, 2, true).hasMore).toBe(false);
+    expect(toReplayReply(result, 1, false)).toEqual(result);
   });
 });
 
