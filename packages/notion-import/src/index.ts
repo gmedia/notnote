@@ -204,3 +204,20 @@ export type {
   MappedBlockProps,
   NotionHostedFile,
 } from './block-mapping.js';
+export { blocksToEditorDocument } from './editor-document.js';
+export type {
+  EditorBlockquote,
+  EditorCodeBlock,
+  EditorDocument,
+  EditorDocumentResult,
+  EditorHeading,
+  EditorInline,
+  EditorList,
+  EditorListItem,
+  EditorMark,
+  EditorNode,
+  EditorParagraph,
+  EditorText,
+  SimplifiedBlock,
+  SimplifiedReason,
+} from './editor-document.js';
