@@ -247,14 +247,14 @@ describe('filter/sort operator matrix and query param parsing', () => {
       'invalid_query',
     );
 
-    for (const t of ['Name', 'Notes', 'Score']) {
+    for (const t of [...TYPES.keys()].filter((name) => name !== 'Tags')) {
       expect(validateListRowsQuery(TYPES, { sort: { prop: t, order: 'desc' } }).sort).toEqual({
         prop: t,
         order: 'desc',
         type: TYPES.get(t),
       });
     }
-    for (const t of ['Done', 'Color', 'Tags', 'Stage', 'Due', 'Site', 'Contact', 'Phone', 'Nope']) {
+    for (const t of ['Tags', 'Nope']) {
       expectCode(
         () => validateListRowsQuery(TYPES, { sort: { prop: t, order: 'asc' } }),
         'invalid_query',
@@ -290,7 +290,7 @@ describe('filter/sort operator matrix and query param parsing', () => {
       qs({ filterProp: 'Done', op: 'gt', value: 'true' }),
       qs({ filterProp: 'Tags', op: 'eq', value: 'a' }),
       qs({ filterProp: 'Due', op: 'lt', value: '2026-02-30' }),
-      qs({ sortProp: 'Due', order: 'asc' }),
+      qs({ sortProp: 'Tags', order: 'asc' }),
       qs({ filterProp: 'Notes', op: 'eq' }),
       qs({ op: 'is_empty' }),
     ];
