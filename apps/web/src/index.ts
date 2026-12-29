@@ -92,6 +92,17 @@ export { DatabasePanel, boardCandidatesFor } from './components/database-panel.j
 export type { GroupCandidate } from './components/database-panel.js';
 export { RenameDatabaseForm } from './components/rename-database-form.js';
 export type { RenameDatabaseFormProps } from './components/rename-database-form.js';
+export {
+  FILTER_OPERATOR_LABELS,
+  filterControlValue,
+  filterOperatorLabel,
+  filterOperatorsFor,
+  filterValueControl,
+  keepOrFirstOperator,
+  operatorNeedsValue,
+  resolveFilterValue,
+} from './filter-operators.js';
+export type { FilterOperator, FilterValueControl, FilterValueResult } from './filter-operators.js';
 export { controlsToViewConfig, viewConfigToControls } from './saved-view-model.js';
 export type { ViewControlOptions, ViewControls, ViewControlsResult } from './saved-view-model.js';
 export { SavedViews } from './components/saved-views.js';
