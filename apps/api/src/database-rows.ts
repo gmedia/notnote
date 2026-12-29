@@ -756,13 +756,11 @@ export function parseRowsQueryBody(body: unknown): RowsQueryInput {
       'invalid_body',
       'Body must be an object with only filters, sorts, limit, and offset',
     );
-  const { limit = MAX_LIST_ROWS_LIMIT, offset = 0, ...config } = body;
+  const { limit = MAX_LIST_ROWS_LIMIT, offset = 0, ...rest } = body;
+  const config = parseViewConfig(rest);
   if (typeof limit !== 'number' || typeof offset !== 'number')
     return bad('invalid_body', 'limit and offset must be numbers');
-  return {
-    ...parseViewConfig(config),
-    page: validateListRowsPage({ limit, offset }, 'invalid_body'),
-  };
+  return { ...config, page: validateListRowsPage({ limit, offset }, 'invalid_body') };
 }
 
 export function parseViewOrderBody(input: unknown): string[] {

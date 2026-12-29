@@ -311,6 +311,21 @@ describe('POST /rows/query', () => {
     expect(postgres.state.queries.at(-1)?.sql).toBe('ROLLBACK');
   });
 
+  it('reports the fault of a view config first when the page is wrong too', async () => {
+    const { store, ws, ds } = await seeded();
+    const request = await serve(store);
+    const root = source(ws, ds);
+    for (const config of BAD_CONFIGS) {
+      const label = JSON.stringify(config);
+      const view = await request('POST', root + '/views', { name: 'V', config });
+      expect(view.code, label).toBe('invalid_body');
+      for (const page of [{ limit: '5' }, { limit: 0 }, { offset: null }, { offset: -1 }]) {
+        const query = await request('POST', root + '/rows/query', { ...config, ...page });
+        expect([query.status, query.json], label).toEqual([400, view.json]);
+      }
+    }
+  });
+
   it('checks a query again when a store is called directly', async () => {
     const memory = await seeded();
     const { filters, sorts } = { filters: [], sorts: [] };
