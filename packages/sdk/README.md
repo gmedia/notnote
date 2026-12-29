@@ -17,6 +17,17 @@ const workspace = await client.workspaces.create({ name: 'Team', slug: 'team' })
 await client.workspaces.rename(workspace.id, 'Product team');
 ```
 
+## Members
+
+`list` and `add`.
+
+```ts
+const { members } = await client.members.list(workspace.id);
+const { member, added } = await client.members.add(workspace.id, userId);
+```
+
+`add` takes the ID of an existing user. `added` is `false` when the user already was a member.
+
 ## Pages
 
 `list`, `create`, `rename`, `move`, `delete` and `breadcrumbs`.
@@ -40,7 +51,7 @@ The API searches page titles and returns at most 50 pages.
 
 ## Databases
 
-`list`, `create`, `get`, `rename`, `addProperty` and `reorderProperties`. A database has a data source, and the methods for its properties, rows and views take the `dataSourceId`.
+`list`, `create`, `get`, `rename`, `addProperty`, `reorderProperties`, `renameProperty` and `deleteProperty`. A database has a data source, and the methods for its properties, rows and views take the `dataSourceId`.
 
 ```ts
 const tasks = await client.databases.create(workspace.id, {
@@ -55,7 +66,13 @@ await client.databases.addProperty(workspace.id, tasks.dataSourceId, {
   name: 'Done',
   type: 'checkbox',
 });
+await client.databases.addProperty(workspace.id, tasks.dataSourceId, { name: 'Old', type: 'text' });
+await client.databases.renameProperty(workspace.id, tasks.dataSourceId, 'Old', 'Notes / links');
+await client.databases.deleteProperty(workspace.id, tasks.dataSourceId, 'Notes / links');
 ```
+
+- Pass property names as they are; the client encodes them for the path. A property with the name `.` or `..` cannot be renamed or deleted this way, because URLs drop these segments.
+- `deleteProperty` also deletes the value in every row, and the values cannot be restored. The API refuses it with status `409` for the title and for a property that a filter or sort of a saved view uses.
 
 `DATABASE_PROPERTY_TYPES` lists all property types.
 
@@ -89,7 +106,7 @@ The `value` of a filter is a string, a finite number, a boolean or `null`, and i
 
 ## Views
 
-`list`, `create`, `update`, `duplicate`, `delete` and `rows`. A saved view has up to 20 filters and 5 sorts, in the same form as above.
+`list`, `create`, `update`, `duplicate`, `delete`, `rows` and `allRows`. A saved view has up to 20 filters and 5 sorts, in the same form as above.
 
 ```ts
 const view = await client.views.create(workspace.id, dataSourceId, {
@@ -97,7 +114,12 @@ const view = await client.views.create(workspace.id, dataSourceId, {
   config: { filters: [query.filter], sorts: [query.sort] },
 });
 const page = await client.views.rows(workspace.id, dataSourceId, view.id, { limit: 50 });
+for await (const { values } of client.views.allRows(workspace.id, dataSourceId, view.id)) {
+  console.log(values['Name']);
+}
 ```
+
+`rows` returns one page. `allRows` reads every row of the view with the same rules as `rows.all`.
 
 `update` without a `config` changes only the name.
 
@@ -115,13 +137,14 @@ Methods that change something are never repeated automatically, also when the cl
 
 A failed call rejects with a `NotNoteError`, which has a stable `code`. When the caller aborts, it rejects with the reason of the signal instead.
 
-| Code               | Meaning                                                                                                    |
-| ------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `invalid_id`       | An ID is empty or has characters other than letters, digits and hyphens. No request was sent.              |
-| `invalid_query`    | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.            |
-| `invalid_response` | The response does not have the expected shape. A change may have been made. Extra fields are not an error. |
-| `http_error`       | The API answered with an error. The error is a `NotNoteHttpError` with `status`.                           |
-| `timeout`          | The call did not finish within `timeoutMs`.                                                                |
-| `network_error`    | The request could not be sent, or the connection was lost.                                                 |
+| Code                    | Meaning                                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `invalid_id`            | An ID is empty or has characters other than letters, digits and hyphens. No request was sent.              |
+| `invalid_query`         | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.            |
+| `invalid_property_name` | The name of a property to rename or delete is empty, `.`, `..` or not valid Unicode. No request was sent.  |
+| `invalid_response`      | The response does not have the expected shape. A change may have been made. Extra fields are not an error. |
+| `http_error`            | The API answered with an error. The error is a `NotNoteHttpError` with `status`.                           |
+| `timeout`               | The call did not finish within `timeoutMs`.                                                                |
+| `network_error`         | The request could not be sent, or the connection was lost.                                                 |
 
 `client.request()` sends any other request. It does not check the shape of the response.

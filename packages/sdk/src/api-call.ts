@@ -12,6 +12,14 @@ export interface SdkReadOptions extends SdkWriteOptions {
 
 export type SendRequest = (path: string, init: SdkRequestInit) => Promise<unknown>;
 
+export interface Exchange<T> {
+  readonly status: number;
+  readonly value: T;
+}
+
+/** Like `SendRequest`, but also tells the status of the successful response. */
+export type ExchangeRequest = (path: string, init: SdkRequestInit) => Promise<Exchange<unknown>>;
+
 /** Checks a parsed response body and returns it with its type. */
 export type ResponseGuard<T> = (value: unknown) => value is T;
 
@@ -51,6 +59,22 @@ export async function write<T>(
   return checked(name, accepts, signal, () => send(path, init));
 }
 
+/** Like `write`, for a change whose status has a meaning of its own. */
+export async function writeWithStatus<T>(
+  exchange: ExchangeRequest,
+  call: ApiWrite<T>,
+  options?: SdkWriteOptions,
+): Promise<Exchange<T>> {
+  let status = 0;
+  const send: SendRequest = async (path, init) => {
+    const answer = await exchange(path, init);
+    status = answer.status;
+    return answer.value;
+  };
+  const value = await write(send, call, options);
+  return { status, value };
+}
+
 async function checked<T>(
   name: string,
   accepts: ResponseGuard<T>,
@@ -74,7 +98,7 @@ async function checked<T>(
   return value;
 }
 
-function invalidResponse(name: string): NotNoteError {
+export function invalidResponse(name: string): NotNoteError {
   return new NotNoteError('invalid_response', `${name} received a response with an unknown shape`);
 }
 
@@ -87,6 +111,26 @@ export function checkedId(field: string, id: string): string {
     );
   }
   return id;
+}
+
+/** Encodes the name as one path segment, or throws when it cannot be one. */
+export function propertyNameSegment(name: string): string {
+  // URL parsers drop the segments `.` and `..`, also when they are percent-encoded.
+  if (typeof name !== 'string' || name === '' || name === '.' || name === '..') {
+    throw invalidPropertyName();
+  }
+  try {
+    return encodeURIComponent(name);
+  } catch {
+    throw invalidPropertyName();
+  }
+}
+
+function invalidPropertyName(): NotNoteError {
+  return new NotNoteError(
+    'invalid_property_name',
+    'name must be a non-empty string of valid Unicode other than "." and ".."',
+  );
 }
 
 export function dataSourcePath(workspaceId: string, dataSourceId: string): string {

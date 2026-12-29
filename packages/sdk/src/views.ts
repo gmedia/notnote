@@ -17,7 +17,7 @@ import {
   type PageQuery,
   type ViewConfig,
 } from './row-query.js';
-import { isRowsPage, type RowsPage } from './rows.js';
+import { isRowsPage, readAllRows, type DatabaseRow, type RowsPage } from './rows.js';
 
 export interface DatabaseView {
   readonly id: string;
@@ -79,6 +79,16 @@ export interface ViewsApi {
     query?: PageQuery,
     options?: SdkReadOptions,
   ) => Promise<RowsPage>;
+  /**
+   * Reads all rows of the view, one page at a time, with the same rules as `rows.all`: the options
+   * apply to each request, and rows can be missed when others change the data or the view meanwhile.
+   */
+  readonly allRows: (
+    workspaceId: string,
+    dataSourceId: string,
+    viewId: string,
+    options?: SdkReadOptions,
+  ) => AsyncGenerator<DatabaseRow, void, undefined>;
 }
 
 export function createViewsApi(send: SendRequest): ViewsApi {
@@ -150,12 +160,16 @@ export function createViewsApi(send: SendRequest): ViewsApi {
         send,
         {
           name: 'views.rows',
-          path: `${viewPath(workspaceId, dataSourceId, viewId)}/rows`,
+          path: viewRowsPath(workspaceId, dataSourceId, viewId),
           query: pageParams(query),
           accepts: isRowsPage,
         },
         options,
       );
+    },
+    async *allRows(workspaceId, dataSourceId, viewId, options) {
+      const path = viewRowsPath(workspaceId, dataSourceId, viewId);
+      yield* readAllRows(send, { name: 'views.allRows', path }, options);
     },
   };
 }
@@ -166,6 +180,10 @@ function viewsPath(workspaceId: string, dataSourceId: string): string {
 
 function viewPath(workspaceId: string, dataSourceId: string, viewId: string): string {
   return `${viewsPath(workspaceId, dataSourceId)}/${checkedId('viewId', viewId)}`;
+}
+
+function viewRowsPath(workspaceId: string, dataSourceId: string, viewId: string): string {
+  return `${viewPath(workspaceId, dataSourceId, viewId)}/rows`;
 }
 
 function viewBody({ name, config }: ViewInput): Readonly<Record<string, unknown>> {
