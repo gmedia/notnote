@@ -2,6 +2,8 @@ import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, ReactElement } from 'react';
 import { ADD_COLUMN_TYPES, validateNewColumnDraft } from '../add-column-model.js';
 import { formatRequestError } from '../api.js';
+import { moveColumnName, requestColumnOrder } from '../column-order.js';
+import type { ColumnMoveDirection } from '../column-order.js';
 import {
   buildCreateDatabaseInput,
   createDatabaseClient,
@@ -34,6 +36,7 @@ import {
   firstRowsPaging,
   startRowsRequest,
 } from '../rows-paging.js';
+import { ColumnHeads } from './column-heads.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
 import { SavedViews } from './saved-views.js';
 
@@ -208,6 +211,8 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const [editDrafts, setEditDrafts] = useState<ReadonlyMap<string, RowEditDraft>>(new Map());
   const [columnDraft, setColumnDraft] = useState(INIT_COLUMN);
   const [pendingColumnScopes, setPendingColumnScopes] = useState<ReadonlySet<string>>(new Set());
+  const [movingScopes, setMovingScopes] = useState<ReadonlySet<string>>(new Set());
+  const [moveErrorState, setMoveErrorState] = useState<ScopedErrorState | null>(null);
   const mountedRef = useRef(true);
   const rowsParamsRef = useRef<RowFilterParams | undefined>(undefined);
   const rowsSeqRef = useRef(0);
@@ -230,6 +235,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     setDeleteState(null);
     setMutationErrorState(null);
     setMutationBusyState(null);
+    setMoveErrorState(null);
     setEditDrafts(new Map());
   }, [scopeKey]);
   const showFirstRows = (loaded: readonly DatabaseRowDto[], params?: RowFilterParams): void => {
@@ -495,7 +501,8 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     const dsId = selectedDs;
     const capturedScope = scopeKey;
     const capturedEpoch = scopeEpochRef.current;
-    const result = buildUpdateValues(orderedProps, editDrafts);
+    const draftedProps = orderedProps.filter((p) => editDrafts.has(p.name));
+    const result = buildUpdateValues(draftedProps, editDrafts);
     if (!result.ok) {
       setMutationErrorState({ key: capturedScope, message: result.message });
       return;
@@ -625,7 +632,9 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     }
   };
   const columnForm = columnDraft.key === scopeKey ? columnDraft : INIT_COLUMN;
-  const columnBusy = pendingColumnScopes.has(scopeKey);
+  const columnMoving = movingScopes.has(scopeKey);
+  const columnBusy = pendingColumnScopes.has(scopeKey) || columnMoving;
+  const moveError = moveErrorState?.key === scopeKey ? moveErrorState.message : null;
   const hasTitleColumn = orderedProps.some((p) => p.type === 'title');
   const patchColumnDraft = (patch: Partial<typeof INIT_COLUMN>, key = scopeKey): void => {
     setColumnDraft((st) => ({ ...(st.key === key ? st : INIT_COLUMN), ...patch, key }));
@@ -678,6 +687,33 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
         return next;
       });
     }
+  };
+  const moveColumn = async (name: string, direction: ColumnMoveDirection): Promise<void> => {
+    if (selDb === undefined || columnBusy) return;
+    const scope = scopeKey;
+    const dsId = selDb.dataSourceId;
+    const current = orderedProps.map((p) => p.name);
+    const names = moveColumnName(current, name, direction);
+    if (names === null) return;
+    setMoveErrorState(null);
+    setMovingScopes((st) => new Set(st).add(scope));
+    const { properties, error: message } = await requestColumnOrder(api, dsId, names);
+    if (properties !== null) {
+      setDatabasesState((st) =>
+        st.scope === identity
+          ? {
+              scope: identity,
+              items: st.items.map((d) => (d.dataSourceId === dsId ? { ...d, properties } : d)),
+            }
+          : st,
+      );
+    }
+    if (message !== null && scopeRef.current === scope) setMoveErrorState({ key: scope, message });
+    setMovingScopes((st) => {
+      const next = new Set(st);
+      next.delete(scope);
+      return next;
+    });
   };
   const renameDatabase = async (databaseId: string, title: string): Promise<void> => {
     const send = (): Promise<DatabaseItemDto> => api.renameDatabase(databaseId, title);
@@ -963,13 +999,18 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
               {columnForm.error}
             </div>
           ) : null}
+          {moveError !== null ? (
+            <div role="alert" data-testid="move-column-error">
+              {moveError}
+            </div>
+          ) : null}
           <table aria-label="Database rows">
-            <thead>
-              <tr>
-                {orderedProps.map((p) => h('th', { key: p.name }, p.name))}
-                <th>Actions</th>
-              </tr>
-            </thead>
+            <ColumnHeads
+              key={scopeKey}
+              names={orderedProps.map((p) => p.name)}
+              busy={columnBusy}
+              onMove={(name, direction) => void moveColumn(name, direction)}
+            />
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id} data-row-id={r.id}>

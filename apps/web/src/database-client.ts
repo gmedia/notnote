@@ -88,6 +88,10 @@ export interface DatabaseClient {
     dataSourceId: string,
     input: { readonly name: string; readonly type: DatabaseType },
   ): Promise<DatabasePropertyDto>;
+  reorderProperties(
+    dataSourceId: string,
+    names: readonly string[],
+  ): Promise<readonly DatabasePropertyDto[]>;
   listViews(dataSourceId: string): Promise<readonly DatabaseViewDto[]>;
   createView(dataSourceId: string, input: CreateDatabaseViewRequest): Promise<DatabaseViewDto>;
   deleteView(dataSourceId: string, viewId: string): Promise<void>;
@@ -236,7 +240,7 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   const send = async (
     path: string,
-    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     body?: unknown,
   ): Promise<Response> => {
     const headers: Record<string, string> = {
@@ -262,7 +266,7 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
   };
   const requestJson = async <T>(
     path: string,
-    method: 'GET' | 'POST' | 'PATCH',
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT',
     body?: unknown,
   ): Promise<T> => {
     const res = await send(path, method, body);
@@ -330,6 +334,15 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
         throw new ApiClientError('The API returned an invalid column', 201, 'invalid_response');
       }
       return { name: created.name, type: created.type, position: created.position };
+    },
+    reorderProperties: async (dataSourceId, names) => {
+      const path = `${dataSourcePath(dataSourceId)}/properties-order`;
+      const body = await requestJson<unknown>(path, 'PUT', { names });
+      const properties: unknown = isRecord(body) ? body['properties'] : undefined;
+      if (!Array.isArray(properties) || !properties.every(isPropertyDto)) {
+        throw new ApiClientError('The API returned invalid columns', 200, 'invalid_response');
+      }
+      return properties;
     },
     listViews: async (dataSourceId) => {
       const body = await requestJson<unknown>(viewsPath(dataSourceId), 'GET');
