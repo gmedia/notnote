@@ -18,6 +18,7 @@ import type { BoardRowLike } from '../board-model.js';
 import { buildUpdateValues, findClearError, initialEditDrafts } from '../row-edit-model.js';
 import type { RowEditDraft } from '../row-edit-model.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
+import { SavedViews } from './saved-views.js';
 
 type Props = { readonly workspaceId: string; readonly subject: string };
 type FilterState = Required<RowFilterParams>;
@@ -292,7 +293,10 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     setColumnDraft(INIT_COLUMN);
   };
   const selDb = databases.find((d) => d.dataSourceId === selectedDs);
-  const orderedProps = [...(selDb?.properties ?? [])].sort((a, b) => a.position - b.position);
+  const orderedProps = useMemo(
+    () => [...(selDb?.properties ?? [])].sort((a, b) => a.position - b.position),
+    [selDb],
+  );
   const editingRowId = editState !== null && editState.key === scopeKey ? editState.rowId : null;
   const editingRow = editingRowId === null ? undefined : rows.find((r) => r.id === editingRowId);
   const deleteTargetId =
@@ -626,15 +630,29 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     'Select a database',
     databases.map((d) => [d.dataSourceId, d.title] as const),
   );
-  const filterNames = orderedProps.filter((p) => p.type !== 'multi_select').map((p) => p.name);
-  const filterPropOptions = withEmpty('No filter', pairOf(filterNames));
-  const sortNames = orderedProps
-    .filter((p) => p.type === 'title' || p.type === 'text' || p.type === 'number')
-    .map((p) => p.name);
-  const sortPropOptions = withEmpty('No sort', pairOf(sortNames));
+  const viewOptions = useMemo(
+    () => ({
+      filterOps: new Map(
+        orderedProps
+          .filter((p) => p.type !== 'multi_select')
+          .map((p) => [p.name, allowedOpsForType(p.type)] as const),
+      ),
+      sortProps: orderedProps
+        .filter((p) => p.type === 'title' || p.type === 'text' || p.type === 'number')
+        .map((p) => p.name),
+    }),
+    [orderedProps],
+  );
+  const filterPropOptions = withEmpty('No filter', pairOf([...viewOptions.filterOps.keys()]));
+  const sortPropOptions = withEmpty('No sort', pairOf(viewOptions.sortProps));
   const busy = createPending || listDatabasesPending;
   const applyFilterSort = (): void => {
     if (selectedDs !== '') void runListRows(selectedDs, filter);
+  };
+  const applySavedView = async (dataSourceId: string, controls: FilterState): Promise<void> => {
+    if (dataSourceId !== viewRef.current.dsId) return;
+    setFilter(controls);
+    await runListRows(dataSourceId, controls);
   };
   const patchFilter = (patch: Partial<FilterState>): void => setFilter((s) => ({ ...s, ...patch }));
   const setFilterOp = (op: string): void => patchFilter({ op });
@@ -755,6 +773,17 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
           Board view
         </button>
       </div>
+      {selDb !== undefined ? (
+        <SavedViews
+          key={'views:' + scopeKey}
+          client={api}
+          dataSourceId={selDb.dataSourceId}
+          controls={filter}
+          options={viewOptions}
+          visible={viewMode === 'table'}
+          onApply={applySavedView}
+        />
+      ) : null}
       {viewMode === 'board' ? boardView : null}
       {viewMode === 'table' ? (
         <>

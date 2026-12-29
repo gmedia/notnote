@@ -31,6 +31,31 @@ export interface RowFilterParams {
   readonly order?: 'asc' | 'desc';
 }
 
+export interface DatabaseViewFilterDto {
+  readonly prop: string;
+  readonly op: string;
+  readonly value?: string;
+}
+export interface DatabaseViewSortDto {
+  readonly prop: string;
+  readonly order: 'asc' | 'desc';
+}
+export interface DatabaseViewConfigDto {
+  readonly filters: readonly DatabaseViewFilterDto[];
+  readonly sorts: readonly DatabaseViewSortDto[];
+}
+export interface DatabaseViewDto {
+  readonly id: string;
+  readonly dataSourceId: string;
+  readonly name: string;
+  readonly config: DatabaseViewConfigDto;
+  readonly position: number;
+}
+export interface CreateDatabaseViewRequest {
+  readonly name: string;
+  readonly config: DatabaseViewConfigDto;
+}
+
 export type RowValues = Record<string, unknown>;
 interface DatabaseClientOptions {
   readonly workspaceId: string;
@@ -38,7 +63,7 @@ interface DatabaseClientOptions {
   readonly baseUrl?: string;
   readonly fetchImpl?: typeof fetch;
 }
-interface DatabaseClient {
+export interface DatabaseClient {
   listDatabases(): Promise<readonly DatabaseItemDto[]>;
   createDatabase(input: CreateDatabaseRequest): Promise<DatabaseItemDto>;
   renameDatabase(databaseId: string, title: string): Promise<DatabaseItemDto>;
@@ -50,6 +75,9 @@ interface DatabaseClient {
     dataSourceId: string,
     input: { readonly name: string; readonly type: DatabaseType },
   ): Promise<DatabasePropertyDto>;
+  listViews(dataSourceId: string): Promise<readonly DatabaseViewDto[]>;
+  createView(dataSourceId: string, input: CreateDatabaseViewRequest): Promise<DatabaseViewDto>;
+  deleteView(dataSourceId: string, viewId: string): Promise<void>;
 }
 
 export function buildRowsQuery(params?: RowFilterParams): string {
@@ -110,6 +138,44 @@ function isDatabaseItemDto(value: unknown): value is DatabaseItemDto {
     typeof value['dataSourceId'] === 'string' &&
     typeof value['title'] === 'string' &&
     Array.isArray(value['properties'])
+  );
+}
+
+function isViewFilterDto(value: unknown): value is DatabaseViewFilterDto {
+  return (
+    isRecord(value) &&
+    typeof value['prop'] === 'string' &&
+    typeof value['op'] === 'string' &&
+    (value['value'] === undefined || typeof value['value'] === 'string')
+  );
+}
+
+function isViewSortDto(value: unknown): value is DatabaseViewSortDto {
+  return (
+    isRecord(value) &&
+    typeof value['prop'] === 'string' &&
+    (value['order'] === 'asc' || value['order'] === 'desc')
+  );
+}
+
+function isViewConfigDto(value: unknown): value is DatabaseViewConfigDto {
+  return (
+    isRecord(value) &&
+    Array.isArray(value['filters']) &&
+    value['filters'].every(isViewFilterDto) &&
+    Array.isArray(value['sorts']) &&
+    value['sorts'].every(isViewSortDto)
+  );
+}
+
+function isViewDto(value: unknown): value is DatabaseViewDto {
+  return (
+    isRecord(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['dataSourceId'] === 'string' &&
+    typeof value['name'] === 'string' &&
+    isViewConfigDto(value['config']) &&
+    Number.isInteger(value['position'])
   );
 }
 
@@ -199,6 +265,7 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
   const rowsPath = (dataSourceId: string): string => `${dataSourcePath(dataSourceId)}/rows`;
   const rowPath = (dataSourceId: string, rowId: string): string =>
     `${rowsPath(dataSourceId)}/${encodeURIComponent(rowId)}`;
+  const viewsPath = (dataSourceId: string): string => `${dataSourcePath(dataSourceId)}/views`;
   return {
     listDatabases: async () => {
       const b = await requestJson<{ databases: readonly DatabaseItemDto[] }>(databasesPath, 'GET');
@@ -232,5 +299,22 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
       }
       return { name: created.name, type: created.type, position: created.position };
     },
+    listViews: async (dataSourceId) => {
+      const body = await requestJson<unknown>(viewsPath(dataSourceId), 'GET');
+      const views: unknown = isRecord(body) ? body['views'] : undefined;
+      if (!Array.isArray(views) || !views.every(isViewDto)) {
+        throw new ApiClientError('The API returned invalid views', 200, 'invalid_response');
+      }
+      return views;
+    },
+    createView: async (dataSourceId, input) => {
+      const created = await requestJson<unknown>(viewsPath(dataSourceId), 'POST', input);
+      if (!isViewDto(created)) {
+        throw new ApiClientError('The API returned an invalid view', 201, 'invalid_response');
+      }
+      return created;
+    },
+    deleteView: (dataSourceId, viewId) =>
+      requestVoid(`${viewsPath(dataSourceId)}/${encodeURIComponent(viewId)}`, 'DELETE'),
   };
 }
