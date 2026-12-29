@@ -604,6 +604,15 @@ export function createInMemoryDatabaseRowsStore(
         .map((g) => ({ databaseId: g.databaseId, userId: g.userId, level: g.level }));
     },
 
+    async deleteDatabaseGrant(userId, wsId, databaseId, targetUserId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      const targetId = requireUuid(targetUserId, 'invalid_body', 'userId');
+      await requireMembership(userId, ws);
+      requireDatabase(ws, dbId);
+      databaseGrants.delete(grantKey(ws, dbId, targetId));
+    },
+
     snapshot() {
       return {
         databases: [...databases.values()].map((d) => ({ ...d })),

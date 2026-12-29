@@ -116,6 +116,8 @@ export const UPSERT_DATABASE_GRANT_SQL =
   'INSERT INTO grants (workspace_id, database_id, user_id, level) VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, database_id, user_id) WHERE database_id IS NOT NULL AND user_id IS NOT NULL DO UPDATE SET level = EXCLUDED.level, updated_at = now() RETURNING database_id, user_id, level';
 export const LIST_DATABASE_GRANTS_SQL =
   'SELECT database_id, user_id, level FROM grants WHERE workspace_id = $1 AND database_id = $2 AND user_id IS NOT NULL ORDER BY user_id ASC';
+export const DELETE_DATABASE_GRANT_SQL =
+  'DELETE FROM grants WHERE workspace_id = $1 AND database_id = $2 AND user_id = $3';
 
 export type PostgresDatabaseRowsStoreOptions = { readonly pool: Pool };
 type DbRow = {
@@ -686,6 +688,20 @@ export function createPostgresDatabaseRowsStore(
           throw new NotNoteError('database_not_found', 'Database not found');
         const listed = await client.query<DbRow>(LIST_DATABASE_GRANTS_SQL, [ws, db]);
         return listed.rows.map((row) => toDatabaseGrantDto(row));
+      });
+    },
+
+    async deleteDatabaseGrant(userId, wsId, databaseId, targetUserId) {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const db = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      const target = requireUuid(targetUserId, 'invalid_body', 'userId');
+      await withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, callerId);
+        const found = await client.query(SELECT_DATABASE_ID_SQL, [ws, db]);
+        if (found.rows.length === 0)
+          throw new NotNoteError('database_not_found', 'Database not found');
+        await client.query(DELETE_DATABASE_GRANT_SQL, [ws, db, target]);
       });
     },
   };
