@@ -1,0 +1,189 @@
+import { NotNoteError } from '@notnote/shared';
+import { isListOf, isRecord } from './api-call.js';
+
+export const ROW_FILTER_OPS = [
+  'eq',
+  'neq',
+  'contains',
+  'not_contains',
+  'starts_with',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+  'is_empty',
+  'is_not_empty',
+] as const;
+export type RowFilterOp = (typeof ROW_FILTER_OPS)[number];
+
+export const ROW_SORT_ORDERS = ['asc', 'desc'] as const;
+export type RowSortOrder = (typeof ROW_SORT_ORDERS)[number];
+
+export type RowFilterValue = string | number | boolean | null;
+
+export interface RowFilter {
+  /** Name of the property. */
+  readonly prop: string;
+  /** The API decides which operators a property type supports. */
+  readonly op: RowFilterOp;
+  /**
+   * Sent as text, because the API takes only text: `10` as `'10'`, and `null` as `'null'`. To find
+   * rows without a value, use `is_empty`. Only `is_empty` and `is_not_empty` work without a `value`.
+   */
+  readonly value?: RowFilterValue | undefined;
+}
+
+export interface RowSort {
+  /** Name of the property. */
+  readonly prop: string;
+  readonly order: RowSortOrder;
+}
+
+export interface RowsQuery {
+  readonly filter?: RowFilter | undefined;
+  readonly sort?: RowSort | undefined;
+}
+
+export interface PageQuery {
+  /** From 1 to 200. 200 by default. */
+  readonly limit?: number | undefined;
+  /** 0 by default. Pass the `nextOffset` of the previous page to get the next one. */
+  readonly offset?: number | undefined;
+}
+
+export interface RowsPageQuery extends RowsQuery, PageQuery {}
+
+export interface ViewConfig {
+  /** A row must match all filters. */
+  readonly filters: readonly RowFilter[];
+  /** The first sort is the most significant one. */
+  readonly sorts: readonly RowSort[];
+}
+
+type QueryParams = Readonly<Record<string, string>>;
+
+interface SentFilter extends RowFilter {
+  readonly value?: string;
+}
+
+export function rowsParams(query: RowsQuery = {}): QueryParams {
+  assertFields('query', query, ['filter', 'sort']);
+  const filter = query.filter === undefined ? undefined : checkedFilter(query.filter);
+  const sort = query.sort === undefined ? undefined : checkedSort(query.sort);
+  return {
+    ...(filter && { filterProp: filter.prop, op: filter.op }),
+    ...(filter?.value !== undefined && { value: filter.value }),
+    ...(sort && { sortProp: sort.prop, order: sort.order }),
+  };
+}
+
+export function rowsPageParams(query: RowsPageQuery = {}): QueryParams {
+  assertFields('query', query, ['filter', 'sort', 'limit', 'offset']);
+  const { limit, offset, ...rest } = query;
+  return { ...rowsParams(rest), ...pageParams({ limit, offset }) };
+}
+
+/** Always has an `offset`, because the API leaves out `nextOffset` when a request has no paging. */
+export function pageParams(query: PageQuery = {}): QueryParams {
+  assertFields('query', query, ['limit', 'offset']);
+  const { limit, offset = 0 } = query;
+  return {
+    ...(limit !== undefined && { limit: checkedCount('limit', limit) }),
+    offset: checkedCount('offset', offset),
+  };
+}
+
+export function checkedViewConfig(config: ViewConfig): ViewConfig {
+  assertFields('config', config, ['filters', 'sorts']);
+  const { filters, sorts } = config;
+  if (!Array.isArray(filters) || !Array.isArray(sorts)) {
+    throw invalidQuery('config must have a list of filters and a list of sorts');
+  }
+  return { filters: filters.map(checkedFilter), sorts: sorts.map(checkedSort) };
+}
+
+export function isViewConfig(value: unknown): value is ViewConfig {
+  return (
+    isRecord(value) &&
+    isListOf(value['filters'], isRowFilter) &&
+    isListOf(value['sorts'], isRowSort)
+  );
+}
+
+function isRowFilter(value: unknown): value is RowFilter {
+  return (
+    isRecord(value) &&
+    typeof value['prop'] === 'string' &&
+    ROW_FILTER_OPS.some((op) => op === value['op']) &&
+    (value['value'] === undefined || isRowFilterValue(value['value']))
+  );
+}
+
+function isRowFilterValue(value: unknown): value is RowFilterValue {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    Number.isFinite(value)
+  );
+}
+
+function isRowSort(value: unknown): value is RowSort {
+  return (
+    isRecord(value) &&
+    typeof value['prop'] === 'string' &&
+    ROW_SORT_ORDERS.some((order) => order === value['order'])
+  );
+}
+
+function checkedFilter(filter: RowFilter): SentFilter {
+  assertFields('filter', filter, ['prop', 'op', 'value']);
+  const { prop, op, value } = filter;
+  assertText('prop of a filter', prop);
+  assertOneOf('op of a filter', op, ROW_FILTER_OPS);
+  if (value === undefined) {
+    return { prop, op };
+  }
+  if (!isRowFilterValue(value)) {
+    throw invalidQuery('value of a filter must be a string, a finite number, a boolean or null');
+  }
+  return { prop, op, value: String(value) };
+}
+
+function checkedSort(sort: RowSort): RowSort {
+  assertFields('sort', sort, ['prop', 'order']);
+  const { prop, order } = sort;
+  assertText('prop of a sort', prop);
+  assertOneOf('order of a sort', order, ROW_SORT_ORDERS);
+  return { prop, order };
+}
+
+function checkedCount(name: string, value: number): string {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw invalidQuery(`${name} must be a whole number from 0`);
+  }
+  return String(value);
+}
+
+function assertText(name: string, value: unknown): void {
+  if (typeof value !== 'string' || value === '') {
+    throw invalidQuery(`${name} must be a non-empty string`);
+  }
+}
+
+function assertOneOf(name: string, value: unknown, allowed: readonly string[]): void {
+  if (typeof value !== 'string' || !allowed.includes(value)) {
+    throw invalidQuery(`${name} must be one of ${allowed.join(', ')}`);
+  }
+}
+
+/** Refuses a field that would not be sent, so that nothing the caller gave is dropped silently. */
+function assertFields(name: string, value: unknown, allowed: readonly string[]): void {
+  if (!isRecord(value) || Object.keys(value).some((key) => !allowed.includes(key))) {
+    throw invalidQuery(`${name} must be an object with only ${allowed.join(', ')}`);
+  }
+}
+
+function invalidQuery(message: string): NotNoteError {
+  return new NotNoteError('invalid_query', message);
+}

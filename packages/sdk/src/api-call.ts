@@ -24,7 +24,7 @@ interface ApiRead<T> {
 
 interface ApiWrite<T> {
   readonly name: string;
-  readonly method: 'POST' | 'PATCH' | 'DELETE';
+  readonly method: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   readonly path: string;
   readonly json?: Readonly<Record<string, unknown>>;
   readonly accepts: ResponseGuard<T>;
@@ -87,6 +87,11 @@ export function checkedId(field: string, id: string): string {
     );
   }
   return id;
+}
+
+export function dataSourcePath(workspaceId: string, dataSourceId: string): string {
+  const workspace = checkedId('workspaceId', workspaceId);
+  return `/v1/workspaces/${workspace}/data-sources/${checkedId('dataSourceId', dataSourceId)}`;
 }
 
 export function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
