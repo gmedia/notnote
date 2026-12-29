@@ -146,8 +146,9 @@ const BAD_FOR_COLUMNS: readonly object[] = [
   { filters: [{ prop: 'Score', op: 'gt', value: 'abc' }] },
   { filters: [{ prop: 'Done', op: 'eq', value: 'yes' }] },
   { filters: [{ prop: 'Day', op: 'eq', value: '2026-02-30' }] },
-  { filters: [{ prop: 'Tags', op: 'contains', value: 'x' }] },
+  { filters: [{ prop: 'Tags', op: 'eq', value: 'x' }] },
   { filters: [{ prop: 'Notes', op: 'starts_with', value: '' }] },
+  { filters: [{ prop: 'Notes', op: 'ends_with', value: '' }] },
   { sorts: [{ prop: 'Gone', order: 'asc' }] },
   { sorts: [{ prop: 'Tags', order: 'asc' }] },
   {
