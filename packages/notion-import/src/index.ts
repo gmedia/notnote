@@ -221,3 +221,12 @@ export type {
   SimplifiedBlock,
   SimplifiedReason,
 } from './editor-document.js';
+export { planInventory, resolveBlockParents } from './inventory.js';
+export type {
+  BlockParentLookup,
+  Inventory,
+  InventoryBlockParent,
+  InventoryEntry,
+  InventoryProblem,
+  InventoryProblemReason,
+} from './inventory.js';

@@ -56,6 +56,11 @@ export interface NotionClient {
   ) => Promise<NotionObject[]>;
   readonly retrievePage: (pageId: string) => Promise<NotionPage>;
   readonly listUsers: (options?: NotionListOptions) => Promise<NotionUser[]>;
+  /**
+   * Lists every page and database that is shared with the integration. An object that Notion
+   * returns again while the result changes keeps its first place and gets the newest content.
+   */
+  readonly search: (options?: NotionListOptions) => Promise<NotionObject[]>;
 }
 
 interface ValidatedListOptions {
@@ -359,6 +364,15 @@ export function createNotionClient(options: NotionClientOptions): NotionClient {
         listOptions.startCursor,
       );
     },
+    async search(options?: NotionListOptions): Promise<NotionObject[]> {
+      const listOptions = validateListOptions(options);
+      const objects = await paginate(
+        listOptions.maxPages,
+        (cursor) => fetchListPage('/v1/search', 'POST', undefined, cursor, listOptions.pageSize),
+        listOptions.startCursor,
+      );
+      return withoutRepeatedIds(objects);
+    },
   };
 }
 
@@ -471,6 +485,24 @@ function parseListPage(data: unknown): ListPage {
     }
   }
   return { items, hasMore, nextCursor };
+}
+
+function withoutRepeatedIds(objects: readonly NotionObject[]): NotionObject[] {
+  const unique: NotionObject[] = [];
+  const indexById = new Map<string, number>();
+  for (const object of objects) {
+    const { id } = object;
+    const index = typeof id === 'string' ? indexById.get(id) : undefined;
+    if (index !== undefined) {
+      unique[index] = object;
+      continue;
+    }
+    if (typeof id === 'string') {
+      indexById.set(id, unique.length);
+    }
+    unique.push(object);
+  }
+  return unique;
 }
 
 function isRetryableStatus(status: number): boolean {

@@ -467,6 +467,128 @@ describe('listUsers', () => {
   });
 });
 
+describe('search', () => {
+  it('sends POST /v1/search and pages with page_size and start_cursor in the body', async () => {
+    const { fetchImpl, calls } = fakeFetch((_url, _init, index) =>
+      index === 0
+        ? jsonResponse(200, {
+            results: [{ object: 'page', id: 'p1' }],
+            has_more: true,
+            next_cursor: 's-2',
+          })
+        : jsonResponse(200, { results: [{ object: 'database', id: 'd1' }], has_more: false }),
+    );
+    const client = createNotionClient({ token: TOKEN, fetchImpl, sleep: async () => {} });
+
+    expect(await client.search({ pageSize: 100, startCursor: 's-1' })).toEqual([
+      { object: 'page', id: 'p1' },
+      { object: 'database', id: 'd1' },
+    ]);
+    expect(calls.map(({ url, method }) => ({ url, method }))).toEqual([
+      { url: 'https://api.notion.com/v1/search', method: 'POST' },
+      { url: 'https://api.notion.com/v1/search', method: 'POST' },
+    ]);
+    expect(calls.map((call) => JSON.parse(call.body ?? '') as unknown)).toEqual([
+      { page_size: 100, start_cursor: 's-1' },
+      { page_size: 100, start_cursor: 's-2' },
+    ]);
+    expect(elementAt(calls, 0).headers.get('authorization')).toBe('Bearer ' + TOKEN);
+    expect(elementAt(calls, 0).headers.get('notion-version')).toBe('2022-06-28');
+  });
+
+  it('sends an empty body without options', async () => {
+    const { fetchImpl, calls } = fakeFetch(() =>
+      jsonResponse(200, { results: [], has_more: false }),
+    );
+    const client = createNotionClient({ token: TOKEN, fetchImpl, sleep: async () => {} });
+    expect(await client.search()).toEqual([]);
+    expect(calls.map((call) => call.body)).toEqual(['{}']);
+  });
+
+  it('returns a repeated object once, in its first place with the newest content', async () => {
+    const { fetchImpl } = fakeFetch((_url, _init, index) =>
+      index === 0
+        ? jsonResponse(200, {
+            results: [{ id: 'p1', url: 'old' }, { id: 'p2' }, { object: 'page' }],
+            has_more: true,
+            next_cursor: 'next',
+          })
+        : jsonResponse(200, {
+            results: [{ id: 'p1', url: 'new' }, { id: 'p3' }, { object: 'page' }],
+            has_more: false,
+          }),
+    );
+    const client = createNotionClient({ token: TOKEN, fetchImpl, sleep: async () => {} });
+    expect(await client.search()).toEqual([
+      { id: 'p1', url: 'new' },
+      { id: 'p2' },
+      { object: 'page' },
+      { id: 'p3' },
+      { object: 'page' },
+    ]);
+  });
+
+  it('checks the options before fetching', async () => {
+    const { fetchImpl, calls } = fakeFetch(() =>
+      jsonResponse(200, { results: [], has_more: false }),
+    );
+    const client = createNotionClient({ token: TOKEN, fetchImpl, sleep: async () => {} });
+    expect((await catchError(client.search({ pageSize: 101 }))).code).toBe('invalid_page_size');
+    expect((await catchError(client.search({ maxPages: 0 }))).code).toBe('invalid_max_pages');
+    expect((await catchError(client.search({ startCursor: 1 as unknown as string }))).code).toBe(
+      'invalid_cursor',
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it('rejects malformed answers and stops at the page cap', async () => {
+    for (const payload of [
+      { has_more: false },
+      { results: [42], has_more: false },
+      { results: [] },
+      { results: [], has_more: true, next_cursor: null },
+    ]) {
+      const { fetchImpl } = fakeFetch(() => jsonResponse(200, payload));
+      const client = createNotionClient({ token: TOKEN, fetchImpl, sleep: async () => {} });
+      expect((await catchError(client.search())).code).toBe('invalid_response');
+    }
+
+    const { fetchImpl, calls } = fakeFetch(() =>
+      jsonResponse(200, { results: [{ id: 'x' }], has_more: true, next_cursor: 'same' }),
+    );
+    const client = createNotionClient({ token: TOKEN, fetchImpl, sleep: async () => {} });
+    expect((await catchError(client.search({ maxPages: 4 }))).code).toBe(
+      'pagination_limit_exceeded',
+    );
+    expect(calls).toHaveLength(4);
+  });
+
+  it('retries like the other methods and stays within the rate limit', async () => {
+    const clock = fakeClock();
+    const times: number[] = [];
+    const { fetchImpl } = fakeFetch((_url, _init, index) => {
+      times.push(clock.now());
+      if (index === 0) {
+        return jsonResponse(429, { code: 'rate_limited' }, { 'retry-after': '2' });
+      }
+      return jsonResponse(200, {
+        results: [{ id: 'p' + String(index) }],
+        has_more: index < 7,
+        next_cursor: 'c' + String(index),
+      });
+    });
+    const client = createNotionClient({
+      token: TOKEN,
+      fetchImpl,
+      sleep: clock.sleep,
+      now: clock.now,
+    });
+    expect(await client.search()).toHaveLength(7);
+    expect(times).toEqual([0, 2000, 2000, 2000, 3000, 3000, 3000, 4000]);
+    expectSlidingWindow(times);
+  });
+});
+
 describe('rate limiting (3 per 1-second sliding window)', () => {
   it('keeps 10 concurrent calls within 3 per simulated 1000 ms window', async () => {
     let clock = 50000;
