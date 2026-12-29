@@ -131,15 +131,18 @@ describe('collab frame codec', () => {
     expect(decodeFrame(encodeFrame(MSG_SYNC_UPDATE, new Uint8Array(0))).payload.byteLength).toBe(0);
   });
 
-  test('rejects empty frames, unknown type bytes, and oversized frames', () => {
+  test('rejects empty frames, unknown type bytes, and oversized frames to send', () => {
     expect(() => decodeFrame(new Uint8Array(0))).toThrow(Error);
     expect(() => decodeFrame(Uint8Array.from([9, 1, 2]))).toThrow(Error);
     expect(() => encodeFrame(9, Uint8Array.from([1]))).toThrow(Error);
     expect(() => encodeFrame(7, Uint8Array.from([1]))).toThrow(Error);
     expect(() => encodeFrame(MSG_SYNC_UPDATE, new Uint8Array(2 * 1024 * 1024))).toThrow(Error);
-    const oversized = new Uint8Array(2 * 1024 * 1024 + 1);
-    oversized[0] = MSG_SYNC_UPDATE;
-    expect(() => decodeFrame(oversized)).toThrow(Error);
+  });
+
+  test('accepts received frames above the limit for sent frames', () => {
+    const large = new Uint8Array(2 * 1024 * 1024 + 1);
+    large[0] = MSG_SYNC_UPDATE;
+    expect(decodeFrame(large).payload.byteLength).toBe(2 * 1024 * 1024);
   });
 });
 

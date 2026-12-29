@@ -1,6 +1,7 @@
 import { isAddColumnType } from './add-column-model.js';
 import type { AddColumnType } from './add-column-model.js';
 import { ApiClientError, isValidStubSubject } from './api.js';
+import { databaseChanges } from './database-changes.js';
 
 export type DatabaseType = AddColumnType;
 export interface DatabasePropertyDto {
@@ -249,11 +250,8 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
   const base = rawBase.slice(0, baseEnd);
   const fetchImpl: typeof fetch =
     options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-  const send = async (
-    path: string,
-    method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
-    body?: unknown,
-  ): Promise<Response> => {
+  type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  const request = async (path: string, method: Method, body?: unknown): Promise<Response> => {
     const headers: Record<string, string> = {
       accept: 'application/json',
       authorization: `Bearer stub:${subject}`,
@@ -275,6 +273,10 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     }
     return res;
   };
+  const send = (path: string, method: Method, body?: unknown): Promise<Response> =>
+    method === 'GET'
+      ? request(path, method)
+      : databaseChanges.watch({ workspaceId, subject }, () => request(path, method, body));
   const requestJson = async <T>(
     path: string,
     method: 'GET' | 'POST' | 'PATCH' | 'PUT',

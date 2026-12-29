@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ApiClientError } from '../src/api.js';
+import { ApiClientError, formatRequestError } from '../src/api.js';
 import type { DatabaseViewDto, UpdateDatabaseViewRequest } from '../src/database-client.js';
 import {
   isViewNotFound,
@@ -128,6 +128,24 @@ describe('updateStoredView', () => {
       (e: unknown) => e,
     );
     expect(isViewNotFound(error)).toBe(true);
+    expect(formatRequestError(error)).toContain('use Save view to store them in a new view');
     expect(updates).toEqual([]);
+  });
+
+  it.each([
+    ['view_not_found', 404, 'use Save view to store them in a new view'],
+    ['data_source_not_found', 404, 'From the API'],
+    ['view_name_conflict', 409, 'From the API'],
+  ])('reports %s of the update itself', async (code, status, message) => {
+    const { client } = fakeClient([view('a', 0, { filters: [], sorts: [] })]);
+    const failing: UpdateViewClient = {
+      ...client,
+      updateView: () => Promise.reject(new ApiClientError('From the API', status, code)),
+    };
+    const error: unknown = await updateStoredView(failing, 'ds', 'a', controls).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toMatchObject({ status, code });
+    expect(formatRequestError(error)).toContain(message);
   });
 });

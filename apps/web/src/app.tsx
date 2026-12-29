@@ -13,6 +13,7 @@ import { WorkspaceSwitcher } from './components/workspace-switcher.js';
 import { PageContentEditor } from './components/page-content-editor.js';
 import { PendingContentSaveAlert } from './components/pending-content-save-alert.js';
 import { DatabasePanel } from './components/database-panel.js';
+import { LostDatabaseChangeAlert } from './components/lost-database-change-alert.js';
 import { PageSharingPanel } from './components/page-sharing-panel.js';
 import { ImportPanel } from './components/import-panel.js';
 import { PageSearchPanel } from './components/page-search-panel.js';
@@ -42,6 +43,7 @@ export function App({ store }: { readonly store: ShellStore }) {
       ? `${selectedWorkspaceId}:${selectedPageId}:${subject}:${selectedPage?.parentId ?? ''}`
       : null;
   const [breadcrumbsState, setBreadcrumbsState] = useState<BreadcrumbsState | null>(null);
+  const [editDenials, setEditDenials] = useState(0);
 
   useEffect(() => {
     if (selectedWorkspaceId === null || selectedPageId === null || scopeKey === null) return;
@@ -78,6 +80,11 @@ export function App({ store }: { readonly store: ShellStore }) {
     void store.refreshPages({ workspaceId: selectedWorkspaceId, subject });
   };
 
+  const closePage = (pageId: string): void => {
+    if (selectedWorkspaceId === null) return;
+    void store.endPageAccess({ workspaceId: selectedWorkspaceId, pageId, subject });
+  };
+
   return (
     <div className="nn-shell">
       <style>{themeCss() + SHELL_CSS}</style>
@@ -93,6 +100,11 @@ export function App({ store }: { readonly store: ShellStore }) {
           {state.mutationError !== null ? (
             <div role="alert" data-state="mutation-error">
               {state.mutationError}
+            </div>
+          ) : null}
+          {state.accessEndedNotice ? (
+            <div role="alert" data-state="page-access-ended">
+              The page you had open was closed. It was deleted, or you no longer have access to it.
             </div>
           ) : null}
           {state.selectedWorkspaceId === null ? (
@@ -179,6 +191,7 @@ export function App({ store }: { readonly store: ShellStore }) {
         </section>
         {state.selectedWorkspaceId !== null ? (
           <PageSearchPanel
+            key={`search:${state.accessEndings}`}
             workspaceId={state.selectedWorkspaceId}
             subject={state.subject}
             onSelectPage={(pageId) => store.send({ type: 'node/selected', pageId })}
@@ -207,13 +220,15 @@ export function App({ store }: { readonly store: ShellStore }) {
               pageId={state.selectedId}
               subject={state.subject}
               onLocalEdit={(pageId) => store.send({ type: 'page/edited', pageId })}
+              onReadDenied={closePage}
+              onEditDenied={() => setEditDenials((count) => count + 1)}
             />
           </section>
         ) : null}
         {state.selectedWorkspaceId !== null && state.selectedId !== null ? (
           <section aria-label="Page sharing">
             <PageSharingPanel
-              key={`${state.selectedWorkspaceId}:${state.selectedId}:${state.subject}`}
+              key={`${state.selectedWorkspaceId}:${state.selectedId}:${state.subject}:${editDenials}`}
               workspaceId={state.selectedWorkspaceId}
               pageId={state.selectedId}
               subject={state.subject}
@@ -221,8 +236,16 @@ export function App({ store }: { readonly store: ShellStore }) {
           </section>
         ) : null}
         {state.selectedWorkspaceId !== null ? (
+          <LostDatabaseChangeAlert
+            key={`lost-change:${state.selectedWorkspaceId}:${state.subject}`}
+            workspaceId={state.selectedWorkspaceId}
+            subject={state.subject}
+            panelRestarts={state.accessEndings}
+          />
+        ) : null}
+        {state.selectedWorkspaceId !== null ? (
           <DatabasePanel
-            key={'database:' + state.selectedWorkspaceId + ':' + state.subject}
+            key={`database:${state.selectedWorkspaceId}:${state.subject}:${state.accessEndings}`}
             workspaceId={state.selectedWorkspaceId}
             subject={state.subject}
           />

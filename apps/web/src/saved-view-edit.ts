@@ -34,6 +34,14 @@ export function isViewNotFound(error: unknown): boolean {
   return error instanceof ApiClientError && error.status === 404 && error.code === 'view_not_found';
 }
 
+function viewGone(): ApiClientError {
+  return new ApiClientError(
+    'View not found: it was deleted. The filter and sort of the table are kept; use Save view to store them in a new view',
+    404,
+    'view_not_found',
+  );
+}
+
 /** Reads the view again first, so a newer name or a second filter of another user is not lost. */
 export async function updateStoredView(
   client: UpdateViewClient,
@@ -43,12 +51,16 @@ export async function updateStoredView(
 ): Promise<ViewUpdateResult> {
   const views = await client.listViews(dataSourceId);
   const stored = views.find((view) => view.id === viewId);
-  if (stored === undefined) throw new ApiClientError('View not found', 404, 'view_not_found');
+  if (stored === undefined) throw viewGone();
   const error = viewUpdateRefusal(stored.config);
   if (error !== null) return { views, error };
-  const updated = await client.updateView(dataSourceId, viewId, {
-    name: stored.name,
-    config: controlsToViewConfig(controls),
-  });
+  const updated = await client
+    .updateView(dataSourceId, viewId, {
+      name: stored.name,
+      config: controlsToViewConfig(controls),
+    })
+    .catch((err: unknown) => {
+      throw isViewNotFound(err) ? viewGone() : err;
+    });
   return { views: putView(views, updated), error: null };
 }

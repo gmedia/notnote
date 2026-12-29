@@ -5,6 +5,8 @@ import StarterKit from '@tiptap/starter-kit';
 import { Collaboration, isChangeOrigin } from '@tiptap/extension-collaboration';
 import * as Y from 'yjs';
 import { createDoc } from '../safe-update.js';
+import { isAccessDenied } from '../api.js';
+import { PageAccess } from '../page-access.js';
 import { ContentSaveTracker, createPageUpdatesClient } from '../page-content-sync.js';
 import {
   CONTENT_FIELD,
@@ -28,6 +30,8 @@ import { filterSlashCommands, parseSlashTrigger } from '../slash-menu.js';
 import type { SlashCommandId, SlashTrigger } from '../slash-menu.js';
 import { isToolbarActionActive, runToolbarAction } from '../format-toolbar.js';
 import { FormatToolbar } from './format-toolbar.js';
+import { PageContentStatus } from './page-content-status.js';
+import type { ContentStatus, ReadOnlyState } from './page-content-status.js';
 
 type Props = {
   readonly workspaceId: string;
@@ -35,8 +39,11 @@ type Props = {
   readonly subject: string;
   readonly collabUrl?: string;
   readonly onLocalEdit?: (pageId: string) => void;
+  /** The user can no longer read this page, so its owner must remove it from the screen. */
+  readonly onReadDenied?: (pageId: string) => void;
+  /** The user can no longer edit this page. It stays open, but read-only. */
+  readonly onEditDenied?: () => void;
 };
-type Status = 'loading' | 'ready' | 'dirty' | 'saving' | 'saved' | 'error';
 type MenuState = { readonly query: string };
 
 function readTrigger(editor: Editor): SlashTrigger {
@@ -91,13 +98,20 @@ export function PageContentEditor({
   subject,
   collabUrl,
   onLocalEdit,
+  onReadDenied,
+  onEditDenied,
 }: Props): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const saveRef = useRef<(() => void) | null>(null);
   const onLocalEditRef = useRef(onLocalEdit);
   onLocalEditRef.current = onLocalEdit;
-  const [status, setStatus] = useState<Status>('loading');
+  const onReadDeniedRef = useRef(onReadDenied);
+  onReadDeniedRef.current = onReadDenied;
+  const onEditDeniedRef = useRef(onEditDenied);
+  onEditDeniedRef.current = onEditDenied;
+  const [status, setStatus] = useState<ContentStatus>('loading');
+  const [readOnly, setReadOnly] = useState<ReadOnlyState | null>(null);
   const [collabState, setCollabState] = useState<CollabStatus>('closed');
   const rawCollabBase = collabUrl ?? resolveCollabBaseUrl();
   const collabTarget =
@@ -150,13 +164,30 @@ export function PageContentEditor({
         pageDeleted = true;
       },
     );
+    const hasUnsentEdits = (): boolean =>
+      tracker.hasUnqueuedEdits && (session === undefined || session.hasUnconfirmedEdits);
+    const access = new PageAccess({
+      client,
+      onEditDenied: () => {
+        if (cancelled) return;
+        editor?.setEditable(false);
+        closeMenu();
+        setReadOnly({ hasUnsentEdits: hasUnsentEdits() });
+        onEditDeniedRef.current?.();
+      },
+      onReadDenied: () => onReadDeniedRef.current?.(pageId),
+    });
     const syncUnloadGuard = (): void => contentUnloadGuard.syncTracker(tracker, !cancelled);
     const tracker = new ContentSaveTracker({
       getEncoded: () => encodeStateUpdate(ydoc),
       append: (encoded) =>
         appendWithConcurrentFlush(
           encoded,
-          (value) => client.append(value),
+          (value) =>
+            client.append(value).catch((error: unknown) => {
+              if (isAccessDenied(error)) access.editDenied();
+              throw error;
+            }),
           () => (session === undefined ? Promise.resolve() : session.flush()),
         ),
       onChange: (next, saving) => {
@@ -209,22 +240,26 @@ export function PageContentEditor({
       const restored = restoreQueued();
       const load = restored ? loadPageContentAtOnce : loadPageContent;
       const loading = load(ydoc, (after, limit) => client.replay(after, limit));
+      const onLoadError = (error: unknown): void => {
+        if (cancelled) return;
+        setStatus('error');
+        if (isAccessDenied(error)) access.readDenied();
+      };
       if (restored) {
-        loading.catch(() => {
-          if (!cancelled) setStatus('error');
-        });
+        loading.catch(onLoadError);
       } else {
         try {
           await loading;
-        } catch {
-          if (!cancelled) setStatus('error');
+        } catch (error) {
+          onLoadError(error);
           return;
         }
       }
       if (cancelled || hostRef.current === null) return;
       const collab = Collaboration.configure({ document: ydoc, field: CONTENT_FIELD });
       const extensions = [StarterKit.configure({ undoRedo: false }), collab];
-      editor = new Editor({ element: hostRef.current, extensions });
+      const editable = access.level === 'edit';
+      editor = new Editor({ element: hostRef.current, extensions, editable });
       editorRef.current = editor;
       const instance = editor;
       const dom = instance.view.dom;
@@ -311,6 +346,7 @@ export function PageContentEditor({
             onStatus: (next) => {
               if (!cancelled) setCollabState(next);
             },
+            onAccessDenied: () => access.editDenied(),
           });
           session.start();
         } catch {
@@ -327,10 +363,18 @@ export function PageContentEditor({
         setStatus(tracker.state);
       }
     };
+    const onOnline = (): void => session?.retryNow();
+    window.addEventListener('online', onOnline);
+    access.start();
     void mount();
     return () => {
       cancelled = true;
-      if (tracker.hasUnqueuedEdits && !pageDeleted) void contentSaveOutbox.enqueue(captureSave());
+      window.removeEventListener('online', onOnline);
+      access.stop();
+      if (tracker.hasUnqueuedEdits && !pageDeleted) {
+        if (access.level === 'edit') void contentSaveOutbox.enqueue(captureSave());
+        else if (hasUnsentEdits()) contentSaveOutbox.hold(captureSave());
+      }
       unsubscribeOutbox();
       if (!tracker.isSaving) unsubscribeDiscard();
       syncUnloadGuard();
@@ -356,28 +400,21 @@ export function PageContentEditor({
       toolbarEditor.off('transaction', onTx);
     };
   }, [toolbarEditor]);
-  const disabled = status === 'loading' || status === 'saving' || (status === 'error' && !loaded);
-  const label =
-    status === 'loading' || status === 'saved'
-      ? { loading: 'Loading content...', saved: 'Saved' }[status]
-      : { ready: 'Ready', dirty: 'Unsaved changes', saving: 'Saving...', error: 'Error' }[status];
+  const disabled =
+    readOnly !== null ||
+    status === 'loading' ||
+    status === 'saving' ||
+    (status === 'error' && !loaded);
   return (
     <>
-      <div data-testid="content-status" role="status" data-state={status}>
-        {label}
-      </div>
-      {collabTarget !== null ? (
-        <div data-testid="collab-status" role="status" data-state={collabState}>
-          {collabState === 'open'
-            ? 'Live sync'
-            : collabState === 'connecting'
-              ? 'Connecting...'
-              : 'Sync offline'}
-        </div>
-      ) : null}
+      <PageContentStatus
+        status={status}
+        collabState={collabTarget === null ? null : collabState}
+        readOnly={readOnly}
+      />
       <div style={{ position: 'relative' }}>
         <FormatToolbar
-          disabled={!loaded || toolbarEditor === null}
+          disabled={!loaded || toolbarEditor === null || readOnly !== null}
           isActionActive={(id) =>
             toolbarEditor === null ? false : isToolbarActionActive(toolbarEditor, id)
           }

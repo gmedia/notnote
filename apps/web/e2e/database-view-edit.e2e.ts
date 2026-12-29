@@ -75,6 +75,8 @@ async function addRow(panel: Locator, name: string, score: string): Promise<void
   await expect(panel.getByRole('cell', { name, exact: true })).toBeVisible();
 }
 
+const listRequest = { method: 'GET', path: '/views', body: null };
+
 function editUi(page: Page) {
   const panel = page.locator('section[aria-label="Databases"]');
   const button = (name: string) => panel.getByRole('button', { name, exact: true });
@@ -127,11 +129,21 @@ function viewsApi(request: APIRequestContext, workspaceId: string, dataSourceId:
   };
 }
 
-function recordViewRequests(page: Page): Array<{ method: string; body: unknown }> {
-  const sent: Array<{ method: string; body: unknown }> = [];
+interface ViewRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly body: unknown;
+}
+
+/** Records every request for views; the path starts at `/views`. */
+function recordViewRequests(page: Page): ViewRequest[] {
+  const sent: ViewRequest[] = [];
   page.on('request', (request) => {
-    if (!new URL(request.url()).pathname.includes('/views')) return;
-    sent.push({ method: request.method(), body: request.postDataJSON() as unknown });
+    const { pathname } = new URL(request.url());
+    const start = pathname.indexOf('/views');
+    if (start === -1) return;
+    const body = request.postDataJSON() as unknown;
+    sent.push({ method: request.method(), path: pathname.slice(start), body });
   });
   return sent;
 }
@@ -150,7 +162,7 @@ test('renames a view, keeps it after a reload and reports a name conflict', asyn
   const ui = editUi(page);
   const ds = await createDatabase(ui.panel, 'Tasks');
   const api = viewsApi(request, workspaceId, ds);
-  await api.create('Frist');
+  const id = await api.create('Frist');
   await api.create('Second');
   await reopen(page, workspaceId);
   const buttons = [ui.rename, ui.update, ui.duplicate];
@@ -181,7 +193,7 @@ test('renames a view, keeps it after a reload and reports a name conflict', asyn
   await expect(ui.selected).toHaveText('First');
   await expect(ui.name).toHaveValue('');
   await expect(ui.error).toHaveCount(0);
-  expect(sent).toEqual([{ method: 'PUT', body: { name: 'First' } }]);
+  expect(sent).toEqual([{ method: 'PUT', path: `/views/${id}`, body: { name: 'First' } }]);
 
   for (const button of [ui.rename, ui.duplicate]) {
     await ui.name.fill('Second');
@@ -212,12 +224,15 @@ test('updates the filter and sort of a view and applies them after a reload', as
   await reopen(page, workspaceId);
   await ui.select.selectOption({ label: 'Scores' });
   await api.put(id, { name: 'Good scores' });
+  await expect(ui.options).toHaveText(['Select a saved view', 'Scores', 'Other']);
+  const sent = recordViewRequests(page);
 
   await ui.setFilter('lt', '');
   await ui.name.fill('Unused');
   await ui.update.click();
   await expect(ui.error).toBeVisible();
   await expect(ui.name).toHaveValue('Unused');
+  expect(sent).toEqual([]);
   expect((await api.list())[0]?.config.filters).toEqual([range.filters[0]]);
 
   await ui.setFilter('lt', '8');
@@ -228,6 +243,11 @@ test('updates the filter and sort of a view and applies them after a reload', as
   await expect(ui.selected).toHaveText('Good scores');
   await expect(ui.name).toHaveValue('');
   await expect(ui.error).toHaveCount(0);
+  const config = { filters: [{ prop: 'Score', op: 'lt', value: '8' }], sorts: range.sorts };
+  expect(sent).toEqual([
+    listRequest,
+    { method: 'PUT', path: `/views/${id}`, body: { name: 'Good scores', config } },
+  ]);
 
   await reopen(page, workspaceId);
   await expect(ui.titles).toHaveCount(3);
@@ -295,7 +315,7 @@ test('a view with two filters is renamed without loss and never overwritten', as
   const ui = editUi(page);
   const ds = await createDatabase(ui.panel, 'Tasks');
   const api = viewsApi(request, workspaceId, ds);
-  await api.create('Range', range);
+  const rangeId = await api.create('Range', range);
   const changedId = await api.create('Changed elsewhere');
   await reopen(page, workspaceId);
   await ui.select.selectOption({ label: 'Range' });
@@ -304,11 +324,16 @@ test('a view with two filters is renamed without loss and never overwritten', as
   await expect(ui.selected).toHaveText('Middle');
   expect((await api.list())[0]).toMatchObject({ name: 'Middle', config: range });
 
-  await api.put(changedId, { name: 'Changed elsewhere', config: range });
+  await api.put(changedId, { name: 'Renamed elsewhere', config: range });
+  await expect(ui.options).toHaveText(['Select a saved view', 'Middle', 'Changed elsewhere']);
   const sent = recordViewRequests(page);
   await ui.setFilter('gt', '1');
-  for (const label of ['Middle', 'Changed elsewhere']) {
-    await ui.select.selectOption({ label });
+  for (const [id, label] of [
+    [changedId, 'Renamed elsewhere'],
+    [rangeId, 'Middle'],
+  ] as const) {
+    sent.length = 0;
+    await ui.select.selectOption(id);
     await expect(ui.error).toHaveCount(0);
     await ui.update.click();
     await expect(ui.error).toHaveAttribute('role', 'alert');
@@ -316,8 +341,9 @@ test('a view with two filters is renamed without loss and never overwritten', as
       'This view cannot be updated: it has 2 filters, but the table supports only one',
     );
     await expect(ui.selected).toHaveText(label);
+    await expect(ui.update).toBeEnabled();
+    expect(sent).toEqual([listRequest]);
   }
-  expect(sent.map((entry) => entry.method)).toEqual(['GET', 'GET']);
   expect((await api.list()).map((view) => view.config)).toEqual([range, range]);
 });
 
@@ -333,12 +359,20 @@ test('a view that was deleted meanwhile disappears from the list', async ({ page
   await reopen(page, workspaceId);
   for (const id of ids) await api.remove(id);
 
+  await ui.setFilter('gt', '1');
   await ui.name.fill('Typed name');
+  const sent = recordViewRequests(page);
   for (const action of actions) {
+    sent.length = 0;
     await ui.select.selectOption({ label: `For ${action}` });
     await expect(ui.error).toHaveCount(0);
     await ui.button(action).click();
-    await expect(ui.error).toHaveText('View not found');
+    await expect(ui.error).toHaveText(
+      action === 'Update view'
+        ? 'View not found: it was deleted. The filter and sort of the table are kept; use Save view to store them in a new view'
+        : 'View not found',
+    );
+    if (action === 'Update view') expect(sent).toEqual([listRequest]);
     await expect(ui.options.filter({ hasText: action })).toHaveCount(0);
     await expect(ui.options.filter({ hasText: 'Kept' })).toHaveCount(1);
     await expect(ui.select).toHaveValue('');
@@ -346,4 +380,11 @@ test('a view that was deleted meanwhile disappears from the list', async ({ page
     await expect(ui.name).toHaveValue('Typed name');
   }
   await expect(ui.options).toHaveText(['Select a saved view', 'Kept']);
+
+  await ui.save.click();
+  await expect(ui.selected).toHaveText('Typed name');
+  expect((await api.list())[1]).toMatchObject({
+    name: 'Typed name',
+    config: { filters: [{ prop: 'Score', op: 'gt', value: '1' }], sorts: [] },
+  });
 });
