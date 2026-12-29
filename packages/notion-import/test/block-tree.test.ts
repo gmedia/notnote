@@ -11,6 +11,13 @@ function block(id: string, hasChildren = false, type = 'paragraph'): NotionBlock
   return { object: 'block', id, type, has_children: hasChildren };
 }
 
+function syncedCopy(id: string, originalId: unknown): NotionBlock {
+  return {
+    ...block(id, true, 'synced_block'),
+    synced_block: { synced_from: { type: 'block_id', block_id: originalId } },
+  };
+}
+
 function lists(entries: Record<string, readonly NotionBlock[]>): Lists {
   return new Map(Object.entries(entries));
 }
@@ -321,10 +328,7 @@ describe('fetchBlockTree skipped children', () => {
 
   it('reads a synced copy next to its original, although the IDs repeat', async () => {
     const original = { ...block('original', true, 'synced_block'), synced_block: {} };
-    const copy = {
-      ...block('copy', true, 'synced_block'),
-      synced_block: { synced_from: { block_id: 'original' } },
-    };
+    const copy = syncedCopy('copy', 'original');
     const shared = [block('shared', true)];
     const client = fakeClient(
       lists({
@@ -343,6 +347,75 @@ describe('fetchBlockTree skipped children', () => {
       ['shared', 'copy', 2],
       ['text', 'shared', 3],
     ]);
+    expect(tree.skipped).toEqual([]);
+  });
+
+  it('uses the copy as parent when the original is on another page', async () => {
+    const client = fakeClient(
+      lists({ [PAGE]: [syncedCopy('copy', 'elsewhere')], copy: [block('x'), block('y')] }),
+    );
+    const tree = await fetchBlockTree(client, PAGE);
+    expect(tree.nodes.map((node) => [node.id, node.parentId, node.position])).toEqual([
+      ['copy', null, 0],
+      ['x', 'copy', 0],
+      ['y', 'copy', 1],
+    ]);
+    expect(tree.skipped).toEqual([]);
+  });
+
+  it('does not follow a synced copy below its original', async () => {
+    const original = { ...block('original', true, 'synced_block'), synced_block: {} };
+    const client = fakeClient(
+      lists({
+        [PAGE]: [original],
+        original: [block('text'), block('column', true)],
+        column: [syncedCopy('copy', 'original')],
+      }),
+    );
+    const tree = await fetchBlockTree(client, PAGE);
+    expect(ids(tree)).toEqual(['original', 'text', 'column', 'copy']);
+    expect(tree.skipped).toEqual([{ id: 'copy', reason: 'cycle' }]);
+    expect(client.requests).toEqual([PAGE, 'original', 'column']);
+  });
+
+  it('does not follow the original or another copy of it below a copy', async () => {
+    const client = fakeClient(
+      lists({
+        [PAGE]: [syncedCopy('copy', 'original')],
+        copy: [block('original', true, 'synced_block'), syncedCopy('copy-2', 'original')],
+      }),
+    );
+    const tree = await fetchBlockTree(client, PAGE);
+    expect(tree.skipped).toEqual([
+      { id: 'original', reason: 'cycle' },
+      { id: 'copy-2', reason: 'cycle' },
+    ]);
+    expect(client.requests).toEqual([PAGE, 'copy']);
+  });
+
+  it('finds a repeated block ID also when the synced originals differ', async () => {
+    const client = fakeClient(
+      lists({ [PAGE]: [syncedCopy('a', 'one')], a: [syncedCopy('a', 'two'), block('a', true)] }),
+    );
+    const tree = await fetchBlockTree(client, PAGE);
+    expect(tree.skipped).toEqual([
+      { id: 'a', reason: 'cycle' },
+      { id: 'a', reason: 'cycle' },
+    ]);
+    expect(client.requests).toEqual([PAGE, 'a']);
+  });
+
+  it('reads a synced block without a usable original ID like any other block', async () => {
+    const client = fakeClient(
+      lists({
+        [PAGE]: [syncedCopy('a', 7), { ...block('b', true, 'synced_block'), synced_block: null }],
+        a: [syncedCopy('a1', 7)],
+        a1: [block('a2')],
+        b: [block('b1')],
+      }),
+    );
+    const tree = await fetchBlockTree(client, PAGE);
+    expect(ids(tree)).toEqual(['a', 'a1', 'a2', 'b', 'b1']);
     expect(tree.skipped).toEqual([]);
   });
 });
@@ -375,6 +448,50 @@ describe('fetchBlockTree errors', () => {
     const error = await rejectionOf(fetchBlockTree(client, PAGE));
     expect(error).toBeInstanceOf(NotNoteError);
     expect(error).toMatchObject({ code: 'invalid_response' });
+  });
+
+  it.each([
+    ['in a list that does not fit', { [PAGE]: [block('a', true)], a: [block('a1')] }, 'a', 2],
+    ['after maxBlocks is reached', { [PAGE]: [block('a', true), block('b')] }, PAGE, 2],
+    [
+      'in a later list of the group',
+      { [PAGE]: [block('a', true), block('c', true)], a: [block('a1')], c: [] },
+      'c',
+      3,
+    ],
+  ])('rejects a malformed block %s', async (_, entries, brokenList, maxBlocks) => {
+    const source = new Map<string, readonly NotionBlock[]>(Object.entries(entries));
+    source.set(brokenList, [...childrenOf(source, brokenList), { id: 'x', type: 'paragraph' }]);
+    const error = await rejectionOf(fetchBlockTree(fakeClient(source), PAGE, { maxBlocks }));
+    expect(error).toBeInstanceOf(NotNoteError);
+    expect(error).toMatchObject({ code: 'invalid_response' });
+  });
+
+  it.each<[string, string, () => Promise<NotionBlock[]>]>([
+    [
+      'throws',
+      'failed at once',
+      () => {
+        throw new Error('failed at once');
+      },
+    ],
+    ['rejects at once', 'failed at once', () => Promise.reject(new Error('failed at once'))],
+    [
+      'answers at once with a malformed block',
+      'Notion block must have',
+      () => Promise.resolve([{ id: 'x' }]),
+    ],
+  ])('starts no other request of the group when one %s', async (_, message, respond) => {
+    const requests: string[] = [];
+    const client = {
+      listBlockChildren: (id: string): Promise<NotionBlock[]> => {
+        requests.push(id);
+        return id === 'b' ? respond() : Promise.resolve(childrenOf(WIDE, id));
+      },
+    };
+    await expect(fetchBlockTree(client, PAGE, { concurrency: 4 })).rejects.toThrow(message);
+    await settle();
+    expect(requests).toEqual([PAGE, 'a', 'b']);
   });
 
   it('passes a client error on unchanged and starts no further request', async () => {

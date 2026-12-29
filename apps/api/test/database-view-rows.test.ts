@@ -35,6 +35,7 @@ const PROPS = [
   { name: 'Notes', type: 'text' as const },
   { name: 'Score', type: 'number' as const },
   { name: 'Done', type: 'checkbox' as const },
+  { name: 'Tags', type: 'multi_select' as const },
 ];
 const TYPES: ReadonlyMap<string, string> = new Map(PROPS.map((p) => [p.name, p.type]));
 const BASE =
@@ -61,7 +62,7 @@ const STALE_CONFIGS: readonly unknown[] = [
   { filters: 'none' },
   { filters: null },
   { sorts: [{ prop: 'Gone', order: 'asc' }] },
-  { sorts: [{ prop: 'Done', order: 'asc' }] },
+  { sorts: [{ prop: 'Tags', order: 'asc' }] },
   { sorts: [{ prop: 'Name', order: 'up' }] },
   { sorts: [{ prop: 'Name' }] },
   { sorts: [{ prop: 'Name', order: 'asc' }, null] },

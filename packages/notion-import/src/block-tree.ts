@@ -48,6 +48,8 @@ interface ParsedBlock {
   readonly id: string;
   readonly type: string;
   readonly hasChildren: boolean;
+  /** The block that owns the children: the original for a synced copy, else the block itself. */
+  readonly contentId: string;
   readonly block: NotionBlock;
 }
 
@@ -55,6 +57,7 @@ interface ParsedBlock {
 interface TreeEntry {
   readonly id: string;
   readonly idKey: string;
+  readonly contentKey: string;
   readonly depth: number;
   readonly parent: TreeEntry | null;
   readonly node: BlockTreeNode | null;
@@ -67,7 +70,7 @@ interface TreeEntry {
  *
  * Children lists are requested in groups of at most `concurrency` and added in a fixed order, so
  * neither the tree nor the set of requests depends on which answer arrives first. The first error
- * rejects the promise, and no later group starts.
+ * rejects the promise, and no further request starts, also not in the same group.
  *
  * `maxBlocks` never cuts a children list in half. The first list that does not fit ends the
  * reading: its block and every block still waiting get the reason `max_blocks`. Upper levels are
@@ -75,7 +78,8 @@ interface TreeEntry {
  * and the entry has the ID of the page.
  *
  * Node IDs can repeat, because Notion returns the original blocks as children of a copied
- * `synced_block`. Use the document order with `depth` to tell such nodes apart.
+ * `synced_block`. Use the document order with `depth` to tell such nodes apart. Their `parentId` is
+ * the copy, because the original can be on another page and then is not in `nodes`.
  */
 export async function fetchBlockTree(
   client: Pick<NotionClient, 'listBlockChildren'>,
@@ -87,15 +91,39 @@ export async function fetchBlockTree(
   const concurrency = positiveInteger('concurrency', options.concurrency, DEFAULT_CONCURRENCY);
   const { signal } = options;
 
+  let hasFailed = false;
+
+  /** Checks every block of the answer, also when the list does not fit into `maxBlocks`. */
   const readChildren = async (parent: TreeEntry): Promise<readonly ParsedBlock[]> => {
-    signal?.throwIfAborted();
-    const blocks = await client.listBlockChildren(parent.id);
-    return blocks.map(parseBlock);
+    try {
+      signal?.throwIfAborted();
+      const blocks = await client.listBlockChildren(parent.id);
+      return blocks.map(parseBlock);
+    } catch (error) {
+      hasFailed = true;
+      throw error;
+    }
+  };
+
+  const readGroup = async (
+    group: readonly TreeEntry[],
+  ): Promise<readonly (readonly ParsedBlock[])[]> => {
+    const answers: Promise<readonly ParsedBlock[]>[] = [];
+    for (const parent of group) {
+      if (hasFailed) {
+        break;
+      }
+      answers.push(readChildren(parent));
+      // Lets a request that failed at once set `hasFailed` before the next one starts.
+      await Promise.resolve();
+    }
+    return Promise.all(answers);
   };
 
   const page: TreeEntry = {
     id: pageId,
     idKey: comparableId(pageId),
+    contentKey: comparableId(pageId),
     depth: 0,
     parent: null,
     node: null,
@@ -109,7 +137,7 @@ export async function fetchBlockTree(
 
   while (next < waiting.length && !isFull) {
     const group = waiting.slice(next, next + concurrency);
-    const answers = await untilAborted(Promise.all(group.map(readChildren)), signal);
+    const answers = await untilAborted(readGroup(group), signal);
     signal?.throwIfAborted();
 
     for (const [index, blocks] of answers.entries()) {
@@ -161,7 +189,19 @@ function parseBlock(block: NotionBlock): ParsedBlock {
       'Notion block must have a string id, a string type and a boolean has_children',
     );
   }
-  return { id, type, hasChildren, block };
+  return { id, type, hasChildren, contentId: originalId(block) ?? id, block };
+}
+
+function originalId(block: NotionBlock): string | null {
+  if (block['type'] !== 'synced_block') {
+    return null;
+  }
+  const source = property(property(block['synced_block'], 'synced_from'), 'block_id');
+  return typeof source === 'string' ? source : null;
+}
+
+function property(value: unknown, key: string): unknown {
+  return typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined;
 }
 
 function createEntry(parsed: ParsedBlock, position: number, parent: TreeEntry): TreeEntry {
@@ -171,6 +211,7 @@ function createEntry(parsed: ParsedBlock, position: number, parent: TreeEntry): 
   return {
     id,
     idKey: comparableId(id),
+    contentKey: comparableId(parsed.contentId),
     depth,
     parent,
     node: { id, parentId, position, depth, block },
@@ -182,6 +223,9 @@ function createEntry(parsed: ParsedBlock, position: number, parent: TreeEntry): 
 /**
  * The type decides first: children that belong elsewhere or cannot be read are never requested, so
  * `separate_page` and `unsupported` win over `cycle`, and `cycle` wins over `max_depth`.
+ *
+ * A synced copy has its own ID but the children of its original. Below that original it would
+ * repeat the content that is being read, so the owner of the children is compared too.
  */
 function reasonNotToRead(
   entry: TreeEntry,
@@ -195,7 +239,7 @@ function reasonNotToRead(
     return 'unsupported';
   }
   for (let ancestor = entry.parent; ancestor !== null; ancestor = ancestor.parent) {
-    if (ancestor.idKey === entry.idKey) {
+    if (ancestor.idKey === entry.idKey || ancestor.contentKey === entry.contentKey) {
       return 'cycle';
     }
   }

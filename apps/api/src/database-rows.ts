@@ -222,6 +222,21 @@ export type CompiledListRowsSql = { sql: string; params: readonly unknown[] };
 export type ValidatedRowValues = { values: RowValues; pageTitle: string };
 
 const TYPE_SET: ReadonlySet<string> = new Set<string>(DATABASE_PROPERTY_TYPES);
+/** Every type with one comparable value, so all of them except `multi_select`. */
+const SORTABLE_TYPES: ReadonlySet<DatabasePropertyType> = new Set<DatabasePropertyType>([
+  'title',
+  'text',
+  'number',
+  'checkbox',
+  'select',
+  'status',
+  'date',
+  'url',
+  'email',
+  'phone',
+]);
+/** Shared by both stores, so they agree on which stored dates can be sorted. */
+export const SORTABLE_DATE_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const OP_SET: ReadonlySet<string> = new Set<string>(ROW_FILTER_OPS);
 const NUL = String.fromCharCode(0);
 const BASE_SQL =
@@ -598,7 +613,7 @@ export function toViewRowsResult(
 }
 
 function validateSort(prop: string, order: string, propType: string | undefined): ListRowsSort {
-  if (propType !== 'title' && propType !== 'text' && propType !== 'number')
+  if (!isDatabasePropertyType(propType) || !SORTABLE_TYPES.has(propType))
     return bad('invalid_query', 'sortProp');
   if (order !== 'asc' && order !== 'desc') return bad('invalid_query', 'Bad order');
   return { prop, order, type: propType };
@@ -1079,18 +1094,43 @@ export function matchesValidatedFilter(
   }
 }
 
+/**
+ * `title` and `text` keep the default null order of Postgres. Every other type is guarded by its JSON
+ * type, so a stored value that cannot be used is `NULL`, never fails a cast, and always comes last.
+ */
 function sortFragment(sort: ListRowsSort, bind: (v: unknown) => string): string {
   const k = bind(sort.prop);
-  if (sort.type === 'number')
-    return (
-      'CASE WHEN jsonb_typeof(r.values -> ' +
-      k +
-      ") = 'number' THEN (r.values ->> " +
-      k +
-      ')::numeric END' +
-      (sort.order === 'desc' ? ' DESC NULLS LAST' : ' ASC NULLS LAST')
-    );
-  return '(r.values ->> ' + k + ')' + (sort.order === 'desc' ? ' DESC' : ' ASC');
+  const text = '(r.values ->> ' + k + ')';
+  const direction = sort.order === 'desc' ? ' DESC' : ' ASC';
+  const guarded = (jsonType: 'number' | 'boolean' | 'string', value: string): string =>
+    'CASE WHEN jsonb_typeof(r.values -> ' +
+    k +
+    ") = '" +
+    jsonType +
+    "' THEN " +
+    value +
+    ' END' +
+    direction +
+    ' NULLS LAST';
+  switch (sort.type) {
+    case 'number':
+      return guarded('number', text + '::numeric');
+    case 'checkbox':
+      return guarded('boolean', text + '::boolean');
+    case 'date':
+      return guarded(
+        'string',
+        'substring(' + text + " from '" + SORTABLE_DATE_PATTERN.source + "')",
+      );
+    case 'select':
+    case 'status':
+    case 'url':
+    case 'email':
+    case 'phone':
+      return guarded('string', 'NULLIF(' + text + ", '')");
+    default:
+      return text + direction;
+  }
 }
 
 function selectRowsSql(
