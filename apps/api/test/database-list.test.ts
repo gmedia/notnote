@@ -339,7 +339,7 @@ it('returns clean 404 data_source_not_found when listDatabases is undefined and 
 it('assembles Postgres lists in one tx with exact SQL, default DS, type filter and numeric sort', async () => {
   const [ws, dbA, dbB, dsA1, dsB1, dsB2] = [uuid(), uuid(), uuid(), uuid(), uuid(), uuid()];
   const Q1 =
-    'SELECT id, title FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
+    'SELECT id, title, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $2) AS access_level FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
   const Q2 =
     'SELECT id, database_id FROM data_sources WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
   const Q3 =
@@ -382,7 +382,7 @@ it('assembles Postgres lists in one tx with exact SQL, default DS, type filter a
   expect(sqls).toEqual([...HEAD, Q1, Q2, Q3, 'COMMIT']);
   expect(f.queries[1]?.params).toEqual([ws]);
   expect(f.queries[2]?.params).toEqual([ws, 'user-1']);
-  expect(f.queries.slice(3, 6).map((q) => q.params)).toEqual([[ws], [ws], [ws]]);
+  expect(f.queries.slice(3, 6).map((q) => q.params)).toEqual([[ws, 'user-1'], [ws], [ws]]);
   expect(f.connect).toHaveBeenCalledTimes(1);
   expect(f.releases).toEqual([false]);
   const firstProp = r1[0]?.properties[0];

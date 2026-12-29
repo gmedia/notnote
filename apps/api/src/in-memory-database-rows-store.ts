@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
+import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
   firstTitleProperty,
   isDatabaseGrantLevel,
@@ -145,7 +147,7 @@ export function createInMemoryDatabaseRowsStore(
   const databaseGrants = new Map<string, DbGrantRec>();
   const key = (wsId: string, id: string): string => `${wsId}:${id}`;
   const grantKey = (wsId: string, dbId: string, targetId: string): string =>
-    `dbgrant:${wsId}:${dbId}:${targetId}`;
+    `dbgrant:${wsId}:${dbId}:${targetId.toLowerCase()}`;
 
   async function requireMembership(userId: string, wsId: string): Promise<void> {
     if (options.checkMembership !== undefined) {
@@ -163,17 +165,32 @@ export function createInMemoryDatabaseRowsStore(
     return id;
   }
 
-  function requireDs(wsId: string, dsId: string): void {
-    if (!dataSources.has(key(wsId, dsId))) {
-      throw new NotNoteError('data_source_not_found', 'Data source not found');
-    }
+  function levelOf(userId: string, wsId: string, dbId: string): AccessLevel {
+    return databaseAccessLevel(databaseGrants.get(grantKey(wsId, dbId, userId))?.level);
   }
 
-  function requireDatabase(wsId: string, dbId: string): void {
+  function requireDs(userId: string, wsId: string, dsId: string, required: AccessLevel): void {
+    const rec = dataSources.get(key(wsId, dsId));
+    const level = rec === undefined ? 'none' : levelOf(userId, wsId, rec.databaseId);
+    if (level === 'none') {
+      throw new NotNoteError('data_source_not_found', 'Data source not found');
+    }
+    requireDatabaseLevel(level, required);
+  }
+
+  function requireDatabase(
+    userId: string,
+    wsId: string,
+    dbId: string,
+    required: AccessLevel,
+  ): DbRec {
     const rec = databases.get(key(wsId, dbId));
-    if (rec === undefined || rec.workspaceId !== wsId) {
+    const level = levelOf(userId, wsId, dbId);
+    if (rec === undefined || level === 'none') {
       throw new NotNoteError('database_not_found', 'Database not found');
     }
+    requireDatabaseLevel(level, required);
+    return rec;
   }
 
   async function requireTargetMembership(wsId: string, targetId: string): Promise<void> {
@@ -253,7 +270,7 @@ export function createInMemoryDatabaseRowsStore(
       if (!isPlainObject(values))
         throw new NotNoteError('invalid_body', 'values must be a plain object');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'edit');
       const valid = validateRowValues(values, typeMap(ws, ds));
       const pageId = nextId((x) => pages.has(key(ws, x)));
       const id = nextId((x) => x === pageId || rows.has(key(ws, x)));
@@ -280,7 +297,7 @@ export function createInMemoryDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'edit');
       const validatedItems = validateBulkRowItems(body, typeMap(ws, ds));
       const staged: { row: RowRec; page: PageRec }[] = [];
       const reservedIds = new Set<string>();
@@ -320,7 +337,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'edit');
       const existing = rows.get(key(ws, rid));
       if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
         throw new NotNoteError('row_not_found', 'Row not found');
@@ -344,7 +361,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'edit');
       const existing = rows.get(key(ws, rid));
       if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
         throw new NotNoteError('row_not_found', 'Row not found');
@@ -361,7 +378,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'read');
       const existing = rows.get(key(ws, rid));
       if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
         throw new NotNoteError('row_not_found', 'Row not found');
@@ -372,7 +389,7 @@ export function createInMemoryDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'read');
       const { filter, sort, page } = validateListRowsQuery(typeMap(ws, ds), query);
       const matched = selectRows(ws, ds, filter ? [filter] : [], sort ? [sort] : []);
       const start = page?.offset ?? 0;
@@ -385,7 +402,7 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       const out: CreatedDatabaseDto[] = [];
       for (const d of databases.values()) {
-        if (d.workspaceId !== ws) continue;
+        if (d.workspaceId !== ws || levelOf(userId, ws, d.id) === 'none') continue;
         const dto = databaseDto(ws, d);
         if (dto !== undefined) out.push(dto);
       }
@@ -396,9 +413,7 @@ export function createInMemoryDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
       await requireMembership(userId, ws);
-      const rec = databases.get(key(ws, dbId));
-      if (rec === undefined || rec.workspaceId !== ws)
-        throw new NotNoteError('database_not_found', 'Database not found');
+      const rec = requireDatabase(userId, ws, dbId, 'read');
       const dto = databaseDto(ws, rec);
       if (dto === undefined) throw new NotNoteError('database_not_found', 'Database not found');
       return dto;
@@ -408,9 +423,7 @@ export function createInMemoryDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
       await requireMembership(userId, ws);
-      const rec = databases.get(key(ws, dbId));
-      if (rec === undefined || rec.workspaceId !== ws)
-        throw new NotNoteError('database_not_found', 'Database not found');
+      const rec = requireDatabase(userId, ws, dbId, 'edit');
       const storedTitle = validateRenameDatabaseTitle(body);
       const updated: DbRec = { ...rec, title: storedTitle };
       databases.set(key(ws, dbId), updated);
@@ -423,7 +436,7 @@ export function createInMemoryDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'read');
       return [...views.values()]
         .filter((v) => v.workspaceId === ws && v.dataSourceId === ds)
         .sort((a, b) => (a.position !== b.position ? a.position - b.position : cmp(a.id, b.id)))
@@ -435,7 +448,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const viewIds = parseViewOrderBody(body);
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'edit');
       const existing = [...views.values()].filter(
         (v) => v.workspaceId === ws && v.dataSourceId === ds,
       );
@@ -462,7 +475,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'read');
       const existing = views.get(key(ws, vid));
       if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
         throw new NotNoteError('view_not_found', 'View not found');
@@ -474,7 +487,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'read');
       const view = views.get(key(ws, vid));
       if (view === undefined || view.workspaceId !== ws || view.dataSourceId !== ds)
         throw new NotNoteError('view_not_found', 'View not found');
@@ -486,7 +499,7 @@ export function createInMemoryDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'edit');
       const parsed = parseViewBody(body);
       const config = validateViewConfigForTypes(
         typeMap(ws, ds),
@@ -517,7 +530,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'edit');
       const source = views.get(key(ws, vid));
       if (source === undefined || source.workspaceId !== ws || source.dataSourceId !== ds)
         throw new NotNoteError('view_not_found', 'View not found');
@@ -550,7 +563,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'edit');
       const existing = views.get(key(ws, vid));
       if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
         throw new NotNoteError('view_not_found', 'View not found');
@@ -573,7 +586,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'edit');
       const existing = views.get(key(ws, vid));
       if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
         throw new NotNoteError('view_not_found', 'View not found');
@@ -584,7 +597,7 @@ export function createInMemoryDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'edit');
       const input = validateAddPropertyInput(body);
       const list = propsByDs.get(key(ws, ds)) ?? [];
       if (list.some((p) => p.name === input.name))
@@ -614,7 +627,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const names = parsePropertyOrderBody(body);
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'edit');
       const existing = new Map((propsByDs.get(key(ws, ds)) ?? []).map((p) => [p.name, p]));
       const reordered: PropRec[] = [];
       for (const [position, name] of names.entries()) {
@@ -635,7 +648,7 @@ export function createInMemoryDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       await requireMembership(userId, ws);
-      requireDs(ws, ds);
+      requireDs(userId, ws, ds, 'read');
       return (propsByDs.get(key(ws, ds)) ?? [])
         .slice()
         .sort((a, b) => (a.position !== b.position ? a.position - b.position : cmp(a.name, b.name)))
@@ -649,7 +662,7 @@ export function createInMemoryDatabaseRowsStore(
       if (!isDatabaseGrantLevel(level))
         throw new NotNoteError('invalid_body', 'level must be none, read, comment, edit, manage');
       await requireMembership(userId, ws);
-      requireDatabase(ws, dbId);
+      requireDatabase(userId, ws, dbId, 'manage');
       await requireTargetMembership(ws, targetId);
       const rec: DbGrantRec = { workspaceId: ws, databaseId: dbId, userId: targetId, level };
       databaseGrants.set(grantKey(ws, dbId, targetId), rec);
@@ -660,7 +673,7 @@ export function createInMemoryDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
       await requireMembership(userId, ws);
-      requireDatabase(ws, dbId);
+      requireDatabase(userId, ws, dbId, 'manage');
       return [...databaseGrants.values()]
         .filter((g) => g.workspaceId === ws && g.databaseId === dbId)
         .sort((a, b) => cmp(a.userId, b.userId))
@@ -672,7 +685,7 @@ export function createInMemoryDatabaseRowsStore(
       const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
       const targetId = requireUuid(targetUserId, 'invalid_body', 'userId');
       await requireMembership(userId, ws);
-      requireDatabase(ws, dbId);
+      requireDatabase(userId, ws, dbId, 'manage');
       databaseGrants.delete(grantKey(ws, dbId, targetId));
     },
 
