@@ -198,6 +198,34 @@ test('edits typed while a save is held back are kept and shown at once', async (
   await expectStored(page, seed, 'before save during save');
 });
 
+test('older saved text does not come back when a page with queued text is reopened', async ({
+  page,
+  request,
+}) => {
+  const seed = await seedAndOpen(page, request);
+  await selectWorkspace(page, seed.wsA);
+  await openPage(page, seed.pageA);
+  await typeText(page, 'old saved text');
+  await saveButton(page).click();
+  await expect(statusOf(page)).toHaveText('Saved');
+  const release = await holdSaves(page);
+  await editorOf(page).click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.type('new queued text');
+  await openPage(page, seed.pageB);
+  const loaded = page.waitForResponse(
+    (response) => response.request().method() === 'GET' && response.url().includes(seed.pageA),
+  );
+  await openPage(page, seed.pageA);
+  await expect(editorOf(page)).toHaveText('new queued text');
+  await (await loaded).finished();
+  await expect(editorOf(page)).toHaveText('new queued text');
+  release();
+  await expect(statusOf(page)).toHaveText('Saved');
+  await expectStored(page, seed, 'new queued text');
+  await expect(editorOf(page)).toHaveText('new queued text');
+});
+
 test('nothing is sent when nothing was typed', async ({ page, request }) => {
   const seed = await seedAndOpen(page, request);
   const doc = new Y.Doc();
@@ -294,6 +322,7 @@ test('deleting a page with unsaved text leaves no failed save behind', async ({
   await page.getByRole('button', { name: 'Delete page', exact: true }).click();
   await expect(page.locator(`#treeitem-${seed.pageA}`)).toHaveCount(0);
   await expect(editorOf(page)).toHaveCount(0);
+  await expect(page.getByTestId('pending-content-save-alert')).toHaveCount(0);
   await expectNoUnloadDialog(page);
   expect(saves()).toBe(0);
 });

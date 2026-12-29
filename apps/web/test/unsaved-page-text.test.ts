@@ -11,6 +11,7 @@ import {
   createPageUpdatesClient,
   encodeStateUpdate,
   isLocalEditOrigin,
+  loadPageContentAtOnce,
 } from '../src/page-content-sync.js';
 import type { PageUpdatesClient } from '../src/page-content-sync.js';
 import { createShellStore } from '../src/shell-store.js';
@@ -99,6 +100,24 @@ describe('outbox count', () => {
     expect(outbox.getPendingCount()).toBe(1);
   });
 
+  test('an editor that closes after its page was deleted leaves nothing behind', async () => {
+    const append = vi.fn(() => Promise.reject(new Error('404')));
+    const outbox = makeOutbox();
+    const guard = new UnloadGuard(() => new EventTarget());
+    const stop = guard.watchOutbox(outbox);
+    const events: ContentSaveEvent[] = [];
+    outbox.subscribeEvents((event) => events.push(event));
+    const input = makeInput(append);
+    expect(outbox.isDiscarded(input)).toBe(false);
+    outbox.discardPage('ws-1', 'page-1');
+    expect(outbox.isDiscarded(input)).toBe(true);
+    await outbox.enqueue(input);
+    await outbox.retryAll();
+    expect([append.mock.calls.length, events.length, outbox.getPendingCount()]).toEqual([0, 0, 0]);
+    expect([outbox.getFailed().length, guard.isActive]).toEqual([0, false]);
+    stop();
+  });
+
   test('stops retrying a save whose page is deleted while it runs', async () => {
     const gate = deferred<AppendResult>();
     const append = vi.fn(() => gate.promise);
@@ -172,6 +191,65 @@ describe('local edits', () => {
     expect([tracker.isSaving, tracker.hasUnsavedEdits]).toEqual([false, true]);
     await tracker.saveNow();
     expect(tracker.hasUnsavedEdits).toBe(false);
+  });
+});
+
+describe('queued text and the persisted log', () => {
+  function replaceText(doc: Y.Doc, text: string): string {
+    const content = doc.getText('content');
+    content.delete(0, content.length);
+    content.insert(0, text);
+    return encodeStateUpdate(doc);
+  }
+
+  test('older persisted text does not come back, whichever is applied first', () => {
+    const editor = new Y.Doc();
+    const persisted = { seq: '1', update: replaceText(editor, 'old server text') };
+    const queued = { seq: '2', update: replaceText(editor, 'new queued text') };
+    for (const order of [
+      [persisted, queued],
+      [queued, persisted],
+    ]) {
+      const doc = new Y.Doc();
+      for (const entry of order) applyLogToDoc(doc, [entry]);
+      expect(doc.getText('content').toString()).toBe('new queued text');
+      doc.destroy();
+    }
+    editor.destroy();
+  });
+
+  test('only queued text shows until the whole log is read, then other edits join it', async () => {
+    const editor = new Y.Doc();
+    const first = replaceText(editor, 'old');
+    const other = new Y.Doc();
+    applyLogToDoc(other, [{ seq: '1', update: first }]);
+    other.getText('other').insert(0, 'from bob');
+    const second = encodeStateUpdate(other);
+    const doc = new Y.Doc();
+    applyLogToDoc(doc, [{ seq: '1', update: replaceText(editor, 'new') }]);
+    const read = () => [doc.getText('content').toString(), doc.getText('other').toString()];
+    const origins: unknown[] = [];
+    doc.on('update', (_update: Uint8Array, origin: unknown) => origins.push(origin));
+
+    const row = (seq: string, update: string) => ({ seq, update, createdAt: 'now' });
+    const failing = loadPageContentAtOnce(
+      doc,
+      (after) =>
+        after === '0'
+          ? Promise.resolve({ updates: [row('1', second)], nextAfterSeq: '1' })
+          : Promise.reject(new Error('offline')),
+      1,
+    );
+    await expect(failing).rejects.toThrow('offline');
+    expect([read(), origins.length]).toEqual([['new', ''], 0]);
+
+    const updates = [row('1', first), row('2', second)];
+    const seq = await loadPageContentAtOnce(doc, () =>
+      Promise.resolve({ updates, nextAfterSeq: '2' }),
+    );
+    expect([seq, read()]).toEqual(['2', ['new', 'from bob']]);
+    expect(origins.map(isLocalEditOrigin)).toEqual([false]);
+    for (const used of [editor, other, doc]) used.destroy();
   });
 });
 

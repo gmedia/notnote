@@ -126,6 +126,37 @@ describe('postgres RLS ports', () => {
     });
   });
 
+  it.each([
+    ['database none', null, 'none', null, false],
+    ['database read', null, 'read', null, false],
+    ['database edit', null, 'edit', null, true],
+    ['database none under a manage parent', null, 'none', 'manage', false],
+    ['database manage under a none parent', null, 'manage', 'none', false],
+    ['own edit grant over database none', 'edit', 'none', null, true],
+    ['own none grant over database manage', 'none', 'manage', null, false],
+  ] as const)('joins a row page with %s', async (_name, own, database, parent, allowed) => {
+    const db = makeFakePool((sql) => {
+      if (sql === MEMBERSHIP_SQL) return { rows: [{ ok: 1 }] };
+      if (sql === PAGE_SQL) return { rows: [{ id: PAGE }] };
+      return {
+        rows: [
+          { page_id: PAGE, depth: 0, level: own, database_level: database },
+          { page_id: PARENT, depth: 1, level: parent, database_level: null },
+        ],
+      };
+    });
+    const joined = createPostgresAuthorize(db.pool)(info()).then(
+      () => true,
+      () => false,
+    );
+    expect(await joined).toBe(allowed);
+  });
+
+  it('reads the grant on the database of a row page with the chain', () => {
+    expect(CHAIN_GRANTS_CTE_SQL).toContain('dg.level AS database_level');
+    expect(CHAIN_GRANTS_CTE_SQL).toContain('dg.database_id = ds.database_id AND dg.user_id = $3');
+  });
+
   it('denies non-members, missing pages, explicit none, and read-only grants', async () => {
     const nonMember = makeFakePool(() => ({ rows: [] }));
     await expect(createPostgresAuthorize(nonMember.pool)(info())).rejects.toThrow();

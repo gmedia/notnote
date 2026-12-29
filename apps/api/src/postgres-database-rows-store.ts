@@ -2,6 +2,7 @@ import { withWorkspaceTransaction } from '@notnote/db-engine';
 import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
+import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
   DATABASE_PROPERTY_TYPES,
   attachRawViewConfigJson,
@@ -45,7 +46,9 @@ import {
   MEMBERSHIP_SQL,
 } from './postgres-store.js';
 
-export const DATA_SOURCE_ID_SQL = 'SELECT id FROM data_sources WHERE workspace_id = $1 AND id = $2';
+// The caller's grant is read together with the resource, so no route can find one without the other.
+export const DATA_SOURCE_ID_SQL =
+  'SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = data_sources.database_id AND g.user_id = $3) AS access_level FROM data_sources WHERE workspace_id = $1 AND id = $2';
 export const DATA_SOURCE_PROPERTIES_SQL =
   'SELECT name, type FROM properties WHERE workspace_id = $1 AND data_source_id = $2';
 export const INSERT_DATABASE_SQL =
@@ -69,7 +72,7 @@ export const UPDATE_ROW_VALUES_SQL =
 export const SYNC_ROW_PAGE_TITLE_SQL =
   "UPDATE pages SET title = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2 AND kind = 'database_row'";
 export const LIST_DATABASES_SQL =
-  'SELECT id, title FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
+  'SELECT id, title, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $2) AS access_level FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
 export const LIST_DATA_SOURCES_SQL =
   'SELECT id, database_id FROM data_sources WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
 export const LIST_PROPERTIES_SQL =
@@ -77,9 +80,9 @@ export const LIST_PROPERTIES_SQL =
 export const LIST_DATA_SOURCE_PROPERTIES_SQL =
   'SELECT name, type, position FROM properties WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC, id ASC';
 export const SELECT_DATABASE_SQL =
-  'SELECT id, title FROM databases WHERE workspace_id = $1 AND id = $2';
+  'SELECT id, title, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2';
 export const SELECT_DATABASE_FOR_UPDATE_SQL =
-  'SELECT id FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
+  'SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
 export const UPDATE_DATABASE_TITLE_SQL =
   'UPDATE databases SET title = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2';
 export const DATABASE_DATA_SOURCES_SQL =
@@ -115,7 +118,7 @@ export const INSERT_PROPERTY_COLUMN_SQL =
 export const UPDATE_PROPERTY_POSITION_SQL =
   'UPDATE properties SET position = $3, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND name = $4';
 export const SELECT_DATABASE_ID_SQL =
-  'SELECT id FROM databases WHERE workspace_id = $1 AND id = $2';
+  'SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2';
 export const DATABASE_TARGET_MEMBERSHIP_SQL =
   'SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2';
 export const UPSERT_DATABASE_GRANT_SQL =
@@ -140,6 +143,7 @@ type DbRow = {
   config_text?: unknown;
   user_id?: unknown;
   level?: unknown;
+  access_level?: unknown;
 };
 
 function requireUuid(value: unknown, code: string, label: string): string {
@@ -255,9 +259,31 @@ export function createPostgresDatabaseRowsStore(
     if (res.rows.length === 0) throw new NotNoteError('workspace_not_found', 'Workspace not found');
   }
 
-  async function dsProps(c: PoolClient, ws: string, ds: string): Promise<Map<string, string>> {
-    const found = await c.query(DATA_SOURCE_ID_SQL, [ws, ds]);
-    if (found.rows.length === 0) throw new NotNoteError('data_source_not_found', 'Not found');
+  /** Runs one database lookup; a missing and a denied database are the same to the caller. */
+  async function findDatabase(
+    client: PoolClient,
+    sql: string,
+    [ws, db, userId]: readonly [ws: string, db: string, userId: string],
+    required: AccessLevel,
+  ): Promise<DbRow> {
+    const row = (await client.query<DbRow>(sql, [ws, db, userId])).rows[0];
+    const level = databaseAccessLevel(row?.access_level);
+    if (row === undefined || level === 'none')
+      throw new NotNoteError('database_not_found', 'Database not found');
+    requireDatabaseLevel(level, required);
+    return row;
+  }
+
+  async function dsProps(
+    c: PoolClient,
+    [ws, ds, userId]: readonly [ws: string, ds: string, userId: string],
+    required: AccessLevel,
+  ): Promise<Map<string, string>> {
+    const found = (await c.query<DbRow>(DATA_SOURCE_ID_SQL, [ws, ds, userId])).rows[0];
+    const level = databaseAccessLevel(found?.access_level);
+    if (found === undefined || level === 'none')
+      throw new NotNoteError('data_source_not_found', 'Not found');
+    requireDatabaseLevel(level, required);
     const props = await c.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
     return new Map(props.rows.map((r) => [String(r.name), String(r.type)]));
   }
@@ -308,7 +334,7 @@ export function createPostgresDatabaseRowsStore(
       if (!isPlainObject(values)) throw new NotNoteError('invalid_body', 'values must be object');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const valid = validateRowValues(values, await dsProps(client, ws, ds));
+        const valid = validateRowValues(values, await dsProps(client, [ws, ds, userId], 'edit'));
         const pgRes = await client.query<DbRow>(INSERT_ROW_PAGE_SQL, [ws, valid.pageTitle]);
         const pageId = oneId(pgRes.rows);
         const json = JSON.stringify(valid.values);
@@ -322,7 +348,7 @@ export function createPostgresDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const types = await dsProps(client, ws, ds);
+        const types = await dsProps(client, [ws, ds, userId], 'edit');
         const validatedItems = validateBulkRowItems(body, types);
         const created: DatabaseRowDto[] = [];
         for (const vi of validatedItems) {
@@ -342,7 +368,7 @@ export function createPostgresDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const types = await dsProps(client, ws, ds);
+        const types = await dsProps(client, [ws, ds, userId], 'edit');
         const locked = await client.query<DbRow>(SELECT_ROW_FOR_UPDATE_SQL, [ws, ds, rid]);
         const currentRow = locked.rows[0];
         if (currentRow === undefined) throw new NotNoteError('row_not_found', 'Row not found');
@@ -371,7 +397,7 @@ export function createPostgresDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await dsProps(client, ws, ds);
+        await dsProps(client, [ws, ds, userId], 'edit');
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
         const locked = await client.query<DbRow>(SELECT_ROW_PAGE_FOR_UPDATE_SQL, [ws, ds, rid]);
         const currentRow = locked.rows[0];
@@ -390,7 +416,7 @@ export function createPostgresDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await dsProps(client, ws, ds);
+        await dsProps(client, [ws, ds, userId], 'read');
         const found = await client.query<DbRow>(SELECT_ROW_SQL, [ws, ds, rid]);
         const row = found.rows[0];
         if (row === undefined) throw new NotNoteError('row_not_found', 'Row not found');
@@ -403,7 +429,7 @@ export function createPostgresDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const types = await dsProps(client, ws, ds);
+        const types = await dsProps(client, [ws, ds, userId], 'read');
         const validated = validateListRowsQuery(types, query);
         const compiled = buildListRowsSql(ws, ds, validated);
         const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
@@ -418,10 +444,11 @@ export function createPostgresDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const dbsRes = await client.query<DbRow>(LIST_DATABASES_SQL, [ws]);
+        const dbsRes = await client.query<DbRow>(LIST_DATABASES_SQL, [ws, userId]);
+        const visible = dbsRes.rows.filter((r) => databaseAccessLevel(r.access_level) !== 'none');
         const dsRes = await client.query<DbRow>(LIST_DATA_SOURCES_SQL, [ws]);
         const propRes = await client.query<DbRow>(LIST_PROPERTIES_SQL, [ws]);
-        return toCreatedDatabaseDtos(dbsRes.rows, dsRes.rows, propRes.rows);
+        return toCreatedDatabaseDtos(visible, dsRes.rows, propRes.rows);
       });
     },
 
@@ -430,9 +457,7 @@ export function createPostgresDatabaseRowsStore(
       const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const found = await client.query<DbRow>(SELECT_DATABASE_SQL, [ws, dbId]);
-        const row = found.rows[0];
-        if (row === undefined) throw new NotNoteError('database_not_found', 'Database not found');
+        const row = await findDatabase(client, SELECT_DATABASE_SQL, [ws, dbId, userId], 'read');
         return databaseDto(client, ws, dbId, row);
       });
     },
@@ -442,14 +467,11 @@ export function createPostgresDatabaseRowsStore(
       const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const locked = await client.query<DbRow>(SELECT_DATABASE_FOR_UPDATE_SQL, [ws, dbId]);
-        if (locked.rows.length === 0)
-          throw new NotNoteError('database_not_found', 'Database not found');
+        const target = [ws, dbId, userId] as const;
+        await findDatabase(client, SELECT_DATABASE_FOR_UPDATE_SQL, target, 'edit');
         const storedTitle = validateRenameDatabaseTitle(body);
         await client.query(UPDATE_DATABASE_TITLE_SQL, [ws, dbId, storedTitle]);
-        const fresh = await client.query<DbRow>(SELECT_DATABASE_SQL, [ws, dbId]);
-        const row = fresh.rows[0];
-        if (row === undefined) throw new NotNoteError('database_not_found', 'Database not found');
+        const row = await findDatabase(client, SELECT_DATABASE_SQL, target, 'edit');
         return databaseDto(client, ws, dbId, row);
       });
     },
@@ -459,7 +481,7 @@ export function createPostgresDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await dsProps(client, ws, ds);
+        await dsProps(client, [ws, ds, userId], 'read');
         const res = await client.query<DbRow>(LIST_VIEWS_SQL, [ws, ds]);
         return res.rows.map((row) => toViewDto(row));
       });
@@ -471,7 +493,7 @@ export function createPostgresDatabaseRowsStore(
       const viewIds = parseViewOrderBody(body);
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await dsProps(client, ws, ds);
+        await dsProps(client, [ws, ds, userId], 'edit');
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
         const existing = await client.query<DbRow>(LIST_VIEW_IDS_SQL, [ws, ds]);
         const dbIds = existing.rows.map((row) => String(row.id).toLowerCase());
@@ -496,7 +518,7 @@ export function createPostgresDatabaseRowsStore(
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await dsProps(client, ws, ds);
+        await dsProps(client, [ws, ds, userId], 'read');
         const existing = await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, vid]);
         if (existing.rows[0] === undefined)
           throw new NotNoteError('view_not_found', 'View not found');
@@ -510,7 +532,7 @@ export function createPostgresDatabaseRowsStore(
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const types = await dsProps(client, ws, ds);
+        const types = await dsProps(client, [ws, ds, userId], 'read');
         const existing = await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, vid]);
         const view = existing.rows[0];
         if (view === undefined) throw new NotNoteError('view_not_found', 'View not found');
@@ -526,7 +548,7 @@ export function createPostgresDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const types = await dsProps(client, ws, ds);
+        const types = await dsProps(client, [ws, ds, userId], 'edit');
         const parsed = parseViewBody(body);
         const config = validateViewConfigForTypes(types, parsed.hasConfig ? parsed.config : {});
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
@@ -556,7 +578,7 @@ export function createPostgresDatabaseRowsStore(
       const parsed = parseViewBody(body);
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await dsProps(client, ws, ds);
+        await dsProps(client, [ws, ds, userId], 'edit');
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
         const src = await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, vid]);
         const srcRow = src.rows[0];
@@ -589,7 +611,7 @@ export function createPostgresDatabaseRowsStore(
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const types = await dsProps(client, ws, ds);
+        const types = await dsProps(client, [ws, ds, userId], 'edit');
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
         const existing = await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, vid]);
         const current = existing.rows[0];
@@ -623,7 +645,7 @@ export function createPostgresDatabaseRowsStore(
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await dsProps(client, ws, ds);
+        await dsProps(client, [ws, ds, userId], 'edit');
         const del = await client.query<DbRow>(DELETE_VIEW_SQL, [ws, ds, vid]);
         if (del.rows.length === 0) throw new NotNoteError('view_not_found', 'View not found');
       });
@@ -634,7 +656,7 @@ export function createPostgresDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await dsProps(client, ws, ds);
+        await dsProps(client, [ws, ds, userId], 'edit');
         const input = validateAddPropertyInput(body);
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
         const propsRes = await client.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
@@ -675,7 +697,7 @@ export function createPostgresDatabaseRowsStore(
       const names = parsePropertyOrderBody(body);
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await dsProps(client, ws, ds);
+        await dsProps(client, [ws, ds, userId], 'edit');
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
         const existing = await client.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
         const existingNames = new Set(existing.rows.map((row) => String(row.name)));
@@ -698,7 +720,7 @@ export function createPostgresDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await dsProps(client, ws, ds);
+        await dsProps(client, [ws, ds, userId], 'read');
         const res = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
         return toPropertyDtos(res.rows);
       });
@@ -713,9 +735,9 @@ export function createPostgresDatabaseRowsStore(
         throw new NotNoteError('invalid_body', 'level must be none, read, comment, edit, manage');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, callerId);
-        const found = await client.query(SELECT_DATABASE_ID_SQL, [ws, db]);
-        if (found.rows.length === 0)
-          throw new NotNoteError('database_not_found', 'Database not found');
+        // Grant changes run one at a time, so a revoked caller cannot write their grant back.
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        await findDatabase(client, SELECT_DATABASE_ID_SQL, [ws, db, callerId], 'manage');
         const targetMembership = await client.query(DATABASE_TARGET_MEMBERSHIP_SQL, [ws, target]);
         if (targetMembership.rows.length === 0)
           throw new NotNoteError('invalid_body', 'Target user must be a member of this workspace');
@@ -737,9 +759,7 @@ export function createPostgresDatabaseRowsStore(
       const db = requireUuid(databaseId, 'invalid_body', 'Database ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, callerId);
-        const found = await client.query(SELECT_DATABASE_ID_SQL, [ws, db]);
-        if (found.rows.length === 0)
-          throw new NotNoteError('database_not_found', 'Database not found');
+        await findDatabase(client, SELECT_DATABASE_ID_SQL, [ws, db, callerId], 'manage');
         const listed = await client.query<DbRow>(LIST_DATABASE_GRANTS_SQL, [ws, db]);
         return listed.rows.map((row) => toDatabaseGrantDto(row));
       });
@@ -752,9 +772,9 @@ export function createPostgresDatabaseRowsStore(
       const target = requireUuid(targetUserId, 'invalid_body', 'userId');
       await withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, callerId);
-        const found = await client.query(SELECT_DATABASE_ID_SQL, [ws, db]);
-        if (found.rows.length === 0)
-          throw new NotNoteError('database_not_found', 'Database not found');
+        // Grant changes run one at a time, so a revoked caller cannot write their grant back.
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        await findDatabase(client, SELECT_DATABASE_ID_SQL, [ws, db, callerId], 'manage');
         await client.query(DELETE_DATABASE_GRANT_SQL, [ws, db, target]);
       });
     },

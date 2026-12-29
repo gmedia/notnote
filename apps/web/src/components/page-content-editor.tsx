@@ -12,6 +12,7 @@ import {
   encodeStateUpdate,
   isLocalEditOrigin,
   loadPageContent,
+  loadPageContentAtOnce,
 } from '../page-content-sync.js';
 import { CollabSession, buildCollabUrl, resolveCollabBaseUrl } from '../collab-client.js';
 import type { CollabStatus } from '../collab-client.js';
@@ -186,7 +187,8 @@ export function PageContentEditor({
     };
     const mount = async (): Promise<void> => {
       const restored = restoreQueued();
-      const loading = loadPageContent(ydoc, (after, limit) => client.replay(after, limit));
+      const load = restored ? loadPageContentAtOnce : loadPageContent;
+      const loading = load(ydoc, (after, limit) => client.replay(after, limit));
       if (restored) {
         loading.catch(() => {
           if (!cancelled) setStatus('error');
@@ -308,7 +310,8 @@ export function PageContentEditor({
     void mount();
     return () => {
       cancelled = true;
-      if (tracker.hasUnqueuedEdits) void contentSaveOutbox.enqueue(captureSave());
+      if (tracker.hasUnqueuedEdits && !contentSaveOutbox.isDiscarded({ workspaceId, pageId }))
+        void contentSaveOutbox.enqueue(captureSave());
       unsubscribeOutbox();
       contentUnloadGuard.setHeld(tracker, tracker.isSaving);
       session?.close();

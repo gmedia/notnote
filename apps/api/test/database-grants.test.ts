@@ -308,13 +308,103 @@ it('in-memory store validates level/UUIDs on direct calls and isolates workspace
 
   await put(USER_A, wsA.toUpperCase(), dbA.id.toUpperCase(), USER_B.toUpperCase(), 'read');
   await put(USER_A, wsA, dbA.id, USER_B, 'comment');
-  await put(USER_B, wsB, dbB.id, USER_B, 'edit');
+  await put(USER_B, wsB, dbB.id, USER_B, 'manage');
   expect(await list(USER_A, wsA, dbA.id)).toEqual([
     { databaseId: dbA.id, userId: USER_B, level: 'comment' },
   ]);
   expect(await list(USER_B, wsB, dbB.id)).toEqual([
-    { databaseId: dbB.id, userId: USER_B, level: 'edit' },
+    { databaseId: dbB.id, userId: USER_B, level: 'manage' },
   ]);
+});
+
+it('in-memory store applies the caller level to every database method', async () => {
+  const ws = randomUUID();
+  const store = createInMemoryDatabaseRowsStore({
+    workspaces: [{ id: ws, memberIds: [USER_A, USER_B] }],
+  });
+  const made = await store.createDatabase(USER_A, ws, {
+    title: 'Payroll',
+    properties: [{ name: 'Name', type: 'title' }],
+  });
+  const { id: db, dataSourceId: ds } = made;
+  const row = await store.addRow(USER_A, ws, ds, { Name: 'secret' });
+  const view = (await store.createView?.(USER_A, ws, ds, { name: 'Main' }))?.id ?? '';
+  type Case = readonly [name: string, run: (user: string) => Promise<unknown> | undefined];
+  const reads: readonly Case[] = [
+    ['getDatabase', (u) => store.getDatabase?.(u, ws, db)],
+    ['listRows', (u) => store.listRows(u, ws, ds, {})],
+    ['getRow', (u) => store.getRow?.(u, ws, ds, row.id)],
+    ['listViews', (u) => store.listViews?.(u, ws, ds)],
+    ['getView', (u) => store.getView?.(u, ws, ds, view)],
+    ['listViewRows', (u) => store.listViewRows?.(u, ws, ds, view)],
+    ['listProperties', (u) => store.listDataSourceProperties?.(u, ws, ds)],
+  ];
+  const edits: readonly Case[] = [
+    ['renameDatabase', (u) => store.renameDatabase?.(u, ws, db, { title: 'Mine' })],
+    ['reorderViews', (u) => store.reorderViews?.(u, ws, ds, { viewIds: [view] })],
+    ['reorderProperties', (u) => store.reorderProperties?.(u, ws, ds, { names: ['Name'] })],
+    ['addRow', (u) => store.addRow(u, ws, ds, { Name: 'x' })],
+    ['bulkAddRows', (u) => store.bulkAddRows?.(u, ws, ds, { items: [{ values: {} }] })],
+    ['updateRow', (u) => store.updateRow?.(u, ws, ds, row.id, { values: { Name: 'x' } })],
+    ['createView', (u) => store.createView?.(u, ws, ds, { name: 'New' })],
+    ['duplicateView', (u) => store.duplicateView?.(u, ws, ds, view, { name: 'Copy' })],
+    ['updateView', (u) => store.updateView?.(u, ws, ds, view, { name: 'Renamed' })],
+    ['addProperty', (u) => store.addProperty?.(u, ws, ds, { name: 'Notes', type: 'text' })],
+    ['deleteView', (u) => store.deleteView?.(u, ws, ds, view)],
+    ['deleteRow', (u) => store.deleteRow?.(u, ws, ds, row.id)],
+  ];
+  const manages: readonly Case[] = [
+    ['putDatabaseGrant', (u) => store.putDatabaseGrant?.(u, ws, db, USER_B, 'manage')],
+    ['listDatabaseGrants', (u) => store.listDatabaseGrants?.(u, ws, db)],
+    ['deleteDatabaseGrant', (u) => store.deleteDatabaseGrant?.(u, ws, db, USER_B)],
+  ];
+  const setLevel = (level: string) => store.putDatabaseGrant?.(USER_A, ws, db, USER_B, level);
+  const outcomes = async (cases: readonly Case[]): Promise<Record<string, string>> => {
+    const out = new Map<string, string>();
+    for (const [name, run] of cases) {
+      const result = run(USER_B);
+      if (result === undefined) throw new Error('Missing store method ' + name);
+      out.set(
+        name,
+        await result.then(
+          () => 'ok',
+          (error: unknown) => String((error as { code?: string }).code),
+        ),
+      );
+    }
+    return Object.fromEntries(out);
+  };
+  const all = (cases: readonly Case[], outcome: string) =>
+    Object.fromEntries(cases.map(([name]) => [name, outcome]));
+  const before = store.snapshot();
+
+  await setLevel('none');
+  const byDatabase = new Set(['getDatabase', 'renameDatabase', ...manages.map(([name]) => name)]);
+  expect(await outcomes([...reads, ...edits, ...manages])).toEqual(
+    Object.fromEntries(
+      [...reads, ...edits, ...manages].map(([name]) => [
+        name,
+        byDatabase.has(name) ? 'database_not_found' : 'data_source_not_found',
+      ]),
+    ),
+  );
+  expect(await store.listDatabases?.(USER_B, ws)).toEqual([]);
+
+  for (const level of ['read', 'comment']) {
+    await setLevel(level);
+    expect(await outcomes(reads)).toEqual(all(reads, 'ok'));
+    expect(await outcomes([...edits, ...manages])).toEqual(
+      all([...edits, ...manages], 'forbidden'),
+    );
+    expect(await store.listDatabases?.(USER_B, ws)).toHaveLength(1);
+  }
+  expect(store.snapshot()).toEqual(before);
+
+  await setLevel('edit');
+  expect(await outcomes(manages)).toEqual(all(manages, 'forbidden'));
+  expect(await outcomes([...reads, ...edits])).toEqual(all([...reads, ...edits], 'ok'));
+  await setLevel('manage');
+  expect(await outcomes(manages)).toEqual(all(manages, 'ok'));
 });
 
 it('custom store fakes without optional grant methods get 404 database_not_found and upsert SQL infers partial index', async () => {

@@ -1,3 +1,4 @@
+import { atLeast } from './index.js';
 import type { AccessLevel } from './index.js';
 
 /** Target-to-root explicit grants for one subject; undefined means no explicit grant at that slot. */
@@ -24,4 +25,29 @@ export function resolveChainAccess(
     }
   }
   return workspaceDefault ?? 'none';
+}
+
+/** Grants of one subject on one page of a chain. `database` is set only for the page of a database row. */
+export interface PageGrantLevels {
+  readonly own?: AccessLevel;
+  readonly database?: AccessLevel;
+}
+
+/**
+ * Explicit level per page, nearest first, ready for `resolveChainAccess`.
+ * A page's own grant wins. The grant on its database can lower the level that comes from the
+ * parent pages but never raise it, so nobody can open a denied subtree through the database.
+ */
+export function chainLevelsWithDatabases(
+  chain: readonly PageGrantLevels[],
+  workspaceDefault: AccessLevel,
+): (AccessLevel | undefined)[] {
+  let inherited = workspaceDefault;
+  const fromRoot = [...chain].reverse().map(({ own, database }): AccessLevel | undefined => {
+    const capped = database !== undefined && atLeast(database, inherited) ? inherited : database;
+    const level = own ?? capped;
+    inherited = level ?? inherited;
+    return level;
+  });
+  return fromRoot.reverse();
 }

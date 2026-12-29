@@ -99,6 +99,10 @@ export class ContentSaveOutbox {
     return entries.some((entry) => entry.input === input);
   }
 
+  isDiscarded(page: Pick<PendingContentSaveInput, 'workspaceId' | 'pageId'>): boolean {
+    return this.discardedPages.has(`${page.workspaceId}:${page.pageId}`);
+  }
+
   discardPage(workspaceId: string, pageId: string): void {
     this.discardedPages.add(`${workspaceId}:${pageId}`);
     let failedChanged = false;
@@ -209,10 +213,6 @@ export class ContentSaveOutbox {
     this.onFailure(this.toFailedSave(key, entry));
     this.emit({ type: 'failed', input });
     return result;
-  }
-
-  private isDiscarded(input: PendingContentSaveInput): boolean {
-    return this.discardedPages.has(`${input.workspaceId}:${input.pageId}`);
   }
 
   private settle(input: PendingContentSaveInput, type: 'saved' | 'discarded'): void {

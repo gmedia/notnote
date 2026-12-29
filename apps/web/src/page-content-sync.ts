@@ -58,6 +58,20 @@ export async function loadPageContent(doc: Y.Doc, pageFn: FetchFn, limit = 500):
   }
   throw new Error('Page update replay exceeded 200 pages');
 }
+export async function loadPageContentAtOnce(
+  doc: Y.Doc,
+  pageFn: FetchFn,
+  limit = 500,
+): Promise<string> {
+  const persisted = new Y.Doc();
+  try {
+    const seq = await loadPageContent(persisted, pageFn, limit);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(persisted), CONTENT_LOAD_ORIGIN);
+    return seq;
+  } finally {
+    persisted.destroy();
+  }
+}
 export type PageUpdatesClientOptions = ClientOpts & { workspaceId: string; pageId: string };
 export type PageUpdatesClient = {
   replay(afterSeq: string, limit?: number): Promise<ReplayPage>;
