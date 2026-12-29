@@ -159,3 +159,12 @@ export { planBlockInsertionOrder } from './block-order.js';
 export type { BlockInsertionPlan, BlockOrderNode, InvalidBlockOrderItem } from './block-order.js';
 export { buildFileLedger, checksumFile } from './file-ledger.js';
 export type { ExpectedFile, FileChecksum, FileLedger, RetrievedFile } from './file-ledger.js';
+export { planImportResume } from './checkpoint-plan.js';
+export type {
+  ImportCheckpoint,
+  ImportPass,
+  ImportResumePlan,
+  ImportStep,
+  PendingImportStep,
+  PendingReason,
+} from './checkpoint-plan.js';
