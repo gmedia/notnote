@@ -3,6 +3,7 @@ import * as Y from 'yjs';
 import { MSG_STATE_VECTOR, MSG_SYNC_UPDATE, decodeFrame, encodeFrame } from './protocol.js';
 import type { PersistUpdatePort } from './postgres-ports.js';
 import type { Room } from './room.js';
+import { createDoc, encodeVisibleState, isReadable, tryApplyUpdate } from './safe-update.js';
 import {
   CLOSE_INTERNAL_ERROR,
   CLOSE_INVALID_FRAME,
@@ -18,7 +19,8 @@ export interface FrameContext {
 }
 
 function isDecodableUpdate(payload: Uint8Array): boolean {
-  const scratch = new Y.Doc();
+  if (!isReadable(payload)) return false;
+  const scratch = createDoc();
   try {
     Y.applyUpdate(scratch, payload);
     return true;
@@ -58,7 +60,7 @@ export async function handleRoomFrame(
     let updateFrame: Uint8Array;
     let vectorFrame: Uint8Array;
     try {
-      updateFrame = encodeFrame(MSG_SYNC_UPDATE, Y.encodeStateAsUpdate(room.doc, payload));
+      updateFrame = encodeFrame(MSG_SYNC_UPDATE, encodeVisibleState(room.doc, payload));
       vectorFrame = encodeFrame(MSG_STATE_VECTOR, Y.encodeStateVector(room.doc));
     } catch {
       failSocket(ctx, CLOSE_INVALID_FRAME);
@@ -97,9 +99,7 @@ export async function handleRoomFrame(
   if (room.destroyed) {
     return;
   }
-  try {
-    Y.applyUpdate(room.doc, payload, ctx.senderOrigin);
-  } catch {
+  if (!tryApplyUpdate(room.doc, payload, ctx.senderOrigin)) {
     failSocket(ctx, CLOSE_INVALID_FRAME);
     return;
   }

@@ -1,6 +1,7 @@
 import { ApiClientError, isValidStubSubject } from './api.js';
 import type { HttpApiClientOptions as ClientOpts } from './api.js';
 import { REMOTE_ORIGIN } from './collab-client.js';
+import { createDoc, encodeVisibleState, replayUpdates, tryApplyUpdate } from './safe-update.js';
 import * as Y from 'yjs';
 
 export const CONTENT_FIELD = 'content';
@@ -30,7 +31,7 @@ export function decodeBase64(value: string): Uint8Array {
   return bytes;
 }
 export function encodeStateUpdate(document: Y.Doc): string {
-  return encodeBase64(Y.encodeStateAsUpdate(document));
+  return encodeBase64(encodeVisibleState(document));
 }
 export function isLocalEditOrigin(origin: unknown): boolean {
   return origin !== REMOTE_ORIGIN && origin !== CONTENT_LOAD_ORIGIN;
@@ -41,8 +42,12 @@ export function applyLogToDoc(document: Y.Doc, entries: readonly LogEntry[]): st
     const diff = BigInt(a.seq) - BigInt(b.seq);
     return diff < 0n ? -1 : diff > 0n ? 1 : 0;
   });
-  for (const entry of sorted)
-    Y.applyUpdate(document, decodeBase64(entry.update), CONTENT_LOAD_ORIGIN);
+  const unreadable = replayUpdates(
+    document,
+    sorted.map((entry) => decodeBase64(entry.update)),
+    CONTENT_LOAD_ORIGIN,
+  );
+  if (unreadable > 0) console.error(`Skipped ${unreadable} unreadable page updates`);
   return sorted[sorted.length - 1]?.seq ?? '0';
 }
 export async function loadPageContent(doc: Y.Doc, pageFn: FetchFn, limit = 500): Promise<string> {
@@ -63,10 +68,11 @@ export async function loadPageContentAtOnce(
   pageFn: FetchFn,
   limit = 500,
 ): Promise<string> {
-  const persisted = new Y.Doc();
+  const persisted = createDoc();
   try {
     const seq = await loadPageContent(persisted, pageFn, limit);
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(persisted), CONTENT_LOAD_ORIGIN);
+    if (!tryApplyUpdate(doc, encodeVisibleState(persisted), CONTENT_LOAD_ORIGIN))
+      throw new Error('Stored page content cannot be read');
     return seq;
   } finally {
     persisted.destroy();

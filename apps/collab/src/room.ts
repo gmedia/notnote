@@ -1,6 +1,7 @@
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import type { LoadPageUpdatesPort } from './postgres-ports.js';
+import { createDoc, replayUpdates } from './safe-update.js';
 
 export const ROOM_ORIGIN = 'notnote-collab-room-replay';
 
@@ -39,11 +40,12 @@ async function replayRoomUpdates(
   loadUpdates: LoadPageUpdatesPort,
 ): Promise<void> {
   const updates = await loadUpdates(workspaceId, pageId);
-  for (const update of updates) {
-    if (doc.isDestroyed) {
-      return;
-    }
-    Y.applyUpdate(doc, update, ROOM_ORIGIN);
+  if (doc.isDestroyed) {
+    return;
+  }
+  const unreadable = replayUpdates(doc, updates, ROOM_ORIGIN);
+  if (unreadable > 0) {
+    console.error(`[collab] skipped ${unreadable} unreadable updates of page ${pageId}`);
   }
 }
 
@@ -78,7 +80,7 @@ export function createRoomRegistry(): RoomRegistry {
       if (existing !== undefined && !existing.destroyed) {
         return existing;
       }
-      const doc = new Y.Doc();
+      const doc = createDoc();
       const room: Room = {
         key,
         workspaceId,

@@ -1,4 +1,5 @@
 import * as Y from 'yjs';
+import { encodeVisibleState, tryApplyUpdate } from './safe-update.js';
 
 export const MSG_STATE_VECTOR = 1;
 export const MSG_SYNC_UPDATE = 2;
@@ -234,7 +235,7 @@ export class CollabSession {
       if (frame.type === MSG_STATE_VECTOR) {
         const socket = this.socket;
         if (socket !== null && socket.readyState === WS_OPEN) {
-          socket.send(encodeFrame(MSG_SYNC_UPDATE, Y.encodeStateAsUpdate(this.doc, frame.payload)));
+          socket.send(encodeFrame(MSG_SYNC_UPDATE, encodeVisibleState(this.doc, frame.payload)));
         }
         if (this.flushStage === 'vector') {
           this.flushStage = 'settle';
@@ -246,7 +247,7 @@ export class CollabSession {
         }
         return;
       }
-      Y.applyUpdate(this.doc, frame.payload, REMOTE_ORIGIN);
+      if (!tryApplyUpdate(this.doc, frame.payload, REMOTE_ORIGIN)) this.failSession();
     } catch {
       this.failSession();
     }

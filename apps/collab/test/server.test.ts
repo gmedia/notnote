@@ -19,6 +19,19 @@ import {
   SELECT_DOC_UPDATES_SQL,
 } from '../src/postgres-ports';
 import {
+  HONEST,
+  brokenUpdate,
+  emptyStructUpdate,
+  honestUpdates,
+  hugeDeleteSetUpdate,
+  hugeStructUpdate,
+  isAlive,
+  overlappingUpdate,
+  textOf,
+  uncollectableUpdates,
+} from './broken-updates';
+import { createDoc } from '../src/safe-update';
+import {
   connectTestClient,
   createFakeAppPool,
   startFakePostgresServer,
@@ -723,6 +736,130 @@ describe('collab WebSocket sync over injected ports', () => {
     expect(errorSpy).toHaveBeenCalled();
     const health = await fetch(`http://127.0.0.1:${server.port}/health`);
     expect(health.status).toBe(200);
+  });
+
+  it('opens a page whose stored updates include unreadable rows', async () => {
+    const [first, second] = honestUpdates();
+    const store = memoryStore();
+    const rows = [first, brokenUpdate(HONEST, 5), Uint8Array.from([255, 255, 255]), second];
+    store.rows.set(`${WS_A}:${PAGE_A}`, rows);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const server = await startTracked({ port: 0, ...store });
+      const client = makeClient(server.port);
+      await client.opened;
+      await vi.waitFor(() => expect(textOf(client.doc)).toBe('helloabc'));
+      expect(client.socket.readyState).toBe(WebSocket.OPEN);
+      expect(errorSpy).toHaveBeenCalledWith(
+        `[collab] skipped 2 unreadable updates of page ${PAGE_A}`,
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('closes only the sender of a broken update and can load the page again', async () => {
+    const [first, second] = honestUpdates();
+    const store = memoryStore();
+    store.rows.set(`${WS_A}:${PAGE_A}`, [first]);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const server = await startTracked({ port: 0, ...store });
+      const honest = makeClient(server.port);
+      const sender = makeClient(server.port, { subject: 'mallory' });
+      await Promise.all([honest.opened, sender.opened]);
+      await vi.waitFor(() => expect(textOf(honest.doc)).toBe('hello'));
+      sender.socket.send(encodeFrame(MSG_SYNC_UPDATE, brokenUpdate(HONEST, 5)));
+      expect(await sender.closed).toBe(4400);
+      honest.socket.send(encodeFrame(MSG_SYNC_UPDATE, second));
+
+      const late = makeClient(server.port, { subject: 'bob' });
+      await vi.waitFor(() => expect(textOf(late.doc)).toBe('helloabc'));
+      expect(honest.socket.readyState).toBe(WebSocket.OPEN);
+
+      const restarted = await startTracked({ port: 0, ...store });
+      const fresh = makeClient(restarted.port, { subject: 'bob' });
+      await vi.waitFor(() => expect(textOf(fresh.doc)).toBe('helloabc'));
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['a struct without content', emptyStructUpdate(HONEST)],
+    ['a struct with a huge clock', hugeStructUpdate(HONEST)],
+    ['a delete set with a huge clock', hugeDeleteSetUpdate(HONEST)],
+  ])('does not store or pass on %s', async (_name, broken) => {
+    const [first] = honestUpdates();
+    const store = memoryStore();
+    store.rows.set(`${WS_A}:${PAGE_A}`, [first]);
+    const server = await startTracked({ port: 0, ...store });
+    const honest = makeClient(server.port);
+    const sender = makeClient(server.port, { subject: 'mallory' });
+    await vi.waitFor(() => expect(textOf(honest.doc)).toBe('hello'));
+    await sender.opened;
+    sender.socket.send(encodeFrame(MSG_SYNC_UPDATE, broken));
+    expect(await sender.closed).toBe(4400);
+    expect(store.rows.get(`${WS_A}:${PAGE_A}`)).not.toContainEqual(broken);
+    honest.doc.getText('content').insert(5, '!');
+
+    const late = makeClient(server.port, { subject: 'bob' });
+    await vi.waitFor(() => expect(textOf(late.doc)).toBe('hello!'));
+    for (const doc of [honest.doc, late.doc]) expect(isAlive(doc)).toBe(true);
+  });
+
+  it('keeps a page working after content that Yjs cannot collect is deleted', async () => {
+    const [first] = honestUpdates();
+    const store = memoryStore();
+    store.rows.set(`${WS_A}:${PAGE_A}`, [first]);
+    const server = await startTracked({ port: 0, ...store });
+    const honest = makeClient(server.port, { doc: createDoc() });
+    const sender = makeClient(server.port, { subject: 'mallory' });
+    await vi.waitFor(() => expect(textOf(honest.doc)).toBe('hello'));
+    await sender.opened;
+    for (const update of uncollectableUpdates())
+      sender.socket.send(encodeFrame(MSG_SYNC_UPDATE, update));
+    await vi.waitFor(() => expect(honest.doc.share.has('t')).toBe(true));
+    honest.doc.getText('content').insert(5, '!');
+
+    const restarted = await startTracked({ port: 0, ...store });
+    for (const { port } of [server, restarted]) {
+      const late = makeClient(port, { subject: 'bob', doc: createDoc() });
+      await vi.waitFor(() => expect(textOf(late.doc)).toBe('hello!'));
+      expect(isAlive(late.doc)).toBe(true);
+    }
+    expect(sender.socket.readyState).toBe(WebSocket.OPEN);
+    expect(isAlive(honest.doc)).toBe(true);
+  });
+
+  it('answers a client that loaded the same parked update', async () => {
+    const [first] = honestUpdates();
+    const store = memoryStore();
+    store.rows.set(`${WS_A}:${PAGE_A}`, [first, overlappingUpdate(HONEST)]);
+    const server = await startTracked({ port: 0, ...store });
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, first);
+    Y.applyUpdate(doc, overlappingUpdate(HONEST));
+    const client = makeClient(server.port, { doc });
+    await vi.waitFor(() => expect(client.receivedFrames).toHaveLength(2));
+    expect(client.errors).toEqual([]);
+    expect(client.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('keeps an honest sender whose edit triggers a broken parked update', async () => {
+    const [first, second] = honestUpdates();
+    const store = memoryStore();
+    store.rows.set(`${WS_A}:${PAGE_A}`, [first, brokenUpdate(HONEST, 8)]);
+    const server = await startTracked({ port: 0, ...store });
+    const honest = makeClient(server.port);
+    const joined = honest.opened;
+    await joined;
+    await vi.waitFor(() => expect(textOf(honest.doc)).toBe('hello'));
+    honest.socket.send(encodeFrame(MSG_SYNC_UPDATE, second));
+
+    const late = makeClient(server.port, { subject: 'bob' });
+    await vi.waitFor(() => expect(textOf(late.doc)).toBe('helloabc'));
+    expect(honest.socket.readyState).toBe(WebSocket.OPEN);
   });
 
   it('close drains in-flight and queued type 2 updates before closing so a fresh server reloads them', async () => {

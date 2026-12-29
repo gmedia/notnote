@@ -13,6 +13,7 @@ import {
   PAGE_SQL,
   SELECT_DOC_UPDATES_SQL,
 } from '../src/postgres-ports';
+import { encodeVisibleState } from '../src/safe-update';
 import { rawDataToUint8Array } from '../src/server';
 
 export interface TestClientOptions {
@@ -134,7 +135,7 @@ export function connectTestClient(options: TestClientOptions): TestClient {
         client.receivedType2Count += 1;
         Y.applyUpdate(doc, frame.payload, remoteOrigin);
       } else if (frame.type === MSG_STATE_VECTOR) {
-        sendUpdate(Y.encodeStateAsUpdate(doc, frame.payload));
+        sendUpdate(encodeVisibleState(doc, frame.payload));
       }
     } catch (error) {
       client.status = 'error';
