@@ -1,4 +1,5 @@
 import type { BlockType, RichTextSpan } from '@notnote/shared';
+import { isSafeLink, sameAnnotations } from './rich-text.js';
 
 export interface BlockCapability {
   readonly text: boolean;
@@ -70,19 +71,6 @@ export function isTextBlock(type: BlockType): boolean {
   return BLOCK_CAPABILITIES[type].text;
 }
 
-const LINK_PROTOCOLS: ReadonlySet<string> = new Set([
-  'http:',
-  'https:',
-  'ftp:',
-  'ftps:',
-  'mailto:',
-  'tel:',
-  'callto:',
-  'sms:',
-  'cid:',
-  'xmpp:',
-]);
-
 const COLORS_WITHOUT_ELEMENT: ReadonlySet<string> = new Set(['default', 'default_background', '']);
 
 interface HtmlElement {
@@ -100,17 +88,6 @@ function escapeText(value: string): string {
 
 function escapeAttribute(value: string): string {
   return escapeText(value).replaceAll('"', '&quot;');
-}
-
-/** The URL parser drops the same hidden characters as a browser, so they cannot disguise a scheme. */
-function isSafeLink(link: string): boolean {
-  const trimmed = link.trim();
-  if (trimmed === '') return false;
-  try {
-    return LINK_PROTOCOLS.has(new URL(trimmed, 'https://relative.invalid').protocol);
-  } catch {
-    return false;
-  }
 }
 
 function elementsOf({ annotations, link }: RichTextSpan): readonly HtmlElement[] {
@@ -385,20 +362,6 @@ function skipComment(html: string, start: number): number {
     pos += 1;
   }
   return html.length;
-}
-
-function sameAnnotations(
-  left: RichTextSpan['annotations'],
-  right: RichTextSpan['annotations'],
-): boolean {
-  return (
-    left.bold === right.bold &&
-    left.italic === right.italic &&
-    left.strikethrough === right.strikethrough &&
-    left.underline === right.underline &&
-    left.code === right.code &&
-    left.color === right.color
-  );
 }
 
 export function htmlToRichText(html: string): RichTextSpan[] {
@@ -914,3 +877,5 @@ export function richTextToMarkdown(spans: readonly RichTextSpan[]): string {
 
 export { blocksToMarkdown } from './blocks-markdown.js';
 export type { BlocksMarkdown, MarkdownBlock } from './blocks-markdown.js';
+export { documentToBlocks } from './document-blocks.js';
+export type { DocumentBlocks } from './document-blocks.js';
