@@ -1,4 +1,4 @@
-import { ApiClientError, isValidStubSubject } from './api.js';
+import { ApiClientError, isValidStubSubject, parseErrorMessage } from './api.js';
 
 export const GRANT_LEVELS = ['none', 'read', 'comment', 'edit', 'manage'] as const;
 export type GrantLevel = (typeof GRANT_LEVELS)[number];
@@ -59,29 +59,6 @@ interface GrantClient {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-async function parseErrorMessage(res: Response): Promise<{ message: string; code: string | null }> {
-  const text = await res.text().catch(() => '');
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text) as unknown;
-  } catch {
-    parsed = undefined;
-  }
-  if (isRecord(parsed) && isRecord(parsed['error'])) {
-    const errorBody = parsed['error'];
-    const message = errorBody['message'];
-    const code = errorBody['code'];
-    return {
-      message:
-        typeof message === 'string' && message.length > 0
-          ? message
-          : `Request failed with status ${res.status}`,
-      code: typeof code === 'string' ? code : null,
-    };
-  }
-  return { message: `Request failed with status ${res.status}`, code: null };
 }
 
 export function createGrantClient(options: GrantClientOptions): GrantClient {
