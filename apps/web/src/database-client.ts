@@ -102,6 +102,10 @@ export interface DatabaseClient {
     config: DatabaseViewConfigDto,
     page: RowsPageRequest,
   ): Promise<DatabaseRowsPage>;
+  /** Counts the rows that match every filter. */
+  countRows(dataSourceId: string, filters: readonly DatabaseViewFilterDto[]): Promise<number>;
+  /** Counts the rows that match every filter of the stored view. */
+  countViewRows(dataSourceId: string, viewId: string): Promise<number>;
   addProperty(
     dataSourceId: string,
     input: { readonly name: string; readonly type: DatabaseType },
@@ -352,6 +356,14 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     }
     return { rows: body.rows, nextOffset: body.nextOffset };
   };
+  const readCount = async (res: Response): Promise<number> => {
+    const body: unknown = await res.json().catch(() => null);
+    const count: unknown = isRecord(body) ? body['count'] : undefined;
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+      throw new ApiClientError('The API returned an invalid count', 200, 'invalid_response');
+    }
+    return count;
+  };
   const requestRowsPage = async (
     path: string,
     query: URLSearchParams,
@@ -397,6 +409,11 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
       const res = await request(`${rowsPath(dataSourceId)}/query`, 'POST', body);
       return readRowsPage(await res.json());
     },
+    // Like `queryRowsPage`, this POST only reads, so a failure is not a lost change.
+    countRows: async (dataSourceId, filters) =>
+      readCount(await request(`${rowsPath(dataSourceId)}/count`, 'POST', { filters })),
+    countViewRows: async (dataSourceId, viewId) =>
+      readCount(await request(`${viewPath(dataSourceId, viewId)}/rows/count`, 'GET')),
     addProperty: async (dataSourceId, input) => {
       const path = `${dataSourcePath(dataSourceId)}/properties`;
       const created = await requestJson<unknown>(path, 'POST', input);

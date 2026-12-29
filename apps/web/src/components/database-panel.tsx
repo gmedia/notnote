@@ -56,6 +56,7 @@ import { ExportCsvButton } from './export-csv-button.js';
 import { FilterValueInput } from './filter-value-input.js';
 import { MoreFiltersAndSorts } from './more-filters-and-sorts.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
+import { RowCountStatus } from './row-count-status.js';
 import { SavedViews } from './saved-views.js';
 
 type Props = { readonly workspaceId: string; readonly subject: string };
@@ -192,6 +193,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   };
   const [rows, setRows] = useState<readonly DatabaseRowDto[]>([]);
   const [paging, setPaging] = useState(() => firstRowsPaging(0));
+  const [countedSource, setCountedSource] = useState<RowsSource | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [listDatabasesPending, setListDatabasesPending] = useState(true);
   const [createPending, setCreatePending] = useState(false);
@@ -252,6 +254,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     rowsSourceRef.current = source;
     setRows(page.rows);
     setPaging(firstPagePaging(page, source));
+    setCountedSource(page === NO_ROWS ? null : { ...source });
     setMutationErrorState((prev) => (prev?.reloadFailed === true ? null : prev));
   };
   const runListRows = async (
@@ -275,9 +278,10 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     } catch (err) {
       if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
       const current = rowsSourceRef.current;
-      if (options?.keepRowsOnError === true && !isViewRefused(current, err))
+      if (options?.keepRowsOnError === true && !isViewRefused(current, err)) {
         setPaging((prev) => failRowsRequest(prev, null));
-      else showFirstRows(NO_ROWS, current);
+        setCountedSource(null);
+      } else showFirstRows(NO_ROWS, current);
       const message = rowsErrorMessage(current, err);
       if (errSeq === errorSeqRef.current) setError(message);
       return { status: 'failed', message };
@@ -287,6 +291,10 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     const source = rowsSourceRef.current;
     rowsSourceRef.current = changeRowsSource(source, change);
     setPaging((prev) => changeRowsSource(prev, change));
+    // After a deletion the count waits for the rows, because their filter may be gone.
+    setCountedSource((prev) =>
+      prev === null || change.to === null ? null : changeRowsSource(prev, change),
+    );
     setRows((prev) => changeRows(prev, change));
     setTextDrafts((prev) => changeDrafts(prev, change));
     setCbDrafts((prev) => changeDrafts(prev, change));
@@ -746,7 +754,10 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     try {
       const { properties, error: message } = await requestColumnOrder(api, dsId, names);
       if (!mountedRef.current || scopeRef.current !== scope) return;
-      if (properties !== null) updateDatabase(dsId, (d) => ({ ...d, properties }));
+      if (properties !== null) {
+        updateDatabase(dsId, (d) => ({ ...d, properties }));
+        setCountedSource((prev) => (prev === null ? null : { ...prev }));
+      }
       if (message !== null) setMoveErrorState({ key: scope, message });
     } finally {
       setMovingScopes((st) => {
@@ -1130,6 +1141,13 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
               ))}
             </tbody>
           </table>
+          <RowCountStatus
+            key={'count:' + scopeKey}
+            client={api}
+            dataSourceId={selDb.dataSourceId}
+            loaded={rows.length}
+            source={countedSource}
+          />
           {paging.error !== null ? (
             <div role="alert" data-testid="load-more-error">
               {paging.error}

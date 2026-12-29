@@ -120,6 +120,10 @@ export {
 export type { FilterRequest, ViewPlan } from './active-view.js';
 export { NO_ROWS, firstPagePaging, loadFirstRows, loadRowsPage } from './rows-source.js';
 export type { RowsClient, RowsSource } from './rows-source.js';
+export { ROW_COUNT_DELAY_MS, countSourceRows, requestRowCount, rowCountText } from './row-count.js';
+export type { RowCountClient } from './row-count.js';
+export { RowCountStatus } from './components/row-count-status.js';
+export type { RowCountStatusProps } from './components/row-count-status.js';
 export {
   MAX_FILTER_LINES,
   MAX_SORT_LINES,
