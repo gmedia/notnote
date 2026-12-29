@@ -148,6 +148,29 @@ describe('outbox count', () => {
     expect(outbox.getFailed()).toEqual([]);
   });
 
+  test('a retry that is running when its page is deleted ends without a trace', async () => {
+    for (const answer of ['saved', 'failed']) {
+      const gate = deferred<AppendResult>();
+      const append = vi
+        .fn<PageUpdatesClient['append']>()
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockReturnValue(gate.promise);
+      const outbox = makeOutbox();
+      await outbox.enqueue(makeInput(append));
+      const events: string[] = [];
+      outbox.subscribeEvents(({ type }) => events.push(type));
+      const retried = outbox.retryAll();
+      await Promise.resolve();
+      outbox.discardPage(PAGE);
+      if (answer === 'saved') gate.resolve(SAVED);
+      else gate.reject(new Error('404'));
+      await retried;
+      expect(append).toHaveBeenCalledTimes(2);
+      expect(events).toEqual(['discarded']);
+      expect([outbox.getPendingCount(), outbox.getFailed().length]).toEqual([0, 0]);
+    }
+  });
+
   test('the shell reports a page as deleted only when the request succeeded', async () => {
     const onPageDeleted = vi.fn();
     const deletePage = vi.fn().mockRejectedValueOnce(new Error('409')).mockResolvedValue(undefined);
@@ -343,6 +366,22 @@ describe('status after an outbox retry', () => {
     expect(tracker.state).toBe('error');
     tracker.markQueueSaved(revision);
     expect(tracker.state).toBe('saved');
+  });
+
+  test('a page reopened with two queued saves follows each of them', () => {
+    const tracker = new ContentSaveTracker({
+      getEncoded: () => 'e',
+      append: () => Promise.resolve(SAVED),
+    });
+    const first = tracker.restoreQueued(true);
+    const second = tracker.restoreQueued(true);
+    expect([tracker.state, tracker.hasUnqueuedEdits]).toEqual(['error', false]);
+    tracker.markQueueSaved(first);
+    expect([tracker.state, tracker.hasUnsavedEdits]).toEqual(['dirty', true]);
+    tracker.markQueueFailed(second);
+    expect(tracker.state).toBe('error');
+    tracker.markQueueSaved(second);
+    expect([tracker.state, tracker.hasUnsavedEdits]).toEqual(['saved', false]);
   });
 
   test('a save that fails after the closed editor queued its text is not queued twice', async () => {

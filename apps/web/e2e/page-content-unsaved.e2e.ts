@@ -318,6 +318,47 @@ test('the tab warns about a failed save until a retry succeeds', async ({ page, 
   await expectNoUnloadDialog(page);
 });
 
+test('the status follows every queued save of a reopened page', async ({ page, request }) => {
+  const seed = await seedAndOpen(page, request);
+  let respond = (route: Route): Promise<void> => route.fulfill({ status: 503, json: {} });
+  await handleSaves(page, (route) => respond(route));
+  const alert = page.getByTestId('pending-content-save-alert');
+  await selectWorkspace(page, seed.wsA);
+  await openPage(page, seed.pageA);
+  await typeText(page, 'first ');
+  await openPage(page, seed.pageB);
+  await expect(alert).toContainText('A content save could not');
+  await openPage(page, seed.pageA);
+  await typeText(page, 'second');
+  await openPage(page, seed.pageB);
+  await expect(alert).toContainText('2 content saves could not');
+  await openPage(page, seed.pageA);
+  await expect(statusOf(page)).toHaveText('Error');
+
+  let failSecond: () => void = () => {};
+  const secondGate = new Promise<void>((resolve) => {
+    failSecond = resolve;
+  });
+  let attempts = 0;
+  respond = async (route) => {
+    attempts += 1;
+    if (attempts === 1) return route.continue();
+    await secondGate;
+    return route.fulfill({ status: 503, json: {} });
+  };
+  const retry = page.getByRole('button', { name: 'Retry content saves', exact: true });
+  await retry.click();
+  await expect(alert).toContainText('A content save could not');
+  await expect(statusOf(page)).toHaveText('Unsaved changes');
+  failSecond();
+  await expect(statusOf(page)).toHaveText('Error');
+  respond = (route) => route.continue();
+  await retry.click();
+  await expect(statusOf(page)).toHaveText('Saved');
+  await expect(alert).toHaveCount(0);
+  await expectStored(page, seed, 'first second');
+});
+
 test('deleting a page with unsaved text leaves no failed save behind', async ({
   page,
   request,

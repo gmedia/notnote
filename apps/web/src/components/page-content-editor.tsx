@@ -188,13 +188,11 @@ export function PageContentEditor({
     };
     const restoreQueued = (): boolean => {
       const queued = contentSaveOutbox.getPending({ workspaceId, pageId, subject });
-      const latest = queued[queued.length - 1];
-      if (latest === undefined) return false;
       for (const input of queued) {
         Y.applyUpdate(ydoc, decodeBase64(input.encoded), CONTENT_LOAD_ORIGIN);
+        queuedRevisions.set(input, tracker.restoreQueued(contentSaveOutbox.isFailed(input)));
       }
-      queuedRevisions.set(latest, tracker.restoreQueued(contentSaveOutbox.isFailed(latest)));
-      return true;
+      return queued.length > 0;
     };
     const mount = async (): Promise<void> => {
       const restored = restoreQueued();

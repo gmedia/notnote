@@ -111,12 +111,11 @@ export class ContentSaveOutbox {
 
   discardPage(target: ContentSaveTarget): void {
     const key = contentSaveKey(target);
+    const dropped = this.getPending(target);
+    for (const input of dropped) this.discardedInputs.add(input);
     for (const listener of [...this.discardListeners]) listener(key);
     const failedChanged = this.failed.delete(key);
-    for (const input of this.getPending(target)) {
-      this.discardedInputs.add(input);
-      this.settle(input, 'discarded');
-    }
+    for (const input of dropped) this.settle(input, 'discarded');
     if (failedChanged) {
       this.rebuildSnapshot();
       this.notify();
