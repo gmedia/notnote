@@ -3,10 +3,16 @@ import type { FormEvent, ReactElement } from 'react';
 import { formatRequestError } from '../api.js';
 import { changeViews } from '../column-edit.js';
 import type { ColumnChange } from '../column-edit.js';
-import type { DatabaseClient, DatabaseViewDto } from '../database-client.js';
+import type {
+  DatabaseClient,
+  DatabasePropertyDto,
+  DatabaseViewConfigDto,
+  DatabaseViewDto,
+} from '../database-client.js';
 import { isViewNotFound, putView, updateStoredView } from '../saved-view-edit.js';
 import { controlsToViewConfig } from '../saved-view-model.js';
 import type { ViewControls } from '../saved-view-model.js';
+import { storedViewRefusal } from '../view-lines.js';
 import { SavedViewEditButtons } from './saved-view-edit-buttons.js';
 
 export type SavedViewsClient = Pick<
@@ -19,6 +25,9 @@ export interface SavedViewsProps {
   readonly dataSourceId: string;
   readonly controls: ViewControls;
   readonly controlsError?: string | null;
+  /** The active lines. They are stored instead of the controls. */
+  readonly lines: DatabaseViewConfigDto | null;
+  readonly columns: readonly DatabasePropertyDto[];
   readonly visible: boolean;
   /** The last change of a column. A new one puts the new name into the views and loads them again. */
   readonly columnChange: ColumnChange | null;
@@ -35,6 +44,8 @@ export function SavedViews({
   dataSourceId,
   controls,
   controlsError = null,
+  lines,
+  columns,
   visible,
   columnChange,
   locked,
@@ -108,7 +119,7 @@ export function SavedViews({
       return;
     }
     void run(async () => {
-      const config = controlsToViewConfig(controls);
+      const config = lines ?? controlsToViewConfig(controls);
       const created = await client.createView(dataSourceId, { name: viewName, config });
       setViews((current) => [...current, created]);
       setSelectedId(created.id);
@@ -149,13 +160,16 @@ export function SavedViews({
 
   const handleUpdate = (): void => {
     if (pending || selected === undefined) return;
-    const viewId = selected.id;
+    const { id: viewId, config: known } = selected;
     if (controlsError !== null) {
       setError(controlsError);
       return;
     }
     void run(async () => {
-      const result = await updateStoredView(client, dataSourceId, viewId, controls);
+      const result = await updateStoredView(client, dataSourceId, viewId, controls, {
+        lines,
+        refusal: (stored) => storedViewRefusal(stored, columns, lines === null ? undefined : known),
+      });
       setViews(result.views);
       if (result.error !== null) setError(result.error);
       else setName('');

@@ -338,7 +338,7 @@ test('a view with two filters is renamed without loss and never overwritten', as
     await ui.update.click();
     await expect(ui.error).toHaveAttribute('role', 'alert');
     await expect(ui.error).toHaveText(
-      'This view cannot be updated: it has 2 filters, but the table supports only one',
+      'This view cannot be updated: it has 2 filters, but the single filter and sort hold only one. Use Apply view to change all of them',
     );
     await expect(ui.selected).toHaveText(label);
     await expect(ui.update).toBeEnabled();

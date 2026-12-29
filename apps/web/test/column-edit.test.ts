@@ -3,6 +3,7 @@ import { ApiClientError } from '../src/api.js';
 import {
   changeDrafts,
   changeFilter,
+  changeLines,
   changeProperties,
   changeRows,
   changeRowsSource,
@@ -17,6 +18,9 @@ import type {
   DatabaseViewDto,
 } from '../src/database-client.js';
 import { firstRowsPaging } from '../src/rows-paging.js';
+import type { RowsSource } from '../src/rows-source.js';
+import { NO_LINES, linesStatus } from '../src/view-lines.js';
+import type { ViewLines } from '../src/view-lines.js';
 
 const COLUMNS: readonly DatabasePropertyDto[] = [
   { name: 'Name', type: 'title', position: 0 },
@@ -215,6 +219,77 @@ describe('a column change in the state of the table', () => {
     expect(changed.params).toEqual(changeFilter(FILTER, RENAME));
     expect(changed.view).toEqual(changeViews([VIEW], RENAME)[0]);
     expect(changeRowsSource({}, RENAME)).toEqual({});
+  });
+
+  it('renames the lines of the table and removes those of a deleted column', () => {
+    const [notes, score] = VIEW.config.filters;
+    const lines = {
+      filters: [
+        { prop: 'Notes', op: 'eq', value: 'Notes' },
+        { prop: 'Score', op: 'gt', value: '1' },
+      ],
+      sorts: [{ prop: 'Notes', order: 'desc' }],
+    } as const;
+    const renamed = {
+      filters: [{ ...notes, prop: 'Text' }, score],
+      sorts: [{ prop: 'Text', order: 'desc' }],
+    };
+    const left = { filters: [score], sorts: [] };
+    expect(changeLines(lines, { query: lines }, RENAME)).toEqual(renamed);
+    expect(changeLines(lines, { query: lines }, DELETION)).toEqual(left);
+    expect(changeRowsSource({ query: lines }, RENAME)).toEqual({ query: renamed });
+    expect(changeRowsSource({ query: lines }, DELETION)).toEqual({ query: left });
+    const onlyNotes = { filters: [], sorts: lines.sorts };
+    expect(changeRowsSource({ query: onlyNotes }, DELETION).query).toBeUndefined();
+  });
+
+  const config = {
+    filters: [
+      { prop: 'Notes', op: 'eq', value: 'Notes' },
+      { prop: 'Score', op: 'gt', value: '1' },
+    ],
+    sorts: [
+      { prop: 'Notes', order: 'desc' },
+      { prop: 'Name', order: 'asc' },
+    ],
+  } as const;
+  const deleteScore = { from: 'Score', to: null };
+
+  it.each([
+    ['a renamed column', [RENAME]],
+    ['a deleted column', [DELETION]],
+    ['a renamed column that is deleted', [RENAME, { from: 'Text', to: null }]],
+    ['all columns of the filters', [DELETION, deleteScore]],
+    ['every column', [DELETION, deleteScore, { from: 'Name', to: null }]],
+  ])('keeps the lines on screen equal to the request after %s', (_label, changes) => {
+    let state = { lines: config as ViewLines, source: { query: config } as RowsSource };
+    let columns = COLUMNS;
+    for (const change of changes) {
+      const { lines, source } = state;
+      state = {
+        lines: changeLines(lines, source, change),
+        source: changeRowsSource(source, change),
+      };
+      columns = changeProperties(columns, change);
+      const { query } = state.source;
+      expect(state.lines).toEqual(query ?? NO_LINES);
+      expect(linesStatus(state.lines, columns, state.source)).toEqual({
+        editable: true,
+        config: query ?? null,
+        error: null,
+      });
+    }
+  });
+
+  it('shows no part of an open view that still uses a deleted column', () => {
+    const source = { view: { ...VIEW, config } };
+    expect(changeLines(config, source, DELETION)).toEqual(NO_LINES);
+    const columns = changeProperties(COLUMNS, DELETION);
+    const after = changeRowsSource(source, DELETION);
+    expect(linesStatus(NO_LINES, columns, after)).toMatchObject({ editable: false, config: null });
+    const other = { from: 'Other', to: null };
+    expect(changeLines(config, source, other)).toEqual(config);
+    expect(changeLines(config, source, RENAME).sorts[0]).toEqual({ prop: 'Text', order: 'desc' });
   });
 });
 

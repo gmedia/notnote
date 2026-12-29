@@ -60,10 +60,14 @@ function describeSort({ prop, order }: DatabaseViewSortDto): string {
   return `${prop} ${order === 'desc' ? 'descending' : 'ascending'}`;
 }
 
-export function describeView({ name, config }: DatabaseViewDto): string {
+export function describeConfig(config: DatabaseViewConfigDto): string {
   const filters = config.filters.map(describeFilter).join(' and ') || 'none';
   const sorts = config.sorts.map(describeSort).join(', then ') || 'none';
-  return `View "${name}" is active. Filters: ${filters}. Sorts: ${sorts}.`;
+  return `Filters: ${filters}. Sorts: ${sorts}.`;
+}
+
+export function describeView({ name, config }: DatabaseViewDto): string {
+  return `View "${name}" is active. ${describeConfig(config)}`;
 }
 
 /** After such an answer the rows on screen are no longer rows of the view, so they must go. */

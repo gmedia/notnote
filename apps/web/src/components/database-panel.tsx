@@ -4,7 +4,13 @@ import { filterRequestFor, isViewRefused, planView, rowsErrorMessage } from '../
 import type { FilterRequest } from '../active-view.js';
 import { ADD_COLUMN_TYPES, validateNewColumnDraft } from '../add-column-model.js';
 import { formatRequestError } from '../api.js';
-import { changeDrafts, changeFilter, changeRows, changeRowsSource } from '../column-edit.js';
+import {
+  changeDrafts,
+  changeFilter,
+  changeLines,
+  changeRows,
+  changeRowsSource,
+} from '../column-edit.js';
 import type { ColumnChange } from '../column-edit.js';
 import { moveColumnName, requestColumnOrder } from '../column-order.js';
 import type { ColumnMoveDirection } from '../column-order.js';
@@ -17,14 +23,13 @@ import type {
   DatabaseItemDto,
   DatabaseRowDto,
   DatabaseRowsPage,
+  DatabaseViewConfigDto,
   DatabaseViewDto,
   RowFilterParams,
 } from '../database-client.js';
 import {
-  filterControlValue,
   filterOperatorLabel,
   filterOperatorsFor,
-  filterValueControl,
   keepOrFirstOperator,
   operatorNeedsValue,
 } from '../filter-operators.js';
@@ -43,10 +48,13 @@ import {
 import { NO_ROWS, firstPagePaging, loadFirstRows, loadRowsPage } from '../rows-source.js';
 import type { RowsSource } from '../rows-source.js';
 import { useColumnChange } from '../use-column-change.js';
+import { NO_LINES, linesStatus, sortLineColumns, viewConfigToLines } from '../view-lines.js';
 import { ActiveViewStatus } from './active-view-status.js';
 import { ChangeColumnForm } from './change-column-form.js';
 import { ColumnHeads } from './column-heads.js';
 import { ExportCsvButton } from './export-csv-button.js';
+import { FilterValueInput } from './filter-value-input.js';
+import { MoreFiltersAndSorts } from './more-filters-and-sorts.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
 import { SavedViews } from './saved-views.js';
 
@@ -91,8 +99,6 @@ const INPUT_TYPE = {
 const BOARD_CANDIDATE_TYPES: ReadonlySet<string> = new Set(['select', 'status', 'text', 'title']);
 const pairOf = (vals: readonly string[]): OptionPair[] => vals.map((v) => [v, v] as const);
 const ORDER_OPTIONS = pairOf(['asc', 'desc']);
-
-const BOOLEAN_OPTIONS: OptionPair[] = [['', 'Select a value'], ...pairOf(['true', 'false'])];
 
 type SelectArgs = [string, string, string, OptionPair[], (v: string) => void, boolean?];
 function selectElement(
@@ -197,6 +203,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const [textDrafts, setTextDrafts] = useState<ReadonlyMap<string, string>>(new Map());
   const [cbDrafts, setCbDrafts] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [filter, setFilter] = useState<FilterState>(INIT_FILTER);
+  const [lines, setLines] = useState(NO_LINES);
   const [viewMode, setViewMode] = useState<ViewMode>('table');
   const [groupProp, setGroupProp] = useState('');
   const [boardData, setBoardData] = useState<BoardData>({
@@ -277,13 +284,15 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     }
   };
   const applyColumnChange = (change: ColumnChange): void => {
-    rowsSourceRef.current = changeRowsSource(rowsSourceRef.current, change);
+    const source = rowsSourceRef.current;
+    rowsSourceRef.current = changeRowsSource(source, change);
     setPaging((prev) => changeRowsSource(prev, change));
     setRows((prev) => changeRows(prev, change));
     setTextDrafts((prev) => changeDrafts(prev, change));
     setCbDrafts((prev) => changeDrafts(prev, change));
     setEditDrafts((prev) => changeDrafts(prev, change));
     setFilter((prev) => changeFilter(prev, change));
+    setLines((prev) => changeLines(prev, source, change));
     setGroupProp((prev) => (prev === change.from ? (change.to ?? '') : prev));
     setBoardRefreshSeq((n) => n + 1);
   };
@@ -387,6 +396,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     setTextDrafts(new Map());
     setCbDrafts(new Map());
     setFilter(INIT_FILTER);
+    setLines(NO_LINES);
     setEditState(null);
     setDeleteState(null);
     setMutationErrorState(null);
@@ -424,9 +434,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     (op) => [op, filterOperatorLabel(op)] as const,
   );
   const filterRequest = filterRequestFor(orderedProps, filter);
-  const valueControl = filterValueControl(filterType);
-  const filterValue = filterControlValue(filterType, filter.value);
-  const needsValue = operatorNeedsValue(filter.op);
+  const linesState = linesStatus(lines, orderedProps, paging);
   useEffect(() => {
     viewRef.current = { dsId: selectedDs, request: filterRequest };
   });
@@ -508,7 +516,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       setCbDrafts(new Map());
       const { request } = viewRef.current;
       const current = rowsSourceRef.current;
-      const useControls = request.ok && current.view === undefined;
+      const useControls = request.ok && current.view === undefined && current.query === undefined;
       const { status } = await runListRows(
         dsId,
         useControls ? { params: request.params } : current,
@@ -764,9 +772,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const viewOptions = useMemo(
     () => ({
       filterOps: new Map(orderedProps.map((p) => [p.name, filterOperatorsFor(p.type)] as const)),
-      sortProps: orderedProps
-        .filter((p) => p.type === 'title' || p.type === 'text' || p.type === 'number')
-        .map((p) => p.name),
+      sortProps: sortLineColumns(orderedProps),
     }),
     [orderedProps],
   );
@@ -786,13 +792,20 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const applySavedView = async (view: DatabaseViewDto): Promise<void> => {
     if (view.dataSourceId !== viewRef.current.dsId) return;
     const plan = planView(view.config, viewOptions, orderedProps);
+    const opened = viewConfigToLines(view.config, orderedProps);
     setFilter(plan.way === 'controls' ? plan.controls : INIT_FILTER);
+    setLines(plan.way === 'server' && opened.ok ? opened.lines : NO_LINES);
     const source = plan.way === 'controls' ? { params: plan.params } : { view };
     await runListRows(view.dataSourceId, source);
   };
-  const clearView = (): void => {
+  const applyLines = (query: DatabaseViewConfigDto): void => {
     setFilter(INIT_FILTER);
-    void runListRows(selectedDs);
+    const empty = query.filters.length + query.sorts.length === 0;
+    void runListRows(selectedDs, empty ? {} : { query });
+  };
+  const clearView = (): void => {
+    setLines(NO_LINES);
+    applyLines(NO_LINES);
   };
   const handleViewChange = (viewId: string, changed: DatabaseViewDto | null): void => {
     const current = rowsSourceRef.current.view;
@@ -807,13 +820,9 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const setFilterValue = (value: string): void => patchFilter({ value });
   const setFilterSortProp = (sortProp: string): void => patchFilter({ sortProp });
   const setOrder = (o: string): void => patchFilter({ order: o === 'desc' ? 'desc' : 'asc' });
-  const controlsDisabled = activeView !== undefined;
+  const controlsDisabled = activeView !== undefined || paging.query !== undefined;
   const controlsError =
-    activeView !== undefined
-      ? `The view "${activeView.name}" is active. Use Clear view before you save the filter and sort of the table`
-      : filterRequest.ok
-        ? null
-        : filterRequest.message;
+    linesState.config !== null || filterRequest.ok ? linesState.error : filterRequest.message;
   const filterSelects = [
     ['filter-prop', 'Filter property', filter.filterProp, filterPropOptions, changeFilterProp],
     ['filter-op', 'Filter operator', filter.op, filterOpOptions, setFilterOp],
@@ -936,6 +945,8 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
           dataSourceId={selDb.dataSourceId}
           controls={filterRequest.ok ? filterRequest.params : filter}
           controlsError={controlsError}
+          lines={linesState.config}
+          columns={orderedProps}
           visible={viewMode === 'table'}
           columnChange={columnEdit.lastChange}
           locked={locked}
@@ -1004,34 +1015,25 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
             {h('button', { type: 'submit', disabled: rowPending || locked }, 'Add row')}
           </form>
           {activeView !== undefined ? (
-            <ActiveViewStatus key={scopeKey} view={activeView} busy={locked} onClear={clearView} />
+            <ActiveViewStatus
+              key={'active:' + scopeKey}
+              view={activeView}
+              busy={locked}
+              onClear={clearView}
+            />
           ) : null}
           <div>
             {filterSelects.map(([id, label, value, options, onChange]) =>
               selectElement(id, label, value, options, onChange, controlsDisabled),
             )}
-            {valueControl === 'boolean' ? (
-              selectElement(
-                'filter-value',
-                'Filter value',
-                filterValue,
-                BOOLEAN_OPTIONS,
-                setFilterValue,
-                controlsDisabled || !needsValue,
-              )
-            ) : (
-              <input
-                key={valueControl}
-                aria-label="Filter value"
-                id="filter-value"
-                type={valueControl}
-                step={valueControl === 'number' ? 'any' : undefined}
-                max={valueControl === 'date' ? '9999-12-31' : undefined}
-                disabled={controlsDisabled || !needsValue}
-                value={filterValue}
-                onChange={(e) => setFilterValue(e.currentTarget.value)}
-              />
-            )}
+            <FilterValueInput
+              id="filter-value"
+              type={filterType}
+              value={filter.value}
+              label="Filter value"
+              disabled={controlsDisabled || !operatorNeedsValue(filter.op)}
+              onChange={setFilterValue}
+            />
             {h(
               'button',
               { type: 'button', disabled: controlsDisabled || locked, onClick: applyFilterSort },
@@ -1042,6 +1044,17 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
               <span data-testid="db-rows-more">More rows are available</span>
             ) : null}
           </div>
+          <MoreFiltersAndSorts
+            key={scopeKey}
+            columns={orderedProps}
+            lines={lines}
+            active={paging.query}
+            editable={linesState.editable}
+            locked={locked}
+            onChange={setLines}
+            onApply={applyLines}
+            onClear={clearView}
+          />
           <form
             aria-label="Add column to database"
             data-testid="add-existing-column-form"
