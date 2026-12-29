@@ -131,6 +131,12 @@ export interface DatabaseRowsStore {
   ): Promise<DatabaseViewDto>;
   deleteView?(userId: string, ws: string, ds: string, viewId: string): Promise<void>;
   addProperty?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabasePropertyDto>;
+  reorderProperties?(
+    userId: string,
+    ws: string,
+    ds: string,
+    body: unknown,
+  ): Promise<readonly DatabasePropertyDto[]>;
   listDataSourceProperties?(
     userId: string,
     ws: string,
@@ -148,6 +154,12 @@ export interface DatabaseRowsStore {
     ws: string,
     databaseId: string,
   ): Promise<readonly DatabaseGrantDto[]>;
+  deleteDatabaseGrant?(
+    userId: string,
+    ws: string,
+    databaseId: string,
+    targetUserId: string,
+  ): Promise<void>;
 }
 
 type Kind =
@@ -614,6 +626,22 @@ export function parseViewOrderBody(input: unknown): string[] {
   if (new Set(viewIds).size !== viewIds.length)
     return bad('invalid_body', 'viewIds must not contain duplicates');
   return viewIds;
+}
+
+export function parsePropertyOrderBody(input: unknown): string[] {
+  if (!isPlainObject(input) || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'names'))
+    return bad('invalid_body', 'Body must be an object with only names');
+  const rawNames: unknown = input['names'];
+  if (!Array.isArray(rawNames)) return bad('invalid_body', 'names must be an array');
+  const items: readonly unknown[] = rawNames;
+  const names: string[] = [];
+  for (const item of items) {
+    if (typeof item !== 'string') return bad('invalid_body', 'names must contain strings');
+    names.push(item);
+  }
+  if (new Set(names).size !== names.length)
+    return bad('invalid_body', 'names must not contain duplicates');
+  return names;
 }
 
 export function parseViewBody(input: unknown): ParsedViewBody {
