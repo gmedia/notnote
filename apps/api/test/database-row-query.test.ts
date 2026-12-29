@@ -125,6 +125,9 @@ const BAD_CONFIGS: readonly object[] = [
   { filters: [{ prop: 'Notes', op: 'eq', value: '\ud800' }] },
   { filters: [{ prop: 'Notes', op: 'eq', value: 'x'.repeat(2001) }] },
   { filters: [{ prop: 'Notes', op: 'is_empty', value: 'x'.repeat(2001) }] },
+  ...['is_empty', 'is_not_empty'].flatMap((op) =>
+    [123, null, false, {}, ['x']].map((value) => ({ filters: [{ prop: 'Notes', op, value }] })),
+  ),
   { filters: TOO_MANY_FILTERS },
   { sorts: null },
   { sorts: 'Name' },

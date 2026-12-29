@@ -26,6 +26,32 @@ export function moveColumnName(
   return next;
 }
 
+/** `failure` says what did not happen, for example `Column not moved`. */
+export async function reloadColumns(
+  client: Pick<DatabaseClient, 'listDatabases'>,
+  dataSourceId: string,
+  failure: string,
+  reason: string,
+): Promise<ColumnMoveResult> {
+  const error = `${failure}: ${reason}`;
+  try {
+    const databases = await client.listDatabases();
+    const fresh = databases.find((d) => d.dataSourceId === dataSourceId);
+    if (fresh === undefined) {
+      return { properties: null, error: `${failure}: the database no longer exists` };
+    }
+    return {
+      properties: fresh.properties,
+      error: `${error}. The columns were loaded again, so you can try again.`,
+    };
+  } catch (reloadErr) {
+    return {
+      properties: null,
+      error: `${error}. The columns could not be loaded again: ${formatRequestError(reloadErr)}`,
+    };
+  }
+}
+
 /** A 400 means that the names are outdated, so the columns are loaded again for the next try. */
 export async function requestColumnOrder(
   client: ColumnMoveClient,
@@ -35,24 +61,11 @@ export async function requestColumnOrder(
   try {
     return { properties: await client.reorderProperties(dataSourceId, names), error: null };
   } catch (err) {
-    const error = `Column not moved: ${formatRequestError(err)}`;
-    if (!(err instanceof ApiClientError) || err.status !== 400) return { properties: null, error };
-    try {
-      const databases = await client.listDatabases();
-      const fresh = databases.find((d) => d.dataSourceId === dataSourceId);
-      if (fresh === undefined) {
-        return { properties: null, error: 'Column not moved: the database no longer exists' };
-      }
-      return {
-        properties: fresh.properties,
-        error: `${error}. The columns were loaded again, so you can try again.`,
-      };
-    } catch (reloadErr) {
-      const reason = formatRequestError(reloadErr);
-      return {
-        properties: null,
-        error: `${error}. The columns could not be loaded again: ${reason}`,
-      };
+    const failure = 'Column not moved';
+    const reason = formatRequestError(err);
+    if (!(err instanceof ApiClientError) || err.status !== 400) {
+      return { properties: null, error: `${failure}: ${reason}` };
     }
+    return reloadColumns(client, dataSourceId, failure, reason);
   }
 }

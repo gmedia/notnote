@@ -705,7 +705,7 @@ function parseViewConfig(input: unknown): DatabaseViewConfigDto {
     if (typeof prop !== 'string' || !isRowFilterOp(op))
       return bad('invalid_body', 'Invalid filter prop or op');
     const needsValue = op !== 'is_empty' && op !== 'is_not_empty';
-    if (needsValue && typeof value !== 'string')
+    if ((needsValue || Object.hasOwn(item, 'value')) && typeof value !== 'string')
       return bad('invalid_body', 'Filter value must be a string');
     if (typeof value === 'string' && !isCleanLength(value, 0, MAX_FILTER_VALUE_LENGTH))
       return bad(
