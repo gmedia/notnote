@@ -3798,6 +3798,20 @@ test('property column reorder over Postgres RLS', { timeout: 120_000 }, async ()
   let createdDb = false;
   const out: string[] = [];
   const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
   try {
     await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
     createdDb = true;
@@ -3940,11 +3954,17 @@ test('property column reorder over Postgres RLS', { timeout: 120_000 }, async ()
     assert.deepEqual(await untouched(ds2), before2);
     assert.deepEqual(await positions(ds2), indexed(['T', 'B', 'N', 'C']));
     assert.deepEqual(errs, []);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(done, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
   } finally {
     try {
       if (done !== undefined) {
-        signals.emit('SIGTERM');
-        assert.equal(await done, 0);
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(done, 15_000), 0);
       }
     } finally {
       try {
@@ -3959,5 +3979,4 @@ test('property column reorder over Postgres RLS', { timeout: 120_000 }, async ()
       }
     }
   }
-  assert.deepEqual(poolErrors, []);
 });
