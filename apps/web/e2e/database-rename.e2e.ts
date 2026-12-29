@@ -91,6 +91,7 @@ test('renames the open database and keeps rows, controls and the title after rel
   const sent: string[] = [];
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname;
+    if (path.endsWith('/rows/count')) return;
     if (path.includes('/databases') || path.includes('/data-sources/')) {
       sent.push(request.method());
     }

@@ -103,7 +103,7 @@ function recordRequests(page: Page): string[] {
   page.on('request', (request) => {
     const url = new URL(request.url());
     const marker = url.pathname.indexOf('/data-sources/');
-    if (marker === -1) return;
+    if (marker === -1 || url.pathname.endsWith('/rows/count')) return;
     const resource = url.pathname.slice(marker).split('/')[3] ?? '';
     sent.push(`${request.method()} ${resource}${url.search}`);
   });

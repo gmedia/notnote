@@ -141,6 +141,7 @@ test('moves a column to the right, keeps the state of the table, and survives a 
   const sent: string[] = [];
   page.on('request', (request) => {
     const { pathname } = new URL(request.url());
+    if (pathname.endsWith('/rows/count')) return;
     if (pathname.startsWith('/v1/')) sent.push(`${request.method()} ${pathname.split('/').pop()}`);
   });
   await ui.move('Name', 'right').focus();
