@@ -119,12 +119,17 @@ export interface DatabaseRowsStore {
     body: unknown,
   ): Promise<readonly DatabaseViewDto[]>;
   getView?(userId: string, ws: string, ds: string, viewId: string): Promise<DatabaseViewDto>;
+  /**
+   * Without `page` the result is the plain row list. With `page` it must be `{ rows, nextOffset }`; a
+   * store that ignores `page` and returns a list is answered with an error, never sent as a page.
+   */
   listViewRows?(
     userId: string,
     ws: string,
     ds: string,
     viewId: string,
-  ): Promise<readonly DatabaseRowDto[]>;
+    page?: ListRowsPage,
+  ): Promise<readonly DatabaseRowDto[] | ListRowsResult>;
   createView?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabaseViewDto>;
   duplicateView?(
     userId: string,
@@ -211,6 +216,7 @@ export type ValidatedListRowsQuery = {
 export type ValidatedViewRowsQuery = {
   readonly filters: readonly ValidatedListRowsFilter[];
   readonly sorts: readonly ListRowsSort[];
+  readonly page?: ListRowsPage;
 };
 export type CompiledListRowsSql = { sql: string; params: readonly unknown[] };
 export type ValidatedRowValues = { values: RowValues; pageTitle: string };
@@ -580,6 +586,17 @@ export function toListRowsResult(
   };
 }
 
+/** Shapes the store result of a view; a store that did not page a paged request is an error. */
+export function toViewRowsResult(
+  result: readonly DatabaseRowDto[] | ListRowsResult,
+  page: ListRowsPage | undefined,
+): ListRowsResult {
+  if (page === undefined) return { rows: 'rows' in result ? result.rows : result };
+  if (!('rows' in result) || result.nextOffset === undefined || result.rows.length > page.limit)
+    return bad('invalid_query', 'Paging is not supported for the rows of this view');
+  return { rows: result.rows, nextOffset: result.nextOffset };
+}
+
 function validateSort(prop: string, order: string, propType: string | undefined): ListRowsSort {
   if (propType !== 'title' && propType !== 'text' && propType !== 'number')
     return bad('invalid_query', 'sortProp');
@@ -768,6 +785,7 @@ function storedViewItems(
 export function validateStoredViewRowsQuery(
   types: ReadonlyMap<string, string>,
   config: unknown,
+  page?: ListRowsPage,
 ): ValidatedViewRowsQuery {
   if (!isPlainObject(config)) return bad('invalid_query', 'Stored view config must be an object');
   const filters = storedViewItems(config, 'filters', MAX_VIEW_FILTERS, ['prop', 'op', 'value']);
@@ -786,6 +804,7 @@ export function validateStoredViewRowsQuery(
         ? validateSort(prop, order, types.get(prop))
         : bad('invalid_query', 'Stored view sort has an invalid prop or order'),
     ),
+    ...(page === undefined ? {} : { page: validateListRowsPage(page) }),
   };
 }
 
@@ -821,6 +840,26 @@ export function serializeDatabaseViewListJson(views: readonly DatabaseViewDto[])
   return '{"views":[' + views.map(serializeDatabaseViewJson).join(',') + ']}';
 }
 
+function parseListRowsPage(sp: Pick<URLSearchParams, 'get'>): ListRowsPage | undefined {
+  const limit = sp.get('limit');
+  const offset = sp.get('offset');
+  if (limit === null && offset === null) return undefined;
+  return validateListRowsPage({
+    limit: parsePageNumber(limit, 'limit', MAX_LIST_ROWS_LIMIT),
+    offset: parsePageNumber(offset, 'offset', 0),
+  });
+}
+
+export function parseViewRowsQueryParams(
+  sp: Pick<URLSearchParams, 'get' | 'keys'>,
+): ListRowsPage | undefined {
+  for (const key of sp.keys()) {
+    if (key !== 'limit' && key !== 'offset')
+      return bad('invalid_query', 'Only limit and offset are supported here');
+  }
+  return parseListRowsPage(sp);
+}
+
 export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): ListRowsQuery {
   const filterProp = sp.get('filterProp');
   const op = sp.get('op');
@@ -847,15 +886,7 @@ export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): List
   }
   const sort: ListRowsSortInput | undefined =
     sortProp === null ? undefined : { prop: sortProp, order };
-  const limit = sp.get('limit');
-  const offset = sp.get('offset');
-  const page =
-    limit === null && offset === null
-      ? undefined
-      : validateListRowsPage({
-          limit: parsePageNumber(limit, 'limit', MAX_LIST_ROWS_LIMIT),
-          offset: parsePageNumber(offset, 'offset', 0),
-        });
+  const page = parseListRowsPage(sp);
   return {
     ...(filter === undefined ? {} : { filter }),
     ...(sort === undefined ? {} : { sort }),
@@ -1072,10 +1103,18 @@ function selectRowsSql(
   return BASE_SQL + where + ' ORDER BY ' + order;
 }
 
+/** Binds `limit + 1` (the extra row only tells that more exist) and `offset` as the last parameters. */
+function limitSql(page: ListRowsPage | undefined, bind: (v: unknown) => string): string {
+  if (page === undefined) return ' LIMIT 200';
+  const limit = bind(page.limit + 1);
+  const offset = bind(page.offset);
+  return ' LIMIT ' + limit + ' OFFSET ' + offset;
+}
+
 /**
  * Builds the row query of a saved view: every filter joined with `AND`, the sorts in stored order,
  * and `r.id ASC` once as the last tie-break. Placeholders are `$1` = `wsId`, `$2` = `dsId`, then the
- * filter parameters, then one key parameter per sort.
+ * filter parameters, then one key parameter per sort, then the page parameters of `limitSql`.
  */
 export function buildViewRowsSql(
   wsId: string,
@@ -1087,7 +1126,8 @@ export function buildViewRowsSql(
     params.push(v);
     return '$' + String(params.length);
   };
-  return { sql: selectRowsSql(query.filters, query.sorts, bind) + ' LIMIT 200', params };
+  const sql = selectRowsSql(query.filters, query.sorts, bind);
+  return { sql: sql + limitSql(query.page, bind), params };
 }
 
 /**
@@ -1112,8 +1152,5 @@ export function buildListRowsSql(
     query.sort === undefined ? [] : [query.sort],
     bind,
   );
-  if (query.page === undefined) return { sql: sql + ' LIMIT 200', params };
-  const limit = bind(query.page.limit + 1);
-  const offset = bind(query.page.offset);
-  return { sql: sql + ' LIMIT ' + limit + ' OFFSET ' + offset, params };
+  return { sql: sql + limitSql(query.page, bind), params };
 }
