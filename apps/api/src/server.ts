@@ -71,6 +71,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   page_has_children: 409,
   workspace_slug_conflict: 409,
   user_not_provisioned: 403,
+  user_not_found: 404,
   view_name_conflict: 409,
   view_not_found: 404,
   row_not_found: 404,
@@ -81,6 +82,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
 type RouteShape =
   | 'workspaces'
   | 'workspaceDetail'
+  | 'workspaceMembers'
   | 'workspacePages'
   | 'search'
   | 'pageUpdates'
@@ -232,6 +234,15 @@ function matchRoute(pathname: string): MatchedRoute | null {
       param: workspaceMatch[1],
       allow: 'GET, PATCH',
       methods: ['GET', 'PATCH'],
+    };
+  }
+  const membersMatch = /^\/v1\/workspaces\/([^/]+)\/members$/.exec(pathname);
+  if (membersMatch?.[1] !== undefined) {
+    return {
+      shape: 'workspaceMembers',
+      param: membersMatch[1],
+      allow: 'GET, POST',
+      methods: ['GET', 'POST'],
     };
   }
   const pagesMatch = /^\/v1\/workspaces\/([^/]+)\/pages$/.exec(pathname);
@@ -881,6 +892,28 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           throw new NotNoteError('workspace_not_found', 'Workspace not found');
         }
         sendJson(response, 200, await renameWorkspace.call(store, userId, workspaceId, body));
+        return;
+      }
+
+      if (route.shape === 'workspaceMembers') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        if (method === 'GET') {
+          request.resume();
+          const listWorkspaceMembers = store.listWorkspaceMembers;
+          if (listWorkspaceMembers === undefined) {
+            throw new NotNoteError('workspace_not_found', 'Workspace not found');
+          }
+          const members = await listWorkspaceMembers.call(store, userId, workspaceId);
+          sendJson(response, 200, { members });
+          return;
+        }
+        const body = await readJsonObject(request);
+        const addWorkspaceMember = store.addWorkspaceMember;
+        if (addWorkspaceMember === undefined) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const { member, added } = await addWorkspaceMember.call(store, userId, workspaceId, body);
+        sendJson(response, added ? 201 : 200, member);
         return;
       }
 

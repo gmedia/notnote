@@ -37,11 +37,31 @@ export interface PageGrantDto {
   readonly userId: string;
   readonly level: AccessLevel;
 }
+export interface WorkspaceMemberDto {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly createdAt: string;
+}
+
+export interface AddWorkspaceMemberResult {
+  readonly member: WorkspaceMemberDto;
+  readonly added: boolean;
+}
+
 export interface WorkspacePageStore {
   listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]>;
   createWorkspace(userId: string, input: CreateWorkspaceInput): Promise<WorkspaceDto>;
   getWorkspace?(userId: string, workspaceId: string): Promise<WorkspaceDto>;
   renameWorkspace?(userId: string, workspaceId: string, body: unknown): Promise<WorkspaceDto>;
+  listWorkspaceMembers?(
+    userId: string,
+    workspaceId: string,
+  ): Promise<readonly WorkspaceMemberDto[]>;
+  addWorkspaceMember?(
+    userId: string,
+    workspaceId: string,
+    body: unknown,
+  ): Promise<AddWorkspaceMemberResult>;
   listPages(userId: string, workspaceId: string): Promise<readonly PageDto[]>;
   listPageBreadcrumbs?(
     userId: string,

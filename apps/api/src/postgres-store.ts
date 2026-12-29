@@ -3,7 +3,7 @@ import { withWorkspaceTransaction } from '@notnote/db-engine';
 import { atLeast, chainLevelsWithDatabases, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
-import { validateRenameWorkspaceName } from './database-rows.js';
+import { validateAddMemberUserId, validateRenameWorkspaceName } from './database-rows.js';
 import {
   canWriteUnderParent,
   effectivePageAccess,
@@ -16,6 +16,7 @@ import {
   isValidTitle,
   isValidWorkspaceField,
   sortByCreatedThenId,
+  type AddWorkspaceMemberResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
   type PageDto,
@@ -23,6 +24,7 @@ import {
   type PageKind,
   type UpdatePageInput,
   type WorkspaceDto,
+  type WorkspaceMemberDto,
   type WorkspacePageStore,
 } from './repository.js';
 import { ancestorChain, collectSubtreeIds, wouldCreateCycle } from './tree.js';
@@ -37,6 +39,14 @@ export const INSERT_WORKSPACE_SQL =
   'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3) RETURNING id, name, slug, created_at';
 export const INSERT_MEMBERSHIP_SQL =
   'INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)';
+export const LIST_MEMBERS_SQL =
+  'SELECT m.user_id, u.display_name, m.created_at FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 ORDER BY m.created_at ASC, m.user_id ASC';
+export const MEMBER_BY_ID_SQL =
+  'SELECT m.user_id, u.display_name, m.created_at FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 AND m.user_id = $2';
+export const ADD_MEMBER_SQL =
+  'INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2) ON CONFLICT (workspace_id, user_id) DO NOTHING RETURNING user_id';
+export const RESTRICTED_MEMBER_SQL =
+  "SELECT 1 FROM grants WHERE workspace_id = $1 AND user_id = $2 AND level <> 'manage' LIMIT 1";
 export const ALL_PAGES_SQL =
   'SELECT id, title, parent_id, kind FROM pages WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
 export const PAGE_BREADCRUMBS_SQL =
@@ -82,6 +92,12 @@ type WorkspaceRow = {
   id: string;
   name: string;
   slug: string;
+  created_at: Date | string;
+};
+
+type MemberRow = {
+  user_id: string;
+  display_name: string;
   created_at: Date | string;
 };
 
@@ -137,14 +153,34 @@ function isPgCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
 
+function isUnknownUserError(error: unknown): boolean {
+  return (
+    isPgCode(error, '23503') &&
+    typeof error === 'object' &&
+    error !== null &&
+    'constraint' in error &&
+    error.constraint === 'memberships_user_fk'
+  );
+}
+
+function toIsoString(value: Date | string): string {
+  return (value instanceof Date ? value : new Date(String(value))).toISOString();
+}
+
+function toMemberDto(row: MemberRow): WorkspaceMemberDto {
+  return {
+    userId: String(row.user_id).toLowerCase(),
+    displayName: row.display_name,
+    createdAt: toIsoString(row.created_at),
+  };
+}
+
 function toWorkspaceDto(row: WorkspaceRow): WorkspaceDto {
-  const createdAt =
-    row.created_at instanceof Date ? row.created_at : new Date(String(row.created_at));
   return {
     id: String(row.id).toLowerCase(),
     name: row.name,
     slug: row.slug,
-    createdAt: createdAt.toISOString(),
+    createdAt: toIsoString(row.created_at),
   };
 }
 
@@ -386,6 +422,59 @@ export function createPostgresWorkspacePageStore(
           throw new Error('Workspace update returned no row');
         }
         return toWorkspaceDto(row);
+      });
+    },
+
+    async listWorkspaceMembers(
+      userId: string,
+      workspaceId: string,
+    ): Promise<readonly WorkspaceMemberDto[]> {
+      const uid = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, uid))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const result = await client.query<MemberRow>(LIST_MEMBERS_SQL, [wsId]);
+        return result.rows.map(toMemberDto);
+      });
+    },
+
+    async addWorkspaceMember(
+      userId: string,
+      workspaceId: string,
+      body: unknown,
+    ): Promise<AddWorkspaceMemberResult> {
+      const uid = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, uid))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const targetId = validateAddMemberUserId(body);
+        // A new member starts with `manage` everywhere. A member who is restricted somewhere could
+        // otherwise add a second account of their own and use it to get around the restriction.
+        await client.query(LOCK_WORKSPACE_SQL, [wsId]);
+        const restricted = await client.query(RESTRICTED_MEMBER_SQL, [wsId, uid]);
+        if (restricted.rows.length > 0) throw new NotNoteError('forbidden', 'Forbidden');
+        let added: boolean;
+        try {
+          // RLS on `users` hides everyone who is not yet a member here, so a SELECT cannot tell
+          // whether the target exists. The foreign key check is not subject to RLS and can.
+          const inserted = await client.query(ADD_MEMBER_SQL, [wsId, targetId]);
+          added = inserted.rows.length > 0;
+        } catch (error) {
+          if (isUnknownUserError(error)) {
+            throw new NotNoteError('user_not_found', 'User not found');
+          }
+          throw error;
+        }
+        const result = await client.query<MemberRow>(MEMBER_BY_ID_SQL, [wsId, targetId]);
+        const row = result.rows[0];
+        if (row === undefined) {
+          throw new Error('Member lookup returned no row');
+        }
+        return { member: toMemberDto(row), added };
       });
     },
 

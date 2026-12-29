@@ -6,6 +6,7 @@ export type { InMemoryPageGrantSeed, InMemoryPageSeed } from './in-memory-store.
 export { createPostgresWorkspacePageStore } from './postgres-store.js';
 export type { PostgresStoreOptions } from './postgres-store.js';
 export type {
+  AddWorkspaceMemberResult,
   CreatePageInput,
   CreateWorkspaceInput,
   PageDto,
@@ -13,6 +14,7 @@ export type {
   PageKind,
   UpdatePageInput,
   WorkspaceDto,
+  WorkspaceMemberDto,
   WorkspacePageStore,
 } from './repository.js';
 export {

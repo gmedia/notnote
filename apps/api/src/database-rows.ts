@@ -334,6 +334,14 @@ export function validateRenameWorkspaceName(body: unknown): string {
   return storedName;
 }
 
+export function validateAddMemberUserId(body: unknown): string {
+  if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'userId'))
+    return bad('invalid_body', 'Body must be an object with only userId');
+  const userId = body['userId'];
+  if (!isUuid(userId)) return bad('invalid_body', 'userId must be a valid UUID');
+  return userId.toLowerCase();
+}
+
 export function isIsoCalendarDate(v: unknown): v is string {
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
   const t = Date.parse(v + 'T00:00:00Z');
