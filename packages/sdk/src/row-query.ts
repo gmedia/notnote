@@ -122,7 +122,7 @@ function checkedFilter(filter: RowFilter): RowFilter {
   assertFields('filter', filter, ['prop', 'op', 'value']);
   const { prop, op, value } = filter;
   assertText('prop of a filter', prop);
-  assertText('op of a filter', op);
+  assertOneOf('op of a filter', op, ROW_FILTER_OPS);
   if (value !== undefined && typeof value !== 'string') {
     throw invalidQuery('value of a filter must be a string');
   }
@@ -133,7 +133,7 @@ function checkedSort(sort: RowSort): RowSort {
   assertFields('sort', sort, ['prop', 'order']);
   const { prop, order } = sort;
   assertText('prop of a sort', prop);
-  assertText('order of a sort', order);
+  assertOneOf('order of a sort', order, ROW_SORT_ORDERS);
   return { prop, order };
 }
 
@@ -147,6 +147,12 @@ function checkedCount(name: string, value: number): string {
 function assertText(name: string, value: unknown): void {
   if (typeof value !== 'string' || value === '') {
     throw invalidQuery(`${name} must be a non-empty string`);
+  }
+}
+
+function assertOneOf(name: string, value: unknown, allowed: readonly string[]): void {
+  if (typeof value !== 'string' || !allowed.includes(value)) {
+    throw invalidQuery(`${name} must be one of ${allowed.join(', ')}`);
   }
 }
 

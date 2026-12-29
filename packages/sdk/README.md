@@ -118,7 +118,7 @@ A failed call rejects with a `NotNoteError`, which has a stable `code`. When the
 | Code               | Meaning                                                                                                    |
 | ------------------ | ---------------------------------------------------------------------------------------------------------- |
 | `invalid_id`       | An ID is empty or has characters other than letters, digits and hyphens. No request was sent.              |
-| `invalid_query`    | A query, filter, sort or view config is incomplete or has an unknown field. No request was sent.           |
+| `invalid_query`    | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.            |
 | `invalid_response` | The response does not have the expected shape. A change may have been made. Extra fields are not an error. |
 | `http_error`       | The API answered with an error. The error is a `NotNoteHttpError` with `status`.                           |
 | `timeout`          | The call did not finish within `timeoutMs`.                                                                |

@@ -208,6 +208,8 @@ describe('queries for rows', () => {
     { prop: 'Name', value: 'x' },
     { prop: 'Name', op: '' },
     { prop: 'Name', op: null, value: 'x' },
+    { prop: 'Name', op: 'bogus' },
+    { prop: 'Name', op: 'EQ', value: 'x' },
     { prop: '', op: 'eq', value: 'x' },
     { op: 'eq', value: 'x' },
     { prop: 'Name', op: 'eq', value: null },
@@ -220,6 +222,8 @@ describe('queries for rows', () => {
     { prop: '', order: 'asc' },
     { prop: 'Name' },
     { prop: 'Name', order: '' },
+    { prop: 'Name', order: 'sideways' },
+    { prop: 'Name', order: 'ASC' },
     { prop: 'Name', order: 'asc', nulls: 'last' },
   ];
   const WRONG_PAGES: readonly unknown[] = [
