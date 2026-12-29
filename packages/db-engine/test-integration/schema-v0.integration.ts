@@ -2946,3 +2946,168 @@ test('byte budget doc_updates reader over RLS', { timeout: 120_000 }, async () =
     }
   }
 });
+
+test('ancestor chain list over RLS', { timeout: 120_000 }, async () => {
+  const { listAncestorIds } = await import('../dist/index.js');
+  const { NotNoteError } = await import('@notnote/shared');
+
+  const ancestryDb = `notnote_it_${randomBytes(6).toString('hex')}`;
+  assert.match(ancestryDb, /^notnote_it_[0-9a-f]{12}$/);
+  const ancestryAdminUrl = withDatabaseName(adminBaseUrl, ancestryDb);
+  const ancestryAppUrl = withDatabaseName(appBaseUrl, ancestryDb);
+  const ancestryPoolErrors: Error[] = [];
+  const ancestryOpenPools: Pool[] = [];
+  const trackAncestryPool = (config: { connectionString: string; max: number }): Pool => {
+    const pool = new Pool(config);
+    pool.on('error', (error: Error) => {
+      ancestryPoolErrors.push(error);
+    });
+    ancestryOpenPools.push(pool);
+    return pool;
+  };
+
+  const ancestryMaintenancePool = new Pool({ connectionString: adminBaseUrl, max: 1 });
+  ancestryMaintenancePool.on('error', (error: Error) => {
+    ancestryPoolErrors.push(error);
+  });
+  let createdAncestryDb = false;
+
+  try {
+    await withDeadline(
+      ancestryMaintenancePool.query(`CREATE DATABASE "${ancestryDb}" TEMPLATE template0`),
+      30_000,
+      'create ancestry temporary database',
+    );
+    createdAncestryDb = true;
+
+    const adminPool = trackAncestryPool({ connectionString: ancestryAdminUrl, max: 2 });
+    const appPool = trackAncestryPool({ connectionString: ancestryAppUrl, max: 4 });
+    assert.deepEqual(
+      await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on ancestry DB'),
+      ['0001', '0002'],
+    );
+
+    const roleResult = await appPool.query<{
+      current_user: string;
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+    }>('SELECT current_user, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user');
+    assert.equal(roleResult.rows[0]?.current_user, 'notnote_app');
+    assert.equal(roleResult.rows[0]?.rolsuper, false);
+    assert.equal(roleResult.rows[0]?.rolbypassrls, false);
+
+    const ws1 = randomUUID();
+    const ws2 = randomUUID();
+    await adminPool.query(
+      'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3), ($4, $5, $6)',
+      [
+        ws1,
+        'Ancestry Workspace 1',
+        `anc-w1-${ws1.slice(0, 8)}`,
+        ws2,
+        'Ancestry Workspace 2',
+        `anc-w2-${ws2.slice(0, 8)}`,
+      ],
+    );
+
+    const insertPage = async (
+      ws: string,
+      title: string,
+      parentId: string | null,
+    ): Promise<string> => {
+      const res = await adminPool.query<{ id: string }>(
+        "INSERT INTO pages (workspace_id, title, kind, parent_id) VALUES ($1, $2, 'page', $3) RETURNING id",
+        [ws, title, parentId],
+      );
+      const id = res.rows[0]?.id;
+      assert.ok(id, `${title} id must be returned`);
+      return id;
+    };
+
+    const rootId = await insertPage(ws1, 'Root R', null);
+    const midId = await insertPage(ws1, 'Middle M', rootId);
+    const leafId = await insertPage(ws1, 'Leaf L', midId);
+    const w2RootId = await insertPage(ws2, 'W2 root', null);
+
+    const chain = await listAncestorIds(appPool, ws1, leafId);
+    assert.deepEqual(
+      chain,
+      [rootId, midId],
+      'leaf ancestors are root-first [R, M], excluding leaf',
+    );
+    assert.ok(
+      chain.every((id) => typeof id === 'string' && id === id.toLowerCase()),
+      'ancestor ids are lowercase strings',
+    );
+    assert.deepEqual(await listAncestorIds(appPool, ws1, midId), [rootId]);
+    assert.deepEqual(await listAncestorIds(appPool, ws1, rootId), [], 'root page has no ancestors');
+
+    const crossPageError = await listAncestorIds(appPool, ws2, leafId).then(
+      () => {
+        throw new Error('Expected cross-workspace listAncestorIds to reject');
+      },
+      (error: unknown) => error,
+    );
+    assert.ok(crossPageError instanceof NotNoteError);
+    assert.equal(crossPageError.code, 'page_not_found');
+
+    const reverseCrossError = await listAncestorIds(appPool, ws1, w2RootId).then(
+      () => {
+        throw new Error('Expected reverse cross-workspace listAncestorIds to reject');
+      },
+      (error: unknown) => error,
+    );
+    assert.ok(reverseCrossError instanceof NotNoteError);
+    assert.equal(reverseCrossError.code, 'page_not_found');
+    assert.deepEqual(
+      await listAncestorIds(appPool, ws2, w2RootId),
+      [],
+      'W2 root is visible under W2 context (cross-workspace failure above was RLS hiding, not broken context)',
+    );
+    assert.deepEqual(ancestryPoolErrors, [], 'no idle-client pool errors expected');
+  } finally {
+    const cleanupErrors: unknown[] = [];
+    for (const pool of [...ancestryOpenPools].reverse()) {
+      try {
+        await withDeadline(pool.end(), 10_000, 'close ancestry pool');
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    ancestryOpenPools.length = 0;
+    try {
+      if (createdAncestryDb) {
+        await withDeadline(
+          waitForZeroBackends(ancestryMaintenancePool, ancestryDb),
+          15_000,
+          'zero backends on ancestry DB before drop',
+        );
+        await withDeadline(
+          ancestryMaintenancePool.query(`DROP DATABASE IF EXISTS "${ancestryDb}" WITH (FORCE)`),
+          30_000,
+          'drop ancestry temp database',
+        );
+        const remaining = await ancestryMaintenancePool.query<{ count: number }>(
+          'SELECT count(*)::int AS count FROM pg_database WHERE datname = $1',
+          [ancestryDb],
+        );
+        assert.equal(remaining.rows[0]?.count, 0, 'ancestry temp database must be dropped');
+      }
+    } catch (error) {
+      cleanupErrors.push(error);
+    } finally {
+      try {
+        await withDeadline(
+          ancestryMaintenancePool.end(),
+          10_000,
+          'close ancestry maintenance pool',
+        );
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(cleanupErrors, 'ancestry integration cleanup failed');
+    }
+  }
+});

@@ -464,3 +464,4 @@ export type {
   ByteBudgetPackResult,
   SizedUpdate,
 } from './byte-budget-log.js';
+export { listAncestorIds, traceAncestorIds } from './ancestry.js';
