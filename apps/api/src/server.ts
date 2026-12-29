@@ -78,6 +78,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   view_not_found: 404,
   row_not_found: 404,
   property_name_conflict: 409,
+  property_not_found: 404,
   database_not_found: 404,
 };
 
@@ -100,6 +101,7 @@ type RouteShape =
   | 'dataSourceRow'
   | 'dataSourceProperties'
   | 'dataSourcePropertiesOrder'
+  | 'dataSourceProperty'
   | 'views'
   | 'dataSourceViewsOrder'
   | 'view'
@@ -501,6 +503,21 @@ function matchRoute(pathname: string): MatchedRoute | null {
         methods: ['PUT'],
       };
   }
+  const propMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/properties\/([^/]+)$/.exec(
+    pathname,
+  );
+  if (propMatch !== null) {
+    const [, w, ds, name] = propMatch;
+    if (w !== undefined && ds !== undefined && name !== undefined)
+      return {
+        shape: 'dataSourceProperty',
+        param: w,
+        secondParam: ds,
+        thirdParam: name,
+        allow: 'PATCH',
+        methods: ['PATCH'],
+      };
+  }
   const importMatch = /^\/v1\/workspaces\/([^/]+)\/imports\/synthetic$/.exec(pathname);
   if (importMatch?.[1] !== undefined) {
     return {
@@ -522,13 +539,16 @@ function matchRoute(pathname: string): MatchedRoute | null {
   return null;
 }
 
-function decodeRouteParam(raw: string, code: string): string {
-  let decoded: string;
+function decodePathSegment(raw: string): string {
   try {
-    decoded = decodeURIComponent(raw);
+    return decodeURIComponent(raw);
   } catch {
     throw new NotNoteError('invalid_body', 'Path parameter is not valid percent-encoding');
   }
+}
+
+function decodeRouteParam(raw: string, code: string): string {
+  const decoded = decodePathSegment(raw);
   if (!isUuid(decoded)) {
     throw new NotNoteError(code, 'Path parameter must be a valid UUID');
   }
@@ -1331,6 +1351,25 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           body,
         );
         sendJson(response, 200, { properties });
+        return;
+      }
+
+      if (route.shape === 'dataSourceProperty') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const propertyName = decodePathSegment(route.thirdParam ?? '');
+        const body = await readJsonObject(request, undefined, undefined, undefined, 'invalid_body');
+        const renameProperty = databaseRowsStore.renameProperty;
+        if (!renameProperty) throw new NotNoteError('property_not_found', 'Property not found');
+        const { name, type, position } = await renameProperty.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          propertyName,
+          body,
+        );
+        sendJson(response, 200, { name, type, position });
         return;
       }
 
