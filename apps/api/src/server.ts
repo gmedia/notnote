@@ -95,6 +95,7 @@ type RouteShape =
   | 'dataSourceBulkRows'
   | 'dataSourceRow'
   | 'dataSourceProperties'
+  | 'dataSourcePropertiesOrder'
   | 'views'
   | 'dataSourceViewsOrder'
   | 'view'
@@ -459,6 +460,19 @@ function matchRoute(pathname: string): MatchedRoute | null {
         methods: ['GET', 'POST'],
       };
   }
+  const propsOrderMatch =
+    /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/properties-order$/.exec(pathname);
+  if (propsOrderMatch !== null) {
+    const [, w, ds] = propsOrderMatch;
+    if (w !== undefined && ds !== undefined)
+      return {
+        shape: 'dataSourcePropertiesOrder',
+        param: w,
+        secondParam: ds,
+        allow: 'PUT',
+        methods: ['PUT'],
+      };
+  }
   const importMatch = /^\/v1\/workspaces\/([^/]+)\/imports\/synthetic$/.exec(pathname);
   if (importMatch?.[1] !== undefined) {
     return {
@@ -498,6 +512,7 @@ function readJsonObject(
   maxBytes = MAX_JSON_BODY_BYTES,
   oversizeCode = 'payload_too_large',
   oversizeMessage = 'Request body exceeds the 1 MiB JSON limit',
+  nonObjectCode = 'invalid_json',
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -542,7 +557,7 @@ function readJsonObject(
         return;
       }
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        reject(new NotNoteError('invalid_json', 'Request body must be a JSON object'));
+        reject(new NotNoteError(nonObjectCode, 'Request body must be a JSON object'));
         return;
       }
       resolve(parsed as Record<string, unknown>);
@@ -1228,6 +1243,23 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           body,
         );
         sendJson(response, 201, created);
+        return;
+      }
+
+      if (route.shape === 'dataSourcePropertiesOrder') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const body = await readJsonObject(request, undefined, undefined, undefined, 'invalid_body');
+        const reorderProperties = databaseRowsStore.reorderProperties;
+        if (!reorderProperties) throw new NotNoteError('data_source_not_found', 'Not found');
+        const properties = await reorderProperties.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          body,
+        );
+        sendJson(response, 200, { properties });
         return;
       }
 
