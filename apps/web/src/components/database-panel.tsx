@@ -18,6 +18,7 @@ import type { BoardRowLike } from '../board-model.js';
 import { buildUpdateValues, findClearError, initialEditDrafts } from '../row-edit-model.js';
 import type { RowEditDraft } from '../row-edit-model.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
+import { SavedViews } from './saved-views.js';
 
 type Props = { readonly workspaceId: string; readonly subject: string };
 type FilterState = Required<RowFilterParams>;
@@ -626,8 +627,12 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     'Select a database',
     databases.map((d) => [d.dataSourceId, d.title] as const),
   );
-  const filterNames = orderedProps.filter((p) => p.type !== 'multi_select').map((p) => p.name);
-  const filterPropOptions = withEmpty('No filter', pairOf(filterNames));
+  const filterOps = new Map(
+    orderedProps
+      .filter((p) => p.type !== 'multi_select')
+      .map((p) => [p.name, allowedOpsForType(p.type)] as const),
+  );
+  const filterPropOptions = withEmpty('No filter', pairOf([...filterOps.keys()]));
   const sortNames = orderedProps
     .filter((p) => p.type === 'title' || p.type === 'text' || p.type === 'number')
     .map((p) => p.name);
@@ -635,6 +640,10 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const busy = createPending || listDatabasesPending;
   const applyFilterSort = (): void => {
     if (selectedDs !== '') void runListRows(selectedDs, filter);
+  };
+  const applySavedView = async (controls: FilterState): Promise<void> => {
+    setFilter(controls);
+    await runListRows(selectedDs, controls);
   };
   const patchFilter = (patch: Partial<FilterState>): void => setFilter((s) => ({ ...s, ...patch }));
   const setFilterOp = (op: string): void => patchFilter({ op });
@@ -755,6 +764,17 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
           Board view
         </button>
       </div>
+      {selDb !== undefined ? (
+        <SavedViews
+          key={'views:' + scopeKey}
+          client={api}
+          dataSourceId={selDb.dataSourceId}
+          controls={filter}
+          options={{ filterOps, sortProps: sortNames }}
+          visible={viewMode === 'table'}
+          onApply={applySavedView}
+        />
+      ) : null}
       {viewMode === 'board' ? boardView : null}
       {viewMode === 'table' ? (
         <>

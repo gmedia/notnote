@@ -60,7 +60,13 @@ export { createDatabaseClient, renderCellValue } from './database-client.js';
 export type { DatabaseItemDto, DatabasePropertyDto, DatabaseRowDto } from './database-client.js';
 export type {
   CreateDatabaseRequest,
+  CreateDatabaseViewRequest,
+  DatabaseClient,
   DatabaseType,
+  DatabaseViewConfigDto,
+  DatabaseViewDto,
+  DatabaseViewFilterDto,
+  DatabaseViewSortDto,
   RowFilterParams,
   RowValues,
 } from './database-client.js';
@@ -75,6 +81,10 @@ export { DatabasePanel, boardCandidatesFor } from './components/database-panel.j
 export type { GroupCandidate } from './components/database-panel.js';
 export { RenameDatabaseForm } from './components/rename-database-form.js';
 export type { RenameDatabaseFormProps } from './components/rename-database-form.js';
+export { controlsToViewConfig, viewConfigToControls } from './saved-view-model.js';
+export type { ViewControlOptions, ViewControls, ViewControlsResult } from './saved-view-model.js';
+export { SavedViews } from './components/saved-views.js';
+export type { SavedViewsClient, SavedViewsProps } from './components/saved-views.js';
 export { groupRowsForBoard, pickBoardGroupProperty } from './board-model.js';
 export type { BoardColumn, BoardRowLike } from './board-model.js';
 export {
