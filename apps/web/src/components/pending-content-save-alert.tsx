@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { ReactElement } from 'react';
 import { contentSaveOutbox } from '../content-save-outbox.js';
 import type { ContentSaveOutbox } from '../content-save-outbox.js';
+import { contentUnloadGuard } from '../unload-guard.js';
 
 interface PendingContentSaveAlertProps {
   readonly outbox?: ContentSaveOutbox;
@@ -11,6 +12,8 @@ export function PendingContentSaveAlert({
   outbox = contentSaveOutbox,
 }: PendingContentSaveAlertProps): ReactElement | null {
   const failed = useSyncExternalStore(outbox.subscribe, outbox.getFailed, outbox.getFailed);
+
+  useEffect(() => contentUnloadGuard.watchOutbox(outbox), [outbox]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;

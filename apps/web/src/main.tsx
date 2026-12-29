@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { createHttpApiClient } from './api.js';
 import { App } from './app.js';
+import { contentSaveOutbox } from './content-save-outbox.js';
 import { createShellStore } from './shell-store.js';
 
 const rootElement = document.getElementById('root');
@@ -11,6 +12,7 @@ if (rootElement === null) {
 const store = createShellStore({
   subject: 'alice',
   createApi: (subject) => createHttpApiClient({ baseUrl: '', subject }),
+  onPageDeleted: (target) => contentSaveOutbox.discardPage(target),
 });
 void store.loadWorkspaces();
 createRoot(rootElement).render(<App store={store} />);

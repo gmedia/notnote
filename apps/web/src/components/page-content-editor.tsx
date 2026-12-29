@@ -2,11 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { Editor } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
-import { Collaboration } from '@tiptap/extension-collaboration';
+import { Collaboration, isChangeOrigin } from '@tiptap/extension-collaboration';
 import * as Y from 'yjs';
 import { ContentSaveTracker, createPageUpdatesClient } from '../page-content-sync.js';
-import { CONTENT_FIELD, encodeStateUpdate, loadPageContent } from '../page-content-sync.js';
-import type { PageUpdatesClient } from '../page-content-sync.js';
+import {
+  CONTENT_FIELD,
+  CONTENT_LOAD_ORIGIN,
+  decodeBase64,
+  encodeStateUpdate,
+  isLocalEditOrigin,
+  loadPageContent,
+  loadPageContentAtOnce,
+} from '../page-content-sync.js';
 import { CollabSession, buildCollabUrl, resolveCollabBaseUrl } from '../collab-client.js';
 import type { CollabStatus } from '../collab-client.js';
 import {
@@ -14,6 +21,8 @@ import {
   contentSaveOutbox,
   recoverFailedContentSave,
 } from '../content-save-outbox.js';
+import type { PendingContentSaveInput } from '../content-save-outbox.js';
+import { contentUnloadGuard } from '../unload-guard.js';
 import { filterSlashCommands, parseSlashTrigger } from '../slash-menu.js';
 import type { SlashCommandId, SlashTrigger } from '../slash-menu.js';
 import { isToolbarActionActive, runToolbarAction } from '../format-toolbar.js';
@@ -82,9 +91,7 @@ export function PageContentEditor({
 }: Props): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
-  const trackerRef = useRef<ContentSaveTracker | null>(null);
-  const ydocRef = useRef<Y.Doc | null>(null);
-  const clientRef = useRef<PageUpdatesClient | null>(null);
+  const saveRef = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<Status>('loading');
   const [collabState, setCollabState] = useState<CollabStatus>('closed');
   const rawCollabBase = collabUrl ?? resolveCollabBaseUrl();
@@ -128,8 +135,14 @@ export function PageContentEditor({
     setActiveIndex(0);
     const ydoc = new Y.Doc();
     const client = createPageUpdatesClient({ workspaceId, pageId, subject });
-    ydocRef.current = ydoc;
-    clientRef.current = client;
+    let pageDeleted = false;
+    const unsubscribeDiscard = contentSaveOutbox.subscribeDiscard(
+      { workspaceId, pageId, subject },
+      () => {
+        pageDeleted = true;
+      },
+    );
+    const syncUnloadGuard = (): void => contentUnloadGuard.syncTracker(tracker, !cancelled);
     const tracker = new ContentSaveTracker({
       getEncoded: () => encodeStateUpdate(ydoc),
       append: (encoded) =>
@@ -138,17 +151,64 @@ export function PageContentEditor({
           (value) => client.append(value),
           () => (session === undefined ? Promise.resolve() : session.flush()),
         ),
-      onChange: (next, saving) =>
-        !cancelled && setStatus(next === 'dirty' && saving ? 'saving' : next),
+      onChange: (next, saving) => {
+        syncUnloadGuard();
+        if (!cancelled) setStatus(next === 'dirty' && saving ? 'saving' : next);
+        else if (!saving) unsubscribeDiscard();
+      },
     });
-    trackerRef.current = tracker;
-    const onDocUpdate = (): void => tracker.markDirty();
+    const queuedRevisions = new Map<PendingContentSaveInput, number>();
+    const captureSave = (): PendingContentSaveInput => {
+      const encoded = encodeStateUpdate(ydoc);
+      const pending = { workspaceId, pageId, subject, encoded, client };
+      queuedRevisions.set(pending, tracker.currentRevision);
+      return pending;
+    };
+    const unsubscribeOutbox = contentSaveOutbox.subscribeEvents(({ type, input }) => {
+      const revision = queuedRevisions.get(input);
+      if (revision === undefined) return;
+      if (type === 'queued') tracker.markQueued(revision);
+      else if (type === 'saved') tracker.markQueueSaved(revision);
+      else if (type === 'failed') tracker.markQueueFailed(revision);
+      syncUnloadGuard();
+    });
+    saveRef.current = () => {
+      const revision = tracker.currentRevision;
+      void recoverFailedContentSave({
+        save: () => tracker.saveNow(),
+        outbox: contentSaveOutbox,
+        pending: captureSave(),
+        isAlreadyQueued: () => pageDeleted || (cancelled && tracker.isQueued(revision)),
+      });
+    };
+    let editorOnlyChange = false;
+    const onDocUpdate = (_update: Uint8Array, origin: unknown): void => {
+      if (!editorOnlyChange && isLocalEditOrigin(origin)) tracker.markDirty();
+      syncUnloadGuard();
+    };
+    const restoreQueued = (): boolean => {
+      const queued = contentSaveOutbox.getPending({ workspaceId, pageId, subject });
+      for (const input of queued) {
+        Y.applyUpdate(ydoc, decodeBase64(input.encoded), CONTENT_LOAD_ORIGIN);
+        queuedRevisions.set(input, tracker.restoreQueued(contentSaveOutbox.isFailed(input)));
+      }
+      return queued.length > 0;
+    };
     const mount = async (): Promise<void> => {
-      try {
-        await loadPageContent(ydoc, (after, limit) => client.replay(after, limit));
-      } catch {
-        if (!cancelled) setStatus('error');
-        return;
+      const restored = restoreQueued();
+      const load = restored ? loadPageContentAtOnce : loadPageContent;
+      const loading = load(ydoc, (after, limit) => client.replay(after, limit));
+      if (restored) {
+        loading.catch(() => {
+          if (!cancelled) setStatus('error');
+        });
+      } else {
+        try {
+          await loading;
+        } catch {
+          if (!cancelled) setStatus('error');
+          return;
+        }
       }
       if (cancelled || hostRef.current === null) return;
       const collab = Collaboration.configure({ document: ydoc, field: CONTENT_FIELD });
@@ -218,6 +278,12 @@ export function PageContentEditor({
           setMenu(null);
         }
       };
+      instance.on('beforeTransaction', ({ transaction }) => {
+        editorOnlyChange = !transaction.docChanged || isChangeOrigin(transaction);
+      });
+      instance.on('transaction', () => {
+        editorOnlyChange = false;
+      });
       instance.on('transaction', syncMenu);
       dom.addEventListener('keydown', onKeyDown, { capture: true });
       removeMenuListeners = () => {
@@ -247,17 +313,19 @@ export function PageContentEditor({
       if (!cancelled) {
         setLoaded(true);
         setToolbarEditor(instance);
-        setStatus('ready');
+        setStatus(tracker.state);
       }
     };
     void mount();
     return () => {
       cancelled = true;
+      if (tracker.hasUnqueuedEdits && !pageDeleted) void contentSaveOutbox.enqueue(captureSave());
+      unsubscribeOutbox();
+      if (!tracker.isSaving) unsubscribeDiscard();
+      syncUnloadGuard();
       session?.close();
       session = undefined;
-      trackerRef.current = null;
-      ydocRef.current = null;
-      clientRef.current = null;
+      saveRef.current = null;
       editorRef.current = null;
       ydoc.off('update', onDocUpdate);
       removeMenuListeners?.();
@@ -277,18 +345,6 @@ export function PageContentEditor({
       toolbarEditor.off('transaction', onTx);
     };
   }, [toolbarEditor]);
-  const onSave = () => {
-    const tracker = trackerRef.current;
-    const ydoc = ydocRef.current;
-    const client = clientRef.current;
-    if (tracker === null || ydoc === null || client === null || ydoc.isDestroyed) return;
-    const snapshot = encodeStateUpdate(ydoc);
-    void recoverFailedContentSave({
-      save: () => tracker.saveNow(),
-      outbox: contentSaveOutbox,
-      pending: { workspaceId, pageId, subject, encoded: snapshot, client },
-    });
-  };
   const disabled = status === 'loading' || status === 'saving' || (status === 'error' && !loaded);
   const label =
     status === 'loading' || status === 'saved'
@@ -358,7 +414,7 @@ export function PageContentEditor({
           </div>
         ) : null}
       </div>
-      <button type="button" disabled={disabled} onClick={onSave}>
+      <button type="button" disabled={disabled} onClick={() => saveRef.current?.()}>
         Save content
       </button>
     </>

@@ -1,5 +1,6 @@
 import { formatRequestError, isValidStubSubject } from './api.js';
 import type { WorkspacePageApi } from './api.js';
+import type { ContentSaveTarget } from './content-save-outbox.js';
 import { createInitialShellState, transition } from './shell-state.js';
 import type { ShellEvent, ShellState } from './shell-state.js';
 import type { PageDto } from './types.js';
@@ -22,6 +23,7 @@ export interface ShellStore {
 export interface ShellStoreOptions {
   readonly createApi: (subject: string) => WorkspacePageApi;
   readonly subject?: string;
+  readonly onPageDeleted?: (target: ContentSaveTarget) => void;
 }
 
 export function createShellStore(options: ShellStoreOptions): ShellStore {
@@ -135,7 +137,7 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
   };
 
   const deletePage = (pageId: string): Promise<void> => {
-    const workspaceId = getState().selectedWorkspaceId;
+    const { selectedWorkspaceId: workspaceId, subject } = getState();
     if (workspaceId === null) return Promise.resolve();
     const api = activeApi;
 
@@ -145,6 +147,7 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
       try {
         if (api.deletePage === undefined) throw new Error('Delete is not supported');
         await api.deletePage(pageId);
+        options.onPageDeleted?.({ workspaceId, pageId, subject });
         send({ type: 'page/deleted', mutationId, workspaceId, pageId });
       } catch (error) {
         send({

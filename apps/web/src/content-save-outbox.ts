@@ -11,6 +11,8 @@ export interface PendingContentSaveInput {
   readonly client: PageUpdatesClient;
 }
 
+export type ContentSaveTarget = Pick<PendingContentSaveInput, 'workspaceId' | 'pageId' | 'subject'>;
+
 export interface FailedContentSave {
   readonly key: string;
   readonly workspaceId: string;
@@ -22,6 +24,11 @@ export interface FailedContentSave {
 export interface ContentSaveOutboxOptions {
   readonly retryDelaysMs?: readonly number[];
   readonly onFailure?: (failure: FailedContentSave) => void;
+}
+
+export interface ContentSaveEvent {
+  readonly type: 'queued' | 'saved' | 'failed' | 'discarded';
+  readonly input: PendingContentSaveInput;
 }
 
 interface StoredFailure {
@@ -39,9 +46,7 @@ function defaultLogFailure(failure: FailedContentSave): void {
   console.error(`Content save failed after retries: ${failure.message}`);
 }
 
-export function contentSaveKey(
-  input: Pick<PendingContentSaveInput, 'workspaceId' | 'pageId' | 'subject'>,
-): string {
+export function contentSaveKey(input: ContentSaveTarget): string {
   return `${input.workspaceId}:${input.pageId}:${input.subject}`;
 }
 
@@ -52,6 +57,10 @@ export class ContentSaveOutbox {
   private readonly failed = new Map<string, StoredFailure[]>();
   private readonly listeners = new Set<() => void>();
   private failedSnapshot: readonly FailedContentSave[] = [];
+  private readonly pending = new Map<string, PendingContentSaveInput[]>();
+  private readonly eventListeners = new Set<(event: ContentSaveEvent) => void>();
+  private readonly discardListeners = new Set<(key: string) => void>();
+  private readonly discardedInputs = new WeakSet<PendingContentSaveInput>();
 
   constructor(options: ContentSaveOutboxOptions = {}) {
     this.retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
@@ -67,8 +76,58 @@ export class ContentSaveOutbox {
 
   readonly getFailed = (): readonly FailedContentSave[] => this.failedSnapshot;
 
+  readonly subscribeEvents = (listener: (event: ContentSaveEvent) => void): (() => void) => {
+    this.eventListeners.add(listener);
+    return () => {
+      this.eventListeners.delete(listener);
+    };
+  };
+
+  subscribeDiscard(target: ContentSaveTarget, listener: () => void): () => void {
+    const targetKey = contentSaveKey(target);
+    const onDiscard = (key: string): void => {
+      if (key === targetKey) listener();
+    };
+    this.discardListeners.add(onDiscard);
+    return () => {
+      this.discardListeners.delete(onDiscard);
+    };
+  }
+
+  readonly getPendingCount = (): number => {
+    let count = 0;
+    for (const inputs of this.pending.values()) count += inputs.length;
+    return count;
+  };
+
+  getPending(target: ContentSaveTarget): readonly PendingContentSaveInput[] {
+    return [...(this.pending.get(contentSaveKey(target)) ?? [])];
+  }
+
+  isFailed(input: PendingContentSaveInput): boolean {
+    const entries = this.failed.get(contentSaveKey(input)) ?? [];
+    return entries.some((entry) => entry.input === input);
+  }
+
+  discardPage(target: ContentSaveTarget): void {
+    const key = contentSaveKey(target);
+    const dropped = this.getPending(target);
+    for (const input of dropped) this.discardedInputs.add(input);
+    for (const listener of [...this.discardListeners]) listener(key);
+    const failedChanged = this.failed.delete(key);
+    for (const input of dropped) this.settle(input, 'discarded');
+    if (failedChanged) {
+      this.rebuildSnapshot();
+      this.notify();
+    }
+  }
+
   enqueue(input: PendingContentSaveInput): Promise<ContentSaveResult> {
     const key = contentSaveKey(input);
+    const inputs = this.pending.get(key);
+    if (inputs === undefined) this.pending.set(key, [input]);
+    else inputs.push(input);
+    this.emit({ type: 'queued', input });
     return this.schedule(key, () => this.runNew(key, input));
   }
 
@@ -83,10 +142,12 @@ export class ContentSaveOutbox {
           if (this.removeEntry(key, entry)) {
             this.rebuildSnapshot();
             this.notify();
+            this.settle(entry.input, 'saved');
           }
           continue;
         }
         if (firstError === null) firstError = result.message;
+        if (this.discardedInputs.has(entry.input)) continue;
         const messageChanged = entry.message !== result.message;
         entry.message = result.message;
         if (messageChanged) {
@@ -94,6 +155,7 @@ export class ContentSaveOutbox {
           this.notify();
         }
         this.onFailure(this.toFailedSave(key, entry));
+        this.emit({ type: 'failed', input: entry.input });
       }
       return firstError === null ? { state: 'saved' } : { state: 'error', message: firstError };
     });
@@ -106,6 +168,7 @@ export class ContentSaveOutbox {
 
   private async runWithRetries(input: PendingContentSaveInput): Promise<ContentSaveResult> {
     for (let attempt = 0; ; attempt += 1) {
+      if (this.discardedInputs.has(input)) return { state: 'error', message: 'Page was deleted' };
       try {
         await input.client.append(input.encoded);
         return { state: 'saved' };
@@ -137,7 +200,11 @@ export class ContentSaveOutbox {
 
   private async runNew(key: string, input: PendingContentSaveInput): Promise<ContentSaveResult> {
     const result = await this.runWithRetries(input);
-    if (result.state === 'saved') return result;
+    if (result.state === 'saved') {
+      this.settle(input, 'saved');
+      return result;
+    }
+    if (this.discardedInputs.has(input)) return result;
     const entry: StoredFailure = { input, message: result.message };
     const queue = this.failed.get(key);
     if (queue === undefined) this.failed.set(key, [entry]);
@@ -145,7 +212,22 @@ export class ContentSaveOutbox {
     this.rebuildSnapshot();
     this.notify();
     this.onFailure(this.toFailedSave(key, entry));
+    this.emit({ type: 'failed', input });
     return result;
+  }
+
+  private settle(input: PendingContentSaveInput, type: 'saved' | 'discarded'): void {
+    const key = contentSaveKey(input);
+    const inputs = this.pending.get(key);
+    const index = inputs?.indexOf(input) ?? -1;
+    if (inputs === undefined || index === -1) return;
+    inputs.splice(index, 1);
+    if (inputs.length === 0) this.pending.delete(key);
+    this.emit({ type, input });
+  }
+
+  private emit(event: ContentSaveEvent): void {
+    for (const listener of [...this.eventListeners]) listener(event);
   }
 
   private removeEntry(key: string, entry: StoredFailure): boolean {
@@ -199,6 +281,7 @@ export interface RecoverFailedContentSaveOptions {
   readonly save: () => Promise<void>;
   readonly outbox: ContentSaveOutbox;
   readonly pending: PendingContentSaveInput;
+  readonly isAlreadyQueued?: () => boolean;
 }
 
 export async function recoverFailedContentSave(
@@ -207,7 +290,10 @@ export async function recoverFailedContentSave(
   try {
     await options.save();
     return { state: 'saved' };
-  } catch {
+  } catch (error) {
+    if (options.isAlreadyQueued?.() === true) {
+      return { state: 'error', message: describeError(error) };
+    }
     return options.outbox.enqueue(options.pending);
   }
 }
