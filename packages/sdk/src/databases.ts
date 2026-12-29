@@ -1,0 +1,196 @@
+import {
+  checkedId,
+  dataSourcePath,
+  isListOf,
+  isRecord,
+  read,
+  write,
+  type SdkReadOptions,
+  type SdkWriteOptions,
+  type SendRequest,
+} from './api-call.js';
+
+export const DATABASE_PROPERTY_TYPES = [
+  'title',
+  'text',
+  'number',
+  'checkbox',
+  'select',
+  'multi_select',
+  'status',
+  'date',
+  'url',
+  'email',
+  'phone',
+] as const;
+export type DatabasePropertyType = (typeof DATABASE_PROPERTY_TYPES)[number];
+
+export interface DatabasePropertyInput {
+  readonly name: string;
+  readonly type: DatabasePropertyType;
+}
+
+export interface DatabaseProperty extends DatabasePropertyInput {
+  readonly position: number;
+}
+
+export interface Database {
+  readonly id: string;
+  /** The ID that the methods for properties, rows and views take. */
+  readonly dataSourceId: string;
+  readonly title: string;
+  readonly properties: readonly DatabaseProperty[];
+}
+
+export interface DatabaseList {
+  readonly databases: readonly Database[];
+}
+
+export interface DatabasePropertyList {
+  readonly properties: readonly DatabaseProperty[];
+}
+
+export interface CreateDatabaseInput {
+  readonly title: string;
+  /** From 1 to 30 properties, exactly one of them with the type `title`. */
+  readonly properties: readonly DatabasePropertyInput[];
+}
+
+export interface DatabasesApi {
+  readonly list: (workspaceId: string, options?: SdkReadOptions) => Promise<DatabaseList>;
+  readonly create: (
+    workspaceId: string,
+    input: CreateDatabaseInput,
+    options?: SdkWriteOptions,
+  ) => Promise<Database>;
+  readonly get: (
+    workspaceId: string,
+    databaseId: string,
+    options?: SdkReadOptions,
+  ) => Promise<Database>;
+  readonly rename: (
+    workspaceId: string,
+    databaseId: string,
+    title: string,
+    options?: SdkWriteOptions,
+  ) => Promise<Database>;
+  readonly addProperty: (
+    workspaceId: string,
+    dataSourceId: string,
+    property: DatabasePropertyInput,
+    options?: SdkWriteOptions,
+  ) => Promise<DatabaseProperty>;
+  /** Takes the names of all properties of the data source in their new order. */
+  readonly reorderProperties: (
+    workspaceId: string,
+    dataSourceId: string,
+    names: readonly string[],
+    options?: SdkWriteOptions,
+  ) => Promise<DatabasePropertyList>;
+}
+
+export function createDatabasesApi(send: SendRequest): DatabasesApi {
+  return {
+    async list(workspaceId, options) {
+      return read(
+        send,
+        { name: 'databases.list', path: databasesPath(workspaceId), accepts: isDatabaseList },
+        options,
+      );
+    },
+    async create(workspaceId, { title, properties }, options) {
+      return write(
+        send,
+        {
+          name: 'databases.create',
+          method: 'POST',
+          path: databasesPath(workspaceId),
+          json: { title, properties },
+          accepts: isDatabase,
+        },
+        options,
+      );
+    },
+    async get(workspaceId, databaseId, options) {
+      return read(
+        send,
+        {
+          name: 'databases.get',
+          path: `${databasesPath(workspaceId)}/${checkedId('databaseId', databaseId)}`,
+          accepts: isDatabase,
+        },
+        options,
+      );
+    },
+    async rename(workspaceId, databaseId, title, options) {
+      return write(
+        send,
+        {
+          name: 'databases.rename',
+          method: 'PATCH',
+          path: `${databasesPath(workspaceId)}/${checkedId('databaseId', databaseId)}`,
+          json: { title },
+          accepts: isDatabase,
+        },
+        options,
+      );
+    },
+    async addProperty(workspaceId, dataSourceId, { name, type }, options) {
+      return write(
+        send,
+        {
+          name: 'databases.addProperty',
+          method: 'POST',
+          path: `${dataSourcePath(workspaceId, dataSourceId)}/properties`,
+          json: { name, type },
+          accepts: isDatabaseProperty,
+        },
+        options,
+      );
+    },
+    async reorderProperties(workspaceId, dataSourceId, names, options) {
+      return write(
+        send,
+        {
+          name: 'databases.reorderProperties',
+          method: 'PUT',
+          path: `${dataSourcePath(workspaceId, dataSourceId)}/properties-order`,
+          json: { names },
+          accepts: isDatabasePropertyList,
+        },
+        options,
+      );
+    },
+  };
+}
+
+function databasesPath(workspaceId: string): string {
+  return `/v1/workspaces/${checkedId('workspaceId', workspaceId)}/databases`;
+}
+
+function isDatabaseProperty(value: unknown): value is DatabaseProperty {
+  return (
+    isRecord(value) &&
+    typeof value['name'] === 'string' &&
+    DATABASE_PROPERTY_TYPES.some((type) => type === value['type']) &&
+    Number.isInteger(value['position'])
+  );
+}
+
+function isDatabasePropertyList(value: unknown): value is DatabasePropertyList {
+  return isRecord(value) && isListOf(value['properties'], isDatabaseProperty);
+}
+
+function isDatabase(value: unknown): value is Database {
+  return (
+    isRecord(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['dataSourceId'] === 'string' &&
+    typeof value['title'] === 'string' &&
+    isDatabasePropertyList(value)
+  );
+}
+
+function isDatabaseList(value: unknown): value is DatabaseList {
+  return isRecord(value) && isListOf(value['databases'], isDatabase);
+}

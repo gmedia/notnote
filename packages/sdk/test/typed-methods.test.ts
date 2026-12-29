@@ -4,15 +4,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createClient,
   NotNoteHttpError,
+  type DatabaseRow,
   type NotNoteClient,
+  type RowsQuery,
   type SdkOptions,
   type SdkReadOptions,
+  type ViewConfig,
 } from '../src/index';
 
 const BASE_URL = 'https://notnote.example';
 const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111';
 const PAGE_ID = '22222222-2222-4222-8222-222222222222';
 const PARENT_ID = '33333333-3333-4333-8333-333333333333';
+const DATABASE_ID = '44444444-4444-4444-8444-444444444444';
+const SOURCE_ID = '55555555-5555-4555-8555-555555555555';
+const ROW_ID = '66666666-6666-4666-8666-666666666666';
+const VIEW_ID = '77777777-7777-4777-8777-777777777777';
 const MARKER = 'private-response-content';
 
 const WORKSPACE = {
@@ -23,6 +30,37 @@ const WORKSPACE = {
 };
 const PAGE = { id: PAGE_ID, title: 'Plan', parentId: PARENT_ID, kind: 'page' };
 const ROOT_ROW = { id: PARENT_ID, title: '', parentId: null, kind: 'database_row' };
+
+const PROPERTY = { name: 'Name', type: 'title', position: 0 };
+const DATABASE = {
+  id: DATABASE_ID,
+  dataSourceId: SOURCE_ID,
+  title: 'Tasks',
+  properties: [PROPERTY, { name: 'Tags', type: 'multi_select', position: 1 }],
+};
+const ROW: DatabaseRow = {
+  id: ROW_ID,
+  pageId: PAGE_ID,
+  values: { Name: 'Plan', Cost: 1.5, Done: true, Tags: ['a', 'b'] },
+};
+const QUERY: RowsQuery = {
+  filter: { prop: 'Name', op: 'eq', value: 'a&b' },
+  sort: { prop: 'Due', order: 'desc' },
+};
+const CONFIG: ViewConfig = {
+  filters: [
+    { prop: 'Cost', op: 'gte', value: '10' },
+    { prop: 'Due', op: 'is_empty' },
+  ],
+  sorts: [{ prop: 'Name', order: 'asc' }],
+};
+const VIEW = {
+  id: VIEW_ID,
+  dataSourceId: SOURCE_ID,
+  name: 'Open',
+  config: CONFIG,
+  position: 0,
+};
 
 const WRONG_WORKSPACES: readonly unknown[] = [
   null,
@@ -45,25 +83,94 @@ const WRONG_PAGES: readonly unknown[] = [
   { id: PAGE_ID, title: MARKER, kind: 'page' },
 ];
 
+const WRONG_PROPERTIES: readonly unknown[] = [
+  null,
+  MARKER,
+  [PROPERTY],
+  { ...PROPERTY, name: 1 },
+  { ...PROPERTY, type: MARKER },
+  { ...PROPERTY, position: '0' },
+];
+const WRONG_DATABASES: readonly unknown[] = [
+  null,
+  MARKER,
+  [DATABASE],
+  { ...DATABASE, id: 1 },
+  { ...DATABASE, dataSourceId: null },
+  { ...DATABASE, title: [MARKER] },
+  { ...DATABASE, properties: PROPERTY },
+  ...WRONG_PROPERTIES.map((item) => ({ ...DATABASE, properties: [item] })),
+];
+const WRONG_ROWS: readonly unknown[] = [
+  null,
+  MARKER,
+  [ROW],
+  { ...ROW, id: 1 },
+  { ...ROW, pageId: null },
+  { ...ROW, values: [MARKER] },
+  { ...ROW, values: { Name: null } },
+  { ...ROW, values: { Name: { text: MARKER } } },
+  { ...ROW, values: { Tags: [MARKER, 1] } },
+];
+const WRONG_ROW_PAGES: readonly unknown[] = [
+  null,
+  [ROW],
+  { rows: [ROW] },
+  { rows: [ROW], nextOffset: '200' },
+  { rows: [ROW], nextOffset: 1.5 },
+  { nextOffset: null },
+  ...WRONG_ROWS.map((item) => ({ rows: [item], nextOffset: null })),
+];
+const WRONG_VIEWS: readonly unknown[] = [
+  null,
+  MARKER,
+  [VIEW],
+  { ...VIEW, id: 1 },
+  { ...VIEW, dataSourceId: null },
+  { ...VIEW, name: [MARKER] },
+  { ...VIEW, position: null },
+  { ...VIEW, config: null },
+  { ...VIEW, config: { filters: [] } },
+  { ...VIEW, config: { ...CONFIG, filters: [{ prop: 'Name', op: MARKER }] } },
+  { ...VIEW, config: { ...CONFIG, filters: [{ prop: 'Name', op: 'eq', value: 1 }] } },
+  { ...VIEW, config: { ...CONFIG, filters: [{ op: 'is_empty' }] } },
+  { ...VIEW, config: { ...CONFIG, sorts: [{ prop: 'Name', order: MARKER }] } },
+  { ...VIEW, config: { ...CONFIG, sorts: [{ order: 'asc' }] } },
+];
+
 interface Ids {
   readonly workspaceId: string;
   readonly pageId: string;
   readonly parentId: string;
+  readonly databaseId: string;
+  readonly dataSourceId: string;
+  readonly rowId: string;
+  readonly viewId: string;
 }
 
 interface MethodCase {
   readonly name: string;
-  readonly verb: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  readonly verb: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   readonly path: string;
   readonly body?: unknown;
   readonly status: number;
   readonly answer?: unknown;
+  /** What the method returns, when that is not the answer itself. */
+  readonly result?: unknown;
   readonly wrong: readonly unknown[];
   readonly ids: readonly (keyof Ids)[];
   readonly call: (client: NotNoteClient, ids: Ids, options?: SdkReadOptions) => Promise<unknown>;
 }
 
-const IDS: Ids = { workspaceId: WORKSPACE_ID, pageId: PAGE_ID, parentId: PARENT_ID };
+const IDS: Ids = {
+  workspaceId: WORKSPACE_ID,
+  pageId: PAGE_ID,
+  parentId: PARENT_ID,
+  databaseId: DATABASE_ID,
+  dataSourceId: SOURCE_ID,
+  rowId: ROW_ID,
+  viewId: VIEW_ID,
+};
 
 const METHODS: readonly MethodCase[] = [
   {
@@ -182,10 +289,273 @@ const METHODS: readonly MethodCase[] = [
     ids: ['workspaceId'],
     call: (client, ids, options) => client.search(ids.workspaceId, 'a&b/.. #', options),
   },
+  {
+    name: 'databases.list',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/databases`,
+    status: 200,
+    answer: { databases: [DATABASE] },
+    wrong: [null, [DATABASE], {}, ...WRONG_DATABASES.map((item) => ({ databases: [item] }))],
+    ids: ['workspaceId'],
+    call: (client, ids, options) => client.databases.list(ids.workspaceId, options),
+  },
+  {
+    name: 'databases.create',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/databases`,
+    body: { title: 'Tasks', properties: [{ name: 'Name', type: 'title' }] },
+    status: 201,
+    answer: DATABASE,
+    wrong: WRONG_DATABASES,
+    ids: ['workspaceId'],
+    call: (client, ids, options) =>
+      client.databases.create(
+        ids.workspaceId,
+        { title: 'Tasks', properties: [{ name: 'Name', type: 'title' }] },
+        options,
+      ),
+  },
+  {
+    name: 'databases.get',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/databases/${DATABASE_ID}`,
+    status: 200,
+    answer: DATABASE,
+    wrong: WRONG_DATABASES,
+    ids: ['workspaceId', 'databaseId'],
+    call: (client, ids, options) => client.databases.get(ids.workspaceId, ids.databaseId, options),
+  },
+  {
+    name: 'databases.rename',
+    verb: 'PATCH',
+    path: `/v1/workspaces/${WORKSPACE_ID}/databases/${DATABASE_ID}`,
+    body: { title: 'Tasks' },
+    status: 200,
+    answer: DATABASE,
+    wrong: WRONG_DATABASES,
+    ids: ['workspaceId', 'databaseId'],
+    call: (client, ids, options) =>
+      client.databases.rename(ids.workspaceId, ids.databaseId, 'Tasks', options),
+  },
+  {
+    name: 'databases.addProperty',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/properties`,
+    body: { name: 'Name', type: 'title' },
+    status: 201,
+    answer: PROPERTY,
+    wrong: WRONG_PROPERTIES,
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.databases.addProperty(
+        ids.workspaceId,
+        ids.dataSourceId,
+        { name: 'Name', type: 'title' },
+        options,
+      ),
+  },
+  {
+    name: 'databases.reorderProperties',
+    verb: 'PUT',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/properties-order`,
+    body: { names: ['Name'] },
+    status: 200,
+    answer: { properties: [PROPERTY] },
+    wrong: [null, [PROPERTY], {}, ...WRONG_PROPERTIES.map((item) => ({ properties: [item] }))],
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.databases.reorderProperties(ids.workspaceId, ids.dataSourceId, ['Name'], options),
+  },
+  {
+    name: 'rows.list',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows?filterProp=Name&op=eq&value=a%26b&sortProp=Due&order=desc`,
+    status: 200,
+    answer: { rows: [ROW] },
+    wrong: [null, [ROW], {}, ...WRONG_ROWS.map((item) => ({ rows: [ROW, item] }))],
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.rows.list(ids.workspaceId, ids.dataSourceId, QUERY, options),
+  },
+  {
+    name: 'rows.listPage',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows?filterProp=Name&op=eq&value=a%26b&sortProp=Due&order=desc&limit=2&offset=4`,
+    status: 200,
+    answer: { rows: [ROW], nextOffset: 6 },
+    wrong: WRONG_ROW_PAGES,
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.rows.listPage(
+        ids.workspaceId,
+        ids.dataSourceId,
+        { ...QUERY, limit: 2, offset: 4 },
+        options,
+      ),
+  },
+  {
+    name: 'rows.all',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows?filterProp=Name&op=eq&value=a%26b&sortProp=Due&order=desc&limit=200&offset=0`,
+    status: 200,
+    answer: { rows: [ROW], nextOffset: null },
+    result: [ROW],
+    wrong: WRONG_ROW_PAGES,
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      collect(client.rows.all(ids.workspaceId, ids.dataSourceId, QUERY, options)),
+  },
+  {
+    name: 'rows.get',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows/${ROW_ID}`,
+    status: 200,
+    answer: ROW,
+    wrong: WRONG_ROWS,
+    ids: ['workspaceId', 'dataSourceId', 'rowId'],
+    call: (client, ids, options) =>
+      client.rows.get(ids.workspaceId, ids.dataSourceId, ids.rowId, options),
+  },
+  {
+    name: 'rows.add',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows`,
+    body: { values: ROW.values },
+    status: 201,
+    answer: ROW,
+    wrong: WRONG_ROWS,
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.rows.add(ids.workspaceId, ids.dataSourceId, ROW.values, options),
+  },
+  {
+    name: 'rows.addMany',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/bulk-rows`,
+    body: { items: [{ values: ROW.values }, { values: {} }] },
+    status: 201,
+    answer: { rows: [ROW, ROW] },
+    wrong: [null, [ROW], {}, ...WRONG_ROWS.map((item) => ({ rows: [ROW, item] }))],
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.rows.addMany(ids.workspaceId, ids.dataSourceId, [ROW.values, {}], options),
+  },
+  {
+    name: 'rows.update',
+    verb: 'PATCH',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows/${ROW_ID}`,
+    body: { values: { Done: false } },
+    status: 200,
+    answer: ROW,
+    wrong: WRONG_ROWS,
+    ids: ['workspaceId', 'dataSourceId', 'rowId'],
+    call: (client, ids, options) =>
+      client.rows.update(ids.workspaceId, ids.dataSourceId, ids.rowId, { Done: false }, options),
+  },
+  {
+    name: 'rows.delete',
+    verb: 'DELETE',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows/${ROW_ID}`,
+    status: 204,
+    wrong: [null, { deleted: MARKER }],
+    ids: ['workspaceId', 'dataSourceId', 'rowId'],
+    call: (client, ids, options) =>
+      client.rows.delete(ids.workspaceId, ids.dataSourceId, ids.rowId, options),
+  },
+  {
+    name: 'views.list',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/views`,
+    status: 200,
+    answer: { views: [VIEW] },
+    wrong: [null, [VIEW], {}, ...WRONG_VIEWS.map((item) => ({ views: [item] }))],
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) => client.views.list(ids.workspaceId, ids.dataSourceId, options),
+  },
+  {
+    name: 'views.create',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/views`,
+    body: { name: 'Open', config: CONFIG },
+    status: 201,
+    answer: VIEW,
+    wrong: WRONG_VIEWS,
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.views.create(
+        ids.workspaceId,
+        ids.dataSourceId,
+        { name: 'Open', config: CONFIG },
+        options,
+      ),
+  },
+  {
+    name: 'views.update',
+    verb: 'PUT',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/views/${VIEW_ID}`,
+    body: { name: 'Open' },
+    status: 200,
+    answer: VIEW,
+    wrong: WRONG_VIEWS,
+    ids: ['workspaceId', 'dataSourceId', 'viewId'],
+    call: (client, ids, options) =>
+      client.views.update(ids.workspaceId, ids.dataSourceId, ids.viewId, { name: 'Open' }, options),
+  },
+  {
+    name: 'views.duplicate',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/views/${VIEW_ID}/duplicate`,
+    body: { name: 'Copy' },
+    status: 201,
+    answer: VIEW,
+    wrong: WRONG_VIEWS,
+    ids: ['workspaceId', 'dataSourceId', 'viewId'],
+    call: (client, ids, options) =>
+      client.views.duplicate(ids.workspaceId, ids.dataSourceId, ids.viewId, 'Copy', options),
+  },
+  {
+    name: 'views.delete',
+    verb: 'DELETE',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/views/${VIEW_ID}`,
+    status: 204,
+    wrong: [null, { deleted: MARKER }],
+    ids: ['workspaceId', 'dataSourceId', 'viewId'],
+    call: (client, ids, options) =>
+      client.views.delete(ids.workspaceId, ids.dataSourceId, ids.viewId, options),
+  },
+  {
+    name: 'views.rows',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/views/${VIEW_ID}/rows?limit=2&offset=4`,
+    status: 200,
+    answer: { rows: [ROW], nextOffset: null },
+    wrong: WRONG_ROW_PAGES,
+    ids: ['workspaceId', 'dataSourceId', 'viewId'],
+    call: (client, ids, options) =>
+      client.views.rows(
+        ids.workspaceId,
+        ids.dataSourceId,
+        ids.viewId,
+        { limit: 2, offset: 4 },
+        options,
+      ),
+  },
 ];
 
 const READS = METHODS.filter(({ verb }) => verb === 'GET');
 const WRITES = METHODS.filter(({ verb }) => verb !== 'GET');
+
+async function collect(rows: AsyncIterable<DatabaseRow>): Promise<readonly DatabaseRow[]> {
+  const collected: DatabaseRow[] = [];
+  for await (const row of rows) {
+    collected.push(row);
+  }
+  return collected;
+}
+
+function resultOf({ answer, result = answer }: MethodCase): unknown {
+  return result;
+}
 
 function answering(...answers: readonly (() => Response)[]) {
   let next = 0;
@@ -226,7 +596,7 @@ describe.each(METHODS)('$name', (method) => {
   it('sends the method, path and body of the API and returns the answer', async () => {
     const fetchImpl = answering(success(method));
 
-    await expect(method.call(clientWith(fetchImpl), IDS)).resolves.toEqual(method.answer);
+    await expect(method.call(clientWith(fetchImpl), IDS)).resolves.toEqual(resultOf(method));
 
     const [request, ...others] = requestsOf(fetchImpl);
     expect(others).toEqual([]);
@@ -314,7 +684,7 @@ describe('repeated typed methods', () => {
     const result = method.call(clientWith(fetchImpl), IDS, { maxRetries: 1 });
     await vi.advanceTimersByTimeAsync(500);
 
-    await expect(result).resolves.toEqual(method.answer);
+    await expect(result).resolves.toEqual(resultOf(method));
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
@@ -360,7 +730,7 @@ describe('details of typed methods', () => {
 });
 
 describe('routes of typed methods', () => {
-  // Rows of the endpoint table that have no typed method, only `request()`.
+  // Rows of the endpoint tables that have no typed method, only `request()`.
   const WITHOUT_METHOD = [
     'GET /v1/workspaces/:workspaceId/members',
     'POST /v1/workspaces/:workspaceId/members',
@@ -369,13 +739,17 @@ describe('routes of typed methods', () => {
     'DELETE /v1/workspaces/:workspaceId/pages/:pageId/grants/:userId',
     'POST /v1/workspaces/:workspaceId/pages/:pageId/updates',
     'GET /v1/workspaces/:workspaceId/pages/:pageId/updates',
+    'PATCH /v1/workspaces/:workspaceId/data-sources/:dataSourceId/properties/:propertyName',
+    'DELETE /v1/workspaces/:workspaceId/data-sources/:dataSourceId/properties/:propertyName',
   ];
 
   function documentedRoutes(): string[] {
     const readme = readFileSync(new URL('../../../apps/api/README.md', import.meta.url), 'utf8');
-    const section = readme.split('\n## Endpoints\n')[1]?.split('\n## ')[0] ?? '';
-    return section
-      .split('\n')
+    return ['Endpoints', 'Database and row endpoints']
+      .flatMap((title) => {
+        const section = readme.split(`\n## ${title}\n`)[1]?.split('\n## ')[0] ?? '';
+        return section.split('\n');
+      })
       .map((line) => line.split('|').map((cell) => cell.trim()))
       .filter((cells) => cells[2]?.startsWith('`/v1/'))
       .map((cells) => `${cells[1]} ${cells[2]?.split('`')[1]?.split('?')[0]}`);
@@ -411,14 +785,18 @@ describe('routes of typed methods', () => {
       for (const request of requestsOf(fetchImpl)) {
         const path = new URL(request.url).pathname
           .replace(WORKSPACE_ID, ':workspaceId')
-          .replace(PAGE_ID, ':pageId');
+          .replace(PAGE_ID, ':pageId')
+          .replace(DATABASE_ID, ':databaseId')
+          .replace(SOURCE_ID, ':dataSourceId')
+          .replace(ROW_ID, ':rowId')
+          .replace(VIEW_ID, ':viewId');
         sent.add(`${request.method} ${path}`);
       }
     }
     return [...sent];
   }
 
-  it('match the endpoint table of the API exactly, and its code where the table has gaps', async () => {
+  it('match the endpoint tables of the API exactly, and its code where they have gaps', async () => {
     const documented = documentedRoutes();
     const served = servedRoutes();
     const sent = await sentRoutes();
@@ -431,10 +809,13 @@ describe('routes of typed methods', () => {
   });
 
   it('are covered for every method of the client', () => {
-    const { workspaces, pages } = clientWith(answering());
+    const { workspaces, pages, databases, rows, views } = clientWith(answering());
     const names = [
       ...Object.keys(workspaces).map((key) => `workspaces.${key}`),
       ...Object.keys(pages).map((key) => `pages.${key}`),
+      ...Object.keys(databases).map((key) => `databases.${key}`),
+      ...Object.keys(rows).map((key) => `rows.${key}`),
+      ...Object.keys(views).map((key) => `views.${key}`),
       'search',
     ];
 

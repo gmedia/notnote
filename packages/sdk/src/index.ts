@@ -1,13 +1,40 @@
 import { NotNoteError } from '@notnote/shared';
 import type { SendRequest } from './api-call.js';
+import { createDatabasesApi, type DatabasesApi } from './databases.js';
 import { createPagesApi, type PagesApi } from './pages.js';
+import { createRowsApi, type RowsApi } from './rows.js';
 import { createSearchApi, type SearchApi } from './search.js';
+import { createViewsApi, type ViewsApi } from './views.js';
 import { createWorkspacesApi, type WorkspacesApi } from './workspaces.js';
 
 export type { SdkReadOptions, SdkWriteOptions } from './api-call.js';
+export { DATABASE_PROPERTY_TYPES } from './databases.js';
+export type {
+  CreateDatabaseInput,
+  Database,
+  DatabaseList,
+  DatabaseProperty,
+  DatabasePropertyInput,
+  DatabasePropertyList,
+  DatabasePropertyType,
+  DatabasesApi,
+} from './databases.js';
 export { PAGE_KINDS } from './pages.js';
 export type { CreatePageInput, Page, PageBreadcrumbs, PageKind, PagesApi } from './pages.js';
+export { ROW_FILTER_OPS, ROW_SORT_ORDERS } from './row-query.js';
+export type {
+  PageQuery,
+  RowFilter,
+  RowFilterOp,
+  RowSort,
+  RowSortOrder,
+  RowsPageQuery,
+  RowsQuery,
+  ViewConfig,
+} from './row-query.js';
+export type { DatabaseRow, RowList, RowsApi, RowsPage, RowValue, RowValues } from './rows.js';
 export type { SearchApi, SearchResult } from './search.js';
+export type { DatabaseView, DatabaseViewList, ViewInput, ViewsApi } from './views.js';
 export type { CreateWorkspaceInput, Workspace, WorkspacesApi } from './workspaces.js';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -57,6 +84,9 @@ export interface NotNoteClient {
   readonly workspaces: WorkspacesApi;
   readonly pages: PagesApi;
   readonly search: SearchApi;
+  readonly databases: DatabasesApi;
+  readonly rows: RowsApi;
+  readonly views: ViewsApi;
 }
 
 export class NotNoteHttpError extends NotNoteError {
@@ -231,6 +261,9 @@ export function createClient(options: SdkOptions): NotNoteClient {
     workspaces: createWorkspacesApi(send),
     pages: createPagesApi(send),
     search: createSearchApi(send),
+    databases: createDatabasesApi(send),
+    rows: createRowsApi(send),
+    views: createViewsApi(send),
   };
 
   return client;

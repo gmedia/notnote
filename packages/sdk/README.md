@@ -38,6 +38,69 @@ const { pages } = await client.search(workspace.id, 'notes');
 
 The API searches page titles and returns at most 50 pages.
 
+## Databases
+
+`list`, `create`, `get`, `rename`, `addProperty` and `reorderProperties`. A database has a data source, and the methods for its properties, rows and views take the `dataSourceId`.
+
+```ts
+const tasks = await client.databases.create(workspace.id, {
+  title: 'Tasks',
+  properties: [
+    { name: 'Name', type: 'title' },
+    { name: 'Cost', type: 'number' },
+    { name: 'Tags', type: 'multi_select' },
+  ],
+});
+await client.databases.addProperty(workspace.id, tasks.dataSourceId, {
+  name: 'Done',
+  type: 'checkbox',
+});
+```
+
+`DATABASE_PROPERTY_TYPES` lists all property types.
+
+## Rows
+
+`list`, `listPage`, `all`, `get`, `add`, `addMany`, `update` and `delete`.
+
+```ts
+const { dataSourceId } = tasks;
+const row = await client.rows.add(workspace.id, dataSourceId, { Name: 'Plan', Cost: 20 });
+await client.rows.addMany(workspace.id, dataSourceId, [
+  { Name: 'Build', Cost: 50, Tags: ['code'] },
+  { Name: 'Test' },
+]); // 1 to 50 rows, all or none
+await client.rows.update(workspace.id, dataSourceId, row.id, { Done: true });
+
+const query = {
+  filter: { prop: 'Cost', op: 'gte', value: '10' },
+  sort: { prop: 'Cost', order: 'desc' },
+} as const;
+for await (const { values } of client.rows.all(workspace.id, dataSourceId, query)) {
+  console.log(values['Name']);
+}
+```
+
+- `all` reads every row and loads the next page only when it is needed. Pages are not a snapshot: when others change the data during the iteration, rows can be missed. The options apply to each request.
+- `listPage` also takes `limit` (at most 200) and `offset`, and returns `nextOffset`, which is `null` on the last page.
+- `list` returns at most 200 rows and does not tell whether there are more.
+
+The `value` of a filter is always text. `ROW_FILTER_OPS` lists all operators; `is_empty` and `is_not_empty` need no value.
+
+## Views
+
+`list`, `create`, `update`, `duplicate`, `delete` and `rows`. A saved view has up to 20 filters and 5 sorts, in the same form as above.
+
+```ts
+const view = await client.views.create(workspace.id, dataSourceId, {
+  name: 'Expensive',
+  config: { filters: [query.filter], sorts: [query.sort] },
+});
+const page = await client.views.rows(workspace.id, dataSourceId, view.id, { limit: 50 });
+```
+
+`update` without a `config` changes only the name.
+
 ## Options
 
 The last argument of every method is optional and takes `signal` and `timeoutMs`. Reading methods also take `maxRetries`:
@@ -55,6 +118,7 @@ A failed call rejects with a `NotNoteError`, which has a stable `code`. When the
 | Code               | Meaning                                                                                                    |
 | ------------------ | ---------------------------------------------------------------------------------------------------------- |
 | `invalid_id`       | An ID is empty or has characters other than letters, digits and hyphens. No request was sent.              |
+| `invalid_query`    | A query, filter, sort or view config is incomplete or has an unknown field. No request was sent.           |
 | `invalid_response` | The response does not have the expected shape. A change may have been made. Extra fields are not an error. |
 | `http_error`       | The API answered with an error. The error is a `NotNoteHttpError` with `status`.                           |
 | `timeout`          | The call did not finish within `timeoutMs`.                                                                |
