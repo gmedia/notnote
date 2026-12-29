@@ -47,10 +47,12 @@ describe('sorting by a single-value type', () => {
       sql: `${BASE} ORDER BY ${sortCase.sql[order]}, r.id ASC LIMIT 200`,
       params: ['ws', 'ds', 'V'],
     };
-    expect(buildListRowsSql('ws', 'ds', validateListRowsQuery(types, { sort }))).toEqual(expected);
+    expect(buildListRowsSql('ws', 'ds', validateListRowsQuery(types, { sort }), null)).toEqual(
+      expected,
+    );
     const config = validateViewConfigForTypes(types, { sorts: [sort] });
     expect(config.sorts).toEqual([sort]);
-    expect(buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(types, config))).toEqual(
+    expect(buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(types, config), null)).toEqual(
       expected,
     );
   });
@@ -111,7 +113,9 @@ describe('several sorts and paging', () => {
     expect(rows.map((row) => row.values['Name'])).toEqual(['d', 'c', 'f', 'a', 'e', 'b']);
 
     const types = new Map(PROPS.map((p) => [p.name, p.type]));
-    expect(buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(types, { sorts }))).toEqual({
+    expect(
+      buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(types, { sorts }), null),
+    ).toEqual({
       sql:
         BASE +
         " ORDER BY CASE WHEN jsonb_typeof(r.values -> $3) = 'string'" +
@@ -148,6 +152,7 @@ describe('several sorts and paging', () => {
       'ws',
       'ds',
       validateListRowsQuery(new Map([['Due', 'date']]), query),
+      null,
     );
     expect(built.sql.endsWith(' ASC NULLS LAST, r.id ASC LIMIT $4 OFFSET $5')).toBe(true);
     expect(built.params).toEqual(['ws', 'ds', 'Due', 3, 4]);

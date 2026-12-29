@@ -44,6 +44,7 @@ import type {
   RowValues,
   ValidatedListRowsFilter,
 } from './database-rows.js';
+import { requireManagerKept } from './page-grants.js';
 import { isUuid } from './repository.js';
 
 export type DatabaseRowsMembershipChecker = (userId: string, wsId: string) => Promise<void> | void;
@@ -755,6 +756,7 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       requireDatabase(userId, ws, dbId, 'manage');
       await requireTargetMembership(ws, targetId);
+      if (targetId === userId.toLowerCase()) requireManagerKept(level);
       const rec: DbGrantRec = { workspaceId: ws, databaseId: dbId, userId: targetId, level };
       databaseGrants.set(grantKey(ws, dbId, targetId), rec);
       return { databaseId: rec.databaseId, userId: rec.userId, level: rec.level };
@@ -777,6 +779,7 @@ export function createInMemoryDatabaseRowsStore(
       const targetId = requireUuid(targetUserId, 'invalid_body', 'userId');
       await requireMembership(userId, ws);
       requireDatabase(userId, ws, dbId, 'manage');
+      // A member without a grant has `manage`, so removing their own grant locks nobody out.
       databaseGrants.delete(grantKey(ws, dbId, targetId));
     },
 

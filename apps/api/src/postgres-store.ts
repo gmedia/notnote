@@ -2,18 +2,27 @@ import { randomUUID } from 'node:crypto';
 import { withWorkspaceTransaction } from '@notnote/db-engine';
 import { atLeast, chainLevelsWithDatabases, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
+import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import type { Pool, PoolClient } from 'pg';
-import { validateAddMemberUserId, validateRenameWorkspaceName } from './database-rows.js';
+import {
+  isValidRowPageTitle,
+  validateAddMemberUserId,
+  validateRenameWorkspaceName,
+} from './database-rows.js';
 import {
   canWriteUnderParent,
   effectivePageAccess,
   isAccessLevel,
+  isParentHidden,
+  requireManagerKept,
   visiblePageIds,
 } from './page-grants.js';
 import {
+  INVALID_TITLE_MESSAGE,
+  INVALID_WORKSPACE_MESSAGE,
   isUuid,
   isValidTitle,
-  isValidWorkspaceField,
+  isValidWorkspaceInput,
   sortByCreatedThenId,
   type AddWorkspaceMemberResult,
   type CreatePageInput,
@@ -48,15 +57,18 @@ export const RESTRICTED_MEMBER_SQL =
   "SELECT 1 FROM grants WHERE workspace_id = $1 AND user_id = $2 AND level <> 'manage' LIMIT 1";
 export const ALL_PAGES_SQL =
   'SELECT id, title, parent_id, kind FROM pages WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
-export const PAGE_BREADCRUMBS_SQL =
-  'SELECT p.id, p.title, p.parent_id, p.kind FROM page_ancestors a JOIN pages p ON p.workspace_id = a.workspace_id AND p.id = a.ancestor_id WHERE a.workspace_id = $1 AND a.page_id = $2 AND a.ancestor_id <> $2 ORDER BY a.depth DESC, p.id ASC';
 export const PAGE_ID_SQL = 'SELECT id FROM pages WHERE workspace_id = $1 AND id = $2';
 export const CHILD_PAGE_SQL =
   'SELECT id FROM pages WHERE workspace_id = $1 AND parent_id = $2 LIMIT 1';
 export const INSERT_PAGE_SQL =
   "INSERT INTO pages (workspace_id, id, title, parent_id, kind) VALUES ($1, $2, $3, $4, 'page') RETURNING id, title, parent_id, kind";
+// Without a new title the stored one stays, also when an edit of the row changed it meanwhile.
 export const UPDATE_PAGE_SQL =
-  'UPDATE pages SET title = $3, parent_id = $4, updated_at = now() WHERE workspace_id = $1 AND id = $2 RETURNING id, title, parent_id, kind';
+  'UPDATE pages SET title = COALESCE($3::text, title), parent_id = $4, updated_at = now() WHERE workspace_id = $1 AND id = $2 RETURNING id, title, parent_id, kind';
+// The title of a row is stored in its page and in the `title` column of its database. An empty title
+// is a missing value there. Edits of a row lock the row before its page, so this must run first too.
+export const SYNC_ROW_TITLE_VALUE_SQL =
+  "UPDATE rows SET values = CASE WHEN $3::text = '' THEN rows.values - t.name ELSE rows.values || jsonb_build_object(t.name, $3::text) END, updated_at = now() FROM properties t WHERE rows.workspace_id = $1 AND rows.page_id = $2 AND t.workspace_id = $1 AND t.data_source_id = rows.data_source_id AND t.type = 'title'";
 export const DELETE_PAGE_SQL = 'DELETE FROM pages WHERE workspace_id = $1 AND id = $2';
 export const INSERT_ANCESTOR_SQL =
   'INSERT INTO page_ancestors (workspace_id, page_id, ancestor_id, depth) VALUES ($1, $2, $3, $4)';
@@ -68,10 +80,14 @@ export const ADMIN_WORKSPACES_FOR_USER_SQL =
   'SELECT w.id, w.name, w.slug FROM memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = $1';
 export const ADMIN_PAGE_WORKSPACE_SQL = 'SELECT workspace_id FROM pages WHERE id = $1';
 // `database_level` is the caller's grant on the database of a row page; see chainLevelsWithDatabases.
-export const CHAIN_GRANTS_CTE_SQL =
-  'WITH RECURSIVE page_chain AS (SELECT id, parent_id, 0 AS depth FROM pages WHERE workspace_id = $1 AND id = $2 UNION ALL SELECT p.id, p.parent_id, pc.depth + 1 FROM pages p INNER JOIN page_chain pc ON p.id = pc.parent_id WHERE p.workspace_id = $1) SELECT pc.id AS page_id, pc.depth, g.level, dg.level AS database_level FROM page_chain pc LEFT JOIN grants g ON g.workspace_id = $1 AND g.page_id = pc.id AND g.user_id = $3 AND g.page_id IS NOT NULL LEFT JOIN rows r ON r.workspace_id = $1 AND r.page_id = pc.id LEFT JOIN data_sources ds ON ds.workspace_id = $1 AND ds.id = r.data_source_id LEFT JOIN grants dg ON dg.workspace_id = $1 AND dg.database_id = ds.database_id AND dg.user_id = $3 ORDER BY pc.depth ASC';
+export const chainGrantsSql = (page: string, user: string): string =>
+  `WITH RECURSIVE page_chain AS (SELECT id, parent_id, 0 AS depth FROM pages WHERE workspace_id = $1 AND id = ${page} UNION ALL SELECT p.id, p.parent_id, pc.depth + 1 FROM pages p INNER JOIN page_chain pc ON p.id = pc.parent_id WHERE p.workspace_id = $1) SELECT pc.id AS page_id, pc.depth, g.level, dg.level AS database_level FROM page_chain pc LEFT JOIN grants g ON g.workspace_id = $1 AND g.page_id = pc.id AND g.user_id = ${user} AND g.page_id IS NOT NULL LEFT JOIN rows r ON r.workspace_id = $1 AND r.page_id = pc.id LEFT JOIN data_sources ds ON ds.workspace_id = $1 AND ds.id = r.data_source_id LEFT JOIN grants dg ON dg.workspace_id = $1 AND dg.database_id = ds.database_id AND dg.user_id = ${user} ORDER BY pc.depth ASC`;
+export const CHAIN_GRANTS_CTE_SQL = chainGrantsSql('$2', '$3');
 export const WORKSPACE_USER_GRANTS_SQL =
   'SELECT page_id, level FROM grants WHERE workspace_id = $1 AND user_id = $2 AND page_id IS NOT NULL UNION ALL SELECT r.page_id, dg.level FROM grants dg JOIN data_sources ds ON ds.workspace_id = $1 AND ds.database_id = dg.database_id JOIN rows r ON r.workspace_id = $1 AND r.data_source_id = ds.id WHERE dg.workspace_id = $1 AND dg.user_id = $2 AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.workspace_id = $1 AND g.page_id = r.page_id AND g.user_id = $2)';
+// Pages and grants must come from one statement and so from one snapshot. Deleting a page also deletes
+// its grants, so two statements could read the page and then no longer find the grant that hides it.
+export const PAGES_WITH_LEVELS_SQL = `WITH levels AS (${WORKSPACE_USER_GRANTS_SQL}) SELECT p.id, p.title, p.parent_id, p.kind, l.level FROM pages p LEFT JOIN levels l ON l.page_id = p.id WHERE p.workspace_id = $1 ORDER BY p.created_at ASC, p.id ASC`;
 export const UPSERT_PAGE_GRANT_SQL =
   'INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, page_id, user_id) WHERE page_id IS NOT NULL AND user_id IS NOT NULL DO UPDATE SET level = EXCLUDED.level, updated_at = now() RETURNING level';
 export const LIST_PAGE_GRANTS_SQL =
@@ -117,13 +133,13 @@ type PageWorkspaceRow = {
   workspace_id: string;
 };
 
-type ChainGrantRow = {
+export type ChainGrantRow = {
   page_id: string;
   depth: number | string;
   level: string | null;
   database_level?: string | null;
 };
-type UserGrantRow = { page_id: string; level: string };
+type LeveledPageRow = PageRow & { level: string | null };
 type PageGrantListRow = { page_id: unknown; user_id: unknown; level: unknown };
 function parseGrantLevel(value: string): AccessLevel {
   if (!isAccessLevel(value)) throw new Error('Unexpected grant level in database row');
@@ -146,7 +162,11 @@ function chainFromCteRows(rows: readonly ChainGrantRow[], userId: string) {
     const level = levels[index];
     if (level !== undefined) byPage.set(pageId, new Map([[userId, level]]));
   }
-  return { pageIdChain, grantsByPageId: byPage };
+  return { pageIdChain, grantsByPageId: byPage, databaseLevel: sorted[0]?.database_level };
+}
+export function pageLevelOf(rows: readonly ChainGrantRow[], userId: string): AccessLevel {
+  const { grantsByPageId, pageIdChain } = chainFromCteRows(rows, userId);
+  return effectivePageAccess(grantsByPageId, pageIdChain, userId);
 }
 function isPgCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
@@ -235,20 +255,19 @@ async function hasMembership(
   return result.rows.length > 0;
 }
 
-export function shouldEnforcePageGrants(client: PoolClient, explicit?: boolean): boolean {
-  if (explicit !== undefined) return explicit;
-  const c: unknown = client;
-  if (typeof c !== 'object' || c === null || !('connection' in c)) return false;
-  const conn = c.connection;
-  if (typeof conn !== 'object' || conn === null || !('stream' in conn)) return false;
-  const s = conn.stream;
-  return typeof s === 'object' && s !== null && 'write' in s && typeof s.write === 'function';
+/**
+ * Page grants always apply; only a test may switch them off explicitly. The kind of client must not
+ * matter, because an unknown client would then silently run without access checks.
+ */
+export function shouldEnforcePageGrants(_client: PoolClient, explicit?: boolean): boolean {
+  return explicit !== false;
 }
-function visibleRows(rows: readonly PageRow[], gs: readonly UserGrantRow[], u: string): PageRow[] {
-  if (gs.length === 0) return [...rows];
-  const bp = new Map<string, Map<string, AccessLevel>>();
-  for (const g of gs) bp.set(g.page_id.toLowerCase(), new Map([[u, parseGrantLevel(g.level)]]));
-  const visible = visiblePageIds(bp, parentMapOf(rows), u);
+function visibleRows(rows: readonly LeveledPageRow[], userId: string): readonly PageRow[] {
+  const grants = new Map<string, Map<string, AccessLevel>>();
+  for (const { id, level } of rows)
+    if (level !== null) grants.set(id.toLowerCase(), new Map([[userId, parseGrantLevel(level)]]));
+  if (grants.size === 0) return rows;
+  const visible = visiblePageIds(grants, parentMapOf(rows), userId);
   return rows.filter((r) => visible.has(r.id.toLowerCase()));
 }
 export async function chainGrantsInTx(client: PoolClient, ws: string, pid: string, uid: string) {
@@ -271,6 +290,17 @@ export function createPostgresWorkspacePageStore(
     const l = await chainGrantsInTx(c, ws, pid, uid);
     if (!atLeast(effectivePageAccess(l.grantsByPageId, l.pageIdChain, uid), min))
       throw new NotNoteError('forbidden', 'Forbidden');
+    return l;
+  }
+  async function loadVisiblePages(
+    client: PoolClient,
+    ws: string,
+    uid: string,
+  ): Promise<readonly PageRow[]> {
+    if (!shouldEnforcePageGrants(client, options.enforcePageGrants))
+      return (await client.query<PageRow>(ALL_PAGES_SQL, [ws])).rows;
+    const pages = await client.query<LeveledPageRow>(PAGES_WITH_LEVELS_SQL, [ws, uid]);
+    return visibleRows(pages.rows, uid);
   }
   async function assertParent(client: PoolClient, ws: string, pid: string, uid: string) {
     const l = await chainGrantsInTx(client, ws, pid, uid);
@@ -337,8 +367,8 @@ export function createPostgresWorkspacePageStore(
 
     async createWorkspace(userId: string, input: CreateWorkspaceInput): Promise<WorkspaceDto> {
       const normalizedUserId = requireUuid(userId, 'invalid_body', 'userId');
-      if (!isValidWorkspaceField(input?.name) || !isValidWorkspaceField(input?.slug)) {
-        throw new NotNoteError('invalid_body', 'Workspace name and slug must be non-blank strings');
+      if (!isValidWorkspaceInput(input ?? {})) {
+        throw new NotNoteError('invalid_body', INVALID_WORKSPACE_MESSAGE);
       }
       const newId = requireUuid(createId(), 'invalid_workspace_id', 'Workspace ID');
 
@@ -483,18 +513,11 @@ export function createPostgresWorkspacePageStore(
         'invalid_workspace_id',
         'Workspace ID',
       );
-      const wsId = normalizedWorkspaceId;
       const pages = await withWorkspaceTransaction(pool, normalizedWorkspaceId, async (client) => {
         if (!(await hasMembership(client, normalizedWorkspaceId, userId))) {
           throw new NotNoteError('workspace_not_found', 'Workspace not found');
         }
-        const result = await client.query<PageRow>(ALL_PAGES_SQL, [normalizedWorkspaceId]);
-        let rows = result.rows;
-        if (shouldEnforcePageGrants(client, options.enforcePageGrants)) {
-          const g = await client.query<UserGrantRow>(WORKSPACE_USER_GRANTS_SQL, [wsId, userId]);
-          rows = visibleRows(rows, g.rows, userId);
-        }
-        return rows.map(toPageDto);
+        return (await loadVisiblePages(client, normalizedWorkspaceId, userId)).map(toPageDto);
       });
 
       return pages;
@@ -511,22 +534,13 @@ export function createPostgresWorkspacePageStore(
         if (!(await hasMembership(client, wsId, uid))) {
           throw new NotNoteError('workspace_not_found', 'Workspace not found');
         }
-        const all = await client.query<PageRow>(ALL_PAGES_SQL, [wsId]);
-        let rows = all.rows;
-        if (shouldEnforcePageGrants(client, options.enforcePageGrants)) {
-          const g = await client.query<UserGrantRow>(WORKSPACE_USER_GRANTS_SQL, [wsId, uid]);
-          rows = visibleRows(all.rows, g.rows, uid);
-        }
-        if (!rows.some((row) => String(row.id).toLowerCase() === pid)) {
-          throw new NotNoteError('page_not_found', 'Page not found');
-        }
-        const visibleIds = new Set(rows.map((row) => String(row.id).toLowerCase()));
-        const ancestors = await client.query<PageRow>(PAGE_BREADCRUMBS_SQL, [wsId, pid]);
-        return ancestors.rows
-          .filter((row) => {
-            const id = String(row.id).toLowerCase();
-            return id !== pid && visibleIds.has(id);
-          })
+        const rows = await loadVisiblePages(client, wsId, uid);
+        const byId = new Map(rows.map((row) => [row.id.toLowerCase(), row]));
+        if (!byId.has(pid)) throw new NotNoteError('page_not_found', 'Page not found');
+        // All ancestors of a visible page are visible, so the chain is complete.
+        return ancestorChain(parentMapOf(rows), pid)
+          .reverse()
+          .flatMap((id) => byId.get(id) ?? [])
           .map(toPageDto);
       });
     },
@@ -540,19 +554,12 @@ export function createPostgresWorkspacePageStore(
         'invalid_workspace_id',
         'Workspace ID',
       );
-      const wsId = normalizedWorkspaceId;
       const needle = query.trim().toLowerCase();
       return withWorkspaceTransaction(pool, normalizedWorkspaceId, async (client) => {
         if (!(await hasMembership(client, normalizedWorkspaceId, userId))) {
           throw new NotNoteError('workspace_not_found', 'Workspace not found');
         }
-        const result = await client.query<PageRow>(ALL_PAGES_SQL, [normalizedWorkspaceId]);
-        let rows = result.rows;
-        if (shouldEnforcePageGrants(client, options.enforcePageGrants)) {
-          const g = await client.query<UserGrantRow>(WORKSPACE_USER_GRANTS_SQL, [wsId, userId]);
-          rows = visibleRows(rows, g.rows, userId);
-        }
-        return rows
+        return (await loadVisiblePages(client, normalizedWorkspaceId, userId))
           .map(toPageDto)
           .filter((page) => page.kind === 'page' && page.title.toLowerCase().includes(needle))
           .slice(0, 50);
@@ -591,7 +598,7 @@ export function createPostgresWorkspacePageStore(
         'Workspace ID',
       );
       if (!isValidTitle(input?.title)) {
-        throw new NotNoteError('invalid_body', 'title must be a string without NUL characters');
+        throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
       }
       const parentId = normalizeParentId(input.parentId);
 
@@ -649,7 +656,7 @@ export function createPostgresWorkspacePageStore(
         throw new NotNoteError('invalid_body', 'At least one of title or parentId is required');
       }
       if (hasTitle && !isValidTitle(patch.title)) {
-        throw new NotNoteError('invalid_body', 'title must be a string without NUL characters');
+        throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
       }
       const patchParent = hasParent ? normalizeParentId(patch.parentId) : null;
 
@@ -674,13 +681,6 @@ export function createPostgresWorkspacePageStore(
                 throw new NotNoteError('page_not_found', 'Page not found');
               }
 
-              const nextTitle = hasTitle ? patch.title : current.title;
-              if (!isValidTitle(nextTitle)) {
-                throw new NotNoteError(
-                  'invalid_body',
-                  'title must be a string without NUL characters',
-                );
-              }
               const currentParent =
                 current.parent_id === null ? null : current.parent_id.toLowerCase();
               const nextParent = hasParent ? patchParent : currentParent;
@@ -688,7 +688,9 @@ export function createPostgresWorkspacePageStore(
               const acl = shouldEnforcePageGrants(client, options.enforcePageGrants);
               // A move replaces the parent chain and with it the access of every member.
               const required = nextParent === currentParent ? 'edit' : 'manage';
-              if (acl) await assertMin(client, workspaceId, normalizedPageId, userId, required);
+              const access = acl
+                ? await assertMin(client, workspaceId, normalizedPageId, userId, required)
+                : undefined;
               if (nextParent !== null && !beforeMap.has(nextParent)) {
                 throw new NotNoteError(
                   'invalid_parent',
@@ -708,38 +710,41 @@ export function createPostgresWorkspacePageStore(
                 throw new NotNoteError('page_cycle', 'Move would create a page cycle');
               }
 
-              if (nextParent !== currentParent) {
-                const affected = collectSubtreeIds(beforeMap, normalizedPageId);
-                for (const affectedId of affected) {
-                  await client.query(DELETE_ANCESTORS_SQL, [workspaceId, affectedId]);
-                }
-                const updated = await client.query<PageRow>(UPDATE_PAGE_SQL, [
-                  workspaceId,
-                  normalizedPageId,
-                  nextTitle,
-                  nextParent,
-                ]);
-                for (const affectedId of affected) {
-                  await insertAncestorsFor(client, workspaceId, affectedId, afterMap);
-                }
-                const row = updated.rows[0];
-                if (row === undefined) {
-                  throw new Error('Page update returned no row');
-                }
-                return { found: true, value: toPageDto(row) };
+              if (patch.title !== undefined && current.kind === 'database_row') {
+                // This writes a value of the row, so the grant on its database counts as well.
+                if (access !== undefined)
+                  requireDatabaseLevel(databaseAccessLevel(access.databaseLevel), 'edit');
+                if (!isValidRowPageTitle(patch.title))
+                  throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
+                const params = [workspaceId, normalizedPageId, patch.title];
+                await client.query(SYNC_ROW_TITLE_VALUE_SQL, params);
               }
 
+              const affected =
+                nextParent === currentParent ? [] : collectSubtreeIds(beforeMap, normalizedPageId);
+              for (const affectedId of affected) {
+                await client.query(DELETE_ANCESTORS_SQL, [workspaceId, affectedId]);
+              }
               const updated = await client.query<PageRow>(UPDATE_PAGE_SQL, [
                 workspaceId,
                 normalizedPageId,
-                nextTitle,
+                patch.title ?? null,
                 nextParent,
               ]);
+              for (const affectedId of affected) {
+                await insertAncestorsFor(client, workspaceId, affectedId, afterMap);
+              }
               const row = updated.rows[0];
               if (row === undefined) {
                 throw new Error('Page update returned no row');
               }
-              return { found: true, value: toPageDto(row) };
+              const value = toPageDto(row);
+              // A new parent was checked above; an unchanged one may be hidden from the caller.
+              const parentHidden =
+                access !== undefined &&
+                nextParent === currentParent &&
+                isParentHidden(access.grantsByPageId, access.pageIdChain, userId);
+              return { found: true, value: parentHidden ? { ...value, parentId: null } : value };
             },
           );
           if (outcome.found) {
@@ -781,8 +786,17 @@ export function createPostgresWorkspacePageStore(
               if (locked.rows.length === 0) {
                 throw new NotNoteError('page_not_found', 'Page not found');
               }
-              if (shouldEnforcePageGrants(client, options.enforcePageGrants))
-                await assertMin(client, workspaceId, normalizedPageId, userId, 'manage');
+              if (shouldEnforcePageGrants(client, options.enforcePageGrants)) {
+                const access = await assertMin(
+                  client,
+                  workspaceId,
+                  normalizedPageId,
+                  userId,
+                  'manage',
+                );
+                // The row of a row page goes with it, so the grant on its database counts as well.
+                requireDatabaseLevel(databaseAccessLevel(access.databaseLevel), 'edit');
+              }
               const children = await client.query(CHILD_PAGE_SQL, [workspaceId, normalizedPageId]);
               if (children.rows.length > 0) {
                 throw new NotNoteError('page_has_children', 'Page has child pages');
@@ -814,11 +828,14 @@ export function createPostgresWorkspacePageStore(
       return withWorkspaceTransaction(pool, wsId, async (client) => {
         if (!(await hasMembership(client, wsId, callerId)))
           throw new NotNoteError('forbidden', 'Forbidden');
+        // Grant changes run one at a time, so a revoked caller cannot write their grant back.
+        await client.query(LOCK_WORKSPACE_SQL, [wsId]);
         const existing = await client.query(PAGE_ID_SQL, [wsId, pid]);
         if (existing.rows.length === 0) throw new NotNoteError('page_not_found', 'Page not found');
         await assertMin(client, wsId, pid, callerId, 'manage');
         if (!(await hasMembership(client, wsId, targetId)))
           throw new NotNoteError('invalid_body', 'Target user must be a member of this workspace');
+        if (targetId === callerId) requireManagerKept(level);
         const params = [wsId, pid, targetId, level];
         const upserted = await client.query<{ level: string }>(UPSERT_PAGE_GRANT_SQL, params);
         const row = upserted.rows[0];
@@ -863,10 +880,16 @@ export function createPostgresWorkspacePageStore(
       await withWorkspaceTransaction(pool, wsId, async (client) => {
         if (!(await hasMembership(client, wsId, callerId)))
           throw new NotNoteError('forbidden', 'Forbidden');
+        // Grant changes run one at a time, so a revoked caller cannot write their grant back.
+        await client.query(LOCK_WORKSPACE_SQL, [wsId]);
         const existing = await client.query(PAGE_ID_SQL, [wsId, pid]);
         if (existing.rows.length === 0) throw new NotNoteError('page_not_found', 'Page not found');
         await assertMin(client, wsId, pid, callerId, 'manage');
         await client.query(DELETE_PAGE_GRANT_SQL, [wsId, pid, targetId]);
+        if (targetId !== callerId) return;
+        // Without their own grant the caller has the level of the parent pages or of the database.
+        const left = await chainGrantsInTx(client, wsId, pid, callerId);
+        requireManagerKept(effectivePageAccess(left.grantsByPageId, left.pageIdChain, callerId));
       });
     },
   };

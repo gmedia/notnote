@@ -34,9 +34,12 @@ import { createPostgresWorkspacePageStore } from './postgres-store.js';
 import { assertPageUpdateAccess, isAccessLevel } from './page-grants.js';
 import {
   isUuid,
+  INVALID_TITLE_MESSAGE,
+  INVALID_WORKSPACE_MESSAGE,
   isValidTitle,
-  isValidWorkspaceField,
+  isValidWorkspaceInput,
   type CreatePageInput,
+  type CreateWorkspaceInput,
   type UpdatePageInput,
   type WorkspacePageStore,
 } from './repository.js';
@@ -81,6 +84,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   property_not_found: 404,
   property_in_use: 409,
   title_property_required: 409,
+  manager_required: 409,
   database_not_found: 404,
 };
 
@@ -627,16 +631,16 @@ function readJsonObject(
   });
 }
 
-function parseWorkspaceBody(body: Record<string, unknown>): { name: string; slug: string } {
-  if (!isValidWorkspaceField(body['name']) || !isValidWorkspaceField(body['slug'])) {
-    throw new NotNoteError('invalid_body', 'name and slug must be non-blank strings without NUL');
+function parseWorkspaceBody(body: Record<string, unknown>): CreateWorkspaceInput {
+  if (!isValidWorkspaceInput(body)) {
+    throw new NotNoteError('invalid_body', INVALID_WORKSPACE_MESSAGE);
   }
-  return { name: body['name'], slug: body['slug'] };
+  return { name: body.name, slug: body.slug };
 }
 
 function parseCreatePageBody(body: Record<string, unknown>): CreatePageInput {
   if (!Object.hasOwn(body, 'title') || !isValidTitle(body['title'])) {
-    throw new NotNoteError('invalid_body', 'title must be a string without NUL characters');
+    throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
   }
   const rawParent = body['parentId'];
   if (rawParent === undefined || rawParent === null) {
@@ -655,7 +659,7 @@ function parseUpdatePageBody(body: Record<string, unknown>): UpdatePageInput {
     throw new NotNoteError('invalid_body', 'At least one of title or parentId is required');
   }
   if (hasTitle && !isValidTitle(body['title'])) {
-    throw new NotNoteError('invalid_body', 'title must be a string without NUL characters');
+    throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
   }
   if (hasParent && body['parentId'] !== null && !isUuid(body['parentId'])) {
     throw new NotNoteError('invalid_body', 'parentId must be a UUID or null');

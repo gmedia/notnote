@@ -39,17 +39,25 @@ import type {
   DatabaseViewDto,
   RowValues,
 } from './database-rows.js';
+import { requireManagerKept } from './page-grants.js';
 import { isUuid } from './repository.js';
 import {
+  CHAIN_GRANTS_CTE_SQL,
   CHILD_PAGE_SQL,
   DELETE_PAGE_SQL,
   LOCK_WORKSPACE_SQL,
   MEMBERSHIP_SQL,
+  chainGrantsSql,
+  pageLevelOf,
 } from './postgres-store.js';
+import type { ChainGrantRow } from './postgres-store.js';
 
 // The caller's grant is read together with the resource, so no route can find one without the other.
+// It also turns JIT and sequential scans off until the end of the transaction. The planner expects far
+// too many hidden pages in the row queries that follow: compiling them would take longer than running
+// them, and if most pages share one parent, it would read all pages again for every hidden page.
 export const DATA_SOURCE_ID_SQL =
-  'SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = data_sources.database_id AND g.user_id = $3) AS access_level FROM data_sources WHERE workspace_id = $1 AND id = $2';
+  "SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = data_sources.database_id AND g.user_id = $3) AS access_level, set_config('jit', 'off', true) AS jit, set_config('enable_seqscan', 'off', true) AS seqscan FROM data_sources WHERE workspace_id = $1 AND id = $2";
 export const DATA_SOURCE_PROPERTIES_SQL =
   'SELECT name, type FROM properties WHERE workspace_id = $1 AND data_source_id = $2';
 export const INSERT_DATABASE_SQL =
@@ -62,8 +70,8 @@ export const INSERT_ROW_PAGE_SQL =
   "INSERT INTO pages (workspace_id, title, kind) VALUES ($1, $2, 'database_row') RETURNING id";
 export const INSERT_DATABASE_ROW_SQL =
   'INSERT INTO rows (workspace_id, data_source_id, page_id, values) VALUES ($1, $2, $3, $4::jsonb) RETURNING id, page_id, values';
-export const SELECT_ROW_SQL =
-  'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3';
+// One statement, so the row and the access to its page come from the same snapshot.
+export const SELECT_ROW_SQL = `SELECT r.id, r.page_id, r.values, (SELECT COALESCE(json_agg(chain), '[]'::json) FROM (${chainGrantsSql('r.page_id', '$4')}) chain) AS page_chain FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2 AND r.id = $3`;
 export const SELECT_ROW_FOR_UPDATE_SQL =
   'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 FOR UPDATE';
 export const SELECT_ROW_PAGE_FOR_UPDATE_SQL =
@@ -173,6 +181,7 @@ type DbRow = {
   level?: unknown;
   access_level?: unknown;
 };
+type RowWithChain = DbRow & { page_chain: readonly ChainGrantRow[] };
 
 function requireUuid(value: unknown, code: string, label: string): string {
   if (!isUuid(value)) throw new NotNoteError(code, `${label} must be a valid UUID`);
@@ -317,6 +326,25 @@ export function createPostgresDatabaseRowsStore(
   }
 
   /**
+   * Checks the caller's level on a row that is about to change. It must run after the row or the
+   * workspace is locked, so that it sees a revocation that was committed during the wait. The database
+   * is checked again for the same reason: a grant on the row page would otherwise hide its revocation.
+   */
+  async function requireRowEdit(
+    client: PoolClient,
+    [ws, pageId, userId]: readonly [ws: string, pageId: string, userId: string],
+  ): Promise<void> {
+    const chain = await client.query<ChainGrantRow>(CHAIN_GRANTS_CTE_SQL, [ws, pageId, userId]);
+    const databaseLevel = databaseAccessLevel(chain.rows[0]?.database_level);
+    if (databaseLevel === 'none') throw new NotNoteError('data_source_not_found', 'Not found');
+    requireDatabaseLevel(databaseLevel, 'edit');
+    const level = pageLevelOf(chain.rows, userId);
+    // A hidden row must look exactly like a missing one.
+    if (level === 'none') throw new NotNoteError('row_not_found', 'Row not found');
+    requireDatabaseLevel(level, 'edit');
+  }
+
+  /**
    * Keeps the columns as they are until the transaction ends, so it must run before `dsProps`. The
    * foreign keys of a new row lock the workspace anyway, and a rename or deletion of a column does not
    * block that lock. Taking it only after the data source can still deadlock with one of them, when
@@ -444,6 +472,7 @@ export function createPostgresDatabaseRowsStore(
         const locked = await client.query<DbRow>(SELECT_ROW_FOR_UPDATE_SQL, [ws, ds, rid]);
         const currentRow = locked.rows[0];
         if (currentRow === undefined) throw new NotNoteError('row_not_found', 'Row not found');
+        await requireRowEdit(client, [ws, String(currentRow.page_id).toLowerCase(), userId]);
         const patchValues = parseRowPatchBody(body);
         const currentValues = isPlainObject(currentRow.values) ? currentRow.values : {};
         const merged: RowValues = { ...currentValues, ...patchValues };
@@ -475,6 +504,7 @@ export function createPostgresDatabaseRowsStore(
         const currentRow = locked.rows[0];
         if (currentRow === undefined) throw new NotNoteError('row_not_found', 'Row not found');
         const pageId = String(currentRow.page_id).toLowerCase();
+        await requireRowEdit(client, [ws, pageId, userId]);
         const children = await client.query(CHILD_PAGE_SQL, [ws, pageId]);
         if (children.rows.length > 0)
           throw new NotNoteError('page_has_children', 'Page has child pages');
@@ -489,9 +519,10 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
         await dsProps(client, [ws, ds, userId], 'read');
-        const found = await client.query<DbRow>(SELECT_ROW_SQL, [ws, ds, rid]);
+        const found = await client.query<RowWithChain>(SELECT_ROW_SQL, [ws, ds, rid, userId]);
         const row = found.rows[0];
-        if (row === undefined) throw new NotNoteError('row_not_found', 'Row not found');
+        if (row === undefined || pageLevelOf(row.page_chain, userId) === 'none')
+          throw new NotNoteError('row_not_found', 'Row not found');
         return toRowDto(row);
       });
     },
@@ -503,7 +534,7 @@ export function createPostgresDatabaseRowsStore(
         await member(client, ws, userId);
         const types = await dsProps(client, [ws, ds, userId], 'read');
         const validated = validateListRowsQuery(types, query);
-        const compiled = buildListRowsSql(ws, ds, validated);
+        const compiled = buildListRowsSql(ws, ds, validated, userId);
         const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
         return toListRowsResult(
           res.rows.map((row) => toRowDto(row)),
@@ -609,7 +640,7 @@ export function createPostgresDatabaseRowsStore(
         const view = existing.rows[0];
         if (view === undefined) throw new NotNoteError('view_not_found', 'View not found');
         const query = validateStoredViewRowsQuery(types, view.config, page);
-        const compiled = buildViewRowsSql(ws, ds, query);
+        const compiled = buildViewRowsSql(ws, ds, query, userId);
         const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
         const rows = res.rows.map((row) => toRowDto(row));
         return query.page === undefined ? rows : toListRowsResult(rows, query.page);
@@ -855,6 +886,7 @@ export function createPostgresDatabaseRowsStore(
         const targetMembership = await client.query(DATABASE_TARGET_MEMBERSHIP_SQL, [ws, target]);
         if (targetMembership.rows.length === 0)
           throw new NotNoteError('invalid_body', 'Target user must be a member of this workspace');
+        if (target === callerId) requireManagerKept(level);
         const upserted = await client.query<DbRow>(UPSERT_DATABASE_GRANT_SQL, [
           ws,
           db,
@@ -889,6 +921,7 @@ export function createPostgresDatabaseRowsStore(
         // Grant changes run one at a time, so a revoked caller cannot write their grant back.
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
         await findDatabase(client, SELECT_DATABASE_ID_SQL, [ws, db, callerId], 'manage');
+        // A member without a grant has `manage`, so removing their own grant locks nobody out.
         await client.query(DELETE_DATABASE_GRANT_SQL, [ws, db, target]);
       });
     },

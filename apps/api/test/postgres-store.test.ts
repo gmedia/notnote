@@ -524,6 +524,7 @@ function makeStore(
   return createPostgresWorkspacePageStore({
     pool: fake.asPool(),
     adminPool: fake.asAdminPool(),
+    enforcePageGrants: false,
     ...extra,
   });
 }

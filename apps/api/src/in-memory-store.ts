@@ -1,19 +1,29 @@
 import { randomUUID } from 'node:crypto';
 import { atLeast, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
-import { validateAddMemberUserId, validateRenameWorkspaceName } from './database-rows.js';
+import {
+  isValidRowPageTitle,
+  validateAddMemberUserId,
+  validateRenameWorkspaceName,
+} from './database-rows.js';
 import {
   canWriteUnderParent,
   effectivePageAccess,
   isAccessLevel,
+  isParentHidden,
   pageChainFromParents,
+  requireManagerKept,
   visiblePageIds,
   type GrantsByPageId,
 } from './page-grants.js';
 import {
+  INVALID_TITLE_MESSAGE,
+  INVALID_WORKSPACE_MESSAGE,
+  isStoredTitle,
   isUuid,
   isValidTitle,
   isValidWorkspaceField,
+  isValidWorkspaceInput,
   sortByCreatedThenId,
   type AddWorkspaceMemberResult,
   type CreatePageInput,
@@ -160,7 +170,7 @@ export function createInMemoryWorkspacePageStore(
     if (!isUuid(seed.id)) throw new NotNoteError('invalid_page_id', 'Page ID must be a UUID');
     const id = seed.id.toLowerCase();
     if (pages.has(id)) throw new NotNoteError('invalid_body', 'Page ID collision');
-    if (!isValidTitle(seed.title))
+    if (!isStoredTitle(seed.title))
       throw new NotNoteError('invalid_body', 'title must be a string without NUL characters');
     if (seed.kind !== 'page' && seed.kind !== 'database_row')
       throw new NotNoteError('invalid_body', 'Invalid page kind');
@@ -212,9 +222,17 @@ export function createInMemoryWorkspacePageStore(
     userId: string,
     minimum: AccessLevel,
   ): void {
-    const ch = pageChainFromParents(beforeMap, pageId);
-    const level = effectivePageAccess(grantsForWorkspace(wsId), ch, userId.toLowerCase());
-    if (!atLeast(level, minimum)) throw new NotNoteError('forbidden', 'Forbidden');
+    if (!atLeast(pageLevel(wsId, beforeMap, pageId, userId), minimum))
+      throw new NotNoteError('forbidden', 'Forbidden');
+  }
+  function pageLevel(
+    wsId: string,
+    parents: ReadonlyMap<string, string | null>,
+    pageId: string,
+    userId: string,
+  ): AccessLevel {
+    const chain = pageChainFromParents(parents, pageId);
+    return effectivePageAccess(grantsForWorkspace(wsId), chain, userId.toLowerCase());
   }
   function requireMembership(userId: string, workspaceId: string): MemoryWorkspace {
     const workspace = workspaces.get(workspaceId);
@@ -270,8 +288,8 @@ export function createInMemoryWorkspacePageStore(
       if (typeof userId !== 'string' || userId.length === 0) {
         throw new NotNoteError('invalid_body', 'userId must be a non-empty string');
       }
-      if (!isValidWorkspaceField(input?.name) || !isValidWorkspaceField(input?.slug)) {
-        throw new NotNoteError('invalid_body', 'Workspace name and slug must be non-blank strings');
+      if (!isValidWorkspaceInput(input ?? {})) {
+        throw new NotNoteError('invalid_body', INVALID_WORKSPACE_MESSAGE);
       }
       // Postgres commits the caller's user row before the workspace, so it survives a slug conflict.
       knownUsers.add(userId.toLowerCase());
@@ -447,7 +465,7 @@ export function createInMemoryWorkspacePageStore(
       const normalizedWorkspaceId = workspaceId.toLowerCase();
       requireMembership(userId, normalizedWorkspaceId);
       if (!isValidTitle(input?.title)) {
-        throw new NotNoteError('invalid_body', 'title must be a string without NUL characters');
+        throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
       }
       const parentId = normalizePageParent(input.parentId);
       const beforeMap = workspaceParentMap(normalizedWorkspaceId);
@@ -495,9 +513,8 @@ export function createInMemoryWorkspacePageStore(
         throw new NotNoteError('invalid_body', 'At least one of title or parentId is required');
       }
 
-      const nextTitle = hasTitle ? patch.title : page.title;
-      if (!isValidTitle(nextTitle)) {
-        throw new NotNoteError('invalid_body', 'title must be a string without NUL characters');
+      if (hasTitle && !isValidTitle(patch.title)) {
+        throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
       }
       const nextParent = hasParent ? normalizePageParent(patch.parentId) : page.parentId;
       const beforeMap = workspaceParentMap(page.workspaceId);
@@ -518,10 +535,16 @@ export function createInMemoryWorkspacePageStore(
       if (wouldCreateCycle(afterMap, normalizedPageId)) {
         throw new NotNoteError('page_cycle', 'Move would create a page cycle');
       }
+      if (hasTitle && page.kind === 'database_row' && !isValidRowPageTitle(patch.title ?? '')) {
+        throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
+      }
 
-      page.title = nextTitle;
+      page.title = patch.title ?? page.title;
       page.parentId = nextParent;
-      return toPageDto(page);
+      const chain = pageChainFromParents(afterMap, normalizedPageId);
+      const grants = grantsForWorkspace(page.workspaceId);
+      const dto = toPageDto(page);
+      return isParentHidden(grants, chain, userId.toLowerCase()) ? { ...dto, parentId: null } : dto;
     },
 
     async deletePage(userId: string, pageId: string): Promise<void> {
@@ -564,6 +587,7 @@ export function createInMemoryWorkspacePageStore(
       assertPageLevel(wsId, workspaceParentMap(wsId), pid, userId, 'manage');
       if (!workspace.members.has(targetId))
         throw new NotNoteError('invalid_body', 'Target user must be a member of this workspace');
+      if (targetId === userId.toLowerCase()) requireManagerKept(level);
       mutablePageGrants(wsId, pid).set(targetId, level);
       return { pageId: pid, userId: targetId, level };
     },
@@ -600,7 +624,17 @@ export function createInMemoryWorkspacePageStore(
       const page = pages.get(pid);
       if (page?.workspaceId !== wsId) throw new NotNoteError('page_not_found', 'Page not found');
       assertPageLevel(wsId, workspaceParentMap(wsId), pid, userId, 'manage');
-      grantsByWorkspace.get(wsId)?.get(pid)?.delete(targetId);
+      const pageGrants = grantsByWorkspace.get(wsId)?.get(pid);
+      const removed = pageGrants?.get(targetId);
+      if (pageGrants === undefined || removed === undefined) return;
+      pageGrants.delete(targetId);
+      if (targetId !== userId.toLowerCase()) return;
+      try {
+        requireManagerKept(pageLevel(wsId, workspaceParentMap(wsId), pid, userId));
+      } catch (error) {
+        pageGrants.set(targetId, removed);
+        throw error;
+      }
     },
   };
 }
