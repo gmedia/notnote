@@ -112,6 +112,10 @@ function viewsApi(request: APIRequestContext, workspaceId: string, dataSourceId:
     put: async (id: string, data: unknown): Promise<void> => {
       expect((await request.put(`${path}/${id}`, { headers, data })).status()).toBe(200);
     },
+    reorder: async (viewIds: readonly string[]): Promise<void> => {
+      const reordered = await request.put(`${path}-order`, { headers, data: { viewIds } });
+      expect(reordered.status()).toBe(200);
+    },
     remove: async (id: string): Promise<void> => {
       expect((await request.delete(`${path}/${id}`, { headers })).status()).toBe(204);
     },
@@ -252,6 +256,35 @@ test('duplicates a view and selects the new one', async ({ page, request }) => {
   const stored = await api.list();
   expect(stored.map((view) => view.name)).toEqual(['Range', 'Other', 'Range copy']);
   expect(stored[2]?.config).toEqual(range);
+});
+
+test('keeps the order of the API after views were moved', async ({ page, request }) => {
+  const workspaceId = await openWorkspace(page);
+  const ui = editUi(page);
+  const ds = await createDatabase(ui.panel, 'Tasks');
+  const api = viewsApi(request, workspaceId, ds);
+  const first = await api.create('First');
+  const second = await api.create('Second');
+  const third = await api.create('Third');
+  await api.reorder([third, first, second]);
+  await reopen(page, workspaceId);
+  const expectOrder = async (names: readonly string[]): Promise<void> => {
+    await expect(ui.options).toHaveText(['Select a saved view', ...names]);
+    expect((await api.list()).map((view) => view.name)).toEqual(names);
+  };
+
+  await ui.select.selectOption(first);
+  await ui.name.fill('Renamed');
+  await ui.rename.click();
+  await expectOrder(['Third', 'Renamed', 'Second']);
+  await ui.setFilter('gt', '1');
+  await ui.update.click();
+  await expect(ui.update).toBeEnabled();
+  await expect(ui.error).toHaveCount(0);
+  await expectOrder(['Third', 'Renamed', 'Second']);
+  await ui.name.fill('Copy');
+  await ui.duplicate.click();
+  await expectOrder(['Third', 'Renamed', 'Second', 'Copy']);
 });
 
 test('a view with two filters is renamed without loss and never overwritten', async ({

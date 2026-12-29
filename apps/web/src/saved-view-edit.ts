@@ -21,14 +21,13 @@ export function viewUpdateRefusal(config: DatabaseViewConfigDto): string | null 
   return null;
 }
 
-/** Adds or replaces the view and sorts by position and ID, as the API does. */
+/** Keeps the order of the API: an update never moves a view, and the API puts a new view last. */
 export function putView(
   views: readonly DatabaseViewDto[],
   view: DatabaseViewDto,
 ): readonly DatabaseViewDto[] {
-  return [...views.filter((other) => other.id !== view.id), view].sort(
-    (a, b) => a.position - b.position || (a.id < b.id ? -1 : 1),
-  );
+  if (!views.some((other) => other.id === view.id)) return [...views, view];
+  return views.map((other) => (other.id === view.id ? view : other));
 }
 
 export function isViewNotFound(error: unknown): boolean {

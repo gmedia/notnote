@@ -70,10 +70,14 @@ describe('putView', () => {
     expect(putView([a, b], renamed)).toEqual([renamed, b]);
   });
 
-  it('sorts by position and then by ID', () => {
+  it('adds a new view at the end', () => {
+    expect(putView([b], a)).toEqual([b, a]);
+  });
+
+  it('keeps the order of the API when it differs from position and ID', () => {
     const c = view('c', 1, none);
-    expect(putView([a, c], b)).toEqual([a, b, c]);
-    expect(putView([a, b], { ...a, position: 2 }).map((item) => item.id)).toEqual(['b', 'a']);
+    const renamed = { ...b, name: 'Renamed' };
+    expect(putView([c, b, a], renamed)).toEqual([c, renamed, a]);
   });
 });
 
@@ -99,6 +103,14 @@ describe('updateStoredView', () => {
       views: [{ ...stored[0], config: newConfig }, stored[1]],
       error: null,
     });
+  });
+
+  it('keeps the order of the list that the API returned', async () => {
+    const empty = { filters: [], sorts: [] };
+    const { client } = fakeClient([view('c', 1, empty), view('b', 1, empty), view('a', 0, empty)]);
+    const result = await updateStoredView(client, 'ds', 'b', controls);
+    expect(result.views.map((item) => item.id)).toEqual(['c', 'b', 'a']);
+    expect(result.views[1]?.config).toEqual(newConfig);
   });
 
   it('sends no update for a view with two filters', async () => {
