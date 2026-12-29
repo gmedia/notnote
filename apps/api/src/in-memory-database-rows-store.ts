@@ -703,6 +703,38 @@ export function createInMemoryDatabaseRowsStore(
       return renamed;
     },
 
+    async deleteProperty(userId, wsId, dsId, propertyName) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'edit');
+      const list = propsByDs.get(key(ws, ds)) ?? [];
+      const current = list.find((p) => p.name === propertyName);
+      if (current === undefined) throw new NotNoteError('property_not_found', 'Property not found');
+      if (current.type === 'title')
+        throw new NotNoteError('title_property_required', 'The title property cannot be deleted');
+      for (const { workspaceId, dataSourceId, config } of views.values()) {
+        if (workspaceId !== ws || dataSourceId !== ds) continue;
+        if ([...config.filters, ...config.sorts].some((item) => item.prop === propertyName))
+          throw new NotNoteError(
+            'property_in_use',
+            'Property is used by a filter or sort of a view of this data source',
+          );
+      }
+      propsByDs.set(
+        key(ws, ds),
+        list
+          .filter((p) => p !== current)
+          .sort((a, b) => a.position - b.position)
+          .map((p, position) => ({ ...p, position })),
+      );
+      for (const [rowKey, row] of rows) {
+        if (row.workspaceId !== ws || row.dataSourceId !== ds) continue;
+        const values = Object.entries(row.values).filter(([prop]) => prop !== propertyName);
+        rows.set(rowKey, { ...row, values: Object.fromEntries(values) });
+      }
+    },
+
     async listDataSourceProperties(userId, wsId, dsId) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');

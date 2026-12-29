@@ -79,6 +79,8 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   row_not_found: 404,
   property_name_conflict: 409,
   property_not_found: 404,
+  property_in_use: 409,
+  title_property_required: 409,
   database_not_found: 404,
 };
 
@@ -514,8 +516,8 @@ function matchRoute(pathname: string): MatchedRoute | null {
         param: w,
         secondParam: ds,
         thirdParam: name,
-        allow: 'PATCH',
-        methods: ['PATCH'],
+        allow: 'PATCH, DELETE',
+        methods: ['PATCH', 'DELETE'],
       };
   }
   const importMatch = /^\/v1\/workspaces\/([^/]+)\/imports\/synthetic$/.exec(pathname);
@@ -1358,6 +1360,22 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
         const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
         const propertyName = decodePathSegment(route.thirdParam ?? '');
+        if (method === 'DELETE') {
+          request.resume();
+          const deleteProperty = databaseRowsStore.deleteProperty;
+          if (!deleteProperty) throw new NotNoteError('property_not_found', 'Property not found');
+          await deleteProperty.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            dataSourceId,
+            propertyName,
+          );
+          response.statusCode = 204;
+          response.setHeader('cache-control', 'no-store');
+          response.end();
+          return;
+        }
         const body = await readJsonObject(request, undefined, undefined, undefined, 'invalid_body');
         const renameProperty = databaseRowsStore.renameProperty;
         if (!renameProperty) throw new NotNoteError('property_not_found', 'Property not found');

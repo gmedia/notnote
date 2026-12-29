@@ -125,10 +125,19 @@ export const RENAME_ROW_VALUES_KEY_SQL =
   'UPDATE rows SET values = (values - $3::text) || jsonb_build_object($4::text, values -> $3::text), updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND values ? $3::text';
 export const RENAME_VIEW_CONFIG_PROP_SQL =
   "UPDATE views SET config = config || CASE WHEN jsonb_typeof(config -> 'filters') = 'array' THEN jsonb_build_object('filters', (SELECT COALESCE(jsonb_agg(CASE WHEN item -> 'prop' = to_jsonb($3::text) THEN jsonb_set(item, '{prop}', to_jsonb($4::text)) ELSE item END ORDER BY n), '[]'::jsonb) FROM jsonb_array_elements(config -> 'filters') WITH ORDINALITY AS items (item, n))) ELSE '{}'::jsonb END || CASE WHEN jsonb_typeof(config -> 'sorts') = 'array' THEN jsonb_build_object('sorts', (SELECT COALESCE(jsonb_agg(CASE WHEN item -> 'prop' = to_jsonb($3::text) THEN jsonb_set(item, '{prop}', to_jsonb($4::text)) ELSE item END ORDER BY n), '[]'::jsonb) FROM jsonb_array_elements(config -> 'sorts') WITH ORDINALITY AS items (item, n))) ELSE '{}'::jsonb END, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND (config -> 'filters' @> jsonb_build_array(jsonb_build_object('prop', $3::text)) OR config -> 'sorts' @> jsonb_build_array(jsonb_build_object('prop', $3::text)))";
-// Locks are always taken in the order workspace, data source, rows. A rename locks the workspace
-// `FOR NO KEY UPDATE`, which excludes other column and view changes but not the `FOR KEY SHARE` that
-// the foreign keys of every new row take. Only its `FOR UPDATE` on the data source makes row writers
-// of that data source wait. Their own `FOR KEY SHARE` locks do not block each other.
+export const VIEW_USING_PROPERTY_SQL =
+  "SELECT id FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND (config -> 'filters' @> jsonb_build_array(jsonb_build_object('prop', $3::text)) OR config -> 'sorts' @> jsonb_build_array(jsonb_build_object('prop', $3::text))) LIMIT 1";
+export const DELETE_PROPERTY_SQL =
+  'DELETE FROM properties WHERE workspace_id = $1 AND data_source_id = $2 AND name = $3';
+export const DELETE_ROW_VALUES_KEY_SQL =
+  'UPDATE rows SET values = values - $3::text, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND values ? $3::text';
+export const CLOSE_PROPERTY_POSITIONS_SQL =
+  'UPDATE properties SET position = ordered.n, updated_at = now() FROM (SELECT id, (row_number() OVER (ORDER BY position ASC, id ASC) - 1)::int AS n FROM properties WHERE workspace_id = $1 AND data_source_id = $2) AS ordered WHERE properties.workspace_id = $1 AND properties.data_source_id = $2 AND properties.id = ordered.id AND properties.position <> ordered.n';
+// Locks are always taken in the order workspace, data source, rows. A rename or deletion of a column
+// locks the workspace `FOR NO KEY UPDATE`, which excludes other column and view changes but not the
+// `FOR KEY SHARE` that the foreign keys of every new row take. Only its `FOR UPDATE` on the data
+// source makes row writers of that data source wait. Their own `FOR KEY SHARE` locks do not block
+// each other.
 export const RENAME_LOCK_WORKSPACE_SQL =
   'SELECT id FROM workspaces WHERE id = $1 FOR NO KEY UPDATE';
 export const SHARE_WORKSPACE_SQL = 'SELECT id FROM workspaces WHERE id = $1 FOR KEY SHARE';
@@ -309,9 +318,9 @@ export function createPostgresDatabaseRowsStore(
 
   /**
    * Keeps the columns as they are until the transaction ends, so it must run before `dsProps`. The
-   * foreign keys of a new row lock the workspace anyway, and a rename does not block that lock. Taking
-   * it only after the data source can still deadlock with a rename, when another column change is
-   * queued for the workspace between the two.
+   * foreign keys of a new row lock the workspace anyway, and a rename or deletion of a column does not
+   * block that lock. Taking it only after the data source can still deadlock with one of them, when
+   * another column change is queued for the workspace between the two.
    */
   async function shareColumns(
     client: PoolClient,
@@ -322,7 +331,23 @@ export function createPostgresDatabaseRowsStore(
     await client.query(SHARE_DATA_SOURCE_SQL, [ws, ds]);
   }
 
-  /** Column types read again under the workspace lock, which a rename holds too. */
+  /** Checks access, takes the locks of a column change, and only then reads the columns. */
+  async function lockProperty(
+    client: PoolClient,
+    [ws, ds, userId]: readonly [ws: string, ds: string, userId: string],
+    propertyName: string,
+  ): Promise<{ current: DatabasePropertyDto; columns: readonly DbRow[] }> {
+    await member(client, ws, userId);
+    await dsProps(client, [ws, ds, userId], 'edit');
+    await client.query(RENAME_LOCK_WORKSPACE_SQL, [ws]);
+    await client.query(LOCK_DATA_SOURCE_SQL, [ws, ds]);
+    const columns = (await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds])).rows;
+    const current = toPropertyDtos(columns).find((p) => p.name === propertyName);
+    if (current === undefined) throw new NotNoteError('property_not_found', 'Property not found');
+    return { current, columns };
+  }
+
+  /** Column types read again under the workspace lock, which a rename or deletion holds too. */
   async function lockedTypes(
     client: PoolClient,
     ws: string,
@@ -769,16 +794,9 @@ export function createPostgresDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const name = validateRenamePropertyName(body);
       return withWorkspaceTransaction(pool, ws, async (client) => {
-        await member(client, ws, userId);
-        await dsProps(client, [ws, ds, userId], 'edit');
-        await client.query(RENAME_LOCK_WORKSPACE_SQL, [ws]);
-        await client.query(LOCK_DATA_SOURCE_SQL, [ws, ds]);
-        const res = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
-        const current = toPropertyDtos(res.rows).find((p) => p.name === propertyName);
-        if (current === undefined)
-          throw new NotNoteError('property_not_found', 'Property not found');
+        const { current, columns } = await lockProperty(client, [ws, ds, userId], propertyName);
         if (name === propertyName) return current;
-        if (res.rows.some((row) => row.name === name))
+        if (columns.some((row) => row.name === name))
           throw new NotNoteError(
             'property_name_conflict',
             'Property name already exists in data source',
@@ -788,6 +806,26 @@ export function createPostgresDatabaseRowsStore(
         await client.query(RENAME_ROW_VALUES_KEY_SQL, params);
         await client.query(RENAME_VIEW_CONFIG_PROP_SQL, params);
         return { ...current, name };
+      });
+    },
+
+    async deleteProperty(userId, wsId, dsId, propertyName) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        const { current } = await lockProperty(client, [ws, ds, userId], propertyName);
+        if (current.type === 'title')
+          throw new NotNoteError('title_property_required', 'The title property cannot be deleted');
+        const params = [ws, ds, propertyName];
+        const used = await client.query(VIEW_USING_PROPERTY_SQL, params);
+        if (used.rows.length > 0)
+          throw new NotNoteError(
+            'property_in_use',
+            'Property is used by a filter or sort of a view of this data source',
+          );
+        await client.query(DELETE_PROPERTY_SQL, params);
+        await client.query(DELETE_ROW_VALUES_KEY_SQL, params);
+        await client.query(CLOSE_PROPERTY_POSITIONS_SQL, [ws, ds]);
       });
     },
 
