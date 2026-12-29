@@ -1,10 +1,17 @@
-import type { DatabaseRowDto, DatabaseRowsPage, RowFilterParams } from './database-client.js';
+import type {
+  DatabaseRowDto,
+  DatabaseRowsPage,
+  DatabaseViewDto,
+  RowFilterParams,
+} from './database-client.js';
 
 export const ROWS_PAGE_SIZE = 200;
 
 /** Describes the rows on screen: how they were requested and where the next page starts. */
 export interface RowsPaging {
   readonly params: RowFilterParams | undefined;
+  /** Set while the server applies a saved view; `params` are not used then. */
+  readonly view?: DatabaseViewDto;
   readonly nextOffset: number | null;
   readonly busy: boolean;
   readonly error: string | null;

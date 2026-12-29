@@ -319,7 +319,7 @@ test('a view of another database is refused without changing controls or rows', 
   expect(sent).toEqual([]);
 });
 
-test('a view with two filters is refused without changing controls or rows', async ({
+test('a view with two filters is applied by the server and not by the controls', async ({
   page,
   request,
 }) => {
@@ -328,6 +328,7 @@ test('a view with two filters is refused without changing controls or rows', asy
   const { panel, select, titles, error, apply, button } = ui;
   const ds = await createDatabase(panel, 'Tasks');
   await addRow(panel, 'Low', '1');
+  await addRow(panel, 'Mid', '3');
   await addRow(panel, 'Top', '9');
   const created = await request.post(`/v1/workspaces/${workspaceId}/data-sources/${ds}/views`, {
     headers,
@@ -345,7 +346,7 @@ test('a view with two filters is refused without changing controls or rows', asy
   expect(created.status()).toBe(201);
   await page.reload();
   await page.locator('#workspace-switcher').selectOption(workspaceId);
-  await expect(titles).toHaveCount(2);
+  await expect(titles).toHaveCount(3);
   await ui.setControls('Name', 'contains', 'Low', 'Name', 'desc');
   await button('Apply filter and sort').click();
   await expect(titles).toHaveText(['Low']);
@@ -353,13 +354,13 @@ test('a view with two filters is refused without changing controls or rows', asy
   await select.selectOption({ label: 'Range' });
   const sent = recordRequests(page);
   await apply.click();
-  await expect(error).toHaveAttribute('role', 'alert');
-  await expect(error).toHaveText(
-    'This view cannot be applied: it has 2 filters, but the table supports only one',
+  await expect(titles).toHaveText(['Mid']);
+  await expect(panel.getByTestId('active-view-status')).toHaveText(
+    'View "Range" is active. Filters: Score greater than "2" and Score less than "5". Sorts: none.',
   );
-  await ui.expectControls('Name', 'contains', 'Low', 'Name', 'desc');
-  await expect(titles).toHaveText(['Low']);
-  expect(sent).toEqual([]);
+  await expect(error).toHaveCount(0);
+  await ui.expectControls('', 'eq', '', '', 'asc');
+  expect(sent).toEqual(['GET views?limit=200&offset=0']);
 });
 
 test('a late list of views does not reach another database', async ({ page, request }) => {
