@@ -168,3 +168,12 @@ export type {
   PendingImportStep,
   PendingReason,
 } from './checkpoint-plan.js';
+export { NOTION_COLUMN_TYPE_MAP, planDatabaseSchema } from './database-schema.js';
+export type {
+  DatabaseColumnType,
+  DatabaseSchemaPlan,
+  NotionColumnType,
+  PlannedDatabaseColumn,
+  SkippedDatabaseProperty,
+  SkippedPropertyReason,
+} from './database-schema.js';
