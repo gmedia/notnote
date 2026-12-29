@@ -1,5 +1,5 @@
 import type { BlockType, RichTextSpan } from '@notnote/shared';
-import { isSafeLink, sameAnnotations } from './rich-text.js';
+import { escapeAttribute, escapeText, isSafeLink, sameAnnotations } from './rich-text.js';
 
 export interface BlockCapability {
   readonly text: boolean;
@@ -76,18 +76,6 @@ const COLORS_WITHOUT_ELEMENT: ReadonlySet<string> = new Set(['default', 'default
 interface HtmlElement {
   readonly open: string;
   readonly close: string;
-}
-
-function escapeText(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('\u00a0', '&nbsp;');
-}
-
-function escapeAttribute(value: string): string {
-  return escapeText(value).replaceAll('"', '&quot;');
 }
 
 function elementsOf({ annotations, link }: RichTextSpan): readonly HtmlElement[] {
@@ -875,6 +863,8 @@ export function richTextToMarkdown(spans: readonly RichTextSpan[]): string {
   return out.join('');
 }
 
+export { blocksToHtml } from './blocks-html.js';
+export type { BlocksHtml, BlocksHtmlOptions } from './blocks-html.js';
 export { blocksToMarkdown } from './blocks-markdown.js';
 export type { BlocksMarkdown, MarkdownBlock } from './blocks-markdown.js';
 export { documentToBlocks } from './document-blocks.js';
