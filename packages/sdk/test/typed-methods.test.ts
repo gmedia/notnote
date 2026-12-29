@@ -360,11 +360,15 @@ describe('details of typed methods', () => {
 });
 
 describe('routes of typed methods', () => {
-  // The API serves these routes (`matchRoute` in apps/api/src/server.ts), but its table omits them.
-  const MISSING_IN_TABLE = [
-    'GET /v1/workspaces/:workspaceId',
-    'PATCH /v1/workspaces/:workspaceId',
-    'GET /v1/workspaces/:workspaceId/pages/:pageId/breadcrumbs',
+  // Rows of the endpoint table that have no typed method, only `request()`.
+  const WITHOUT_METHOD = [
+    'GET /v1/workspaces/:workspaceId/members',
+    'POST /v1/workspaces/:workspaceId/members',
+    'GET /v1/workspaces/:workspaceId/pages/:pageId/grants',
+    'PUT /v1/workspaces/:workspaceId/pages/:pageId/grants/:userId',
+    'DELETE /v1/workspaces/:workspaceId/pages/:pageId/grants/:userId',
+    'POST /v1/workspaces/:workspaceId/pages/:pageId/updates',
+    'GET /v1/workspaces/:workspaceId/pages/:pageId/updates',
   ];
 
   function documentedRoutes(): string[] {
@@ -377,11 +381,30 @@ describe('routes of typed methods', () => {
       .map((cells) => `${cells[1]} ${cells[2]?.split('`')[1]?.split('?')[0]}`);
   }
 
-  it('match the endpoint table of the API', async () => {
-    const documented = documentedRoutes();
-    expect(documented).toContain('GET /v1/workspaces');
+  /** What `matchRoute` in the API accepts, read from its source, with `:id` for each parameter. */
+  function servedRoutes(): string[] {
+    const server = readFileSync(
+      new URL('../../../apps/api/src/server.ts', import.meta.url),
+      'utf8',
+    );
+    const source = server.split('\nfunction matchRoute(')[1]?.split('\n}\n')[0] ?? '';
+    return source
+      .split('/^')
+      .slice(1)
+      .flatMap((part) => {
+        const path = part.split('$/')[0]?.replaceAll('\\/', '/').replaceAll('([^/]+)', ':id');
+        const methods = part.split('methods: [')[1]?.split(']')[0]?.split(',') ?? [];
+        return methods.map((method) => `${method.replaceAll("'", '').trim()} ${path}`);
+      });
+  }
 
-    const sent: string[] = [];
+  function withoutNames(route: string): string {
+    const parts = route.split('/');
+    return parts.map((part) => (part.startsWith(':') ? ':id' : part)).join('/');
+  }
+
+  async function sentRoutes(): Promise<string[]> {
+    const sent = new Set<string>();
     for (const method of METHODS) {
       const fetchImpl = answering(success(method));
       await method.call(clientWith(fetchImpl), IDS);
@@ -389,13 +412,22 @@ describe('routes of typed methods', () => {
         const path = new URL(request.url).pathname
           .replace(WORKSPACE_ID, ':workspaceId')
           .replace(PAGE_ID, ':pageId');
-        sent.push(`${request.method} ${path}`);
+        sent.add(`${request.method} ${path}`);
       }
     }
+    return [...sent];
+  }
 
-    expect(sent).toHaveLength(METHODS.length);
-    const known = [...documented, ...MISSING_IN_TABLE];
-    expect(sent.filter((route) => !known.includes(route))).toEqual([]);
+  it('match the endpoint table of the API exactly, and its code where the table has gaps', async () => {
+    const documented = documentedRoutes();
+    const served = servedRoutes();
+    const sent = await sentRoutes();
+
+    const unknown = sent.filter((route) => !served.includes(withoutNames(route)));
+    expect(unknown).toEqual([]);
+
+    const sentInTable = sent.filter((route) => documented.includes(route));
+    expect([...sentInTable, ...WITHOUT_METHOD].sort()).toEqual(documented.sort());
   });
 
   it('are covered for every method of the client', () => {
