@@ -13,6 +13,15 @@ import type {
   DatabaseRowDto,
   RowFilterParams,
 } from '../database-client.js';
+import {
+  filterControlValue,
+  filterOperatorLabel,
+  filterOperatorsFor,
+  filterValueControl,
+  keepOrFirstOperator,
+  operatorNeedsValue,
+  resolveFilterValue,
+} from '../filter-operators.js';
 import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
 import type { BoardRowLike } from '../board-model.js';
 import { buildUpdateValues, findClearError, initialEditDrafts } from '../row-edit-model.js';
@@ -69,20 +78,35 @@ const BOARD_CANDIDATE_TYPES: ReadonlySet<string> = new Set(['select', 'status', 
 const pairOf = (vals: readonly string[]): OptionPair[] => vals.map((v) => [v, v] as const);
 const ORDER_OPTIONS = pairOf(['asc', 'desc']);
 
-function allowedOpsForType(type: DatabasePropertyDto['type'] | null): readonly string[] {
-  if (type === 'number' || type === 'date') return ['eq', 'gt', 'lt'];
-  if (type === 'checkbox' || type === 'select' || type === 'status') return ['eq'];
-  return ['eq', 'contains'];
+const BOOLEAN_OPTIONS: OptionPair[] = [['', 'Select a value'], ...pairOf(['true', 'false'])];
+
+type FilterRequest =
+  | { readonly ok: true; readonly params: FilterState }
+  | { readonly ok: false; readonly message: string };
+function filterRequestFor(
+  props: readonly DatabasePropertyDto[],
+  controls: FilterState,
+): FilterRequest {
+  const { filterProp, op, value } = controls;
+  if (filterProp === '') return { ok: true, params: controls };
+  const type = props.find((p) => p.name === filterProp)?.type;
+  if (type === undefined)
+    return { ok: false, message: `The table has no property "${filterProp}" to filter` };
+  const resolved = resolveFilterValue(filterProp, type, op, value);
+  return resolved.ok ? { ok: true, params: { ...controls, value: resolved.value } } : resolved;
 }
 
-type SelectArgs = [string, string, string, OptionPair[], (v: string) => void];
-function selectElement(...[id, label, value, options, onChange]: SelectArgs): ReactElement {
+type SelectArgs = [string, string, string, OptionPair[], (v: string) => void, boolean?];
+function selectElement(
+  ...[id, label, value, options, onChange, disabled = false]: SelectArgs
+): ReactElement {
   return (
     <select
       key={id}
       aria-label={label}
       id={id}
       value={value}
+      disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
     >
       {options.map(([v, l]) => h('option', { key: v, value: v }, l))}
@@ -188,7 +212,10 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const rowsParamsRef = useRef<RowFilterParams | undefined>(undefined);
   const rowsSeqRef = useRef(0);
   const errorSeqRef = useRef(0);
-  const viewRef = useRef({ dsId: '', filter: INIT_FILTER as FilterState });
+  const viewRef = useRef({
+    dsId: '',
+    request: { ok: true, params: INIT_FILTER } as FilterRequest,
+  });
   const scopeRef = useRef(scopeKey);
   const scopeEpochRef = useRef(0);
   const lastScopeKeyRef = useRef(scopeKey);
@@ -198,9 +225,6 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     scopeEpochRef.current += 1;
   }
   scopeRef.current = scopeKey;
-  useEffect(() => {
-    viewRef.current = { dsId: selectedDs, filter };
-  });
   useEffect(() => {
     setEditState(null);
     setDeleteState(null);
@@ -351,12 +375,21 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       setDeleteState((prev) => (prev !== null && prev.rowId === deleteTargetId ? null : prev));
     }
   }, [editingRowId, deleteTargetId, rows]);
-  const filterPropDto = orderedProps.find((p) => p.name === filter.filterProp);
-  const allowedOps = allowedOpsForType(filterPropDto ? filterPropDto.type : null);
+  const filterType = orderedProps.find((p) => p.name === filter.filterProp)?.type ?? 'text';
+  const filterOpOptions = filterOperatorsFor(filterType).map(
+    (op) => [op, filterOperatorLabel(op)] as const,
+  );
+  const filterRequest = filterRequestFor(orderedProps, filter);
+  const valueControl = filterValueControl(filterType);
+  const filterValue = filterControlValue(filterType, filter.value);
+  const needsValue = operatorNeedsValue(filter.op);
+  useEffect(() => {
+    viewRef.current = { dsId: selectedDs, request: filterRequest };
+  });
   const selectDb = (nextDataSourceId: string): void => {
     setError(null);
     errorSeqRef.current += 1;
-    viewRef.current = { dsId: nextDataSourceId, filter: INIT_FILTER };
+    viewRef.current = { dsId: nextDataSourceId, request: { ok: true, params: INIT_FILTER } };
     setSelectedDs(nextDataSourceId);
     replaceDbUrlParam(nextDataSourceId);
     resetViewControls();
@@ -368,11 +401,8 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     void runListRows(nextDataSourceId);
   };
   const changeFilterProp = (filterProp: string): void => {
-    const nextOps = allowedOpsForType(
-      orderedProps.find((p) => p.name === filterProp)?.type ?? null,
-    );
-    const op = nextOps.includes(filter.op) ? filter.op : (nextOps[0] ?? 'eq');
-    setFilter({ ...filter, filterProp, op });
+    const type = orderedProps.find((p) => p.name === filterProp)?.type ?? 'text';
+    setFilter({ ...filter, filterProp, op: keepOrFirstOperator(type, filter.op) });
   };
   const createFields = [
     ['New database title', dbTitle, setDbTitle],
@@ -432,7 +462,12 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       if (!mountedRef.current || viewRef.current.dsId !== dsId) return;
       setTextDrafts(new Map());
       setCbDrafts(new Map());
-      await runListRows(dsId, viewRef.current.filter);
+      const { request } = viewRef.current;
+      const { status } = await runListRows(
+        dsId,
+        request.ok ? request.params : rowsParamsRef.current,
+      );
+      if (!request.ok && status === 'loaded') setError(request.message);
     } catch (err) {
       if (mountedRef.current && errSeq === errorSeqRef.current) setError(formatRequestError(err));
     } finally {
@@ -666,11 +701,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   );
   const viewOptions = useMemo(
     () => ({
-      filterOps: new Map(
-        orderedProps
-          .filter((p) => p.type !== 'multi_select')
-          .map((p) => [p.name, allowedOpsForType(p.type)] as const),
-      ),
+      filterOps: new Map(orderedProps.map((p) => [p.name, filterOperatorsFor(p.type)] as const)),
       sortProps: orderedProps
         .filter((p) => p.type === 'title' || p.type === 'text' || p.type === 'number')
         .map((p) => p.name),
@@ -680,21 +711,30 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const filterPropOptions = withEmpty('No filter', pairOf([...viewOptions.filterOps.keys()]));
   const sortPropOptions = withEmpty('No sort', pairOf(viewOptions.sortProps));
   const busy = createPending || listDatabasesPending;
+  const showFilterError = (message: string): void => {
+    errorSeqRef.current += 1;
+    setError(message);
+  };
   const applyFilterSort = (): void => {
-    if (selectedDs !== '') void runListRows(selectedDs, filter);
+    if (selectedDs === '') return;
+    if (filterRequest.ok) void runListRows(selectedDs, filterRequest.params);
+    else showFilterError(filterRequest.message);
   };
   const applySavedView = async (dataSourceId: string, controls: FilterState): Promise<void> => {
     if (dataSourceId !== viewRef.current.dsId) return;
+    const request = filterRequestFor(orderedProps, controls);
+    if (!request.ok) return showFilterError(request.message);
     setFilter(controls);
-    await runListRows(dataSourceId, controls);
+    await runListRows(dataSourceId, request.params);
   };
   const patchFilter = (patch: Partial<FilterState>): void => setFilter((s) => ({ ...s, ...patch }));
   const setFilterOp = (op: string): void => patchFilter({ op });
+  const setFilterValue = (value: string): void => patchFilter({ value });
   const setFilterSortProp = (sortProp: string): void => patchFilter({ sortProp });
   const setOrder = (o: string): void => patchFilter({ order: o === 'desc' ? 'desc' : 'asc' });
   const filterSelects = [
     ['filter-prop', 'Filter property', filter.filterProp, filterPropOptions, changeFilterProp],
-    ['filter-op', 'Filter operator', filter.op, pairOf(allowedOps), setFilterOp],
+    ['filter-op', 'Filter operator', filter.op, filterOpOptions, setFilterOp],
     ['sort-prop', 'Sort property', filter.sortProp, sortPropOptions, setFilterSortProp],
     ['sort-order', 'Sort order', filter.order, ORDER_OPTIONS, setOrder],
   ] as const;
@@ -812,7 +852,8 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
           key={'views:' + scopeKey}
           client={api}
           dataSourceId={selDb.dataSourceId}
-          controls={filter}
+          controls={filterRequest.ok ? filterRequest.params : filter}
+          controlsError={filterRequest.ok ? null : filterRequest.message}
           options={viewOptions}
           visible={viewMode === 'table'}
           onApply={applySavedView}
@@ -861,13 +902,28 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
             {filterSelects.map(([id, label, value, options, onChange]) =>
               selectElement(id, label, value, options, onChange),
             )}
-            {h('input', {
-              'aria-label': 'Filter value',
-              id: 'filter-value',
-              type: 'text',
-              value: filter.value,
-              onChange: (e) => patchFilter({ value: e.currentTarget.value }),
-            })}
+            {valueControl === 'boolean' ? (
+              selectElement(
+                'filter-value',
+                'Filter value',
+                filterValue,
+                BOOLEAN_OPTIONS,
+                setFilterValue,
+                !needsValue,
+              )
+            ) : (
+              <input
+                key={valueControl}
+                aria-label="Filter value"
+                id="filter-value"
+                type={valueControl}
+                step={valueControl === 'number' ? 'any' : undefined}
+                max={valueControl === 'date' ? '9999-12-31' : undefined}
+                disabled={!needsValue}
+                value={filterValue}
+                onChange={(e) => setFilterValue(e.currentTarget.value)}
+              />
+            )}
             {h('button', { type: 'button', onClick: applyFilterSort }, 'Apply filter and sort')}
             <div data-testid="db-rows-count">{rows.length}</div>
             {paging.nextOffset !== null ? (

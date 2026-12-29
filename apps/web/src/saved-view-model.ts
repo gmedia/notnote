@@ -1,4 +1,5 @@
 import type { DatabaseViewConfigDto, RowFilterParams } from './database-client.js';
+import { operatorNeedsValue } from './filter-operators.js';
 
 export type ViewControls = Required<RowFilterParams>;
 
@@ -11,12 +12,11 @@ export type ViewControlsResult =
   | { readonly ok: true; readonly controls: ViewControls }
   | { readonly ok: false; readonly message: string };
 
-const OPS_WITHOUT_VALUE: ReadonlySet<string> = new Set(['is_empty', 'is_not_empty']);
-
 export function controlsToViewConfig(controls: ViewControls): DatabaseViewConfigDto {
   const { filterProp, op, value, sortProp, order } = controls;
+  const filter = { prop: filterProp, op, ...(operatorNeedsValue(op) ? { value } : {}) };
   return {
-    filters: filterProp === '' ? [] : [{ prop: filterProp, op, value }],
+    filters: filterProp === '' ? [] : [filter],
     sorts: sortProp === '' ? [] : [{ prop: sortProp, order }],
   };
 }
@@ -46,7 +46,7 @@ export function viewConfigToControls(
     if (!ops.includes(filter.op)) {
       return reject(`the table has no operator "${filter.op}" for the property "${filter.prop}"`);
     }
-    if (filter.value === undefined && !OPS_WITHOUT_VALUE.has(filter.op)) {
+    if (filter.value === undefined && operatorNeedsValue(filter.op)) {
       return reject(`its filter on the property "${filter.prop}" has no value`);
     }
   }
