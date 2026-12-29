@@ -73,6 +73,11 @@ export function App({ store }: { readonly store: ShellStore }) {
       ? breadcrumbsState
       : { key: scopeKey ?? '', status: 'loading', items: [], error: null };
 
+  const refreshPages = (): void => {
+    if (selectedWorkspaceId === null) return;
+    void store.refreshPages({ workspaceId: selectedWorkspaceId, subject });
+  };
+
   return (
     <div className="nn-shell">
       <style>{themeCss() + SHELL_CSS}</style>
@@ -105,10 +110,7 @@ export function App({ store }: { readonly store: ShellStore }) {
               <div role="alert" data-state="pages-error">
                 {state.pagesError}
               </div>
-              <button
-                type="button"
-                onClick={() => void store.selectWorkspace(state.selectedWorkspaceId)}
-              >
+              <button type="button" onClick={refreshPages}>
                 Retry pages
               </button>
             </div>
@@ -187,10 +189,7 @@ export function App({ store }: { readonly store: ShellStore }) {
             key={`import:${state.selectedWorkspaceId}:${state.subject}`}
             workspaceId={state.selectedWorkspaceId}
             subject={state.subject}
-            onImported={() => {
-              const workspaceId = state.selectedWorkspaceId;
-              if (workspaceId !== null) void store.selectWorkspace(workspaceId);
-            }}
+            onImported={refreshPages}
           />
         ) : null}
         {state.selectedWorkspaceId !== null && state.selectedId !== null ? (
@@ -207,6 +206,7 @@ export function App({ store }: { readonly store: ShellStore }) {
               workspaceId={state.selectedWorkspaceId}
               pageId={state.selectedId}
               subject={state.subject}
+              onLocalEdit={(pageId) => store.send({ type: 'page/edited', pageId })}
             />
           </section>
         ) : null}

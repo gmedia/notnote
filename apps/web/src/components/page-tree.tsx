@@ -112,7 +112,9 @@ export function PageTree(props: PageTreeProps) {
     keyboardFocusRef.current = false;
     if (effectiveFocusedId === null) return;
     const root = treeRef.current;
-    if (root !== null) focusTreeItem(root, effectiveFocusedId);
+    if (root !== null && root.contains(document.activeElement)) {
+      focusTreeItem(root, effectiveFocusedId);
+    }
   });
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
