@@ -17,6 +17,7 @@ import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
 import type { BoardRowLike } from '../board-model.js';
 import { buildUpdateValues, findClearError, initialEditDrafts } from '../row-edit-model.js';
 import type { RowEditDraft } from '../row-edit-model.js';
+import { RenameDatabaseForm } from './rename-database-form.js';
 
 type Props = { readonly workspaceId: string; readonly subject: string };
 type FilterState = Required<RowFilterParams>;
@@ -181,6 +182,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const scopeRef = useRef(scopeKey);
   const scopeEpochRef = useRef(0);
   const lastScopeKeyRef = useRef(scopeKey);
+  const renameQueueRef = useRef(new Map<string, Promise<DatabaseItemDto>>());
   if (lastScopeKeyRef.current !== scopeKey) {
     lastScopeKeyRef.current = scopeKey;
     scopeEpochRef.current += 1;
@@ -604,6 +606,21 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       });
     }
   };
+  const renameDatabase = async (databaseId: string, title: string): Promise<void> => {
+    const send = (): Promise<DatabaseItemDto> => api.renameDatabase(databaseId, title);
+    const previous = renameQueueRef.current.get(databaseId);
+    const request = previous === undefined ? send() : previous.then(send, send);
+    renameQueueRef.current.set(databaseId, request);
+    const renamed = await request;
+    setDatabasesState((st) =>
+      st.scope === identity
+        ? {
+            scope: identity,
+            items: st.items.map((d) => (d.id === databaseId ? { ...d, title: renamed.title } : d)),
+          }
+        : st,
+    );
+  };
   const withEmpty = (text: string, rest: OptionPair[]): OptionPair[] => [['', text], ...rest];
   const dbOptions = withEmpty(
     'Select a database',
@@ -715,6 +732,13 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     <section aria-label="Databases">
       {error !== null ? h('div', { role: 'alert', 'data-testid': 'db-error' }, error) : null}
       {selectElement('database-select', 'Select database', selectedDs, dbOptions, selectDb)}
+      {selDb !== undefined ? (
+        <RenameDatabaseForm
+          key={scopeKey}
+          title={selDb.title}
+          onRename={(title) => renameDatabase(selDb.id, title)}
+        />
+      ) : null}
       <div>
         <button
           type="button"
