@@ -177,3 +177,11 @@ export type {
   SkippedDatabaseProperty,
   SkippedPropertyReason,
 } from './database-schema.js';
+export { mapPageProperties } from './page-properties.js';
+export type {
+  InvalidPageProperty,
+  LossyPageProperty,
+  PagePropertyLoss,
+  PagePropertyMapping,
+  PagePropertyValue,
+} from './page-properties.js';

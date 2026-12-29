@@ -52,11 +52,11 @@ const FALLBACK_TITLE_NAME = 'Name';
 const NUL = '\0';
 const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isNotionColumnType(type: string): type is NotionColumnType {
+export function isNotionColumnType(type: string): type is NotionColumnType {
   return Object.hasOwn(NOTION_COLUMN_TYPE_MAP, type);
 }
 
