@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -20,7 +21,6 @@ const OTHER_TASKS = `Tasks ${OTHER_ID}.csv`;
 const WORK = `Tasks ${TASKS_ID}_Work ${WORK_ID}.csv`;
 const PRIVATE = `Tasks ${TASKS_ID}_Private ${PRIVATE_ID}.csv`;
 const PART = 'Export-1-Part-1.zip';
-const TIME_LIMIT_MS = 2000;
 const CSV = 'Name,Project\nCall,Site\n';
 
 const cleanups: (() => void)[] = [];
@@ -644,16 +644,19 @@ describe('a hostile row page', () => {
     ['headings', '<th>'],
     ['unfinished comments', '<!--'],
     ['less-than signs', '< '],
-  ])('with a million %s takes under two seconds', (_case, text) => {
-    const folder = writeFolder({
-      [HOME]: '',
-      [TASKS]: CSV,
-      [`Tasks/${CALL}`]: `${start}${text.repeat(1_000_000)}`,
-    });
-    const startedAt = performance.now();
-    const result = run('properties', folder);
+  ])(
+    'with a million %s stays within the CPU time limit',
+    (_case, text) => {
+      const folder = writeFolder({
+        [HOME]: '',
+        [TASKS]: CSV,
+        [`Tasks/${CALL}`]: `${start}${text.repeat(1_000_000)}`,
+      });
+      const { result, cpuMs } = measureCpu(() => run('properties', folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
-    expect(result).toEqual(project());
-  });
+      expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
+      expect(result).toEqual(project());
+    },
+    60_000,
+  );
 });

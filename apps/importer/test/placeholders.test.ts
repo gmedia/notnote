@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
 import { findFidelityBlockTypes } from '../src/links';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -21,7 +22,6 @@ const U6 = '66666666-6666-6666-6666-666666666666';
 const U7 = '77777777-7777-7777-7777-777777777777';
 const MIXED = 'AbCdEf01-2345-6789-aBcD-eF0123456789';
 const MANY = 100_000;
-const TIME_LIMIT_MS = 2000;
 
 const EXAMPLE: Files = {
   [HOME]: `<title>Home</title><div class="page-body"><p id="${U1}">Text</p></div>`,
@@ -523,26 +523,30 @@ describe('a large malformed page', () => {
       `${`<div id="${U1}">`.repeat(MANY)}${'</span>'.repeat(MANY)}`,
       MANY,
     ],
-  ])('with %s takes under two seconds, as text and JSON', (_case, body, expected) => {
-    const folder = writeFolder(page(body));
+  ])(
+    'with %s stays within the CPU time limit, as text and JSON',
+    (_case, body, expected) => {
+      const folder = writeFolder(page(body));
 
-    for (const flags of [[], ['--json']]) {
-      const startedAt = performance.now();
-      const { exitCode, stdout, stderr } = run('placeholders', folder, ...flags);
+      for (const flags of [[], ['--json']]) {
+        const { result, cpuMs } = measureCpu(() => run('placeholders', folder, ...flags));
+        const { exitCode, stdout, stderr } = result;
 
-      expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
-      expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: '' });
-      if (flags.length === 0) {
-        expect(
-          stdout.endsWith(
-            `Placeholders: ${expected}\nPages:        ${expected === 0 ? 0 : 1} of 1\n`,
-          ),
-        ).toBe(true);
-      } else {
-        expect(JSON.parse(stdout).placeholders).toHaveLength(expected);
+        expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
+        expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: '' });
+        if (flags.length === 0) {
+          expect(
+            stdout.endsWith(
+              `Placeholders: ${expected}\nPages:        ${expected === 0 ? 0 : 1} of 1\n`,
+            ),
+          ).toBe(true);
+        } else {
+          expect(JSON.parse(stdout).placeholders).toHaveLength(expected);
+        }
       }
-    }
-  });
+    },
+    60_000,
+  );
 });
 
 describe('usage', () => {

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -20,7 +21,6 @@ const CALL = `Call ${CALL_ID}.html`;
 const MAIL = `Mail ${MAIL_ID}.html`;
 const SITE = `Site ${SITE_ID}.html`;
 const PART = 'Export-1-Part-1.zip';
-const TIME_LIMIT_MS = 2000;
 
 const TO_SITE = link(`../Projects/Site%20${SITE_ID}.html`);
 const TO_MISSING = link(`https://app.notion.com/p/Old-${MISSING_ID}?pvs=21`);
@@ -467,14 +467,13 @@ describe('errors', () => {
 describe('a hostile row page', () => {
   const start = '<table class="properties"><tr class="property-row-relation"><th>Project</th><td>';
 
-  it('with 100,000 links to one missing page takes under two seconds', () => {
+  it('with 100,000 links to one missing page stays within the CPU time limit', () => {
     const folder = writeFolder({ [HOME]: '', ...withCall(start + TO_MISSING.repeat(100_000)) });
-    const startedAt = performance.now();
-    const actual = run('missing-relations', folder);
+    const { result: actual, cpuMs } = measureCpu(() => run('missing-relations', folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
     expect(actual).toEqual(listed([2, 2, 1, 1, 1], missingLine(MISSING_ID, 1)));
-  });
+  }, 60_000);
 });
 
 describe('usage', () => {

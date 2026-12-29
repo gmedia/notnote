@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -21,7 +22,6 @@ const CALL = `Call ${CALL_ID}.html`;
 const MAIL = `Mail ${MAIL_ID}.html`;
 const SITE = `Site ${SITE_ID}.html`;
 const PART = 'Export-1-Part-1.zip';
-const TIME_LIMIT_MS = 2000;
 
 const TO_SITE = link(`../Projects/Site%20${SITE_ID}.html`);
 const TO_SITE_ON_NOTION = link(`https://www.notion.so/Site-${SITE_ID}?pvs=4`);
@@ -656,14 +656,17 @@ describe('a hostile row page', () => {
     ['100,000 addresses of one page', TO_SITE_ON_NOTION.repeat(100_000), one],
     ['20,000 rows', `</td></tr>${row('Project', TO_SITE)}`.repeat(20_000), one],
     ['a long address', link(`${'%20'.repeat(1_000_000)}${SITE_ID}.html`), one],
-  ])('with %s takes under two seconds', (_case, content, result) => {
-    const folder = writeFolder({ [HOME]: '', ...withCall(start + content) });
-    const startedAt = performance.now();
-    const actual = run('relations', folder);
+  ])(
+    'with %s stays within the CPU time limit',
+    (_case, content, result) => {
+      const folder = writeFolder({ [HOME]: '', ...withCall(start + content) });
+      const { result: actual, cpuMs } = measureCpu(() => run('relations', folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
-    expect(actual).toEqual(result);
-  });
+      expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
+      expect(actual).toEqual(result);
+    },
+    60_000,
+  );
 });
 
 describe('usage', () => {

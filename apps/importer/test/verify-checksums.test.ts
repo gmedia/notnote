@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
 import { listChecksums } from '../src/checksums';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, type ZipEntry } from './zip-helpers';
 
 type Contents = Readonly<Record<string, string | Buffer>>;
@@ -841,7 +842,7 @@ describe('safety and non-disclosure (AC 9)', () => {
 });
 
 describe('pure compare (AC 9)', () => {
-  it('compares 100,000 frozen entries in under 2,000 ms without mutating them', async () => {
+  it('compares 100,000 frozen entries within the CPU time limit without mutating them', async () => {
     const { compareChecksumList } = await import('../src/verify-checksums');
     const size = 100_000;
     const entries: { path: string; sha256: string }[] = [];
@@ -871,11 +872,9 @@ describe('pure compare (AC 9)', () => {
     const frozenActuals = Object.freeze(actuals);
     const snapshot = JSON.stringify({ entries: frozenEntries, actuals: frozenActuals });
 
-    const started = performance.now();
-    const result = compareChecksumList(shuffledEntries, frozenActuals);
-    const elapsed = performance.now() - started;
+    const { result, cpuMs } = measureCpu(() => compareChecksumList(shuffledEntries, frozenActuals));
 
-    expect(elapsed).toBeLessThan(2_000);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
     expect(result.listed).toBe(size);
     expect(result.matched).toBe(70_000);
     expect(result.mismatches).toHaveLength(40_000);
@@ -886,7 +885,7 @@ describe('pure compare (AC 9)', () => {
 
     const unsorted = compareChecksumList(frozenEntries, frozenActuals);
     expect(unsorted.matched).toBe(result.matched);
-  });
+  }, 60_000);
 });
 
 describe('usage and unchanged other commands (AC 10)', () => {

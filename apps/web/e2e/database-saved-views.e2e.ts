@@ -1,20 +1,22 @@
 import { expect, test } from '@playwright/test';
-import type { Locator, Page } from '@playwright/test';
-import { randomBytes } from 'node:crypto';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
 
 const headers = { authorization: 'Bearer stub:alice' };
-let workspaceToClean = '';
+let workspacesToClean: string[] = [];
 
 test.afterEach(async () => {
-  if (workspaceToClean === '') return;
+  if (workspacesToClean.length === 0) return;
   const pool = new Pool({ connectionString: pgAdminUrl, max: 1 });
   try {
-    await pool.query('DELETE FROM memberships WHERE workspace_id = $1', [workspaceToClean]);
+    await pool.query('DELETE FROM memberships WHERE workspace_id = ANY($1::uuid[])', [
+      workspacesToClean,
+    ]);
   } finally {
     await pool.end();
-    workspaceToClean = '';
+    workspacesToClean = [];
   }
 });
 
@@ -34,9 +36,10 @@ async function openWorkspace(page: Page): Promise<string> {
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
   await expect(switcher).toBeVisible();
   await expect(switcher).not.toHaveValue(previous);
-  workspaceToClean = await switcher.inputValue();
+  const workspaceId = await switcher.inputValue();
+  workspacesToClean.push(workspaceId);
   await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
-  return workspaceToClean;
+  return workspaceId;
 }
 
 async function createDatabase(panel: Locator, title: string): Promise<string> {
@@ -105,6 +108,45 @@ function recordRequests(page: Page): string[] {
     sent.push(`${request.method()} ${resource}${url.search}`);
   });
   return sent;
+}
+
+async function createEmptyView(
+  request: APIRequestContext,
+  workspaceId: string,
+  dataSourceId: string,
+  name: string,
+): Promise<string> {
+  const path = `/v1/workspaces/${workspaceId}/data-sources/${dataSourceId}/views`;
+  const created = await request.post(path, { headers, data: { name } });
+  expect(created.status()).toBe(201);
+  const view = (await created.json()) as { id: string };
+  return `${path}/${view.id}`;
+}
+
+async function holdFirstViewList(page: Page, dataSourceId: string) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let requests = 0;
+  let held = false;
+  await page.route(`**/data-sources/${dataSourceId}/views`, async (route) => {
+    requests += 1;
+    if (requests > 1) return route.continue();
+    const response = await route.fetch();
+    held = true;
+    await gate;
+    return route.fulfill({ response });
+  });
+  return {
+    isHeld: () => held,
+    deliver: async () => {
+      const late = page.waitForResponse((res) => res.url().includes(`/${dataSourceId}/views`));
+      release();
+      const response = await late;
+      await response.finished();
+      await page.waitForTimeout(300);
+      return response.text();
+    },
+  };
 }
 
 test('saves a view, applies it after a reload and deletes only that view', async ({ page }) => {
@@ -363,4 +405,76 @@ test('a late list of views does not reach another database', async ({ page, requ
   await database.selectOption(dsA);
   await expect(select.locator('option')).toHaveText(['Select a saved view', 'View of A']);
   await expect(select).toHaveValue('');
+});
+
+test('a late list of views does not reach another workspace', async ({ page, request }) => {
+  const workspaceA = await openWorkspace(page);
+  const { panel, database, select, error, save } = viewsUi(page);
+  const dsA = await createDatabase(panel, 'A');
+  await createEmptyView(request, workspaceA, dsA, 'View of A');
+  const workspaceB = await openWorkspace(page);
+  const dsB = await createDatabase(panel, 'B');
+  await createEmptyView(request, workspaceB, dsB, 'View of B');
+
+  const list = await holdFirstViewList(page, dsA);
+  const switcher = page.locator('#workspace-switcher');
+  await switcher.selectOption(workspaceA);
+  await database.selectOption(dsA);
+  await expect.poll(list.isHeld).toBe(true);
+  await switcher.selectOption(workspaceB);
+  await database.selectOption(dsB);
+  await expect(select.locator('option')).toHaveText(['Select a saved view', 'View of B']);
+  await select.selectOption({ label: 'View of B' });
+
+  expect(await list.deliver()).toContain('View of A');
+  await expect(select.locator('option')).toHaveText(['Select a saved view', 'View of B']);
+  await expect(select.locator('option:checked')).toHaveText('View of B');
+  await expect(save).toBeEnabled();
+  await expect(error).toHaveCount(0);
+});
+
+test('a late list of views does not reach another user', async ({ page, request }) => {
+  const workspaceId = await openWorkspace(page);
+  const { panel, database, select, error, save } = viewsUi(page);
+  const dsOther = await createDatabase(panel, 'Other');
+  const ds = await createDatabase(panel, 'Shared');
+  const oldView = await createEmptyView(request, workspaceId, ds, 'Old view');
+  await createEmptyView(request, workspaceId, ds, 'Current view');
+  const memberId = randomUUID();
+  const pool = new Pool({ connectionString: pgAdminUrl, max: 1 });
+  try {
+    await pool.query('INSERT INTO users(id, oidc_subject, display_name) VALUES($1,$2,$3)', [
+      memberId,
+      `stub:${memberId}`,
+      'Second member',
+    ]);
+    await pool.query('INSERT INTO memberships(workspace_id, user_id) VALUES($1,$2)', [
+      workspaceId,
+      memberId,
+    ]);
+  } finally {
+    await pool.end();
+  }
+
+  await database.selectOption(dsOther);
+  await expect(save).toBeEnabled();
+  const list = await holdFirstViewList(page, ds);
+  await database.selectOption(ds);
+  await expect.poll(list.isHeld).toBe(true);
+  expect((await request.delete(oldView, { headers })).status()).toBe(204);
+
+  await page.getByLabel('Stub user subject').fill(memberId);
+  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  const switcher = page.locator('#workspace-switcher');
+  await expect(switcher.locator('option', { hasText: 'ws-views-' })).toHaveCount(1);
+  await switcher.selectOption(workspaceId);
+  await expect(database).toHaveValue(ds);
+  await expect(select.locator('option')).toHaveText(['Select a saved view', 'Current view']);
+  await select.selectOption({ label: 'Current view' });
+
+  expect(await list.deliver()).toContain('Old view');
+  await expect(select.locator('option')).toHaveText(['Select a saved view', 'Current view']);
+  await expect(select.locator('option:checked')).toHaveText('Current view');
+  await expect(save).toBeEnabled();
+  await expect(error).toHaveCount(0);
 });

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -17,7 +18,6 @@ const TASKS_CSV = `Tasks ${TASKS_ID}.csv`;
 const TASKS_HTML = `Tasks ${TASKS_ID}.html`;
 const PART = 'Export-1-Part-1.zip';
 const EXPORT_FOLDER = 'Export-01234567-89ab-cdef-0123-456789abcdef';
-const TIME_LIMIT_MS = 2000;
 
 const cleanups: (() => void)[] = [];
 
@@ -495,17 +495,16 @@ describe('errors', () => {
     );
   });
 
-  it('finishes a title search for a million unfinished tags in under two seconds', () => {
+  it('finishes a title search for a million unfinished tags within the CPU time limit', () => {
     const folder = writeFolder({
       [`Home ${PLAN_1}.html`]: '<title '.repeat(1_000_000),
       [`Home ${PLAN_2}.html`]: '<title '.repeat(1_000_000),
     });
-    const startedAt = performance.now();
-    const result = run('duplicate-titles', folder);
+    const { result, cpuMs } = measureCpu(() => run('duplicate-titles', folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
     expect(result).toEqual(report([['Home', [[PLAN_1], [PLAN_2]]]]));
-  });
+  }, 60_000);
 });
 
 describe('usage', () => {

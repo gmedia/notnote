@@ -61,6 +61,14 @@ describe('viewConfigToControls', () => {
     expect(buildRowsQuery(result.controls)).toBe(buildRowsQuery(controls));
   });
 
+  it.each(['is_empty', 'is_not_empty'])('needs no value for an offered %s filter', (op) => {
+    const offered = { ...options, filterOps: new Map([['Name', ['eq', op]]]) };
+    expect(viewConfigToControls({ filters: [{ prop: 'Name', op }], sorts: [] }, offered)).toEqual({
+      ok: true,
+      controls: { ...empty, filterProp: 'Name', op },
+    });
+  });
+
   it.each<[string, DatabaseViewConfigDto, string]>([
     [
       'two filters',
@@ -81,6 +89,11 @@ describe('viewConfigToControls', () => {
       'an operator the panel does not offer',
       { filters: [{ ...nameFilter, op: 'gt' }], sorts: [] },
       'the table has no operator "gt" for the property "Name"',
+    ],
+    [
+      'an operator without a value that the panel does not offer',
+      { filters: [{ prop: 'Name', op: 'is_empty' }], sorts: [] },
+      'the table has no operator "is_empty" for the property "Name"',
     ],
     [
       'a filter without a value',

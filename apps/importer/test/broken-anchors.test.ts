@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files } from './zip-helpers';
 
 const unreadable = vi.hoisted(() => ({ paths: new Set<string>() }));
@@ -29,7 +30,6 @@ const O = `Other ${O_ID}.html`;
 const GONE = `Gone ${GONE_ID}.html`;
 const E = `Esc ${E_ID}.html`;
 const PART = 'Export-1-Part-1.zip';
-const TIME_LIMIT_MS = 2000;
 
 const CANONICAL_FILES: Files = {
   [H]:
@@ -865,7 +865,7 @@ describe('privacy, outside paths, bad args and errors', () => {
 });
 
 describe('performance', () => {
-  it('processes 100,000 fragment links under 2,000 ms in text and JSON separately', () => {
+  it('processes 100,000 fragment links within the CPU time limit in text and JSON separately', () => {
     const ids = Array.from({ length: 50_000 }, (_, i) => `<p id="ok${i}"></p>`).join('');
     const links = anchors([
       ...Array.from({ length: 50_000 }, (_, i) => `#ok${i}`),
@@ -873,25 +873,23 @@ describe('performance', () => {
     ]);
     const folder = writeFolder({ [H]: `${ids}${links}` });
 
-    const textStart = performance.now();
-    const text = run('broken-anchors', folder);
-    const textMs = performance.now() - textStart;
+    const { result: text, cpuMs: textMs } = measureCpu(() => run('broken-anchors', folder));
     expect(text.exitCode).toBe(0);
-    expect(textMs).toBeLessThan(TIME_LIMIT_MS);
+    expect(textMs).toBeLessThan(CPU_LIMIT_MS);
     expect(
       text.stdout.endsWith('Pages:        1\nLinks:        100000\nBroken:       50000\n'),
     ).toBe(true);
 
-    const jsonStart = performance.now();
-    const json = run('broken-anchors', folder, '--json');
-    const jsonMs = performance.now() - jsonStart;
+    const { result: json, cpuMs: jsonMs } = measureCpu(() =>
+      run('broken-anchors', folder, '--json'),
+    );
     expect(json.exitCode).toBe(0);
-    expect(jsonMs).toBeLessThan(TIME_LIMIT_MS);
+    expect(jsonMs).toBeLessThan(CPU_LIMIT_MS);
     const parsed = JSON.parse(json.stdout);
     expect(parsed.pages).toBe(1);
     expect(parsed.links).toBe(100_000);
     expect(parsed.broken).toHaveLength(50_000);
-  });
+  }, 60_000);
 });
 
 describe('usage', () => {

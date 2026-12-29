@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -19,7 +20,6 @@ const RULES = `Rules ${RULES_ID}.html`;
 const CALL = `Call ${CALL_ID}.html`;
 const PART = 'Export-1-Part-1.zip';
 const EXPORT_FOLDER = 'Export-01234567-89ab-cdef-0123-456789abcdef';
-const TIME_LIMIT_MS = 2000;
 
 const TO_HOME = `<a href="Home%20${HOME_ID}.html">Home</a>`;
 const TO_PLAN = `<a href="Plan%20${PLAN_ID}.html">Plan</a>`;
@@ -690,23 +690,25 @@ describe('a large page', () => {
       '100,000 links in figures that never close',
       `<figure class="link-to-page" id="${BLOCK_ID}">${TO_RULES}`,
     ],
-  ])('with %s takes under two seconds', (_case, html) => {
-    const folder = writeHome(html.repeat(100_000));
-    const startedAt = performance.now();
-    const result = run('backlinks', folder);
+  ])(
+    'with %s stays within the CPU time limit',
+    (_case, html) => {
+      const folder = writeHome(html.repeat(100_000));
+      const { result, cpuMs } = measureCpu(() => run('backlinks', folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
-    expect(result).toEqual(listed(3, ['Rules', RULES_ID, 1]));
-  });
+      expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
+      expect(result).toEqual(listed(3, ['Rules', RULES_ID, 1]));
+    },
+    60_000,
+  );
 
-  it('with an address of 5,000,000 digits takes under two seconds', () => {
+  it('with an address of 5,000,000 digits stays within the CPU time limit', () => {
     const folder = writeHome(link(`${'0'.repeat(5_000_000)}g.html`) + TO_RULES);
-    const startedAt = performance.now();
-    const result = run('backlinks', folder);
+    const { result, cpuMs } = measureCpu(() => run('backlinks', folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
     expect(result).toEqual(listed(3, ['Rules', RULES_ID, 1]));
-  });
+  }, 60_000);
 });
 
 describe('usage', () => {

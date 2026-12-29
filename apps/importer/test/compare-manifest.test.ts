@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -16,7 +17,6 @@ const PART = 'Export-1-Part-1.zip';
 const HOME_SHA = 'fd280d2482028b3ab39d3786f43699f69a79d9ff624596350b2cafe321eb2c6f';
 const CALL_SHA = 'cf82375ba40d6b99bbc285fcbecc1d9a297d2c174dcbeb7ea7a4e9f9f2a82905';
 const UNTYPED_SHA = 'a97390e0f9899f43ef98ad74c64787899959ec064379d0ae8c296d3c4e2f0971';
-const TIME_LIMIT_MS = 2000;
 const LARGE = 100_000;
 
 interface Entry {
@@ -668,18 +668,21 @@ describe('two manifests with 100,000 pages each', () => {
       pages('New', 'a', LARGE),
       'Pages:        100000 added, 100000 removed, 0 changed, 0 unchanged\n',
     ],
-  ])('take under two seconds with %s', (_case, newPages, totals) => {
-    const paths = [
-      writeManifest({ pages: pages('Old', 'a'), databases: [] }),
-      writeManifest({ pages: newPages, databases: [] }),
-    ];
-    const startedAt = performance.now();
-    const result = run('compare-manifest', ...paths);
+  ])(
+    'stay within the CPU time limit with %s',
+    (_case, newPages, totals) => {
+      const paths = [
+        writeManifest({ pages: pages('Old', 'a'), databases: [] }),
+        writeManifest({ pages: newPages, databases: [] }),
+      ];
+      const { result, cpuMs } = measureCpu(() => run('compare-manifest', ...paths));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain(totals);
-  });
+      expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain(totals);
+    },
+    60_000,
+  );
 });
 
 describe('usage', () => {

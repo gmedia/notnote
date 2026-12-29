@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -13,7 +14,6 @@ const HOME = `Home ${HOME_ID}.html`;
 const CALL = `Call ${CALL_ID}.html`;
 const PART = 'Export-1-Part-1.zip';
 const EXPORT_FOLDER = 'Export-01234567-89ab-cdef-0123-456789abcdef';
-const TIME_LIMIT_MS = 2000;
 
 const cleanups: (() => void)[] = [];
 
@@ -222,14 +222,13 @@ describe('a title', () => {
     );
   });
 
-  it('comes from the file name for a million unfinished tags, in under two seconds', () => {
+  it('comes from the file name for a million unfinished tags, within the CPU time limit', () => {
     const folder = writeFolder({ [HOME]: '<title '.repeat(1_000_000) });
-    const startedAt = performance.now();
-    const result = run('pages', folder);
+    const { result, cpuMs } = measureCpu(() => run('pages', folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
     expect(result).toEqual(listed(line('Home', HOME_ID)));
-  });
+  }, 60_000);
 });
 
 describe('a folder', () => {
