@@ -1,0 +1,55 @@
+import { ApiClientError } from './api.js';
+import type { DatabaseClient, DatabaseViewConfigDto, DatabaseViewDto } from './database-client.js';
+import { controlsToViewConfig } from './saved-view-model.js';
+import type { ViewControls } from './saved-view-model.js';
+
+export type UpdateViewClient = Pick<DatabaseClient, 'listViews' | 'updateView'>;
+
+export interface ViewUpdateResult {
+  readonly views: readonly DatabaseViewDto[];
+  readonly error: string | null;
+}
+
+/** Says why the filter and sort of the table must not replace the config, or null when they may. */
+export function viewUpdateRefusal(config: DatabaseViewConfigDto): string | null {
+  for (const key of ['filters', 'sorts'] as const) {
+    const count = config[key].length;
+    if (count > 1) {
+      return `This view cannot be updated: it has ${count} ${key}, but the table supports only one`;
+    }
+  }
+  return null;
+}
+
+/** Adds or replaces the view and sorts by position and ID, as the API does. */
+export function putView(
+  views: readonly DatabaseViewDto[],
+  view: DatabaseViewDto,
+): readonly DatabaseViewDto[] {
+  return [...views.filter((other) => other.id !== view.id), view].sort(
+    (a, b) => a.position - b.position || (a.id < b.id ? -1 : 1),
+  );
+}
+
+export function isViewNotFound(error: unknown): boolean {
+  return error instanceof ApiClientError && error.status === 404 && error.code === 'view_not_found';
+}
+
+/** Reads the view again first, so a newer name or a second filter of another user is not lost. */
+export async function updateStoredView(
+  client: UpdateViewClient,
+  dataSourceId: string,
+  viewId: string,
+  controls: ViewControls,
+): Promise<ViewUpdateResult> {
+  const views = await client.listViews(dataSourceId);
+  const stored = views.find((view) => view.id === viewId);
+  if (stored === undefined) throw new ApiClientError('View not found', 404, 'view_not_found');
+  const error = viewUpdateRefusal(stored.config);
+  if (error !== null) return { views, error };
+  const updated = await client.updateView(dataSourceId, viewId, {
+    name: stored.name,
+    config: controlsToViewConfig(controls),
+  });
+  return { views: putView(views, updated), error: null };
+}
