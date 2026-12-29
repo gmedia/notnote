@@ -1,4 +1,10 @@
-import { reduceTreeKey, toggleExpanded, upsertPage, withExpanded } from './tree-model.js';
+import {
+  collectDescendantIds,
+  reduceTreeKey,
+  toggleExpanded,
+  upsertPage,
+  withExpanded,
+} from './tree-model.js';
 import type { PageDto, WorkspaceDto } from './types.js';
 
 export interface ShellState {
@@ -22,6 +28,9 @@ export interface ShellState {
   readonly pagesRequestId: number;
   readonly activeMutationId: number | null;
   readonly keepOpenPage: boolean;
+  /** Counts pages closed because access ended. Views that may show such a page restart with it. */
+  readonly accessEndings: number;
+  readonly accessEndedNotice: boolean;
 }
 
 export function createInitialShellState(subject: string): ShellState {
@@ -46,6 +55,8 @@ export function createInitialShellState(subject: string): ShellState {
     pagesRequestId: 0,
     activeMutationId: null,
     keepOpenPage: false,
+    accessEndings: 0,
+    accessEndedNotice: false,
   };
 }
 
@@ -112,6 +123,12 @@ export type ShellEvent =
       readonly pageId: string;
     }
   | {
+      readonly type: 'page/access-ended';
+      readonly workspaceId: string;
+      readonly subject: string;
+      readonly pageId: string;
+    }
+  | {
       readonly type: 'mutation/failed';
       readonly mutationId: number;
       readonly workspaceId: string | null;
@@ -137,6 +154,7 @@ function resetTreeSelection(): Partial<ShellState> {
     createParentId: null,
     renameDraft: '',
     mutationError: null,
+    accessEndedNotice: false,
   };
 }
 
@@ -276,6 +294,7 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
         focusedId: page.id,
         renameDraft: page.title,
         mutationError: null,
+        accessEndedNotice: false,
       };
     }
     case 'tree/key': {
@@ -303,7 +322,9 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
         expandedIds: result.expandedIds,
         focusedId: result.focusedId,
         selectedId: result.selectedId,
-        ...(selectedPage !== undefined ? { renameDraft: selectedPage.title } : {}),
+        ...(selectedPage !== undefined
+          ? { renameDraft: selectedPage.title, accessEndedNotice: false }
+          : {}),
       };
     }
     case 'create/title-changed':
@@ -338,6 +359,11 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
         mutationError: null,
       };
       if (event.workspaceId !== state.selectedWorkspaceId) return settled;
+      const isListed = state.pages.some((page) => page.id === event.page.id);
+      // The page may have been closed because access ended, so its title must not come back, not even
+      // after the list failed to load. The new array makes a list that is still loading, and that may
+      // be older than this change, load again.
+      if (event.kind !== 'create' && !isListed) return { ...settled, pages: [...state.pages] };
       const next: ShellState = {
         ...settled,
         pages: upsertPage(state.pages, event.page),
@@ -359,6 +385,7 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
           selectedId: event.page.id,
           focusedId: event.page.id,
           renameDraft: event.page.title,
+          accessEndedNotice: false,
         };
       }
       if (event.kind === 'rename') {
@@ -387,7 +414,8 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
       const wasSelected = state.selectedId === event.pageId;
       const pages = state.pages.filter((p) => p.id !== event.pageId);
       if (!wasSelected) {
-        return { ...settled, pages };
+        // An access check can see the deletion before this event arrives.
+        return { ...settled, pages, accessEndedNotice: false };
       }
       return {
         ...settled,
@@ -395,6 +423,26 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
         selectedId: null,
         focusedId: null,
         renameDraft: '',
+      };
+    }
+    case 'page/access-ended': {
+      if (event.workspaceId !== state.selectedWorkspaceId || event.subject !== state.subject) {
+        return state;
+      }
+      // Child pages usually lose access too. The reloaded list brings back those that did not.
+      const gone = new Set([event.pageId, ...collectDescendantIds(state.pages, event.pageId)]);
+      const keep = (id: string | null): string | null => (id !== null && gone.has(id) ? null : id);
+      const wasSelected = state.selectedId !== null && gone.has(state.selectedId);
+      return {
+        ...state,
+        pages: state.pages.filter((page) => !gone.has(page.id)),
+        expandedIds: state.expandedIds.filter((id) => !gone.has(id)),
+        selectedId: keep(state.selectedId),
+        focusedId: keep(state.focusedId),
+        createParentId: keep(state.createParentId),
+        renameDraft: wasSelected ? '' : state.renameDraft,
+        accessEndings: state.accessEndings + 1,
+        accessEndedNotice: true,
       };
     }
     case 'mutation/failed': {

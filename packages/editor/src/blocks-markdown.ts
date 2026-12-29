@@ -253,18 +253,23 @@ function splitSpans(spans: readonly RichTextSpan[]): RichTextSpan[][] {
 
 /** A `!` directly before a link would turn the link into an image. */
 function renderSpans(spans: readonly RichTextSpan[]): string {
+  const groups: RichTextSpan[][] = [];
+  for (const span of spans) {
+    const group = groups.at(-1);
+    if (group === undefined || (span.link !== null && group.at(-1)?.text.endsWith('!'))) {
+      groups.push([span]);
+    } else {
+      group.push(span);
+    }
+  }
   const parts: string[] = [];
-  let start = 0;
-  for (let end = 1; end <= spans.length; end += 1) {
-    const next = spans[end];
-    if (next !== undefined && (next.link === null || !spans[end - 1]?.text.endsWith('!'))) continue;
-    const part = richTextToMarkdown(spans.slice(start, end));
+  for (const group of groups) {
+    const part = richTextToMarkdown(group);
     const previous = parts.at(-1);
     if (previous?.endsWith('!') && part.startsWith('[')) {
       parts[parts.length - 1] = `${previous.slice(0, -1)}\\!`;
     }
     parts.push(part);
-    start = end;
   }
   return parts.join('');
 }

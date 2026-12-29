@@ -1,4 +1,4 @@
-import { ApiClientError, isValidStubSubject } from './api.js';
+import { ApiClientError, isValidStubSubject, parseErrorMessage } from './api.js';
 import type { HttpApiClientOptions as ClientOpts } from './api.js';
 import { REMOTE_ORIGIN } from './collab-client.js';
 import { createDoc, encodeVisibleState, replayUpdates, tryApplyUpdate } from './safe-update.js';
@@ -80,10 +80,10 @@ export async function loadPageContentAtOnce(
 }
 export type PageUpdatesClientOptions = ClientOpts & { workspaceId: string; pageId: string };
 export type PageUpdatesClient = {
-  replay(afterSeq: string, limit?: number): Promise<ReplayPage>;
+  replay(afterSeq: string, limit?: number, signal?: AbortSignal): Promise<ReplayPage>;
   append(encoded: string): Promise<AppendResult>;
 };
-async function withTimeout<T>(
+export async function withTimeout<T>(
   timeoutMs: number,
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
@@ -123,13 +123,15 @@ export function createPageUpdatesClient(options: PageUpdatesClientOptions): Page
       ...(signal !== undefined ? { signal } : {}),
     };
     const res = await fetchImpl(`${base}${url}`, init);
-    if (!res.ok)
-      throw new ApiClientError(`Request failed with status ${res.status}`, res.status, null);
+    if (!res.ok) {
+      const { code } = await parseErrorMessage(res);
+      throw new ApiClientError(`Request failed with status ${res.status}`, res.status, code);
+    }
     return (await res.json()) as T;
   };
   return {
-    replay: (a, limit = 500) =>
-      send('GET', `${path}?afterSeq=${encodeURIComponent(a)}&limit=${limit}`),
+    replay: (a, limit = 500, signal) =>
+      send('GET', `${path}?afterSeq=${encodeURIComponent(a)}&limit=${limit}`, undefined, signal),
     append: (encoded) =>
       withTimeout(APPEND_TIMEOUT_MS, (signal) =>
         send('POST', path, JSON.stringify({ update: encoded }), signal),

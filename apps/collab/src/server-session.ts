@@ -71,8 +71,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
   const contexts = new WeakMap<WebSocket, SocketContext>();
   const userSockets = new Map<string, number>();
 
-  // Frames outlive their socket, so access is rechecked and the user's slot is taken until the
-  // last one is done.
+  // Frames outlive their socket. Until the last one is done the room stays loaded, access is
+  // rechecked and the user's slot is taken.
   const releaseWhenDone = (ctx: SocketContext): void => {
     if (ctx.intake.queuedBytes > 0) {
       return;
@@ -80,6 +80,12 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     if (ctx.removed) {
       ctx.revalidation?.stop();
       ctx.revalidation = null;
+      if (ctx.room !== null) {
+        const room = ctx.room;
+        ctx.room = null;
+        room.intake.sockets.delete(ctx.intake);
+        rooms.removeClient(room, ctx.socket);
+      }
     }
     if (ctx.closed && ctx.userId !== null) {
       const others = (userSockets.get(ctx.userId) ?? 1) - 1;
@@ -97,12 +103,6 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     ctx.liveness?.stop();
     ctx.liveness = null;
     allSockets.delete(ctx.socket);
-    if (ctx.room !== null) {
-      const room = ctx.room;
-      ctx.room = null;
-      room.intake.sockets.delete(ctx.intake);
-      rooms.removeClient(room, ctx.socket);
-    }
     releaseWhenDone(ctx);
   };
 
@@ -168,13 +168,19 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     }
   };
 
+  /** A tab that closed right after typing still joins, so that its edits are saved. */
+  const mayJoin = (ctx: SocketContext): boolean =>
+    !isClosing() &&
+    !ctx.terminal &&
+    (ctx.socket.readyState === WebSocket.OPEN || ctx.unsavedUpdates > 0);
+
   const joinClient = async (ctx: SocketContext, info: JoinInfo): Promise<Room | null> => {
     const access = await revalidation.check(info);
     if (access.verdict !== 'allowed') {
       denyAccess(ctx, access.verdict);
       return null;
     }
-    if (ctx.removed || isClosing() || ctx.socket.readyState !== WebSocket.OPEN) {
+    if (!mayJoin(ctx)) {
       return null;
     }
     // Starts before the room load, which can take longer than a permission may go unchecked.
@@ -197,7 +203,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       closeSocket(ctx.socket, CLOSE_INTERNAL_ERROR);
       return null;
     }
-    if (ctx.removed || isClosing() || ctx.socket.readyState !== WebSocket.OPEN || room.destroyed) {
+    if (!mayJoin(ctx) || room.destroyed) {
       removeSocket(ctx);
       return null;
     }
