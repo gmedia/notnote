@@ -31,7 +31,7 @@ export interface RowFilterParams {
   readonly order?: 'asc' | 'desc';
 }
 
-type RowValues = Record<string, string | number | boolean | readonly string[]>;
+export type RowValues = Record<string, unknown>;
 interface DatabaseClientOptions {
   readonly workspaceId: string;
   readonly subject: string;
@@ -42,6 +42,8 @@ interface DatabaseClient {
   listDatabases(): Promise<readonly DatabaseItemDto[]>;
   createDatabase(input: CreateDatabaseRequest): Promise<DatabaseItemDto>;
   addRow(dataSourceId: string, values: RowValues): Promise<DatabaseRowDto>;
+  updateRow(dataSourceId: string, rowId: string, values: RowValues): Promise<DatabaseRowDto>;
+  deleteRow(dataSourceId: string, rowId: string): Promise<void>;
   listRows(dataSourceId: string, params?: RowFilterParams): Promise<readonly DatabaseRowDto[]>;
   addProperty(
     dataSourceId: string,
@@ -133,11 +135,11 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
   const base = rawBase.slice(0, baseEnd);
   const fetchImpl: typeof fetch =
     options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-  const requestJson = async <T>(
+  const send = async (
     path: string,
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     body?: unknown,
-  ): Promise<T> => {
+  ): Promise<Response> => {
     const headers: Record<string, string> = {
       accept: 'application/json',
       authorization: `Bearer stub:${subject}`,
@@ -157,13 +159,35 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
       const failure = await parseErrorMessage(res);
       throw new ApiClientError(failure.message, res.status, failure.code);
     }
+    return res;
+  };
+  const requestJson = async <T>(
+    path: string,
+    method: 'GET' | 'POST' | 'PATCH',
+    body?: unknown,
+  ): Promise<T> => {
+    const res = await send(path, method, body);
     const data: unknown = await res.json();
     return data as T;
+  };
+  const requestVoid = async (path: string, method: 'DELETE'): Promise<void> => {
+    const res = await send(path, method);
+    if (res.status === 204) return;
+    await res.text();
+    if (res.status !== 200) {
+      throw new ApiClientError(
+        `The API returned an unexpected status ${res.status}`,
+        res.status,
+        'invalid_response',
+      );
+    }
   };
   const databasesPath = `/v1/workspaces/${encodeURIComponent(workspaceId)}/databases`;
   const dataSourcePath = (dataSourceId: string): string =>
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/data-sources/${encodeURIComponent(dataSourceId)}`;
   const rowsPath = (dataSourceId: string): string => `${dataSourcePath(dataSourceId)}/rows`;
+  const rowPath = (dataSourceId: string, rowId: string): string =>
+    `${rowsPath(dataSourceId)}/${encodeURIComponent(rowId)}`;
   return {
     listDatabases: async () => {
       const b = await requestJson<{ databases: readonly DatabaseItemDto[] }>(databasesPath, 'GET');
@@ -172,6 +196,9 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     createDatabase: (input) => requestJson<DatabaseItemDto>(databasesPath, 'POST', input),
     addRow: (dataSourceId, values) =>
       requestJson<DatabaseRowDto>(rowsPath(dataSourceId), 'POST', { values }),
+    updateRow: (dataSourceId, rowId, values) =>
+      requestJson<DatabaseRowDto>(rowPath(dataSourceId, rowId), 'PATCH', { values }),
+    deleteRow: (dataSourceId, rowId) => requestVoid(rowPath(dataSourceId, rowId), 'DELETE'),
     listRows: async (dataSourceId, params) => {
       const qs = buildRowsQuery(params);
       const path = rowsPath(dataSourceId) + (qs ? `?${qs}` : '');

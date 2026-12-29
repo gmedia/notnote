@@ -240,22 +240,20 @@ describe('traceAncestorIds', () => {
   });
 
   it('throws Error on unknown parent, duplicate id, empty id, and blank parentId', () => {
-    const invalidGraphs: readonly (readonly ClosurePageNode[])[] = [
-      [
-        { id: 'A', parentId: null },
-        { id: 'B', parentId: 'missing' },
-      ],
-      [
-        { id: 'A', parentId: null },
-        { id: 'A', parentId: null },
-      ],
-      [{ id: '', parentId: null }],
-      [{ id: '   ', parentId: null }],
-      [{ id: 'A', parentId: '' }],
-      [{ id: 'A', parentId: '  ' }],
+    const invalidNodes: readonly (readonly [ClosurePageNode, string])[] = [
+      [{ id: 'B', parentId: 'missing' }, 'unknown parent id referenced by page B'],
+      [{ id: 'A', parentId: null }, 'duplicate page id'],
+      [{ id: '', parentId: null }, 'page id must be a non-empty string'],
+      [{ id: '   ', parentId: null }, 'page id must be a non-empty string'],
+      [{ id: 'B', parentId: '' }, 'parentId must be a non-empty string or null'],
+      [{ id: 'B', parentId: '  ' }, 'parentId must be a non-empty string or null'],
     ];
-    for (const graph of invalidGraphs) {
-      expect(() => traceAncestorIds(graph, graph[0]?.id ?? 'A')).toThrow(Error);
+    for (const [invalidNode, message] of invalidNodes) {
+      const graph: readonly ClosurePageNode[] = [{ id: 'A', parentId: null }, invalidNode];
+      const error = captureSyncError(() => traceAncestorIds(graph, 'A'));
+      expect(error).toBeInstanceOf(Error);
+      if (!(error instanceof Error)) throw new Error('Expected an Error instance');
+      expect(error.message).toBe(message);
     }
   });
 });

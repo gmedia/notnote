@@ -56,7 +56,19 @@ export type { AddColumnType, NewColumnDraftResult } from './add-column-model.js'
 export { buildCreateDatabaseInput, buildRowsQuery } from './database-client.js';
 export { createDatabaseClient, renderCellValue } from './database-client.js';
 export type { DatabaseItemDto, DatabasePropertyDto, DatabaseRowDto } from './database-client.js';
-export type { CreateDatabaseRequest, DatabaseType, RowFilterParams } from './database-client.js';
+export type {
+  CreateDatabaseRequest,
+  DatabaseType,
+  RowFilterParams,
+  RowValues,
+} from './database-client.js';
+export { buildUpdateValues, findClearError, initialEditDrafts } from './row-edit-model.js';
+export type {
+  BuildUpdateValuesResult,
+  RowEditDraft,
+  RowEditProperty,
+  RowEditSource,
+} from './row-edit-model.js';
 export { DatabasePanel, boardCandidatesFor } from './components/database-panel.js';
 export type { GroupCandidate } from './components/database-panel.js';
 export { groupRowsForBoard, pickBoardGroupProperty } from './board-model.js';
@@ -78,6 +90,14 @@ export type {
 } from './import-client.js';
 export { ImportPanel } from './components/import-panel.js';
 export type { ImportPanelProps } from './components/import-panel.js';
+export { createBreadcrumbsClient } from './breadcrumbs-client.js';
+export type {
+  BreadcrumbItem,
+  BreadcrumbsClient,
+  BreadcrumbsClientOptions,
+} from './breadcrumbs-client.js';
+export { PageBreadcrumbs } from './components/page-breadcrumbs.js';
+export type { PageBreadcrumbsProps } from './components/page-breadcrumbs.js';
 export { createHttpSearchClient } from './search-client.js';
 export type { HttpSearchClientOptions } from './search-client.js';
 export { PageSearchPanel } from './components/page-search-panel.js';

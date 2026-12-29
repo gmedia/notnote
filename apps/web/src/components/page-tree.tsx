@@ -70,7 +70,10 @@ function renderLevel(
         tabIndex={node.id === effectiveFocusedId ? 0 : -1}
         aria-selected={node.id === props.selectedId}
         aria-expanded={node.hasChildren ? node.isExpanded : undefined}
-        onClick={() => props.onSelectNode(node.id)}
+        onClick={(event) => {
+          event.stopPropagation();
+          props.onSelectNode(node.id);
+        }}
         onFocus={() => props.onFocusNode(node.id)}
       >
         <div className="nn-treeitem-row" style={{ paddingLeft: `${node.depth * 16}px` }}>
