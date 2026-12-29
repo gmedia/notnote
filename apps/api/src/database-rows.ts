@@ -153,6 +153,13 @@ export interface DatabaseRowsStore {
     ds: string,
     body: unknown,
   ): Promise<readonly DatabasePropertyDto[]>;
+  renameProperty?(
+    userId: string,
+    ws: string,
+    ds: string,
+    propertyName: string,
+    body: unknown,
+  ): Promise<DatabasePropertyDto>;
   listDataSourceProperties?(
     userId: string,
     ws: string,
@@ -309,6 +316,14 @@ export function validateAddPropertyInput(input: unknown): CreateDatabaseProperty
   if (!isValidPropertyName(name)) return bad('invalid_body', 'Invalid name');
   if (!isDatabasePropertyType(type)) return bad('invalid_body', 'Bad type');
   return { name: name.trim(), type };
+}
+
+export function validateRenamePropertyName(body: unknown): string {
+  if (!isPlainObject(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'name'))
+    return bad('invalid_body', 'Body must be an object with only name');
+  const name = body['name'];
+  if (!isValidPropertyName(name)) return bad('invalid_body', 'Invalid name');
+  return name.trim();
 }
 
 export function validateCreateDatabaseInput(input: unknown): CreateDatabaseInput {

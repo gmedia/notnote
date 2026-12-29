@@ -24,6 +24,7 @@ import {
   validateCreateDatabaseInput,
   validateListRowsQuery,
   validateRenameDatabaseTitle,
+  validateRenamePropertyName,
   validateRowValues,
   validateStoredViewRowsQuery,
   validateViewConfigForTypes,
@@ -117,6 +118,24 @@ export const INSERT_PROPERTY_COLUMN_SQL =
   'INSERT INTO properties (workspace_id, data_source_id, name, type, position) VALUES ($1, $2, $3, $4, $5) RETURNING name, type, position';
 export const UPDATE_PROPERTY_POSITION_SQL =
   'UPDATE properties SET position = $3, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND name = $4';
+export const RENAME_PROPERTY_SQL =
+  'UPDATE properties SET name = $4, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND name = $3';
+// Rows and views are rewritten in SQL, so stored JSON numbers never pass through JavaScript.
+export const RENAME_ROW_VALUES_KEY_SQL =
+  'UPDATE rows SET values = (values - $3::text) || jsonb_build_object($4::text, values -> $3::text), updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND values ? $3::text';
+export const RENAME_VIEW_CONFIG_PROP_SQL =
+  "UPDATE views SET config = config || CASE WHEN jsonb_typeof(config -> 'filters') = 'array' THEN jsonb_build_object('filters', (SELECT COALESCE(jsonb_agg(CASE WHEN item -> 'prop' = to_jsonb($3::text) THEN jsonb_set(item, '{prop}', to_jsonb($4::text)) ELSE item END ORDER BY n), '[]'::jsonb) FROM jsonb_array_elements(config -> 'filters') WITH ORDINALITY AS items (item, n))) ELSE '{}'::jsonb END || CASE WHEN jsonb_typeof(config -> 'sorts') = 'array' THEN jsonb_build_object('sorts', (SELECT COALESCE(jsonb_agg(CASE WHEN item -> 'prop' = to_jsonb($3::text) THEN jsonb_set(item, '{prop}', to_jsonb($4::text)) ELSE item END ORDER BY n), '[]'::jsonb) FROM jsonb_array_elements(config -> 'sorts') WITH ORDINALITY AS items (item, n))) ELSE '{}'::jsonb END, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND (config -> 'filters' @> jsonb_build_array(jsonb_build_object('prop', $3::text)) OR config -> 'sorts' @> jsonb_build_array(jsonb_build_object('prop', $3::text)))";
+// Locks are always taken in the order workspace, data source, rows. A rename locks the workspace
+// `FOR NO KEY UPDATE`, which excludes other column and view changes but not the `FOR KEY SHARE` that
+// the foreign keys of every new row take. Only its `FOR UPDATE` on the data source makes row writers
+// of that data source wait. Their own `FOR KEY SHARE` locks do not block each other.
+export const RENAME_LOCK_WORKSPACE_SQL =
+  'SELECT id FROM workspaces WHERE id = $1 FOR NO KEY UPDATE';
+export const SHARE_WORKSPACE_SQL = 'SELECT id FROM workspaces WHERE id = $1 FOR KEY SHARE';
+export const SHARE_DATA_SOURCE_SQL =
+  'SELECT id FROM data_sources WHERE workspace_id = $1 AND id = $2 FOR KEY SHARE';
+export const LOCK_DATA_SOURCE_SQL =
+  'SELECT id FROM data_sources WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
 export const SELECT_DATABASE_ID_SQL =
   'SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2';
 export const DATABASE_TARGET_MEMBERSHIP_SQL =
@@ -288,6 +307,31 @@ export function createPostgresDatabaseRowsStore(
     return new Map(props.rows.map((r) => [String(r.name), String(r.type)]));
   }
 
+  /**
+   * Keeps the columns as they are until the transaction ends, so it must run before `dsProps`. The
+   * foreign keys of a new row lock the workspace anyway, and a rename does not block that lock. Taking
+   * it only after the data source can still deadlock with a rename, when another column change is
+   * queued for the workspace between the two.
+   */
+  async function shareColumns(
+    client: PoolClient,
+    [ws, ds]: readonly [ws: string, ds: string],
+    write: 'insert' | 'update',
+  ): Promise<void> {
+    if (write === 'insert') await client.query(SHARE_WORKSPACE_SQL, [ws]);
+    await client.query(SHARE_DATA_SOURCE_SQL, [ws, ds]);
+  }
+
+  /** Column types read again under the workspace lock, which a rename holds too. */
+  async function lockedTypes(
+    client: PoolClient,
+    ws: string,
+    ds: string,
+  ): Promise<Map<string, string>> {
+    const props = await client.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
+    return new Map(props.rows.map((r) => [String(r.name), String(r.type)]));
+  }
+
   async function databaseDto(
     client: PoolClient,
     ws: string,
@@ -334,6 +378,7 @@ export function createPostgresDatabaseRowsStore(
       if (!isPlainObject(values)) throw new NotNoteError('invalid_body', 'values must be object');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
+        await shareColumns(client, [ws, ds], 'insert');
         const valid = validateRowValues(values, await dsProps(client, [ws, ds, userId], 'edit'));
         const pgRes = await client.query<DbRow>(INSERT_ROW_PAGE_SQL, [ws, valid.pageTitle]);
         const pageId = oneId(pgRes.rows);
@@ -348,6 +393,7 @@ export function createPostgresDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
+        await shareColumns(client, [ws, ds], 'insert');
         const types = await dsProps(client, [ws, ds, userId], 'edit');
         const validatedItems = validateBulkRowItems(body, types);
         const created: DatabaseRowDto[] = [];
@@ -368,6 +414,7 @@ export function createPostgresDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
+        await shareColumns(client, [ws, ds], 'update');
         const types = await dsProps(client, [ws, ds, userId], 'edit');
         const locked = await client.query<DbRow>(SELECT_ROW_FOR_UPDATE_SQL, [ws, ds, rid]);
         const currentRow = locked.rows[0];
@@ -549,10 +596,11 @@ export function createPostgresDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const types = await dsProps(client, [ws, ds, userId], 'edit');
+        await dsProps(client, [ws, ds, userId], 'edit');
         const parsed = parseViewBody(body);
-        const config = validateViewConfigForTypes(types, parsed.hasConfig ? parsed.config : {});
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const types = await lockedTypes(client, ws, ds);
+        const config = validateViewConfigForTypes(types, parsed.hasConfig ? parsed.config : {});
         const dup = await client.query(VIEW_NAME_CONFLICT_SQL, [ws, ds, parsed.name]);
         if (dup.rows.length > 0)
           throw new NotNoteError('view_name_conflict', 'View name already exists in data source');
@@ -612,7 +660,7 @@ export function createPostgresDatabaseRowsStore(
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        const types = await dsProps(client, [ws, ds, userId], 'edit');
+        await dsProps(client, [ws, ds, userId], 'edit');
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
         const existing = await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, vid]);
         const current = existing.rows[0];
@@ -620,7 +668,7 @@ export function createPostgresDatabaseRowsStore(
         const parsed = parseViewBody(body);
         if (!parsed.hasConfig) readStoredViewConfig(current.config);
         const config = parsed.hasConfig
-          ? validateViewConfigForTypes(types, parsed.config)
+          ? validateViewConfigForTypes(await lockedTypes(client, ws, ds), parsed.config)
           : undefined;
         const dup = await client.query(UPDATE_VIEW_NAME_CONFLICT_SQL, [ws, ds, parsed.name, vid]);
         if (dup.rows.length > 0)
@@ -713,6 +761,33 @@ export function createPostgresDatabaseRowsStore(
         }
         const res = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
         return toPropertyDtos(res.rows);
+      });
+    },
+
+    async renameProperty(userId, wsId, dsId, propertyName, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const name = validateRenamePropertyName(body);
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await dsProps(client, [ws, ds, userId], 'edit');
+        await client.query(RENAME_LOCK_WORKSPACE_SQL, [ws]);
+        await client.query(LOCK_DATA_SOURCE_SQL, [ws, ds]);
+        const res = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
+        const current = toPropertyDtos(res.rows).find((p) => p.name === propertyName);
+        if (current === undefined)
+          throw new NotNoteError('property_not_found', 'Property not found');
+        if (name === propertyName) return current;
+        if (res.rows.some((row) => row.name === name))
+          throw new NotNoteError(
+            'property_name_conflict',
+            'Property name already exists in data source',
+          );
+        const params = [ws, ds, propertyName, name];
+        await client.query(RENAME_PROPERTY_SQL, params);
+        await client.query(RENAME_ROW_VALUES_KEY_SQL, params);
+        await client.query(RENAME_VIEW_CONFIG_PROP_SQL, params);
+        return { ...current, name };
       });
     },
 
