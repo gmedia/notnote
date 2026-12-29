@@ -21,6 +21,7 @@ import {
   toListRowsResult,
   validateListRowsQuery,
   validateRowValues,
+  validateStoredViewRowsQuery,
 } from './database-rows.js';
 import type {
   CreatedDatabaseDto,
@@ -31,7 +32,12 @@ import type {
   DatabaseViewConfigDto,
   DatabaseViewDto,
 } from './database-rows.js';
-import type { ListRowsQuery, ListRowsSort, RowValues } from './database-rows.js';
+import type {
+  ListRowsQuery,
+  ListRowsSort,
+  RowValues,
+  ValidatedListRowsFilter,
+} from './database-rows.js';
 import { isUuid } from './repository.js';
 
 export type DatabaseRowsMembershipChecker = (userId: string, wsId: string) => Promise<void> | void;
@@ -95,24 +101,31 @@ function sortNumber(values: RowValues, prop: string): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
-function compareRows(a: RowRec, b: RowRec, sort: ListRowsSort | undefined): number {
-  if (sort === undefined) return cmp(a.id, b.id);
+function compareBySort(a: RowRec, b: RowRec, sort: ListRowsSort): number {
   if (sort.type === 'number') {
     const an = sortNumber(a.values, sort.prop);
     const bn = sortNumber(b.values, sort.prop);
-    if (an === null && bn === null) return cmp(a.id, b.id);
+    if (an === null && bn === null) return 0;
     if (an === null) return 1;
     if (bn === null) return -1;
     const nc = an < bn ? -1 : an > bn ? 1 : 0;
-    return nc !== 0 ? (sort.order === 'desc' ? -nc : nc) : cmp(a.id, b.id);
+    return sort.order === 'desc' ? -nc : nc;
   }
   const av = sortText(a.values, sort.prop);
   const bv = sortText(b.values, sort.prop);
-  if (av === null && bv === null) return cmp(a.id, b.id);
+  if (av === null && bv === null) return 0;
   if (av === null) return sort.order === 'desc' ? -1 : 1;
   if (bv === null) return sort.order === 'desc' ? 1 : -1;
   const c = cmp(av, bv);
-  return c !== 0 ? (sort.order === 'desc' ? -c : c) : cmp(a.id, b.id);
+  return sort.order === 'desc' ? -c : c;
+}
+
+function compareRows(a: RowRec, b: RowRec, sorts: readonly ListRowsSort[]): number {
+  for (const sort of sorts) {
+    const c = compareBySort(a, b, sort);
+    if (c !== 0) return c;
+  }
+  return cmp(a.id, b.id);
 }
 
 export function createInMemoryDatabaseRowsStore(
@@ -183,6 +196,22 @@ export function createInMemoryDatabaseRowsStore(
 
   function typeMap(wsId: string, dsId: string): Map<string, string> {
     return new Map((propsByDs.get(key(wsId, dsId)) ?? []).map((p) => [p.name, p.type]));
+  }
+
+  function selectRows(
+    ws: string,
+    ds: string,
+    filters: readonly ValidatedListRowsFilter[],
+    sorts: readonly ListRowsSort[],
+  ): RowRec[] {
+    return [...rows.values()]
+      .filter(
+        (r) =>
+          r.workspaceId === ws &&
+          r.dataSourceId === ds &&
+          filters.every((filter) => matchesValidatedFilter(r.values, filter)),
+      )
+      .sort((a, b) => compareRows(a, b, sorts));
   }
 
   function databaseDto(ws: string, d: DbRec): CreatedDatabaseDto | undefined {
@@ -345,13 +374,7 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       requireDs(ws, ds);
       const { filter, sort, page } = validateListRowsQuery(typeMap(ws, ds), query);
-      const matched = [...rows.values()].filter(
-        (r) =>
-          r.workspaceId === ws &&
-          r.dataSourceId === ds &&
-          (!filter || matchesValidatedFilter(r.values, filter)),
-      );
-      matched.sort((a, b) => compareRows(a, b, sort));
+      const matched = selectRows(ws, ds, filter ? [filter] : [], sort ? [sort] : []);
       const start = page?.offset ?? 0;
       const count = page === undefined ? MAX_LIST_ROWS_LIMIT : page.limit + 1;
       return toListRowsResult(matched.slice(start, start + count).map(toRowDto), page);
@@ -444,6 +467,19 @@ export function createInMemoryDatabaseRowsStore(
       if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
         throw new NotNoteError('view_not_found', 'View not found');
       return toViewDto(existing);
+    },
+
+    async listViewRows(userId, wsId, dsId, viewId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      await requireMembership(userId, ws);
+      requireDs(ws, ds);
+      const view = views.get(key(ws, vid));
+      if (view === undefined || view.workspaceId !== ws || view.dataSourceId !== ds)
+        throw new NotNoteError('view_not_found', 'View not found');
+      const { filters, sorts } = validateStoredViewRowsQuery(typeMap(ws, ds), view.config);
+      return selectRows(ws, ds, filters, sorts).slice(0, MAX_LIST_ROWS_LIMIT).map(toRowDto);
     },
 
     async createView(userId, wsId, dsId, body: unknown) {

@@ -6,6 +6,7 @@ import {
   DATABASE_PROPERTY_TYPES,
   attachRawViewConfigJson,
   buildListRowsSql,
+  buildViewRowsSql,
   firstTitleProperty,
   isDatabaseGrantLevel,
   isPlainObject,
@@ -23,6 +24,7 @@ import {
   validateListRowsQuery,
   validateRenameDatabaseTitle,
   validateRowValues,
+  validateStoredViewRowsQuery,
   validateViewConfigForTypes,
 } from './database-rows.js';
 import type {
@@ -499,6 +501,23 @@ export function createPostgresDatabaseRowsStore(
         if (existing.rows[0] === undefined)
           throw new NotNoteError('view_not_found', 'View not found');
         return toViewDto(existing.rows[0]);
+      });
+    },
+
+    async listViewRows(userId, wsId, dsId, viewId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const vid = requireUuid(viewId, 'invalid_body', 'View ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const types = await dsProps(client, ws, ds);
+        const existing = await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, vid]);
+        const view = existing.rows[0];
+        if (view === undefined) throw new NotNoteError('view_not_found', 'View not found');
+        const query = validateStoredViewRowsQuery(types, view.config);
+        const compiled = buildViewRowsSql(ws, ds, query);
+        const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
+        return res.rows.map((row) => toRowDto(row));
       });
     },
 

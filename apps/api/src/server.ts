@@ -100,6 +100,7 @@ type RouteShape =
   | 'dataSourceViewsOrder'
   | 'view'
   | 'viewDuplicate'
+  | 'viewRows'
   | 'import-synthetic'
   | 'page';
 
@@ -429,6 +430,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
         thirdParam: v,
         allow: 'POST',
         methods: ['POST'],
+      };
+  }
+  const viewRowsMatch =
+    /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/views\/([^/]+)\/rows$/.exec(pathname);
+  if (viewRowsMatch !== null) {
+    const [, w, ds, v] = viewRowsMatch;
+    if (w !== undefined && ds !== undefined && v !== undefined)
+      return {
+        shape: 'viewRows',
+        param: w,
+        secondParam: ds,
+        thirdParam: v,
+        allow: 'GET',
+        methods: ['GET'],
       };
   }
   const viewMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/views\/([^/]+)$/.exec(
@@ -1175,6 +1190,27 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           body,
         );
         sendJsonBody(response, 201, serializeDatabaseViewJson(duplicated));
+        return;
+      }
+
+      if (route.shape === 'viewRows') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const viewId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        request.resume();
+        const searchParams = new URL(request.url ?? '/', 'http://localhost').searchParams;
+        if (searchParams.size > 0)
+          throw new NotNoteError('invalid_query', 'Query parameters are not supported here');
+        const listViewRows = databaseRowsStore.listViewRows;
+        if (!listViewRows) throw new NotNoteError('view_not_found', 'View not found');
+        const rows = await listViewRows.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          viewId,
+        );
+        sendJson(response, 200, { rows });
         return;
       }
 
