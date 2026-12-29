@@ -115,6 +115,14 @@ export interface DatabaseRowsStore {
   /** All or nothing, like `bulkUpdateRows`. */
   bulkDeleteRows?(userId: string, ws: string, ds: string, body: unknown): Promise<void>;
   getRow?(userId: string, ws: string, ds: string, rowId: string): Promise<DatabaseRowDto>;
+  /** Adds a row with the values that `copyRowValues` returns for the stored ones. */
+  duplicateRow?(
+    userId: string,
+    ws: string,
+    ds: string,
+    rowId: string,
+    body?: unknown,
+  ): Promise<DatabaseRowDto>;
   listRows(userId: string, ws: string, ds: string, query: ListRowsQuery): Promise<ListRowsResult>;
   listDatabases?(userId: string, ws: string): Promise<readonly CreatedDatabaseDto[]>;
   getDatabase?(userId: string, ws: string, databaseId: string): Promise<CreatedDatabaseDto>;
@@ -491,6 +499,46 @@ export function mergeRowPatch(
   return titleProp !== undefined && Object.hasOwn(patch, titleProp)
     ? { values, pageTitle }
     : { values };
+}
+
+/** A copy takes no options, so the body is missing or has no keys. */
+export function requireNoCopyOptions(body: unknown): void {
+  if (body !== undefined && (!isPlainObject(body) || Object.keys(body).length > 0))
+    bad('invalid_body', 'Body must be missing or an empty object');
+}
+
+const COPY_SUFFIX = ' (copy)';
+const GRAPHEMES = new Intl.Segmenter('en', { granularity: 'grapheme' });
+
+/** Where a text has to end to have at most `max` UTF-16 units without cutting a character. */
+function characterEnd(text: string, max: number): number {
+  if (text.length <= max) return text.length;
+  const start = GRAPHEMES.segment(text).containing(max)?.index ?? max;
+  if (start > 0) return start;
+  // One character fills the whole space, so only its code points stay complete.
+  const next = text.charCodeAt(max);
+  return next >= 0xdc00 && next <= 0xdfff ? max - 1 : max;
+}
+
+function copiedTitle(title: string): string {
+  if (title === '') return title;
+  const end = characterEnd(title, MAX_PAGE_TITLE_LENGTH - COPY_SUFFIX.length);
+  return title.slice(0, end) + COPY_SUFFIX;
+}
+
+/**
+ * The values of a copy of a stored row. The stored values are checked like those of a new row before
+ * the title changes, so a value that is no longer valid is an error and never part of the copy.
+ */
+export function copyRowValues(
+  stored: unknown,
+  types: ReadonlyMap<string, string>,
+): ValidatedRowValues {
+  const { values, pageTitle } = validateRowValues(stored, types);
+  const titleProp = firstTitleProperty(types);
+  if (titleProp === undefined || pageTitle === '') return { values, pageTitle };
+  const title = copiedTitle(pageTitle);
+  return { values: { ...values, [titleProp]: title }, pageTitle: title };
 }
 
 export const BULK_ROWS_MAX_ITEMS = 50;

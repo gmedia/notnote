@@ -115,6 +115,7 @@ type RouteShape =
   | 'dataSourceRowsQuery'
   | 'dataSourceRowsCount'
   | 'dataSourceRow'
+  | 'rowDuplicate'
   | 'dataSourceProperties'
   | 'dataSourcePropertiesOrder'
   | 'dataSourceProperty'
@@ -466,6 +467,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
         methods: ['GET', 'PATCH', 'DELETE'],
       };
   }
+  const rowDuplicateMatch =
+    /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows\/([^/]+)\/duplicate$/.exec(pathname);
+  if (rowDuplicateMatch !== null) {
+    const [, w, ds, r] = rowDuplicateMatch;
+    if (w !== undefined && ds !== undefined && r !== undefined)
+      return {
+        shape: 'rowDuplicate',
+        param: w,
+        secondParam: ds,
+        thirdParam: r,
+        allow: 'POST',
+        methods: ['POST'],
+      };
+  }
   const viewsMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/views$/.exec(pathname);
   if (viewsMatch !== null) {
     const [, w, ds] = viewsMatch;
@@ -637,6 +652,7 @@ function readJsonObject(
   oversizeMessage = 'Request body exceeds the 1 MiB JSON limit',
   nonObjectCode = 'invalid_json',
   malformedCode = 'invalid_json',
+  mayBeMissing = false,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -666,6 +682,10 @@ function readJsonObject(
       settled = true;
       if (overLimit) {
         reject(new NotNoteError(oversizeCode, oversizeMessage));
+        return;
+      }
+      if (mayBeMissing && totalBytes === 0) {
+        resolve({});
         return;
       }
       const text = Buffer.concat(chunks).toString('utf8');
@@ -1595,6 +1615,33 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           body,
         );
         sendJson(response, 200, updated);
+        return;
+      }
+
+      if (route.shape === 'rowDuplicate') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const rowId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        const body = await readJsonObject(
+          request,
+          undefined,
+          'invalid_body',
+          undefined,
+          'invalid_body',
+          'invalid_body',
+          true,
+        );
+        const duplicateRow = databaseRowsStore.duplicateRow;
+        if (!duplicateRow) throw new NotNoteError('row_not_found', 'Row not found');
+        const created = await duplicateRow.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          rowId,
+          body,
+        );
+        sendJson(response, 201, created);
         return;
       }
 
