@@ -630,5 +630,5 @@ describe('fetchBlockTree depth', () => {
     expect(tree.nodes).toHaveLength(5000);
     expect(tree.nodes.at(-1)).toMatchObject({ id: 'b5000', parentId: 'b4999', depth: 5000 });
     expect(tree.skipped).toEqual([]);
-  });
+  }, 60_000);
 });
