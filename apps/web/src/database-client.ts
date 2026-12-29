@@ -64,6 +64,11 @@ export interface CreateDatabaseViewRequest {
   readonly name: string;
   readonly config: DatabaseViewConfigDto;
 }
+export interface UpdateDatabaseViewRequest {
+  readonly name: string;
+  /** Left out, the stored config stays as it is. */
+  readonly config?: DatabaseViewConfigDto;
+}
 
 export type RowValues = Record<string, unknown>;
 interface DatabaseClientOptions {
@@ -95,6 +100,12 @@ export interface DatabaseClient {
   ): Promise<readonly DatabasePropertyDto[]>;
   listViews(dataSourceId: string): Promise<readonly DatabaseViewDto[]>;
   createView(dataSourceId: string, input: CreateDatabaseViewRequest): Promise<DatabaseViewDto>;
+  updateView(
+    dataSourceId: string,
+    viewId: string,
+    input: UpdateDatabaseViewRequest,
+  ): Promise<DatabaseViewDto>;
+  duplicateView(dataSourceId: string, viewId: string, name: string): Promise<DatabaseViewDto>;
   deleteView(dataSourceId: string, viewId: string): Promise<void>;
 }
 
@@ -294,6 +305,20 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
   const rowPath = (dataSourceId: string, rowId: string): string =>
     `${rowsPath(dataSourceId)}/${encodeURIComponent(rowId)}`;
   const viewsPath = (dataSourceId: string): string => `${dataSourcePath(dataSourceId)}/views`;
+  const viewPath = (dataSourceId: string, viewId: string): string =>
+    `${viewsPath(dataSourceId)}/${encodeURIComponent(viewId)}`;
+  const requestView = async (
+    path: string,
+    method: 'POST' | 'PUT',
+    body: unknown,
+  ): Promise<DatabaseViewDto> => {
+    const view = await requestJson<unknown>(path, method, body);
+    if (!isViewDto(view)) {
+      const status = method === 'POST' ? 201 : 200;
+      throw new ApiClientError('The API returned an invalid view', status, 'invalid_response');
+    }
+    return view;
+  };
   return {
     listDatabases: async () => {
       const b = await requestJson<{ databases: readonly DatabaseItemDto[] }>(databasesPath, 'GET');
@@ -354,14 +379,11 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
       }
       return views;
     },
-    createView: async (dataSourceId, input) => {
-      const created = await requestJson<unknown>(viewsPath(dataSourceId), 'POST', input);
-      if (!isViewDto(created)) {
-        throw new ApiClientError('The API returned an invalid view', 201, 'invalid_response');
-      }
-      return created;
-    },
-    deleteView: (dataSourceId, viewId) =>
-      requestVoid(`${viewsPath(dataSourceId)}/${encodeURIComponent(viewId)}`, 'DELETE'),
+    createView: (dataSourceId, input) => requestView(viewsPath(dataSourceId), 'POST', input),
+    updateView: (dataSourceId, viewId, input) =>
+      requestView(viewPath(dataSourceId, viewId), 'PUT', input),
+    duplicateView: (dataSourceId, viewId, name) =>
+      requestView(`${viewPath(dataSourceId, viewId)}/duplicate`, 'POST', { name }),
+    deleteView: (dataSourceId, viewId) => requestVoid(viewPath(dataSourceId, viewId), 'DELETE'),
   };
 }

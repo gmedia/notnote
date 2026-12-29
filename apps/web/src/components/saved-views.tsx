@@ -2,10 +2,15 @@ import { useEffect, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { formatRequestError } from '../api.js';
 import type { DatabaseClient, DatabaseViewDto } from '../database-client.js';
+import { isViewNotFound, putView, updateStoredView } from '../saved-view-edit.js';
 import { controlsToViewConfig, viewConfigToControls } from '../saved-view-model.js';
 import type { ViewControlOptions, ViewControls } from '../saved-view-model.js';
+import { SavedViewEditButtons } from './saved-view-edit-buttons.js';
 
-export type SavedViewsClient = Pick<DatabaseClient, 'listViews' | 'createView' | 'deleteView'>;
+export type SavedViewsClient = Pick<
+  DatabaseClient,
+  'listViews' | 'createView' | 'updateView' | 'duplicateView' | 'deleteView'
+>;
 
 export interface SavedViewsProps {
   readonly client: SavedViewsClient;
@@ -51,26 +56,36 @@ export function SavedViews({
     };
   }, [client, dataSourceId]);
 
-  const run = async (action: () => Promise<void>): Promise<void> => {
+  const removeView = (viewId: string): void => {
+    setViews((current) => current.filter((view) => view.id !== viewId));
+    setSelectedId((current) => (current === viewId ? '' : current));
+  };
+
+  const run = async (action: () => Promise<void>, viewId?: string): Promise<void> => {
     setError(null);
     setPending(true);
     try {
       await action();
     } catch (err) {
       setError(formatRequestError(err));
+      if (viewId !== undefined && isViewNotFound(err)) removeView(viewId);
     } finally {
       setPending(false);
     }
   };
 
+  const readName = (): string | null => {
+    const viewName = name.trim();
+    if (viewName !== '') return viewName;
+    setError('View name must not be empty');
+    return null;
+  };
+
   const handleSave = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     if (pending) return;
-    const viewName = name.trim();
-    if (viewName === '') {
-      setError('View name must not be empty');
-      return;
-    }
+    const viewName = readName();
+    if (viewName === null) return;
     if (controlsError !== null) {
       setError(controlsError);
       return;
@@ -103,9 +118,48 @@ export function SavedViews({
     const viewId = selected.id;
     void run(async () => {
       await client.deleteView(dataSourceId, viewId);
-      setViews((current) => current.filter((view) => view.id !== viewId));
-      setSelectedId((current) => (current === viewId ? '' : current));
-    });
+      removeView(viewId);
+    }, viewId);
+  };
+
+  const handleRename = (): void => {
+    if (pending || selected === undefined) return;
+    const viewId = selected.id;
+    const viewName = readName();
+    if (viewName === null) return;
+    void run(async () => {
+      const renamed = await client.updateView(dataSourceId, viewId, { name: viewName });
+      setViews((current) => putView(current, renamed));
+      setName('');
+    }, viewId);
+  };
+
+  const handleUpdate = (): void => {
+    if (pending || selected === undefined) return;
+    const viewId = selected.id;
+    if (controlsError !== null) {
+      setError(controlsError);
+      return;
+    }
+    void run(async () => {
+      const result = await updateStoredView(client, dataSourceId, viewId, controls);
+      setViews(result.views);
+      if (result.error !== null) setError(result.error);
+      else setName('');
+    }, viewId);
+  };
+
+  const handleDuplicate = (): void => {
+    if (pending || selected === undefined) return;
+    const viewId = selected.id;
+    const viewName = readName();
+    if (viewName === null) return;
+    void run(async () => {
+      const copy = await client.duplicateView(dataSourceId, viewId, viewName);
+      setViews((current) => putView(current, copy));
+      setSelectedId(copy.id);
+      setName('');
+    }, viewId);
   };
 
   if (!visible) return null;
@@ -142,6 +196,12 @@ export function SavedViews({
       <button type="submit" disabled={pending}>
         Save view
       </button>
+      <SavedViewEditButtons
+        disabled={selectionDisabled}
+        onRename={handleRename}
+        onUpdate={handleUpdate}
+        onDuplicate={handleDuplicate}
+      />
       {error !== null ? (
         <div role="alert" data-testid="saved-view-error">
           {error}

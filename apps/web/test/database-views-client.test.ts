@@ -109,6 +109,69 @@ describe('createView', () => {
   });
 });
 
+describe('updateView', () => {
+  it.each([
+    ['only the name', { name: 'Best' }],
+    ['the name and config', { name: 'Best', config }],
+  ])('PUTs %s to the encoded view path and returns the view', async (_label, input) => {
+    const updated = { ...view, name: 'Best' };
+    const { client, requests } = makeClient(200, updated);
+    expect(await client.updateView('ds/1', 'v/1', input)).toEqual(updated);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ url: `${viewsUrl}/v%2F1`, method: 'PUT' });
+    expect(requests[0]?.body).toEqual(input);
+  });
+
+  it.each([
+    [404, { code: 'view_not_found', message: 'View not found' }],
+    [409, { code: 'view_name_conflict', message: 'View name already exists' }],
+  ])('maps status %i to ApiClientError', async (status, failure) => {
+    const { client } = makeClient(status, { error: failure });
+    const error: unknown = await client
+      .updateView('ds-1', 'v-1', { name: 'Best' })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiClientError);
+    expect(error).toMatchObject({ status, ...failure });
+  });
+
+  it.each(invalidViews)('rejects an updated view with %s', async (_label, invalid) => {
+    const { client } = makeClient(200, invalid);
+    await expect(client.updateView('ds-1', 'v-1', { name: 'Best' })).rejects.toMatchObject({
+      status: 200,
+      code: 'invalid_response',
+    });
+  });
+});
+
+describe('duplicateView', () => {
+  it('POSTs only the name to the encoded duplicate path and returns the new view', async () => {
+    const copy = { ...view, id: 'v2', name: 'Copy', position: 1 };
+    const { client, requests } = makeClient(201, copy);
+    expect(await client.duplicateView('ds/1', 'v/1', 'Copy')).toEqual(copy);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ url: `${viewsUrl}/v%2F1/duplicate`, method: 'POST' });
+    expect(requests[0]?.body).toEqual({ name: 'Copy' });
+  });
+
+  it('maps a name conflict to ApiClientError', async () => {
+    const failure = { code: 'view_name_conflict', message: 'View name already exists' };
+    const { client } = makeClient(409, { error: failure });
+    const error: unknown = await client
+      .duplicateView('ds-1', 'v-1', 'Top')
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiClientError);
+    expect(error).toMatchObject({ status: 409, ...failure });
+  });
+
+  it.each(invalidViews)('rejects a duplicated view with %s', async (_label, invalid) => {
+    const { client } = makeClient(201, invalid);
+    await expect(client.duplicateView('ds-1', 'v-1', 'Copy')).rejects.toMatchObject({
+      status: 201,
+      code: 'invalid_response',
+    });
+  });
+});
+
 describe('deleteView', () => {
   it('DELETEs the encoded view path without a body', async () => {
     const { client, requests } = makeClient(204);
