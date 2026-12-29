@@ -82,6 +82,23 @@ export function pageChainFromParents(
 ): string[] {
   return [id, ...ancestorChain(parents, id)];
 }
+/** Whether a member may not know the parent of a page. `chain` starts with the page itself. */
+export function isParentHidden(
+  grants: GrantsByPageId,
+  chain: readonly string[],
+  memberId: string,
+): boolean {
+  const parentChain = chain.slice(1);
+  return parentChain.length > 0 && !isPageListVisible(grants, parentChain, memberId);
+}
+/**
+ * Checks the level a manager has left after changing their own grant. The last manager could never
+ * undo such a change, so only another manager may lower or remove them.
+ */
+export function requireManagerKept(level: AccessLevel): void {
+  if (level !== 'manage')
+    throw new NotNoteError('manager_required', 'You cannot give up your own manage access');
+}
 export function assertPageUpdateAccess(level: AccessLevel, act: 'append' | 'replay'): void {
   if (level === 'none') throw new NotNoteError('page_not_found', 'Page not found');
   if (act === 'append' && !atLeast(level, 'edit')) throw new NotNoteError('forbidden', 'Forbidden');

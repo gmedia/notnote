@@ -348,9 +348,14 @@ it('buildListRowsSql param binding and createApiServer in-memory default', async
     if (prev === undefined) delete process.env['DATABASE_URL'];
     else process.env['DATABASE_URL'] = prev;
   }
-  const out = buildListRowsSql('ws', 'ds', {
-    filter: { prop: 'x" OR 1=1', kind: 'number_gt', value: 2 },
-  });
+  const out = buildListRowsSql(
+    'ws',
+    'ds',
+    {
+      filter: { prop: 'x" OR 1=1', kind: 'number_gt', value: 2 },
+    },
+    null,
+  );
   expect(out.params).toEqual(['ws', 'ds', 'x" OR 1=1', '2']);
   expect(out.sql).not.toContain('OR 1=1');
   expect(out.sql.endsWith(' LIMIT 200')).toBe(true);

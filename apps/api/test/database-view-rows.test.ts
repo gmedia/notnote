@@ -7,6 +7,7 @@ import { resolveStubUserId } from '../src/auth';
 import {
   buildListRowsSql,
   buildViewRowsSql,
+  type ValidatedViewRowsQuery,
   validateListRowsQuery,
   validateStoredViewRowsQuery,
 } from '../src/database-rows';
@@ -28,6 +29,7 @@ import { MEMBERSHIP_SQL } from '../src/postgres-store';
 import { createApiServer } from '../src/server';
 
 const USER = resolveStubUserId('view-rows-alice');
+const NO_FILTERS: ValidatedViewRowsQuery = { filters: [], sorts: [] };
 const STRANGER = resolveStubUserId('view-rows-bob');
 const TOKEN = 'Bearer stub:view-rows-alice';
 const PROPS = [
@@ -235,7 +237,7 @@ describe('stored view config', () => {
 
 describe('Postgres query of a saved view', () => {
   const build = (config: unknown) =>
-    buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(TYPES, config));
+    buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(TYPES, config), null);
 
   it('binds two filters and two sorts to dense parameters', () => {
     const config = {
@@ -263,7 +265,7 @@ describe('Postgres query of a saved view', () => {
     const filter = { prop: 'Notes', op: 'contains', value: 'x' };
     const sort = { prop: 'Score', order: 'asc' };
     const list = (query: object) =>
-      buildListRowsSql('ws', 'ds', validateListRowsQuery(TYPES, query));
+      buildListRowsSql('ws', 'ds', validateListRowsQuery(TYPES, query), null);
     expect(build({})).toEqual(list({}));
     expect(build({ filters: [filter], sorts: [sort] })).toEqual(list({ filter, sort }));
   });
@@ -282,13 +284,15 @@ describe('Postgres query of a saved view', () => {
     const page = { limit: 200, offset: 7 };
     const unpaged = build(config);
     expect(unpaged.sql.endsWith(' r.id ASC LIMIT 200')).toBe(true);
-    expect(buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(TYPES, config, page))).toEqual({
+    expect(
+      buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(TYPES, config, page), null),
+    ).toEqual({
       sql: unpaged.sql.replace(' LIMIT 200', ' LIMIT $9 OFFSET $10'),
       params: [...unpaged.params, 201, 7],
     });
-    expect(buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(TYPES, {}, page))).toEqual(
-      buildListRowsSql('ws', 'ds', validateListRowsQuery(TYPES, { page })),
-    );
+    expect(
+      buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(TYPES, {}, page), null),
+    ).toEqual(buildListRowsSql('ws', 'ds', validateListRowsQuery(TYPES, { page }), null));
   });
 
   async function run(config: unknown, missing?: string, page?: ListRowsPage, found = 1) {
@@ -332,7 +336,7 @@ describe('Postgres query of a saved view', () => {
       { id: 'r2', pageId: 'p2', values: {} },
     ];
     const more = await run({}, undefined, page, 3);
-    expect(more.rowParams).toEqual([3, 4]);
+    expect(more.rowParams).toEqual([3, 4, USER]);
     expect(more.result).toEqual({ rows, nextOffset: 6 });
     expect((await run({}, undefined, page, 2)).result).toEqual({ rows, nextOffset: null });
     expect((await run({}, undefined, page, 0)).result).toEqual({ rows: [], nextOffset: null });
@@ -348,7 +352,7 @@ describe('Postgres query of a saved view', () => {
       DATA_SOURCE_ID_SQL,
       DATA_SOURCE_PROPERTIES_SQL,
       SELECT_VIEW_SQL,
-      BASE + ' ORDER BY r.id ASC LIMIT 200',
+      buildViewRowsSql('ws', 'ds', NO_FILTERS, USER).sql,
       'COMMIT',
     ]);
   });

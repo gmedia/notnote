@@ -9,7 +9,7 @@ import {
   SELECT_PAGE_UPDATES_SQL,
   createPostgresPageUpdatesStore,
 } from '../src/postgres-page-updates-store';
-import { MEMBERSHIP_SQL, PAGE_ID_SQL } from '../src/postgres-store';
+import { CHAIN_GRANTS_CTE_SQL, MEMBERSHIP_SQL, PAGE_ID_SQL } from '../src/postgres-store';
 import { createApiServer, runServer } from '../src/server';
 
 const SET_WORKSPACE_SQL = "SELECT set_config('app.workspace_id', $1, true)";
@@ -178,6 +178,9 @@ class FakePool {
           );
           return { rows: matched.map((row) => ({ id: row.id })), rowCount: matched.length };
         }
+        if (sqlInput === CHAIN_GRANTS_CTE_SQL) {
+          return { rows: [{ page_id: params[1], depth: 0, level: null }], rowCount: 1 };
+        }
         if (sqlInput === INSERT_PAGE_UPDATE_SQL) {
           const ws = String(params[0]).toLowerCase();
           const pageId = String(params[1]).toLowerCase();
@@ -308,7 +311,10 @@ describe('Postgres PageUpdatesStore SQL and transaction contract (fake Pool, no 
 
   it('append runs MEMBERSHIP then PAGE then single-row INSERT with Buffer inside RLS transaction', async () => {
     const fake = makeSeededPool();
-    const store = createPostgresPageUpdatesStore({ pool: fake.asPool() });
+    const store = createPostgresPageUpdatesStore({
+      pool: fake.asPool(),
+      enforcePageGrants: false,
+    });
     const payload = Buffer.from([0x00, 0xff, 0x10]);
 
     const first = await store.append(userA, wsA, pageA, payload);
@@ -349,7 +355,10 @@ describe('Postgres PageUpdatesStore SQL and transaction contract (fake Pool, no 
 
   it('replay runs MEMBERSHIP then PAGE then SELECT with string cursor and number limit', async () => {
     const fake = makeSeededPool();
-    const store = createPostgresPageUpdatesStore({ pool: fake.asPool() });
+    const store = createPostgresPageUpdatesStore({
+      pool: fake.asPool(),
+      enforcePageGrants: false,
+    });
     await store.append(userA, wsA, pageA, Buffer.from('one'));
     await store.append(userA, wsA, pageA, Buffer.from('two'));
     await store.append(userA, wsA, pageA, Buffer.from('three'));
@@ -395,7 +404,10 @@ describe('Postgres PageUpdatesStore SQL and transaction contract (fake Pool, no 
         created_at: '2026-12-27T01:02:04.000Z',
       },
     ];
-    const store = createPostgresPageUpdatesStore({ pool: fake.asPool() });
+    const store = createPostgresPageUpdatesStore({
+      pool: fake.asPool(),
+      enforcePageGrants: false,
+    });
     const replayed = await store.replay(userA, wsA, pageA, '0', 10);
     expect(replayed.updates.map((item) => item.seq)).toEqual([
       '9007199254740993',
@@ -438,7 +450,10 @@ describe('Postgres PageUpdatesStore SQL and transaction contract (fake Pool, no 
       },
     );
     const before = cloneState(fake.state);
-    const store = createPostgresPageUpdatesStore({ pool: fake.asPool() });
+    const store = createPostgresPageUpdatesStore({
+      pool: fake.asPool(),
+      enforcePageGrants: false,
+    });
     const countBefore = fake.checkouts.length;
 
     await expect(store.append(userB, wsA, pageA, Buffer.from('bad'))).rejects.toSatisfy(
@@ -470,7 +485,10 @@ describe('Postgres PageUpdatesStore SQL and transaction contract (fake Pool, no 
       update: Buffer.from('wsB-only-bytes'),
       created_at: new Date(BASE_TIME),
     });
-    const store = createPostgresPageUpdatesStore({ pool: fake.asPool() });
+    const store = createPostgresPageUpdatesStore({
+      pool: fake.asPool(),
+      enforcePageGrants: false,
+    });
     const countBefore = fake.checkouts.length;
 
     await expect(store.append(userA, wsA, pageB, Buffer.from('bad'))).rejects.toSatisfy(
@@ -504,7 +522,10 @@ describe('Postgres PageUpdatesStore SQL and transaction contract (fake Pool, no 
         { workspace_id: wsB, id: pageA },
       ],
     });
-    const store = createPostgresPageUpdatesStore({ pool: fake.asPool() });
+    const store = createPostgresPageUpdatesStore({
+      pool: fake.asPool(),
+      enforcePageGrants: false,
+    });
     await store.append(userA, wsA, pageA, Buffer.from('a'));
     await store.append(userA, wsB, pageA, Buffer.from('b'));
     expect(fake.connectCalls).toBe(2);
@@ -518,7 +539,10 @@ describe('Postgres PageUpdatesStore SQL and transaction contract (fake Pool, no 
 
   it('propagates pg trigger/unique errors unchanged with rollback and no retry or pool.query', async () => {
     const fake = makeSeededPool();
-    const store = createPostgresPageUpdatesStore({ pool: fake.asPool() });
+    const store = createPostgresPageUpdatesStore({
+      pool: fake.asPool(),
+      enforcePageGrants: false,
+    });
 
     for (const code of ['22000', '23505', '42501']) {
       const injected = new FakePgError(code);
@@ -538,7 +562,10 @@ describe('Postgres PageUpdatesStore SQL and transaction contract (fake Pool, no 
 
   it('defensive guards reject bad IDs, non-Buffer/oversize Buffer, and bad cursor before pool.connect', async () => {
     const fake = makeSeededPool();
-    const store = createPostgresPageUpdatesStore({ pool: fake.asPool() });
+    const store = createPostgresPageUpdatesStore({
+      pool: fake.asPool(),
+      enforcePageGrants: false,
+    });
 
     await expect(store.append('u', 'not-uuid', pageA, Buffer.from('a'))).rejects.toMatchObject({
       code: 'invalid_workspace_id',
@@ -564,7 +591,10 @@ describe('Postgres PageUpdatesStore SQL and transaction contract (fake Pool, no 
       workspace_id: wsA,
       user_id: resolveStubUserId('alice'),
     });
-    const updatesStore = createPostgresPageUpdatesStore({ pool: fake.asPool() });
+    const updatesStore = createPostgresPageUpdatesStore({
+      pool: fake.asPool(),
+      enforcePageGrants: false,
+    });
     const server = createApiServer({ pageUpdatesStore: updatesStore });
     cleanups.push(
       () =>

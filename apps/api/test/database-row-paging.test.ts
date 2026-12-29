@@ -188,7 +188,7 @@ describe('row pages over HTTP with the in-memory store', () => {
 
 describe('Postgres paging query', () => {
   const build = (query: ListRowsQuery) =>
-    buildListRowsSql('ws', 'ds', validateListRowsQuery(TYPES, query));
+    buildListRowsSql('ws', 'ds', validateListRowsQuery(TYPES, query), null);
 
   it('binds limit + 1 and offset after the filter and sort parameters', () => {
     expect(build({ page: { limit: 10, offset: 20 } })).toEqual({
@@ -241,7 +241,7 @@ describe('Postgres paging query', () => {
     };
 
     const more = await run(3, { page: { limit: 2, offset: 4 } });
-    expect(more.select?.params.slice(2)).toEqual([3, 4]);
+    expect(more.select?.params.slice(2)).toEqual([3, 4, USER]);
     expect(ids(more.result.rows)).toEqual(['r0', 'r1']);
     expect(more.result.nextOffset).toBe(6);
     const last = await run(2, { page: { limit: 2, offset: 4 } });

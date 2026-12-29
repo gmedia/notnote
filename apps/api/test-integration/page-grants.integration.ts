@@ -1014,3 +1014,228 @@ test('database grant revoke over Postgres RLS', { timeout: 120_000 }, async () =
     }
   }
 });
+
+test('page access rules over Postgres RLS', { timeout: 180_000 }, async (t) => {
+  const baseAdmin = requireEnv('DATABASE_ADMIN_URL');
+  const testDb = `notnote_api_rules_it_${randomBytes(6).toString('hex')}`;
+  const appU = dbUrl(requireEnv('DATABASE_URL'), testDb);
+  const admU = dbUrl(baseAdmin, testDb);
+  const maint = new Pool({ connectionString: baseAdmin, max: 1 });
+  const adminPool = new Pool({ connectionString: admU, max: 4 });
+  const poolErrors: Error[] = [];
+  for (const p of [maint, adminPool]) p.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  const stdout = new Out();
+  const errOut = new Out();
+  let srvDone: Promise<number> | undefined;
+  try {
+    await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+    await applyMigrations(adminPool);
+    const env = { API_PORT: '0', DATABASE_URL: appU, DATABASE_ADMIN_URL: admU };
+    srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
+    let base = '';
+    for (let i = 0; i < 200 && base === ''; i += 1) {
+      base = /Listening on (http:\/\/[^\s]+)/.exec(stdout.text)?.[1] ?? '';
+      if (base === '') await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.notEqual(base, '', 'server must print Listening URL');
+    const [uA, uB, ws] = [randomUUID(), randomUUID(), randomUUID()];
+    await adminPool.query('INSERT INTO workspaces (id, name, slug) VALUES ($1,$2,$3)', [
+      ws,
+      'W',
+      ws,
+    ]);
+    for (const u of [uA, uB]) {
+      const userSql = 'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1,$2,$3)';
+      await adminPool.query(userSql, [u, `stub:${u}`, 'U']);
+      await adminPool.query('INSERT INTO memberships (workspace_id, user_id) VALUES ($1,$2)', [
+        ws,
+        u,
+      ]);
+    }
+    const call = (user: string, method: string, path: string, body?: unknown) =>
+      req(base, `Bearer stub:${user}`, method, path, body);
+    const codeOf = (r: Res) => {
+      const error = (r.json() as { error?: { code?: string } | string } | null)?.error;
+      return typeof error === 'string' ? error : error?.code;
+    };
+    const mk = async (title: string, parentId: string | null = null) =>
+      ((await st(call(uA, 'POST', pagesUrl(ws), { title, parentId }), 201)).json() as PageShape).id;
+    const put = (user: string, page: string, target: string, level: AccessLevel) =>
+      call(user, 'PUT', putUrl(ws, page, target), { level });
+    const revoke = (user: string, page: string, target: string) =>
+      call(user, 'DELETE', putUrl(ws, page, target));
+    const levelsOf = async (page: string) =>
+      (
+        await adminPool.query<{ user_id: string; level: string }>(
+          'SELECT user_id, level FROM grants WHERE page_id = $1 ORDER BY level',
+          [page],
+        )
+      ).rows.map((r) => [r.user_id, r.level]);
+    /** Runs `before`, starts the requests, lets them wait, then runs `after` and commits first. */
+    const during = async (
+      before: readonly (readonly [string, readonly unknown[]])[],
+      requests: () => Promise<Res>[],
+      after: readonly (readonly [string, readonly unknown[]])[] = [],
+    ) => {
+      const holder = await adminPool.connect();
+      try {
+        await holder.query('BEGIN');
+        for (const [sql, params] of before) await holder.query(sql, [...params]);
+        const running = requests();
+        const waiting =
+          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'";
+        let blocked = 0;
+        for (let i = 0; i < 200 && blocked !== running.length; i += 1) {
+          await new Promise((r) => setTimeout(r, 25));
+          blocked = Number((await maint.query<{ n: number }>(waiting, [testDb])).rows[0]?.n);
+        }
+        assert.equal(blocked, running.length, 'every request must wait for the lock');
+        for (const [sql, params] of after) await holder.query(sql, [...params]);
+        await holder.query('COMMIT');
+        return await Promise.all(running);
+      } finally {
+        await holder.query('ROLLBACK');
+        holder.release();
+      }
+    };
+
+    await t.test('a revocation that commits first wins over a waiting grant change', async () => {
+      for (const send of [
+        (page: string) => put(uB, page, uB, 'manage'),
+        (page: string) => revoke(uB, page, uB),
+      ]) {
+        const page = await mk('revoked');
+        await st(put(uA, page, uB, 'manage'), 200);
+        const [late] = await during(
+          [
+            ['SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [ws]],
+            ["UPDATE grants SET level = 'none' WHERE page_id = $1 AND user_id = $2", [page, uB]],
+          ],
+          () => [send(page)],
+        );
+        assert.ok(late);
+        assert.deepEqual([late.status, late.json()], [403, FORBIDDEN]);
+        assert.deepEqual(await levelsOf(page), [[uB, 'none']]);
+      }
+    });
+
+    await t.test('lists, search and breadcrumbs never show a page deleted meanwhile', async () => {
+      for (const read of [
+        () => call(uB, 'GET', pagesUrl(ws)),
+        () => call(uB, 'GET', `/v1/workspaces/${ws}/search?q=payroll`),
+      ]) {
+        const secret = await mk('Payroll secret');
+        await st(put(uA, secret, uB, 'none'), 200);
+        const [listed] = await during(
+          [['LOCK TABLE grants IN ACCESS EXCLUSIVE MODE', []]],
+          () => [read()],
+          // The grant that hides the page goes with it.
+          [['DELETE FROM pages WHERE id = $1', [secret]]],
+        );
+        assert.equal(listed?.status, 200);
+        assert.ok(!listed.text.includes('Payroll') && !listed.text.includes(secret), listed.text);
+      }
+      const secret = await mk('Payroll parent');
+      await st(put(uA, secret, uB, 'none'), 200);
+      const [crumbs] = await during(
+        [['LOCK TABLE grants IN ACCESS EXCLUSIVE MODE', []]],
+        () => [call(uB, 'GET', `/v1/workspaces/${ws}/pages/${secret}/breadcrumbs`)],
+        [['DELETE FROM pages WHERE id = $1', [secret]]],
+      );
+      assert.ok(crumbs);
+      assert.deepEqual([crumbs.status, codeOf(crumbs)], [404, 'page_not_found']);
+      const child = await mk('Leaf', await mk('Middle', await mk('Top')));
+      const path = `/v1/workspaces/${ws}/pages/${child}/breadcrumbs`;
+      const { ancestors } = (await st(call(uB, 'GET', path), 200)).json() as {
+        ancestors: PageShape[];
+      };
+      assert.deepEqual(
+        ancestors.map((a) => a.title),
+        ['Top', 'Middle'],
+      );
+    });
+
+    await t.test('a manager cannot give up manage on the same page or database', async () => {
+      const top = await mk('restricted');
+      const child = await mk('managed', top);
+      await st(put(uA, child, uA, 'manage'), 200);
+      await st(put(uB, top, uA, 'read'), 200);
+      const before = await levelsOf(child);
+      for (const attempt of [
+        ...(['none', 'read', 'comment', 'edit'] as const).map((l) => () => put(uA, child, uA, l)),
+        () => revoke(uA, child, uA),
+      ]) {
+        const refused = await st(attempt(), 409);
+        assert.equal(codeOf(refused), 'manager_required');
+        assert.deepEqual(await levelsOf(child), before);
+      }
+      await st(put(uB, child, uA, 'edit'), 200);
+      await forbid(put(uA, child, uA, 'manage'));
+
+      const free = await mk('free');
+      await st(put(uA, free, uA, 'manage'), 200);
+      await st(revoke(uA, free, uA), 204);
+
+      const body = { title: 'D', properties: [{ name: 'Name', type: 'title' }] };
+      const made = await st(call(uA, 'POST', `/v1/workspaces/${ws}/databases`, body), 201);
+      const { id } = made.json() as { id: string };
+      const own = `/v1/workspaces/${ws}/databases/${id}/grants/${uA}`;
+      const refused = await st(call(uA, 'PUT', own, { level: 'none' }), 409);
+      assert.equal(codeOf(refused), 'manager_required');
+      const list = await st(call(uA, 'GET', `/v1/workspaces/${ws}/databases/${id}/grants`), 200);
+      assert.deepEqual(list.json(), { grants: [] });
+      await st(call(uB, 'PUT', own, { level: 'read' }), 200);
+      await forbid(call(uA, 'PUT', own, { level: 'manage' }));
+    });
+
+    await t.test('a rename does not return the ID of a hidden parent', async () => {
+      const top = await mk('hidden top');
+      const middle = await mk('hidden middle', top);
+      const child = await mk('shared child', middle);
+      await st(put(uA, top, uB, 'none'), 200);
+      await st(put(uA, child, uB, 'edit'), 200);
+      const renamed = await st(call(uB, 'PATCH', pgUrl(child), { title: 'new' }), 200);
+      assert.deepEqual(renamed.json(), { id: child, title: 'new', parentId: null, kind: 'page' });
+      const seen = await st(call(uA, 'PATCH', pgUrl(child), { title: 'new' }), 200);
+      assert.equal((seen.json() as PageShape).parentId, middle);
+    });
+
+    await t.test('new titles and workspace names are limited, stored titles are not', async () => {
+      const long = 'x'.repeat(5_000);
+      const page = await mk('short');
+      const folder = await mk('folder');
+      await adminPool.query('UPDATE pages SET title = $2 WHERE id = $1', [page, long]);
+      const titles = (await st(call(uA, 'GET', pagesUrl(ws)), 200)).json() as PageShape[];
+      assert.equal(titles.find((p) => p.id === page)?.title, long);
+      const moved = await st(call(uA, 'PATCH', pgUrl(page), { parentId: folder }), 200);
+      assert.equal((moved.json() as PageShape).title, long);
+      for (const [method, path] of [
+        ['PATCH', pgUrl(page)],
+        ['POST', pagesUrl(ws)],
+      ] as const) {
+        const tooLong = await st(call(uA, method, path, { title: 'x'.repeat(501) }), 400);
+        assert.equal(codeOf(tooLong), 'invalid_body');
+      }
+      await st(call(uA, 'DELETE', pgUrl(page)), 204);
+      for (const [name, slug, status] of [
+        [200, 100, 201],
+        [201, 100, 400],
+        [200, 101, 400],
+      ] as const) {
+        const body = { name: 'n'.repeat(name), slug: randomUUID().padEnd(slug, 's') };
+        await st(call(uA, 'POST', '/v1/workspaces', body), status);
+      }
+    });
+    assert.equal(errOut.text, '');
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    if (srvDone !== undefined) {
+      signals.emit('SIGTERM');
+      assert.equal(await bounded(srvDone, 10_000), 0);
+    }
+    await adminPool.end();
+    await maint.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+    await maint.end();
+  }
+});

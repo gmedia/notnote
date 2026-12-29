@@ -1,6 +1,13 @@
 import type { AccessLevel } from '@notnote/permissions';
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Lengths of new values in UTF-16 code units. Longer values that are already stored stay valid. */
+export const MAX_PAGE_TITLE_LENGTH = 500;
+const MAX_WORKSPACE_NAME_LENGTH = 200;
+const MAX_WORKSPACE_SLUG_LENGTH = 100;
+export const INVALID_TITLE_MESSAGE = `title must be a string of at most ${MAX_PAGE_TITLE_LENGTH} characters without NUL characters`;
+export const INVALID_WORKSPACE_MESSAGE = `name and slug must be non-blank strings without NUL, name at most ${MAX_WORKSPACE_NAME_LENGTH} and slug at most ${MAX_WORKSPACE_SLUG_LENGTH} characters`;
+
 export type PageKind = 'page' | 'database_row';
 
 export interface WorkspaceDto {
@@ -97,12 +104,29 @@ export function isUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_PATTERN.test(value);
 }
 
-export function isValidTitle(value: unknown): value is string {
+/** A title that may already be stored; only new titles are limited in length. */
+export function isStoredTitle(value: unknown): value is string {
   return typeof value === 'string' && !value.includes('\u0000');
+}
+
+export function isValidTitle(value: unknown): value is string {
+  return isStoredTitle(value) && value.length <= MAX_PAGE_TITLE_LENGTH;
 }
 
 export function isValidWorkspaceField(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && !value.includes('\u0000');
+}
+
+export function isValidWorkspaceInput(input: {
+  readonly name?: unknown;
+  readonly slug?: unknown;
+}): input is CreateWorkspaceInput {
+  return (
+    isValidWorkspaceField(input.name) &&
+    input.name.length <= MAX_WORKSPACE_NAME_LENGTH &&
+    isValidWorkspaceField(input.slug) &&
+    input.slug.length <= MAX_WORKSPACE_SLUG_LENGTH
+  );
 }
 
 export function sortByCreatedThenId<T extends { readonly createdAt: string; readonly id: string }>(

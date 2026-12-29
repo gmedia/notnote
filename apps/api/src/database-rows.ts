@@ -1,6 +1,6 @@
 import { ACCESS_LEVELS, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
-import { isUuid } from './repository.js';
+import { MAX_PAGE_TITLE_LENGTH, isUuid } from './repository.js';
 
 export const DATABASE_PROPERTY_TYPES = [
   'title',
@@ -422,8 +422,13 @@ function isSelectLabel(v: unknown): v is string {
   return isCleanLength(v, 1, 100) && v.trim().length >= 1;
 }
 
+/** A row without a title has a page with an empty title, so the page may have one and the row not. */
+export function isValidRowPageTitle(title: string): boolean {
+  return isCleanLength(title, 0, MAX_PAGE_TITLE_LENGTH);
+}
+
 function isValidRowValue(type: string, v: unknown): boolean {
-  if (type === 'title') return isCleanLength(v, 1, 500);
+  if (type === 'title') return isCleanLength(v, 1, MAX_PAGE_TITLE_LENGTH);
   if (type === 'text') return isCleanLength(v, 0, 20_000);
   if (type === 'number') return typeof v === 'number' && Number.isFinite(v);
   if (type === 'checkbox') return typeof v === 'boolean';
@@ -1149,17 +1154,26 @@ function sortFragment(sort: ListRowsSort, bind: (v: unknown) => string): string 
   }
 }
 
-function selectRowsSql(
-  filters: readonly ValidatedListRowsFilter[],
-  sorts: readonly ListRowsSort[],
-  bind: (v: unknown) => string,
-): string {
-  const where = filters.map((filter) => ' AND ' + filterFragment(filter, bind)).join('');
-  const order = [...sorts.map((sort) => sortFragment(sort, bind)), 'r.id ASC'].join(', ');
-  return BASE_SQL + where + ' ORDER BY ' + order;
+/**
+ * Keeps out every row whose page has the effective level `none` for the reader. `denied` holds the
+ * pages with that level: it starts at the pages with a `none` grant and at the row pages of databases
+ * with one, and follows child pages until one has a grant of its own, as `chainLevelsWithDatabases`
+ * does. A denied row page without child pages is left out, because its database is closed anyway.
+ *
+ * Without a `none` grant there is nothing to visit, and otherwise each denied page costs one index
+ * lookup. `OFFSET 0` and `unnest(ARRAY(...))` are there to keep it that way: the planner guesses far
+ * too many rows for a recursive query, and would then read all pages again for every level of the tree.
+ */
+function visibleRowSql(reader: string): string {
+  const withoutOwnGrant = (page: string): string =>
+    `NOT EXISTS (SELECT 1 FROM grants o WHERE o.workspace_id = $1 AND o.page_id = ${page} AND o.user_id = ${reader})`;
+  const deniedPages = `SELECT g.page_id FROM grants g WHERE g.workspace_id = $1 AND g.user_id = ${reader} AND g.level = 'none' AND g.page_id IS NOT NULL`;
+  const deniedDatabases = `SELECT dr.page_id FROM grants dg JOIN data_sources ds ON ds.workspace_id = $1 AND ds.database_id = dg.database_id JOIN rows dr ON dr.workspace_id = $1 AND dr.data_source_id = ds.id WHERE dg.workspace_id = $1 AND dg.user_id = ${reader} AND dg.level = 'none' AND EXISTS (SELECT 1 FROM pages c WHERE c.workspace_id = $1 AND c.parent_id = dr.page_id) AND ${withoutOwnGrant('dr.page_id')}`;
+  const children = `SELECT p.id FROM pages p WHERE p.workspace_id = $1 AND p.parent_id = d.id AND ${withoutOwnGrant('p.id')} OFFSET 0`;
+  return ` AND r.page_id NOT IN (SELECT unnest(ARRAY(WITH RECURSIVE denied (id) AS (SELECT unnest(ARRAY(${deniedPages} UNION ALL ${deniedDatabases})) UNION SELECT c.id FROM denied d CROSS JOIN LATERAL (${children}) c) SELECT id FROM denied)))`;
 }
 
-/** Binds `limit + 1` (the extra row only tells that more exist) and `offset` as the last parameters. */
+/** Binds `limit + 1` (the extra row only tells that more exist) and `offset`. */
 function limitSql(page: ListRowsPage | undefined, bind: (v: unknown) => string): string {
   if (page === undefined) return ' LIMIT 200';
   const limit = bind(page.limit + 1);
@@ -1170,43 +1184,43 @@ function limitSql(page: ListRowsPage | undefined, bind: (v: unknown) => string):
 /**
  * Builds the row query of a saved view: every filter joined with `AND`, the sorts in stored order,
  * and `r.id ASC` once as the last tie-break. Placeholders are `$1` = `wsId`, `$2` = `dsId`, then the
- * filter parameters, then one key parameter per sort, then the page parameters of `limitSql`.
+ * filter key/value parameters (key only for `is_empty`/`is_not_empty`), then one key parameter per
+ * sort, then the page parameters of `limitSql`, then `readerId`. Key placeholders are bound once and
+ * reused, so the highest `$n` always equals `params.length`.
+ *
+ * The query leaves out rows whose page the reader may not read. This happens before sorting and
+ * paging, so a page is always full and hidden rows leave no gap. `null` shows every row; stores must
+ * pass the caller.
  */
 export function buildViewRowsSql(
   wsId: string,
   dsId: string,
   query: ValidatedViewRowsQuery,
+  readerId: string | null,
 ): CompiledListRowsSql {
   const params: unknown[] = [wsId, dsId];
   const bind = (v: unknown): string => {
     params.push(v);
     return '$' + String(params.length);
   };
-  const sql = selectRowsSql(query.filters, query.sorts, bind);
-  return { sql: sql + limitSql(query.page, bind), params };
+  const where = query.filters.map((filter) => ' AND ' + filterFragment(filter, bind)).join('');
+  const order = [...query.sorts.map((sort) => sortFragment(sort, bind)), 'r.id ASC'].join(', ');
+  const limit = limitSql(query.page, bind);
+  const visible = readerId === null ? '' : visibleRowSql(bind(readerId));
+  return { sql: BASE_SQL + where + visible + ' ORDER BY ' + order + limit, params };
 }
 
-/**
- * Builds parameterized list SQL starting from `params = [wsId, dsId]`.
- * Placeholders map to `params` in push order: `$1` = `wsId`, `$2` = `dsId`, then filter key/value
- * parameters (key only for `is_empty`/`is_not_empty`), then the sort key parameter, then
- * `limit + 1` and `offset` when a page is requested (the extra row only tells that more exist).
- * Key placeholders are bound once and reused in SQL so max `$n` always equals `params.length`.
- */
+/** The same query for the one optional filter and sort of a row list. */
 export function buildListRowsSql(
   wsId: string,
   dsId: string,
-  query: ValidatedListRowsQuery,
+  { filter, sort, page }: ValidatedListRowsQuery,
+  readerId: string | null,
 ): CompiledListRowsSql {
-  const params: unknown[] = [wsId, dsId];
-  const bind = (v: unknown): string => {
-    params.push(v);
-    return '$' + String(params.length);
+  const query: ValidatedViewRowsQuery = {
+    filters: filter === undefined ? [] : [filter],
+    sorts: sort === undefined ? [] : [sort],
+    ...(page === undefined ? {} : { page }),
   };
-  const sql = selectRowsSql(
-    query.filter === undefined ? [] : [query.filter],
-    query.sort === undefined ? [] : [query.sort],
-    bind,
-  );
-  return { sql: sql + limitSql(query.page, bind), params };
+  return buildViewRowsSql(wsId, dsId, query, readerId);
 }

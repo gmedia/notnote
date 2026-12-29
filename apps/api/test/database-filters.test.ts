@@ -335,7 +335,7 @@ describe('buildListRowsSql dynamic parameters and literal safety', () => {
       filter: { prop: 'Tags', op: 'is_not_empty', value: '' },
       sort: { prop: 'Score', order: 'asc' },
     });
-    const a = buildListRowsSql(wsId, dsId, qNotEmpty);
+    const a = buildListRowsSql(wsId, dsId, qNotEmpty, null);
     expect(a.params).toEqual([wsId, dsId, 'Tags', 'Score']);
     expectDensePlaceholders(a.sql, a.params);
     expect(a.sql).toBe(
@@ -346,7 +346,7 @@ describe('buildListRowsSql dynamic parameters and literal safety', () => {
       filter: { prop: 'Score', op: 'gte', value: '5' },
       sort: { prop: 'Score', order: 'desc' },
     });
-    const b = buildListRowsSql(wsId, dsId, qGte);
+    const b = buildListRowsSql(wsId, dsId, qGte, null);
     expect(b.params).toEqual([wsId, dsId, 'Score', '5', 'Score']);
     expectDensePlaceholders(b.sql, b.params);
     expect(b.sql).toContain(
@@ -356,12 +356,12 @@ describe('buildListRowsSql dynamic parameters and literal safety', () => {
     const qIsEmpty = validateListRowsQuery(TYPES, {
       filter: { prop: 'Due', op: 'is_empty', value: 'ignored-value' },
     });
-    const c = buildListRowsSql(wsId, dsId, qIsEmpty);
+    const c = buildListRowsSql(wsId, dsId, qIsEmpty, null);
     expect(c.params).toEqual([wsId, dsId, 'Due']);
     expect(c.sql).toContain("AND (r.values -> $3 IS NULL OR r.values ->> $3 = '')");
     expectDensePlaceholders(c.sql, c.params);
 
-    const none = buildListRowsSql(wsId, dsId, {});
+    const none = buildListRowsSql(wsId, dsId, {}, null);
     expect(none.params).toEqual([wsId, dsId]);
     expect(none.sql).toBe(
       'SELECT r.id, r.page_id, r.values FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2 ORDER BY r.id ASC LIMIT 200',
@@ -393,7 +393,7 @@ describe('buildListRowsSql dynamic parameters and literal safety', () => {
       ],
     ];
     for (const [q, frag] of cases) {
-      const out = buildListRowsSql(wsId, dsId, validateListRowsQuery(TYPES, q));
+      const out = buildListRowsSql(wsId, dsId, validateListRowsQuery(TYPES, q), null);
       expect(out.sql).toContain('AND ' + frag + ' ORDER BY');
       expectDensePlaceholders(out.sql, out.params);
       expect(out.sql.endsWith(' LIMIT 200')).toBe(true);
@@ -406,6 +406,7 @@ describe('buildListRowsSql dynamic parameters and literal safety', () => {
         wsId,
         dsId,
         validateListRowsQuery(TYPES, { filter: { prop: 'Notes', op: 'contains', value: evil } }),
+        null,
       );
       expect(out.sql).not.toContain(evil);
       expect(out.params).toEqual([wsId, dsId, 'Notes', evil]);

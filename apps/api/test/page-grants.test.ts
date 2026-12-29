@@ -31,7 +31,7 @@ import {
   MEMBERSHIP_SQL,
   PAGE_ID_SQL,
   UPDATE_PAGE_SQL,
-  WORKSPACE_USER_GRANTS_SQL,
+  PAGES_WITH_LEVELS_SQL,
   createPostgresWorkspacePageStore,
   shouldEnforcePageGrants as enforceGrants,
 } from '../src/postgres-store';
@@ -170,10 +170,10 @@ function wirePool() {
     [MEMBERSHIP_SQL]: (p) => (members[String(p[0])]?.includes(String(p[1])) ? [{ one: 1 }] : []),
     [PAGE_ID_SQL]: (p) => (wsOf.get(String(p[1])) === String(p[0]) ? [{ id: p[1] }] : []),
     [CHAIN_GRANTS_CTE_SQL]: (p) => chain(String(p[0]), String(p[1]), String(p[2])),
-    [WORKSPACE_USER_GRANTS_SQL]: (p) =>
-      [...grants]
-        .filter(([id, m]) => wsOf.get(id) === String(p[0]) && m.has(String(p[1])))
-        .map(([id, m]) => ({ page_id: id, level: m.get(String(p[1])) ?? null })),
+    [PAGES_WITH_LEVELS_SQL]: (p) =>
+      [...wsOf.keys()]
+        .filter((id) => wsOf.get(id) === String(p[0]))
+        .map((id) => ({ ...pageRow(id), level: grants.get(id)?.get(String(p[1])) ?? null })),
     [ALL_PAGES_SQL]: (p) =>
       [...wsOf.keys()].filter((id) => wsOf.get(id) === String(p[0])).map(pageRow),
     [CHILD_PAGE_SQL]: (p) =>
@@ -489,11 +489,11 @@ describe('page grants', () => {
     const sixCtx = await startServer({ store: six });
     expect((await put(sixCtx, U_M, pid, U_B, { level: 'read' })).status).toBe(404);
   });
-  it('self-revocation, seed/runtime guards, cascade on delete, alice and mixed case', async () => {
+  it('self-revocation is refused, seed/runtime guards, cascade on delete, alice and mixed case', async () => {
     const ctx = await fixture();
-    await grant(ctx, ctx.L, U_M, 'none');
-    await forbid(patch(ctx, U_M, ctx.L, { title: 'self-denied' }));
-    await forbid(put(ctx, U_M, ctx.L, U_B, { level: 'edit' }));
+    await codeIs(put(ctx, U_M, ctx.L, U_M, { level: 'none' }), 'manager_required');
+    await ok(patch(ctx, U_M, ctx.L, { title: 'still-manager' }), 200);
+    await ok(put(ctx, U_M, ctx.L, U_B, { level: 'edit' }), 200);
     const fixed = hex(123);
     const cOpts = { createId: () => fixed, workspaces: [ws(W_A, [U_M, U_B])] };
     const store = createInMemoryWorkspacePageStore(cOpts);
@@ -575,7 +575,7 @@ describe('page grants', () => {
       createInMemoryWorkspacePageStore({ workspaces: [ws(W_A, [U_M])], grants: badSeed });
     expect(mkBad).toThrowError(NotNoteError);
   });
-  it('secure default enforces on wire clients via plain pool wrappers without instanceof, with explicit opt-out', async () => {
+  it('secure default enforces for every client, with explicit opt-out', async () => {
     const w = wirePool();
     const wireC = w.client as unknown as PoolClient;
     const legacyC = {
@@ -583,7 +583,7 @@ describe('page grants', () => {
       release: () => {},
     } as unknown as PoolClient;
     expect([enforceGrants(wireC), enforceGrants(wireC, false)]).toEqual([true, false]);
-    expect([enforceGrants(legacyC), enforceGrants(legacyC, true)]).toEqual([false, true]);
+    expect([enforceGrants(legacyC), enforceGrants(legacyC, true)]).toEqual([true, true]);
     const [n, nc, eg, rp, cp, f] = Array.from({ length: 6 }, randomUUID);
     w.addChain(n, nc, eg);
     for (const p of [rp, cp, f]) w.addPage(p, null);
@@ -593,7 +593,7 @@ describe('page grants', () => {
     w.setGrant(cp, 'comment');
     const pgS = createPostgresWorkspacePageStore({ pool: w.pool, adminPool: w.adminPool });
     expect((await pgS.listPages(U_B, W_A)).map((p) => p.id).sort()).toEqual([cp, f, rp].sort());
-    expect(w.sqls).toContain(WORKSPACE_USER_GRANTS_SQL);
+    expect(w.sqls).toEqual([MEMBERSHIP_SQL, PAGES_WITH_LEVELS_SQL]);
     w.sqls.length = 0;
     await rejectsCode(pgS.updatePage(U_B, rp, { title: 'no' }), 'forbidden');
     await rejectsCode(pgS.updatePage(U_B, rp, { parentId: randomUUID() }), 'forbidden');

@@ -6,8 +6,7 @@ import { createInMemoryWorkspacePageStore } from '../src/in-memory-store';
 import {
   ALL_PAGES_SQL,
   MEMBERSHIP_SQL,
-  PAGE_BREADCRUMBS_SQL,
-  WORKSPACE_USER_GRANTS_SQL,
+  PAGES_WITH_LEVELS_SQL,
   createPostgresWorkspacePageStore,
 } from '../src/postgres-store';
 import type { PageDto, WorkspacePageStore } from '../src/repository';
@@ -382,19 +381,6 @@ function fakePgCrumbs(opts: {
   const queries: { sql: string; params: unknown[] }[] = [];
   const releases: boolean[] = [];
   const rows = (r: Record<string, unknown>[]) => ({ rows: r });
-  const depthOf = (ws: string, pageId: string, ancestorId: string): number => {
-    const byId = new Map(opts.pages.filter((p) => p.workspace_id === ws).map((p) => [p.id, p]));
-    let cur = byId.get(pageId)?.parent_id ?? null;
-    let d = 0;
-    const seen = new Set<string>();
-    while (cur !== null && !seen.has(cur)) {
-      seen.add(cur);
-      d += 1;
-      if (cur === ancestorId) return d;
-      cur = byId.get(cur)?.parent_id ?? null;
-    }
-    return 0;
-  };
   const client = {
     connection: { stream: { write: () => true } },
     query: async (sql: string, params: unknown[] = []) => {
@@ -415,43 +401,19 @@ function fakePgCrumbs(opts: {
             .map((p) => ({ id: p.id, title: p.title, parent_id: p.parent_id, kind: p.kind })),
         );
       }
-      if (sql === WORKSPACE_USER_GRANTS_SQL) {
+      if (sql === PAGES_WITH_LEVELS_SQL) {
         const ws = String(params[0]).toLowerCase();
         const uid = String(params[1]);
-        const out: Record<string, unknown>[] = [];
-        for (const [pid, byUser] of opts.grantsByWs?.get(ws) ?? []) {
-          const level = byUser.get(uid);
-          if (level !== undefined) out.push({ page_id: pid, level });
-        }
-        return rows(out);
-      }
-      if (sql === PAGE_BREADCRUMBS_SQL) {
-        const ws = String(params[0]).toLowerCase();
-        const pid = String(params[1]).toLowerCase();
-        const byId = new Map(opts.pages.filter((p) => p.workspace_id === ws).map((p) => [p.id, p]));
-        const found: {
-          id: string;
-          title: string;
-          parent_id: string | null;
-          kind: string;
-          depth: number;
-        }[] = [];
-        for (const p of opts.pages) {
-          if (p.workspace_id !== ws || p.id === pid) continue;
-          const d = depthOf(ws, pid, p.id);
-          if (d > 0) {
-            found.push({
+        return rows(
+          opts.pages
+            .filter((p) => p.workspace_id === ws)
+            .map((p) => ({
               id: p.id,
-              title: byId.get(p.id)?.title ?? p.title,
+              title: p.title,
               parent_id: p.parent_id,
               kind: p.kind,
-              depth: d,
-            });
-          }
-        }
-        found.sort((a, b) => b.depth - a.depth || (a.id < b.id ? -1 : 1));
-        return rows(
-          found.map((f) => ({ id: f.id, title: f.title, parent_id: f.parent_id, kind: f.kind })),
+              level: opts.grantsByWs?.get(ws)?.get(p.id)?.get(uid) ?? null,
+            })),
         );
       }
       throw new Error('Unexpected SQL in fake pool: ' + sql);
@@ -472,7 +434,7 @@ function fakePgCrumbs(opts: {
   return { pool, adminPool, queries, releases };
 }
 
-it('Postgres store queries page_ancestors root-first under RLS with listPages visibility parity', async () => {
+it('Postgres store reads ancestors root-first in one statement under RLS with listPages visibility parity', async () => {
   const ws = randomUUID();
   const otherWs = randomUUID();
   const uA = randomUUID();
@@ -532,10 +494,6 @@ it('Postgres store queries page_ancestors root-first under RLS with listPages vi
     expect(aList.some((p) => p.id === item.id)).toBe(true);
   }
 
-  expect(PAGE_BREADCRUMBS_SQL).toContain('ORDER BY a.depth DESC');
-  expect(PAGE_BREADCRUMBS_SQL).toContain('a.ancestor_id <> $2');
-  expect(PAGE_BREADCRUMBS_SQL).toContain('p.workspace_id = a.workspace_id');
-
   await expect(fn.call(store, uB, ws, root.id)).rejects.toMatchObject({ code: 'page_not_found' });
   f.queries.length = 0;
   await expect(fn.call(store, uB, ws, grand.id)).rejects.toMatchObject({ code: 'page_not_found' });
@@ -543,15 +501,12 @@ it('Postgres store queries page_ancestors root-first under RLS with listPages vi
     'BEGIN',
     SET_WORKSPACE_SQL,
     MEMBERSHIP_SQL,
-    ALL_PAGES_SQL,
-    WORKSPACE_USER_GRANTS_SQL,
+    PAGES_WITH_LEVELS_SQL,
     'ROLLBACK',
   ]);
-  expect(f.queries.some((q) => q.sql === PAGE_BREADCRUMBS_SQL)).toBe(false);
 
   f.queries.length = 0;
   await expect(fn.call(store, uB, ws, child.id)).rejects.toMatchObject({ code: 'page_not_found' });
-  expect(f.queries.some((q) => q.sql === PAGE_BREADCRUMBS_SQL)).toBe(false);
 
   const noAclStore = createPostgresWorkspacePageStore({
     pool: f.pool,
@@ -563,14 +518,13 @@ it('Postgres store queries page_ancestors root-first under RLS with listPages vi
   f.queries.length = 0;
   const unfiltered = await noAclFn.call(noAclStore, uB, ws, grand.id);
   expect(unfiltered.map((p) => p.id)).toEqual([root.id, child.id]);
-  expect(f.queries.some((q) => q.sql === WORKSPACE_USER_GRANTS_SQL)).toBe(false);
+  expect(f.queries.some((q) => q.sql === PAGES_WITH_LEVELS_SQL)).toBe(false);
   expect((await noAclStore.listPages(uB, ws)).some((p) => p.id === grand.id)).toBe(true);
 
   f.queries.length = 0;
   await expect(fn.call(store, uA, ws, foreign.id)).rejects.toMatchObject({
     code: 'page_not_found',
   });
-  expect(f.queries.some((q) => q.sql === PAGE_BREADCRUMBS_SQL)).toBe(false);
 
   f.queries.length = 0;
   await expect(fn.call(store, randomUUID(), ws, grand.id)).rejects.toMatchObject({

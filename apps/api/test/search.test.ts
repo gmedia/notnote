@@ -10,9 +10,8 @@ import {
 } from '../src/in-memory-store';
 import type { PageDto, WorkspacePageStore } from '../src/repository';
 import {
-  ALL_PAGES_SQL,
   MEMBERSHIP_SQL,
-  WORKSPACE_USER_GRANTS_SQL,
+  PAGES_WITH_LEVELS_SQL,
   createPostgresWorkspacePageStore,
 } from '../src/postgres-store';
 import { createApiServer } from '../src/server';
@@ -405,8 +404,9 @@ function fakePgSearch(opts: {
         const ok = opts.isMember === undefined ? member : opts.isMember;
         return rows(ok ? [{ one: 1 }] : []);
       }
-      if (sql === ALL_PAGES_SQL) {
+      if (sql === PAGES_WITH_LEVELS_SQL) {
         const ws = String(params[0]).toLowerCase();
+        const uid = String(params[1]);
         return rows(
           opts.pages
             .filter((r) => r.workspace_id.toLowerCase() === ws)
@@ -415,18 +415,9 @@ function fakePgSearch(opts: {
               title: r.title,
               parent_id: r.parent_id,
               kind: r.kind,
+              level: opts.grantsByWs?.get(ws)?.get(r.id)?.get(uid) ?? null,
             })),
         );
-      }
-      if (sql === WORKSPACE_USER_GRANTS_SQL) {
-        const ws = String(params[0]).toLowerCase();
-        const uid = String(params[1]);
-        const out: Record<string, unknown>[] = [];
-        for (const [pid, byUser] of opts.grantsByWs?.get(ws) ?? []) {
-          const level = byUser.get(uid);
-          if (level !== undefined) out.push({ page_id: pid, level });
-        }
-        return rows(out);
       }
       throw new Error('Unexpected SQL in fake pool: ' + sql);
     },
@@ -531,8 +522,7 @@ it('Postgres searchPages mirrors listPages SQL/ACL visibility, excludes database
     'BEGIN',
     SET_WORKSPACE_SQL,
     MEMBERSHIP_SQL,
-    ALL_PAGES_SQL,
-    WORKSPACE_USER_GRANTS_SQL,
+    PAGES_WITH_LEVELS_SQL,
     'COMMIT',
   ]);
   for (const q of f.queries) {
@@ -569,7 +559,7 @@ it('Postgres searchPages rejects bad workspace UUID before connect and non-membe
     MEMBERSHIP_SQL,
     'ROLLBACK',
   ]);
-  expect(f.queries.some((q) => q.sql === ALL_PAGES_SQL)).toBe(false);
+  expect(f.queries.some((q) => q.sql === PAGES_WITH_LEVELS_SQL)).toBe(false);
   expect(f.releases).toEqual([false]);
 });
 

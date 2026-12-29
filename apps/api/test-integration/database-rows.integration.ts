@@ -3,6 +3,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { applyMigrations, withWorkspaceTransaction } from '@notnote/db-engine';
+import { buildListRowsSql } from '../dist/database-rows.js';
+import { DATA_SOURCE_ID_SQL } from '../dist/postgres-database-rows-store.js';
 const WS_SQL = 'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)';
 const MEM_SQL = 'INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)';
 const CNT = 'SELECT count(*)::int AS c FROM ';
@@ -10,8 +12,13 @@ const p = (name: string, type: string) => ({ name, type });
 const mkVal = (t: string, b: string, n: number, c: boolean) => ({
   values: { T: t, B: b, N: n, C: c },
 });
-import { Pool } from 'pg';
-import { DATABASE_PROPERTY_TYPES, resolveStubUserId, runServer } from '../dist/index.js';
+import { Pool, type PoolClient } from 'pg';
+import {
+  DATABASE_PROPERTY_TYPES,
+  createPostgresWorkspacePageStore,
+  resolveStubUserId,
+  runServer,
+} from '../dist/index.js';
 import {
   DELETE_CASES,
   DELETE_PROPS,
@@ -5766,3 +5773,528 @@ test('database property delete over Postgres RLS', { timeout: 120_000 }, async (
     await maint.end();
   }
 });
+
+type AccessUser = 'owner' | 'guest';
+type AccessReply = { status: number; text: string; json: unknown; code: string | undefined };
+type AccessContext = {
+  readonly ws: string;
+  readonly uid: Readonly<Record<AccessUser, string>>;
+  readonly adminPool: Pool;
+  readonly pages: ReturnType<typeof createPostgresWorkspacePageStore>;
+  call(who: AccessUser, method: string, path: string, body?: unknown): Promise<AccessReply>;
+  /** Runs `change` while a request waits for the lock taken by `lock`, then lets it continue. */
+  readonly appPool: Pool;
+  duringLock(
+    lock: readonly [sql: string, params: readonly unknown[]],
+    requests: () => Promise<AccessReply>[],
+    change: (holder: PoolClient) => Promise<unknown>,
+  ): Promise<AccessReply[]>;
+};
+
+/** A migrated database with one workspace, a server on it, and the members `owner` and `guest`. */
+async function withAccessServer(run: (context: AccessContext) => Promise<void>): Promise<void> {
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_rowacc_it_' + randomBytes(6).toString('hex');
+  const env = {
+    API_PORT: '0',
+    DATABASE_URL: withDb(appBase, testDb),
+    DATABASE_ADMIN_URL: withDb(adminBase, testDb),
+  };
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: env.DATABASE_ADMIN_URL, max: 4 });
+  const appPool = new Pool({ connectionString: env.DATABASE_URL, max: 4 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  const [out, errs]: [string[], string[]] = [[], []];
+  let done: Promise<number> | undefined;
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    await applyMigrations(adminPool);
+    const uid = {
+      owner: resolveStubUserId('rowacc-owner'),
+      guest: resolveStubUserId('rowacc-guest'),
+    };
+    const ws = randomUUID();
+    await adminPool.query(WS_SQL, [ws, 'RowAccessWS', 'itra-' + ws.slice(0, 8)]);
+    for (const [name, id] of Object.entries(uid)) {
+      await adminPool.query(
+        'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)',
+        [id, 'stub:rowacc-' + name, name],
+      );
+      await adminPool.query(MEM_SQL, [ws, id]);
+    }
+    done = runServer({
+      env,
+      signals,
+      stdout: { write: (s: string) => void out.push(s) },
+      stderr: { write: (s: string) => void errs.push(s) },
+      stopLimitMs: 2_000,
+    });
+    for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
+    assert.ok(url !== '', 'server listening URL not found');
+    const call: AccessContext['call'] = async (who, method, path, body) => {
+      const res = await fetch(url + path, {
+        method,
+        headers: {
+          authorization: 'Bearer stub:rowacc-' + who,
+          'content-type': 'application/json',
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      const error = (json as { error?: { code?: string } | string } | undefined)?.error;
+      return {
+        status: res.status,
+        text,
+        json,
+        code: typeof error === 'string' ? error : error?.code,
+      };
+    };
+    const duringLock: AccessContext['duringLock'] = async ([sql, params], requests, change) => {
+      const waiting =
+        "SELECT count(*)::int AS c FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'";
+      const holder = await adminPool.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query(sql, [...params]);
+        const running = requests();
+        let blocked = 0;
+        for (let i = 0; i < 200 && blocked !== running.length; i += 1) {
+          await new Promise((r) => setTimeout(r, 25));
+          blocked = await countSql(maint, waiting, [testDb]);
+        }
+        assert.equal(blocked, running.length, 'every request must wait for the lock');
+        await change(holder);
+        await holder.query('COMMIT');
+        return await Promise.all(running);
+      } finally {
+        await holder.query('ROLLBACK');
+        holder.release();
+      }
+    };
+    const pages = createPostgresWorkspacePageStore({ pool: appPool, adminPool });
+    await run({ ws, uid, adminPool, appPool, pages, call, duringLock });
+    signals.emit('SIGTERM');
+    assert.equal(await done, 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    if (done !== undefined) {
+      signals.emit('SIGTERM');
+      await done;
+    }
+    await Promise.all([appPool.end(), adminPool.end()]);
+    await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+    await maint.end();
+  }
+}
+
+test('access to single row pages over Postgres RLS', { timeout: 180_000 }, async (t) => {
+  await withAccessServer(async ({ ws, uid, adminPool, pages, call, duringLock }) => {
+    const root = '/v1/workspaces/' + ws;
+    const made = async (path: string, body: unknown): Promise<Record<string, unknown>> => {
+      const r = await call('owner', 'POST', path, body);
+      assert.equal(r.status, 201, r.text);
+      return r.json as Record<string, unknown>;
+    };
+    const props = [p('Name', 'title'), p('Points', 'number'), p('Extra', 'text')];
+    const database = await made(dbP(ws), { title: 'Team', properties: props });
+    const src = root + '/data-sources/' + String(database['dataSourceId']);
+    const pageGrant = (pageId: unknown) =>
+      root + '/pages/' + String(pageId) + '/grants/' + uid.guest;
+    const databaseGrant = root + '/databases/' + String(database['id']) + '/grants/' + uid.guest;
+    const grant = async (path: string, level: string) =>
+      assert.equal((await call('owner', 'PUT', path, { level })).status, 200);
+    const folder = (await made(root + '/pages', { title: 'Folder' }))['id'];
+
+    // Points 0..11: every third row is hidden by its own grant, every third one by its folder.
+    const rows: RowDto[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const kind = ['open', 'denied', 'nested'][i % 3];
+      const values = { Name: kind + ' ' + String(i), Points: i, Extra: 'e' + String(i) };
+      const row = (await made(src + '/rows', { values })) as RowDto;
+      rows.push(row);
+      if (kind === 'denied') await grant(pageGrant(row.pageId), 'none');
+      if (kind !== 'nested') continue;
+      const moved = await call('owner', 'PATCH', '/v1/pages/' + row.pageId, { parentId: folder });
+      assert.equal(moved.status, 200, moved.text);
+    }
+    await grant(pageGrant(folder), 'none');
+    const view = (
+      await made(src + '/views', {
+        name: 'By points',
+        config: {
+          filters: [{ prop: 'Points', op: 'gte', value: '1' }],
+          sorts: [{ prop: 'Points', order: 'desc' }],
+        },
+      })
+    )['id'];
+    const viewRows = src + '/views/' + String(view) + '/rows';
+    const at = (index: number): RowDto => {
+      const row = rows[index];
+      assert.ok(row);
+      return row;
+    };
+    const rowPath = (index: number) => src + '/rows/' + at(index).id;
+    const points = (r: AccessReply) => rowsOf(r.json).map((row) => row.values['Points']);
+
+    await t.test('lists, views and pages contain no trace of hidden rows', async () => {
+      const list = await call('guest', 'GET', src + '/rows');
+      assert.deepEqual(points(list).sort(), [0, 3, 6, 9]);
+      assert.deepEqual(points(await call('guest', 'GET', viewRows)), [9, 6, 3]);
+      assert.equal(rowsOf((await call('owner', 'GET', src + '/rows')).json).length, 12);
+      const sorted = src + '/rows?sortProp=Points&order=asc&limit=2&offset=';
+      for (const [path, expected, nextOffset] of [
+        [sorted + '0', [0, 3], 2],
+        [sorted + '2', [6, 9], null],
+        [viewRows + '?limit=2', [9, 6], 2],
+        [viewRows + '?limit=2&offset=2', [3], null],
+        [src + '/rows?filterProp=Name&op=contains&value=denied&limit=1', [], null],
+        [src + '/rows?filterProp=Points&op=eq&value=2', [], undefined],
+      ] as const) {
+        const r = await call('guest', 'GET', path);
+        assert.deepEqual(points(r), expected, path);
+        assert.equal((r.json as { nextOffset?: number | null }).nextOffset, nextOffset, path);
+      }
+      for (const path of ['/rows', '/rows?limit=200', '/views/' + String(view) + '/rows']) {
+        const { text } = await call('guest', 'GET', src + path);
+        for (const row of rows.filter((_, i) => i % 3 !== 0))
+          for (const secret of [row.id, row.pageId, String(row.values['Name'])])
+            assert.ok(!text.includes(secret), path);
+      }
+    });
+
+    await t.test('a hidden row looks exactly like a missing one', async () => {
+      const before = (await adminPool.query('SELECT id, values FROM rows ORDER BY id')).rows;
+      const missing = src + '/rows/' + randomUUID();
+      for (const index of [1, 2])
+        for (const [method, body] of [
+          ['GET', undefined],
+          ['PATCH', { values: { Points: 5 } }],
+          ['PATCH', { nonsense: true }],
+          ['DELETE', undefined],
+        ] as const) {
+          const hidden = await call('guest', method, rowPath(index), body);
+          const absent = await call('guest', method, missing, body);
+          assert.deepEqual([hidden.status, hidden.code], [404, 'row_not_found'], method);
+          assert.equal(hidden.text, absent.text);
+        }
+      const after = (await adminPool.query('SELECT id, values FROM rows ORDER BY id')).rows;
+      assert.deepEqual(after, before);
+    });
+
+    await t.test('read and comment show a row but do not let it be changed', async () => {
+      for (const level of ['read', 'comment']) {
+        await grant(pageGrant(at(0).pageId), level);
+        assert.equal((await call('guest', 'GET', rowPath(0))).status, 200);
+        assert.ok(points(await call('guest', 'GET', src + '/rows')).includes(0));
+        for (const [method, body] of [
+          ['PATCH', { values: { Points: 5 } }],
+          ['PATCH', { nonsense: true }],
+          ['DELETE', undefined],
+        ] as const) {
+          const r = await call('guest', method, rowPath(0), body);
+          assert.deepEqual([r.status, r.code], [403, 'forbidden'], level + method);
+        }
+      }
+      await grant(pageGrant(at(0).pageId), 'edit');
+      const edited = await call('guest', 'PATCH', rowPath(0), { values: { Extra: 'mine' } });
+      assert.equal(edited.status, 200, edited.text);
+      // The grant on the row page is nearer than the one on the folder above it.
+      await grant(pageGrant(at(2).pageId), 'edit');
+      assert.equal((await call('guest', 'GET', rowPath(2))).status, 200);
+      assert.equal((await call('owner', 'DELETE', pageGrant(at(2).pageId))).status, 204);
+      assert.equal((await call('guest', 'GET', rowPath(2))).status, 404);
+    });
+
+    await t.test('a grant on a row page does not open its database', async () => {
+      await grant(databaseGrant, 'none');
+      for (const path of ['/rows', '/rows/' + at(0).id, '/views/' + String(view) + '/rows']) {
+        const r = await call('guest', 'GET', src + path);
+        assert.deepEqual([r.status, r.code], [404, 'data_source_not_found'], path);
+      }
+      await grant(databaseGrant, 'read');
+      assert.equal((await call('guest', 'PATCH', rowPath(0), { values: {} })).status, 403);
+      assert.equal((await call('owner', 'DELETE', databaseGrant)).status, 204);
+    });
+
+    await t.test('column changes reach hidden rows without mentioning them', async () => {
+      const renamed = await call('guest', 'PATCH', src + '/properties/Extra', { name: 'More' });
+      assert.deepEqual(renamed.json, { name: 'More', type: 'text', position: 2 });
+      const hidden = await call('owner', 'GET', rowPath(1));
+      assert.equal((hidden.json as RowDto).values['More'], 'e1');
+      const conflict = await call('guest', 'PATCH', src + '/properties/More', { name: 'Points' });
+      assert.deepEqual([conflict.status, conflict.code], [409, 'property_name_conflict']);
+      const used = await call('guest', 'DELETE', src + '/properties/Points');
+      assert.deepEqual([used.status, used.code], [409, 'property_in_use']);
+      const deleted = await call('guest', 'DELETE', src + '/properties/More');
+      assert.deepEqual([deleted.status, deleted.text], [204, '']);
+      const cleaned = await call('owner', 'GET', rowPath(1));
+      assert.deepEqual((cleaned.json as RowDto).values, { Name: 'denied 1', Points: 1 });
+      for (const { text } of [conflict, used])
+        for (const row of rows) assert.ok(!text.includes(row.id) && !text.includes('denied'));
+    });
+
+    await t.test('a change that waits sees a revocation committed in the meantime', async () => {
+      const deny = (index: number) => (holder: PoolClient) =>
+        holder.query(
+          "INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, 'none')",
+          [ws, at(index).pageId, uid.guest],
+        );
+      const [edit] = await duringLock(
+        ['SELECT id FROM rows WHERE id = $1 FOR UPDATE', [at(3).id]],
+        () => [call('guest', 'PATCH', rowPath(3), { values: { Points: 99 } })],
+        deny(3),
+      );
+      assert.deepEqual([edit?.status, edit?.code], [404, 'row_not_found']);
+      const [removal] = await duringLock(
+        ['SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [ws]],
+        () => [call('guest', 'DELETE', rowPath(6))],
+        deny(6),
+      );
+      assert.deepEqual([removal?.status, removal?.code], [404, 'row_not_found']);
+      const kept = await call('owner', 'GET', rowPath(3));
+      assert.equal((kept.json as RowDto).values['Points'], 3);
+      assert.equal((await call('owner', 'GET', rowPath(6))).status, 200);
+
+      // The grant on the row page stays, but the database is closed while the edit waits.
+      await grant(pageGrant(at(9).pageId), 'edit');
+      const [closed] = await duringLock(
+        ['SELECT id FROM rows WHERE id = $1 FOR UPDATE', [at(9).id]],
+        () => [call('guest', 'PATCH', rowPath(9), { values: { Points: 99 } })],
+        (holder) =>
+          holder.query(
+            "INSERT INTO grants (workspace_id, database_id, user_id, level) VALUES ($1, $2, $3, 'none')",
+            [ws, database['id'], uid.guest],
+          ),
+      );
+      assert.deepEqual([closed?.status, closed?.code], [404, 'data_source_not_found']);
+      assert.equal((await call('owner', 'DELETE', databaseGrant)).status, 204);
+    });
+
+    await t.test('the filter agrees with the page rule on random trees', async () => {
+      let seed = 11;
+      const next = (n: number): number => {
+        seed = (seed * 48_271) % 2_147_483_647;
+        return seed % n;
+      };
+      const levels = ['none', 'none', 'read', 'edit', 'manage'];
+      let [hidden, shown] = [0, 0];
+      for (let round = 0; round < 8; round += 1) {
+        const sources: { db: string; ds: string }[] = [];
+        for (const title of ['A', 'B', 'C']) {
+          const body = { title, properties: [p('Name', 'title')] };
+          const { id, dataSourceId } = await made(dbP(ws), body);
+          sources.push({ db: String(id), ds: String(dataSourceId) });
+        }
+        const tree: { id: string; ds: string | null }[] = [];
+        for (let i = 0; i < 40; i += 1) {
+          const source = next(3) === 0 ? undefined : sources[next(3)];
+          const parent = next(3) === 0 ? undefined : tree[next(Math.max(tree.length, 1))];
+          const id = randomUUID();
+          await adminPool.query(
+            'INSERT INTO pages (workspace_id, id, parent_id, kind) VALUES ($1, $2, $3, $4)',
+            [ws, id, parent?.id ?? null, source === undefined ? 'page' : 'database_row'],
+          );
+          if (source !== undefined)
+            await adminPool.query(
+              'INSERT INTO rows (workspace_id, data_source_id, page_id) VALUES ($1, $2, $3)',
+              [ws, source.ds, id],
+            );
+          tree.push({ id, ds: source?.ds ?? null });
+          if (next(3) === 0)
+            await adminPool.query(
+              'INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, $4)',
+              [ws, id, uid.guest, levels[next(levels.length)]],
+            );
+        }
+        // One database is always closed, so rows can also be hidden through a row page above them.
+        for (const [index, level] of [
+          [0, 'none'],
+          [1, levels[2 + next(3)]],
+        ] as const)
+          await adminPool.query(
+            'INSERT INTO grants (workspace_id, database_id, user_id, level) VALUES ($1, $2, $3, $4)',
+            [ws, sources[index]?.db, uid.guest, level],
+          );
+        for (const { ds } of sources.slice(1)) {
+          const expected: string[] = [];
+          for (const node of tree.filter((n) => n.ds === ds)) {
+            const level = await pages.pageAccessLevel?.(uid.guest, ws, node.id);
+            if (level === 'none') hidden += 1;
+            else expected.push(node.id);
+          }
+          shown += expected.length;
+          const listed = rowsOf((await call('guest', 'GET', rp(ws, ds))).json);
+          assert.deepEqual(listed.map((r) => r.pageId).sort(), expected.sort());
+          for (const row of listed)
+            assert.equal((await call('guest', 'GET', rp(ws, ds) + '/' + row.id)).status, 200);
+        }
+      }
+      assert.ok(hidden > 20 && shown > 20, 'both outcomes must occur: ' + [hidden, shown].join());
+    });
+  });
+});
+
+test(
+  'titles of rows and row pages stay equal over Postgres RLS',
+  { timeout: 120_000 },
+  async (t) => {
+    await withAccessServer(async ({ ws, uid, adminPool, call, duringLock }) => {
+      const properties = [p('Name', 'title'), p('Big', 'number')];
+      const created = await call('owner', 'POST', dbP(ws), { title: 'Titles', properties });
+      const { dataSourceId: ds } = created.json as { dataSourceId: string };
+      const added = await call('owner', 'POST', rp(ws, ds), { values: { Name: 'first' } });
+      const row = added.json as RowDto;
+      const big = '123456789012345678901234567890.5';
+      await adminPool.query(`UPDATE rows SET values = values || '{"Big": ${big}}' WHERE id = $1`, [
+        row.id,
+      ]);
+      const pagePath = '/v1/pages/' + row.pageId;
+      const rowPath = rp(ws, ds) + '/' + row.id;
+      const stored = async (key = 'Name') => {
+        const sql =
+          'SELECT p.title, r.values ->> $2 AS name, r.values ? $2 AS has, r.values::text AS json FROM rows r JOIN pages p ON p.id = r.page_id WHERE r.id = $1';
+        const found = (await adminPool.query(sql, [row.id, key])).rows[0];
+        return { titles: [found?.title, found?.name, found?.has], json: String(found?.json) };
+      };
+
+      await t.test('renaming the page renames the row and the other way round', async () => {
+        assert.equal((await call('guest', 'PATCH', pagePath, { title: 'second' })).status, 200);
+        const second = await stored();
+        assert.deepEqual(second.titles, ['second', 'second', true]);
+        // JavaScript cannot hold this number, so the row was not rewritten there.
+        assert.ok(second.json.includes(big));
+        const edited = await call('guest', 'PATCH', rowPath, { values: { Name: 'third' } });
+        assert.equal(edited.status, 200);
+        assert.deepEqual((await stored()).titles, ['third', 'third', true]);
+        assert.equal((await call('guest', 'PATCH', pagePath, { title: '' })).status, 200);
+        assert.deepEqual((await stored()).titles, ['', null, false]);
+        assert.equal((await call('guest', 'PATCH', pagePath, { title: '\ud800' })).status, 400);
+        assert.equal(
+          (await call('guest', 'PATCH', pagePath, { title: 'x'.repeat(501) })).status,
+          400,
+        );
+        const column = rp(ws, ds).replace(/rows$/, 'properties/Name');
+        assert.equal((await call('owner', 'PATCH', column, { name: "It's" })).status, 200);
+        assert.equal((await call('guest', 'PATCH', pagePath, { title: 'fourth' })).status, 200);
+        assert.deepEqual((await stored("It's")).titles, ['fourth', 'fourth', true]);
+      });
+
+      await t.test('a move keeps a title that changes meanwhile', async () => {
+        const made = await call('owner', 'POST', '/v1/workspaces/' + ws + '/pages', { title: 'F' });
+        const folder = (made.json as { id: string }).id;
+        const [moved] = await duringLock(
+          ['UPDATE pages SET title = $2 WHERE id = $1', [row.pageId, 'meanwhile']],
+          () => [call('owner', 'PATCH', pagePath, { parentId: folder })],
+          (holder) =>
+            holder.query(
+              'UPDATE rows SET values = values || jsonb_build_object($2::text, $3::text) WHERE id = $1',
+              [row.id, "It's", 'meanwhile'],
+            ),
+        );
+        assert.equal(moved?.status, 200, moved?.text);
+        assert.equal((moved?.json as { title: string }).title, 'meanwhile');
+        assert.deepEqual((await stored("It's")).titles, ['meanwhile', 'meanwhile', true]);
+        assert.equal((await call('owner', 'PATCH', pagePath, { parentId: null })).status, 200);
+      });
+
+      await t.test(
+        'a grant on the row page does not write into a restricted database',
+        async () => {
+          const base = '/v1/workspaces/' + ws;
+          const { id: db } = created.json as { id: string };
+          const onPage = base + '/pages/' + row.pageId + '/grants/' + uid.guest;
+          const onDatabase = base + '/databases/' + db + '/grants/' + uid.guest;
+          assert.equal((await call('owner', 'PUT', onPage, { level: 'manage' })).status, 200);
+          const before = await stored("It's");
+          for (const level of ['none', 'read', 'comment']) {
+            assert.equal((await call('owner', 'PUT', onDatabase, { level })).status, 200);
+            const renamed = await call('guest', 'PATCH', pagePath, { title: 'not allowed' });
+            assert.equal(renamed.status, 403, level + ' ' + renamed.text);
+            // Deleting the page deletes the row with it.
+            const deleted = await call('guest', 'DELETE', pagePath);
+            assert.equal(deleted.status, 403, level + ' ' + deleted.text);
+            assert.deepEqual(await stored("It's"), before);
+          }
+          assert.equal((await call('owner', 'PUT', onDatabase, { level: 'edit' })).status, 200);
+          assert.equal((await call('guest', 'PATCH', pagePath, { title: 'allowed' })).status, 200);
+          assert.deepEqual((await stored("It's")).titles, ['allowed', 'allowed', true]);
+          for (const path of [onPage, onDatabase])
+            assert.equal((await call('owner', 'DELETE', path)).status, 204);
+        },
+      );
+
+      await t.test('simultaneous changes of both end with one title', async () => {
+        const both = await duringLock(
+          ['SELECT id FROM rows WHERE id = $1 FOR UPDATE', [row.id]],
+          () => [
+            call('owner', 'PATCH', pagePath, { title: 'page side' }),
+            call('guest', 'PATCH', rowPath, { values: { "It's": 'row side' } }),
+          ],
+          async () => undefined,
+        );
+        assert.deepEqual(
+          both.map((r) => r.status),
+          [200, 200],
+        );
+        for (let round = 0; round < 15; round += 1) {
+          const results = await Promise.all([
+            call('owner', 'PATCH', pagePath, { title: 'page ' + String(round) }),
+            call('guest', 'PATCH', rowPath, { values: { "It's": 'row ' + String(round) } }),
+            call('guest', 'PATCH', pagePath, { title: 'other ' + String(round) }),
+          ]);
+          assert.deepEqual(
+            results.map((r) => r.status),
+            [200, 200, 200],
+          );
+          const [title, name] = (await stored("It's")).titles;
+          assert.equal(title, name);
+        }
+      });
+    });
+  },
+);
+
+test(
+  'a denied folder with many rows stays cheap over Postgres RLS',
+  { timeout: 120_000 },
+  async () => {
+    await withAccessServer(async ({ ws, uid, adminPool, appPool, call }) => {
+      const created = await call('owner', 'POST', dbP(ws), {
+        title: 'Many',
+        properties: [p('Name', 'title')],
+      });
+      const { dataSourceId: ds } = created.json as { dataSourceId: string };
+      const made = await call('owner', 'POST', '/v1/workspaces/' + ws + '/pages', { title: 'F' });
+      const folder = (made.json as { id: string }).id;
+      await adminPool.query(
+        "WITH p AS (INSERT INTO pages (workspace_id, title, kind, parent_id) SELECT $1, 'r', 'database_row', $2 FROM generate_series(1, 3000) RETURNING id) INSERT INTO rows (workspace_id, data_source_id, page_id, values) SELECT $1, $3, id, '{}' FROM p",
+        [ws, folder, ds],
+      );
+      const grant = '/v1/workspaces/' + ws + '/pages/' + folder + '/grants/' + uid.guest;
+      assert.equal((await call('owner', 'PUT', grant, { level: 'none' })).status, 200);
+      // Only with statistics does the planner know that nearly all pages share one parent.
+      await adminPool.query('ANALYZE');
+      const { sql, params } = buildListRowsSql(ws, ds, {}, uid.guest);
+      const plan = await withWorkspaceTransaction(appPool, ws, async (client) => {
+        await client.query(DATA_SOURCE_ID_SQL, [ws, ds, uid.guest]);
+        const explained = await client.query<{ 'QUERY PLAN': string }>(
+          'EXPLAIN (ANALYZE, TIMING OFF) ' + sql,
+          [...params],
+        );
+        return explained.rows.map((line) => line['QUERY PLAN']).join('\n');
+      });
+      // Reading all pages once per denied page would make the cost quadratic.
+      assert.doesNotMatch(plan, /Seq Scan on pages/);
+      assert.deepEqual((await call('guest', 'GET', rp(ws, ds))).json, { rows: [] });
+    });
+  },
+);

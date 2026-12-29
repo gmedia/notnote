@@ -7,6 +7,7 @@ import {
   CHAIN_GRANTS_CTE_SQL,
   DELETE_PAGE_GRANT_SQL,
   LIST_PAGE_GRANTS_SQL,
+  LOCK_WORKSPACE_SQL,
   MEMBERSHIP_SQL,
   PAGE_ID_SQL,
   createPostgresWorkspacePageStore,
@@ -366,6 +367,7 @@ describe('Postgres store listPageGrants/deletePageGrant SQL and auth parity (fak
         const set = members.get(String(params[0]));
         return { rows: set?.has(String(params[1])) ? [{ '?column?': 1 }] : [] };
       }
+      if (sql === LOCK_WORKSPACE_SQL) return { rows: [{ id: params[0] }] };
       if (sql === PAGE_ID_SQL) {
         return pages.get(String(params[1])) === String(params[0])
           ? { rows: [{ id: params[1] }] }
@@ -508,6 +510,7 @@ describe('Postgres store listPageGrants/deletePageGrant SQL and auth parity (fak
     await w.store.deletePageGrant(M, W_A, w.pid, A.toUpperCase());
     expect(w.txSqls).toEqual([
       MEMBERSHIP_SQL,
+      LOCK_WORKSPACE_SQL,
       PAGE_ID_SQL,
       CHAIN_GRANTS_CTE_SQL,
       DELETE_PAGE_GRANT_SQL,
