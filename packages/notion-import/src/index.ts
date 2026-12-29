@@ -185,3 +185,11 @@ export type {
   PagePropertyMapping,
   PagePropertyValue,
 } from './page-properties.js';
+export { fetchBlockTree } from './block-tree.js';
+export type {
+  BlockTree,
+  BlockTreeNode,
+  BlockTreeSkipReason,
+  FetchBlockTreeOptions,
+  SkippedBlockChildren,
+} from './block-tree.js';
