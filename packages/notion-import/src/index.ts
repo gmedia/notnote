@@ -157,3 +157,5 @@ export { assessAssetUrl, assessAssetUrls, parseAmzDateToIsoMs } from './asset-ur
 export type { AssetUrlAssessment } from './asset-url-expiry.js';
 export { planBlockInsertionOrder } from './block-order.js';
 export type { BlockInsertionPlan, BlockOrderNode, InvalidBlockOrderItem } from './block-order.js';
+export { buildFileLedger, checksumFile } from './file-ledger.js';
+export type { ExpectedFile, FileChecksum, FileLedger, RetrievedFile } from './file-ledger.js';
