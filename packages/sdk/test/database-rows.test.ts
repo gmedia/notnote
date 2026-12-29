@@ -179,6 +179,79 @@ describe('rows.all', () => {
   );
 });
 
+describe('views.allRows', () => {
+  it('reads three pages of the view and yields a repeated row once', async () => {
+    const fetchImpl = answering(
+      pageOf(['a', 'b'], 200),
+      pageOf(['b', 'c'], 400),
+      pageOf(['d'], null),
+    );
+    const rows = clientWith(fetchImpl).views.allRows(WORKSPACE_ID, SOURCE_ID, VIEW_ID);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    await expect(collect(rows)).resolves.toEqual(['a', 'b', 'c', 'd']);
+    const path = `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/views/${VIEW_ID}/rows`;
+    const paths = fetchImpl.mock.calls.map(([input]) => new URL(String(input)).pathname);
+    expect(paths).toEqual([path, path, path]);
+    expect(paramsOf(fetchImpl)).toEqual(
+      ['0', '200', '400'].map((offset) => ({ limit: '200', offset })),
+    );
+  });
+
+  it('sends no other request after an early break', async () => {
+    const fetchImpl = answering(pageOf(['a', 'b'], 200), pageOf(['c'], null));
+    const ids: string[] = [];
+    const rows = clientWith(fetchImpl).views.allRows(WORKSPACE_ID, SOURCE_ID, VIEW_ID);
+    for await (const { id } of rows) {
+      ids.push(id);
+      if (id === 'b') {
+        break;
+      }
+    }
+
+    expect(ids).toEqual(['a', 'b']);
+    await expect(rows.next()).resolves.toEqual({ value: undefined, done: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws when the second page fails, after the rows of the first page', async () => {
+    const fetchImpl = answering(pageOf(['a', 'b'], 200), () => new Response(null, { status: 503 }));
+    const rows = clientWith(fetchImpl).views.allRows(WORKSPACE_ID, SOURCE_ID, VIEW_ID);
+    const ids: string[] = [];
+    const error = await errorOf(collect(rows, ids));
+
+    expect(error).toBeInstanceOf(NotNoteHttpError);
+    expect(error).toMatchObject({ code: 'http_error', status: 503 });
+    expect(ids).toEqual(['a', 'b']);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops with the reason of the signal within a page', async () => {
+    const reason = new Error('the caller stopped');
+    const controller = new AbortController();
+    const fetchImpl = answering(pageOf(['a', 'b'], null));
+    const { views } = clientWith(fetchImpl);
+    const { signal } = controller;
+    const rows = views.allRows(WORKSPACE_ID, SOURCE_ID, VIEW_ID, { signal });
+
+    await expect(rows.next()).resolves.toEqual({ value: rowOf('a'), done: false });
+    controller.abort(reason);
+    await expect(errorOf(rows.next())).resolves.toBe(reason);
+  });
+
+  it.each([[[0]], [[200, 200]]])('refuses a nextOffset that does not grow: %j', async (offsets) => {
+    const fetchImpl = answering(...offsets.map((offset) => pageOf([`row-${offset}`], offset)));
+    const rows = clientWith(fetchImpl).views.allRows(WORKSPACE_ID, SOURCE_ID, VIEW_ID);
+
+    const error = await errorOf(collect(rows));
+    expect(error).toMatchObject({
+      code: 'invalid_response',
+      message: 'views.allRows received a nextOffset that does not grow',
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(offsets.length);
+  });
+});
+
 describe('queries for rows', () => {
   it('send what the caller gave', async () => {
     const page = pageOf([], null);

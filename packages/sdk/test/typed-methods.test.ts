@@ -20,12 +20,19 @@ const DATABASE_ID = '44444444-4444-4444-8444-444444444444';
 const SOURCE_ID = '55555555-5555-4555-8555-555555555555';
 const ROW_ID = '66666666-6666-4666-8666-666666666666';
 const VIEW_ID = '77777777-7777-4777-8777-777777777777';
+const USER_ID = '88888888-8888-4888-8888-888888888888';
+const PROPERTY_NAME = 'Due date';
 const MARKER = 'private-response-content';
 
 const WORKSPACE = {
   id: WORKSPACE_ID,
   name: 'Team',
   slug: 'team',
+  createdAt: '2026-01-02T03:04:05.000Z',
+};
+const MEMBER = {
+  userId: USER_ID,
+  displayName: 'Alice',
   createdAt: '2026-01-02T03:04:05.000Z',
 };
 const PAGE = { id: PAGE_ID, title: 'Plan', parentId: PARENT_ID, kind: 'page' };
@@ -71,6 +78,16 @@ const WRONG_WORKSPACES: readonly unknown[] = [
   { ...WORKSPACE, slug: [MARKER] },
   { ...WORKSPACE, createdAt: 1_700_000_000 },
   { id: WORKSPACE_ID, name: MARKER, slug: MARKER },
+];
+const WRONG_MEMBERS: readonly unknown[] = [
+  null,
+  MARKER,
+  [MEMBER],
+  { member: MEMBER },
+  { ...MEMBER, userId: 1 },
+  { ...MEMBER, displayName: null },
+  { ...MEMBER, createdAt: 1_700_000_000 },
+  { userId: USER_ID, displayName: MARKER },
 ];
 const WRONG_PAGES: readonly unknown[] = [
   null,
@@ -146,6 +163,7 @@ interface Ids {
   readonly dataSourceId: string;
   readonly rowId: string;
   readonly viewId: string;
+  readonly userId: string;
 }
 
 interface MethodCase {
@@ -170,6 +188,7 @@ const IDS: Ids = {
   dataSourceId: SOURCE_ID,
   rowId: ROW_ID,
   viewId: VIEW_ID,
+  userId: USER_ID,
 };
 
 const METHODS: readonly MethodCase[] = [
@@ -215,6 +234,28 @@ const METHODS: readonly MethodCase[] = [
     wrong: WRONG_WORKSPACES,
     ids: ['workspaceId'],
     call: (client, ids, options) => client.workspaces.rename(ids.workspaceId, 'Team', options),
+  },
+  {
+    name: 'members.list',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/members`,
+    status: 200,
+    answer: { members: [MEMBER] },
+    wrong: [null, [MEMBER], {}, ...WRONG_MEMBERS.map((item) => ({ members: [MEMBER, item] }))],
+    ids: ['workspaceId'],
+    call: (client, ids, options) => client.members.list(ids.workspaceId, options),
+  },
+  {
+    name: 'members.add',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/members`,
+    body: { userId: USER_ID },
+    status: 201,
+    answer: MEMBER,
+    result: { member: MEMBER, added: true },
+    wrong: WRONG_MEMBERS,
+    ids: ['workspaceId', 'userId'],
+    call: (client, ids, options) => client.members.add(ids.workspaceId, ids.userId, options),
   },
   {
     name: 'pages.list',
@@ -365,6 +406,34 @@ const METHODS: readonly MethodCase[] = [
     ids: ['workspaceId', 'dataSourceId'],
     call: (client, ids, options) =>
       client.databases.reorderProperties(ids.workspaceId, ids.dataSourceId, ['Name'], options),
+  },
+  {
+    name: 'databases.renameProperty',
+    verb: 'PATCH',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/properties/Due%20date`,
+    body: { name: 'Name' },
+    status: 200,
+    answer: PROPERTY,
+    wrong: WRONG_PROPERTIES,
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.databases.renameProperty(
+        ids.workspaceId,
+        ids.dataSourceId,
+        PROPERTY_NAME,
+        'Name',
+        options,
+      ),
+  },
+  {
+    name: 'databases.deleteProperty',
+    verb: 'DELETE',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/properties/Due%20date`,
+    status: 204,
+    wrong: [null, { deleted: MARKER }],
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.databases.deleteProperty(ids.workspaceId, ids.dataSourceId, PROPERTY_NAME, options),
   },
   {
     name: 'rows.list',
@@ -539,6 +608,18 @@ const METHODS: readonly MethodCase[] = [
         { limit: 2, offset: 4 },
         options,
       ),
+  },
+  {
+    name: 'views.allRows',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/views/${VIEW_ID}/rows?limit=200&offset=0`,
+    status: 200,
+    answer: { rows: [ROW], nextOffset: null },
+    result: [ROW],
+    wrong: WRONG_ROW_PAGES,
+    ids: ['workspaceId', 'dataSourceId', 'viewId'],
+    call: (client, ids, options) =>
+      collect(client.views.allRows(ids.workspaceId, ids.dataSourceId, ids.viewId, options)),
   },
 ];
 
@@ -727,20 +808,100 @@ describe('details of typed methods', () => {
     const bodies = await Promise.all(requestsOf(fetchImpl).map((request) => request.json()));
     expect(bodies).toEqual([{ title: '' }, { title: '', parentId: null }]);
   });
+
+  it('tells a new member from one who already was a member', async () => {
+    const fetchImpl = answering(
+      () => Response.json(MEMBER, { status: 201 }),
+      () => Response.json(MEMBER, { status: 200 }),
+      () => Response.json(MEMBER, { status: 202 }),
+    );
+    const { members } = clientWith(fetchImpl);
+
+    const added = { member: MEMBER, added: true };
+    await expect(members.add(WORKSPACE_ID, USER_ID)).resolves.toEqual(added);
+    await expect(members.add(WORKSPACE_ID, USER_ID)).resolves.toEqual({ ...added, added: false });
+    const error = await errorOf(members.add(WORKSPACE_ID, USER_ID));
+    expect(error.code).toBe('invalid_response');
+  });
+
+  it('calls client.request for every method but members.add, which needs the status', async () => {
+    const direct: string[] = [];
+    for (const method of METHODS) {
+      const fetchImpl = answering(success(method));
+      const client = clientWith(fetchImpl);
+      const request = vi.spyOn(client, 'request');
+      await method.call(client, IDS);
+
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      if (request.mock.calls.length === 0) {
+        direct.push(method.name);
+      }
+    }
+    expect(direct).toEqual(['members.add']);
+  });
+});
+
+describe('property names in a path', () => {
+  const PROPERTIES_PATH = `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/properties/`;
+
+  function callsWith(client: NotNoteClient, name: string): (() => Promise<unknown>)[] {
+    const { renameProperty, deleteProperty } = client.databases;
+    return [
+      () => renameProperty(WORKSPACE_ID, SOURCE_ID, name, 'Name'),
+      () => deleteProperty(WORKSPACE_ID, SOURCE_ID, name),
+    ];
+  }
+
+  it.each([
+    ['Due date', 'Due%20date'],
+    [' ', '%20'],
+    ['a/b', 'a%2Fb'],
+    ['/', '%2F'],
+    ['../rows', '..%2Frows'],
+    ['a..b', 'a..b'],
+    ['...', '...'],
+    ['a?b', 'a%3Fb'],
+    ['a#b', 'a%23b'],
+    ['100%', '100%25'],
+    ['%2F', '%252F'],
+    ['%2e%2e', '%252e%252e'],
+    ['a\\b', 'a%5Cb'],
+    ['a\n', 'a%0A'],
+    ['\u{1f600}', '%F0%9F%98%80'],
+  ])('encode %j once as one segment', async (name, segment) => {
+    const fetchImpl = answering(
+      () => Response.json(PROPERTY),
+      () => new Response(null, { status: 204 }),
+    );
+    for (const call of callsWith(clientWith(fetchImpl), name)) {
+      await call();
+    }
+
+    const requests = requestsOf(fetchImpl);
+    expect(requests.map(({ method }) => method)).toEqual(['PATCH', 'DELETE']);
+    for (const { url } of requests) {
+      expect(url).toBe(`${BASE_URL}${PROPERTIES_PATH}${segment}`);
+      expect(decodeURIComponent(new URL(url).pathname.slice(PROPERTIES_PATH.length))).toBe(name);
+    }
+  });
+
+  it.each(['', '.', '..', '\ud800', 'a\udc00b'])('refuse %j before a request', async (name) => {
+    const fetchImpl = answering(() => Response.json(PROPERTY));
+    for (const call of callsWith(clientWith(fetchImpl), name)) {
+      expect((await errorOf(call())).code).toBe('invalid_property_name');
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });
 
 describe('routes of typed methods', () => {
   // Rows of the endpoint tables that have no typed method, only `request()`.
   const WITHOUT_METHOD = [
-    'GET /v1/workspaces/:workspaceId/members',
-    'POST /v1/workspaces/:workspaceId/members',
     'GET /v1/workspaces/:workspaceId/pages/:pageId/grants',
     'PUT /v1/workspaces/:workspaceId/pages/:pageId/grants/:userId',
     'DELETE /v1/workspaces/:workspaceId/pages/:pageId/grants/:userId',
     'POST /v1/workspaces/:workspaceId/pages/:pageId/updates',
     'GET /v1/workspaces/:workspaceId/pages/:pageId/updates',
-    'PATCH /v1/workspaces/:workspaceId/data-sources/:dataSourceId/properties/:propertyName',
-    'DELETE /v1/workspaces/:workspaceId/data-sources/:dataSourceId/properties/:propertyName',
   ];
 
   function documentedRoutes(): string[] {
@@ -789,7 +950,8 @@ describe('routes of typed methods', () => {
           .replace(DATABASE_ID, ':databaseId')
           .replace(SOURCE_ID, ':dataSourceId')
           .replace(ROW_ID, ':rowId')
-          .replace(VIEW_ID, ':viewId');
+          .replace(VIEW_ID, ':viewId')
+          .replace(encodeURIComponent(PROPERTY_NAME), ':propertyName');
         sent.add(`${request.method} ${path}`);
       }
     }
@@ -809,9 +971,10 @@ describe('routes of typed methods', () => {
   });
 
   it('are covered for every method of the client', () => {
-    const { workspaces, pages, databases, rows, views } = clientWith(answering());
+    const { workspaces, members, pages, databases, rows, views } = clientWith(answering());
     const names = [
       ...Object.keys(workspaces).map((key) => `workspaces.${key}`),
+      ...Object.keys(members).map((key) => `members.${key}`),
       ...Object.keys(pages).map((key) => `pages.${key}`),
       ...Object.keys(databases).map((key) => `databases.${key}`),
       ...Object.keys(rows).map((key) => `rows.${key}`),

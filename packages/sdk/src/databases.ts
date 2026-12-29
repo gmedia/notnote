@@ -1,8 +1,10 @@
 import {
   checkedId,
   dataSourcePath,
+  isEmpty,
   isListOf,
   isRecord,
+  propertyNameSegment,
   read,
   write,
   type SdkReadOptions,
@@ -87,6 +89,21 @@ export interface DatabasesApi {
     names: readonly string[],
     options?: SdkWriteOptions,
   ) => Promise<DatabasePropertyList>;
+  /** Also renames the property in all rows and in the filters and sorts of saved views. */
+  readonly renameProperty: (
+    workspaceId: string,
+    dataSourceId: string,
+    name: string,
+    newName: string,
+    options?: SdkWriteOptions,
+  ) => Promise<DatabaseProperty>;
+  /** Deletes the property and its value in every row. The values cannot be restored. */
+  readonly deleteProperty: (
+    workspaceId: string,
+    dataSourceId: string,
+    name: string,
+    options?: SdkWriteOptions,
+  ) => Promise<void>;
 }
 
 export function createDatabasesApi(send: SendRequest): DatabasesApi {
@@ -161,11 +178,40 @@ export function createDatabasesApi(send: SendRequest): DatabasesApi {
         options,
       );
     },
+    async renameProperty(workspaceId, dataSourceId, name, newName, options) {
+      return write(
+        send,
+        {
+          name: 'databases.renameProperty',
+          method: 'PATCH',
+          path: propertyPath(workspaceId, dataSourceId, name),
+          json: { name: newName },
+          accepts: isDatabaseProperty,
+        },
+        options,
+      );
+    },
+    async deleteProperty(workspaceId, dataSourceId, name, options) {
+      return write(
+        send,
+        {
+          name: 'databases.deleteProperty',
+          method: 'DELETE',
+          path: propertyPath(workspaceId, dataSourceId, name),
+          accepts: isEmpty,
+        },
+        options,
+      );
+    },
   };
 }
 
 function databasesPath(workspaceId: string): string {
   return `/v1/workspaces/${checkedId('workspaceId', workspaceId)}/databases`;
+}
+
+function propertyPath(workspaceId: string, dataSourceId: string, name: string): string {
+  return `${dataSourcePath(workspaceId, dataSourceId)}/properties/${propertyNameSegment(name)}`;
 }
 
 function isDatabaseProperty(value: unknown): value is DatabaseProperty {

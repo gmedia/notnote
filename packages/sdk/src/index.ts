@@ -1,6 +1,7 @@
 import { NotNoteError } from '@notnote/shared';
-import type { SendRequest } from './api-call.js';
+import type { ExchangeRequest, SendRequest } from './api-call.js';
 import { createDatabasesApi, type DatabasesApi } from './databases.js';
+import { createMembersApi, type MembersApi } from './members.js';
 import { createPagesApi, type PagesApi } from './pages.js';
 import { createRowsApi, type RowsApi } from './rows.js';
 import { createSearchApi, type SearchApi } from './search.js';
@@ -19,6 +20,12 @@ export type {
   DatabasePropertyType,
   DatabasesApi,
 } from './databases.js';
+export type {
+  AddedWorkspaceMember,
+  MembersApi,
+  WorkspaceMember,
+  WorkspaceMemberList,
+} from './members.js';
 export { PAGE_KINDS } from './pages.js';
 export type { CreatePageInput, Page, PageBreadcrumbs, PageKind, PagesApi } from './pages.js';
 export { ROW_FILTER_OPS, ROW_SORT_ORDERS } from './row-query.js';
@@ -83,6 +90,7 @@ export interface NotNoteClient {
   request<T>(path: string, init?: SdkRequestInit): Promise<T>;
   health(options?: HealthOptions): Promise<HealthResponse>;
   readonly workspaces: WorkspacesApi;
+  readonly members: MembersApi;
   readonly pages: PagesApi;
   readonly search: SearchApi;
   readonly databases: DatabasesApi;
@@ -134,132 +142,138 @@ export function createClient(options: SdkOptions): NotNoteClient {
 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
+  const exchange: ExchangeRequest = async (path, init) => {
+    const callerSignal = init.signal;
+    if (callerSignal?.aborted) {
+      throw callerSignal.reason;
+    }
+
+    const {
+      json,
+      query,
+      timeoutMs: overrideTimeoutMs,
+      maxRetries: overrideMaxRetries,
+      ...fetchInit
+    } = { ...init };
+    if (json !== undefined) {
+      if (fetchInit.body !== undefined && fetchInit.body !== null) {
+        throw new NotNoteError('invalid_body', 'json and body cannot be used together');
+      }
+      fetchInit.body = encodeJson(json);
+    }
+    if (
+      overrideTimeoutMs !== undefined &&
+      (!Number.isInteger(overrideTimeoutMs) ||
+        overrideTimeoutMs < 1 ||
+        overrideTimeoutMs > MAX_TIMEOUT_MS)
+    ) {
+      throw new NotNoteError(
+        'invalid_timeout',
+        `timeoutMs must be a whole number from 1 to ${MAX_TIMEOUT_MS}`,
+      );
+    }
+    if (
+      overrideMaxRetries !== undefined &&
+      (!Number.isInteger(overrideMaxRetries) || overrideMaxRetries < 0)
+    ) {
+      throw new NotNoteError('invalid_max_retries', 'maxRetries must be a whole number from 0');
+    }
+
+    const timeoutMs = overrideTimeoutMs !== undefined ? overrideTimeoutMs : defaultTimeoutMs;
+    const maxRetries = overrideMaxRetries !== undefined ? overrideMaxRetries : defaultMaxRetries;
+    const url = appendQuery(`${baseUrl}${path.startsWith('/') ? '' : '/'}${path}`, query);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const onCallerAbort = () => controller.abort(callerSignal?.reason);
+    const onTimeout = () => {
+      controller.abort(
+        new NotNoteError('timeout', `Request did not finish within ${timeoutMs} ms`),
+      );
+    };
+    const retries = isRepeatable(init) ? maxRetries : 0;
+    const deadline = retries > 0 ? performance.now() + timeoutMs : 0;
+    const timer = setTimeout(onTimeout, timeoutMs);
+
+    let answer: Answer;
+    try {
+      let send: () => Promise<Response>;
+      try {
+        callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+
+        const headers = new Headers(init.headers);
+        headers.set('accept', 'application/json');
+        if (token) {
+          headers.set('authorization', `Bearer ${token}`);
+        }
+        if (json !== undefined && !headers.has('content-type')) {
+          headers.set('content-type', 'application/json');
+        }
+
+        send = () => fetchImpl(url, { ...fetchInit, headers: new Headers(headers), signal });
+      } catch (error) {
+        throw failureOf(error, signal);
+      }
+
+      for (let retry = 1; ; retry += 1) {
+        try {
+          answer = await attempt(send, signal, init.method);
+          break;
+        } catch (error) {
+          if (signal.aborted) {
+            throw signal.reason;
+          }
+          if (retry > retries || !isRetried(error)) {
+            throw error;
+          }
+          const delayMs = retryDelayMs(retry, error);
+          if (performance.now() + delayMs >= deadline) {
+            throw error;
+          }
+          if (error instanceof NotNoteHttpError) {
+            void discardBody(error.cause);
+          }
+
+          await wait(delayMs, signal);
+          if (performance.now() >= deadline) {
+            onTimeout();
+          }
+          signal.throwIfAborted();
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    }
+
+    const { response, body } = answer;
+    if (body === undefined) {
+      return { status: response.status, value: undefined };
+    }
+
+    try {
+      return { status: response.status, value: JSON.parse(body) };
+    } catch (error) {
+      throw new NotNoteError(
+        'invalid_response',
+        `Response with status ${response.status} is not valid JSON`,
+        { cause: error },
+      );
+    }
+  };
+
   const send: SendRequest = (path, init) => client.request<unknown>(path, init);
 
   const client: NotNoteClient = {
     baseUrl,
     async request<T>(path: string, init: SdkRequestInit = {}): Promise<T> {
-      const callerSignal = init.signal;
-      if (callerSignal?.aborted) {
-        throw callerSignal.reason;
-      }
-
-      const {
-        json,
-        query,
-        timeoutMs: overrideTimeoutMs,
-        maxRetries: overrideMaxRetries,
-        ...fetchInit
-      } = { ...init };
-      if (json !== undefined) {
-        if (fetchInit.body !== undefined && fetchInit.body !== null) {
-          throw new NotNoteError('invalid_body', 'json and body cannot be used together');
-        }
-        fetchInit.body = encodeJson(json);
-      }
-      if (
-        overrideTimeoutMs !== undefined &&
-        (!Number.isInteger(overrideTimeoutMs) ||
-          overrideTimeoutMs < 1 ||
-          overrideTimeoutMs > MAX_TIMEOUT_MS)
-      ) {
-        throw new NotNoteError(
-          'invalid_timeout',
-          `timeoutMs must be a whole number from 1 to ${MAX_TIMEOUT_MS}`,
-        );
-      }
-      if (
-        overrideMaxRetries !== undefined &&
-        (!Number.isInteger(overrideMaxRetries) || overrideMaxRetries < 0)
-      ) {
-        throw new NotNoteError('invalid_max_retries', 'maxRetries must be a whole number from 0');
-      }
-
-      const timeoutMs = overrideTimeoutMs !== undefined ? overrideTimeoutMs : defaultTimeoutMs;
-      const maxRetries = overrideMaxRetries !== undefined ? overrideMaxRetries : defaultMaxRetries;
-      const url = appendQuery(`${baseUrl}${path.startsWith('/') ? '' : '/'}${path}`, query);
-      const controller = new AbortController();
-      const { signal } = controller;
-      const onCallerAbort = () => controller.abort(callerSignal?.reason);
-      const onTimeout = () => {
-        controller.abort(
-          new NotNoteError('timeout', `Request did not finish within ${timeoutMs} ms`),
-        );
-      };
-      const retries = isRepeatable(init) ? maxRetries : 0;
-      const deadline = retries > 0 ? performance.now() + timeoutMs : 0;
-      const timer = setTimeout(onTimeout, timeoutMs);
-
-      let answer: Answer;
-      try {
-        let send: () => Promise<Response>;
-        try {
-          callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
-
-          const headers = new Headers(init.headers);
-          headers.set('accept', 'application/json');
-          if (token) {
-            headers.set('authorization', `Bearer ${token}`);
-          }
-          if (json !== undefined && !headers.has('content-type')) {
-            headers.set('content-type', 'application/json');
-          }
-
-          send = () => fetchImpl(url, { ...fetchInit, headers: new Headers(headers), signal });
-        } catch (error) {
-          throw failureOf(error, signal);
-        }
-
-        for (let retry = 1; ; retry += 1) {
-          try {
-            answer = await attempt(send, signal, init.method);
-            break;
-          } catch (error) {
-            if (signal.aborted) {
-              throw signal.reason;
-            }
-            if (retry > retries || !isRetried(error)) {
-              throw error;
-            }
-            const delayMs = retryDelayMs(retry, error);
-            if (performance.now() + delayMs >= deadline) {
-              throw error;
-            }
-            if (error instanceof NotNoteHttpError) {
-              void discardBody(error.cause);
-            }
-
-            await wait(delayMs, signal);
-            if (performance.now() >= deadline) {
-              onTimeout();
-            }
-            signal.throwIfAborted();
-          }
-        }
-      } finally {
-        clearTimeout(timer);
-        callerSignal?.removeEventListener('abort', onCallerAbort);
-      }
-
-      const { response, body } = answer;
-      if (body === undefined) {
-        return undefined as T;
-      }
-
-      try {
-        return JSON.parse(body) as T;
-      } catch (error) {
-        throw new NotNoteError(
-          'invalid_response',
-          `Response with status ${response.status} is not valid JSON`,
-          { cause: error },
-        );
-      }
+      const { value } = await exchange(path, init);
+      return value as T;
     },
     async health(options?: HealthOptions): Promise<HealthResponse> {
       return client.request<HealthResponse>('/v1/health', options);
     },
     workspaces: createWorkspacesApi(send),
+    members: createMembersApi(send, exchange),
     pages: createPagesApi(send),
     search: createSearchApi(send),
     databases: createDatabasesApi(send),
