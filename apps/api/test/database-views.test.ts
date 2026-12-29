@@ -210,7 +210,7 @@ describe('validateViewConfigForTypes', () => {
       badFilter({ prop: 'Name', op: 'eq', value: 'x', extra: 1 }),
       { sorts: [{ prop: 'Name', order: 'up' }] },
       { sorts: [{ prop: 'Name', order: 'DESC' }] },
-      { sorts: [{ prop: 'Done', order: 'asc' }] },
+      { sorts: [{ prop: 'Tags', order: 'asc' }] },
       { sorts: [{ prop: 'Missing', order: 'asc' }] },
       { sorts: [{ prop: 'Name', order: 'asc', extra: 1 }] },
       { sorts: [null] },

@@ -697,23 +697,28 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     if (names === null) return;
     setMoveErrorState(null);
     setMovingScopes((st) => new Set(st).add(scope));
-    const { properties, error: message } = await requestColumnOrder(api, dsId, names);
-    if (properties !== null) {
-      setDatabasesState((st) =>
-        st.scope === identity
-          ? {
-              scope: identity,
-              items: st.items.map((d) => (d.dataSourceId === dsId ? { ...d, properties } : d)),
-            }
-          : st,
-      );
+    try {
+      const { properties, error: message } = await requestColumnOrder(api, dsId, names);
+      if (properties !== null) {
+        setDatabasesState((st) =>
+          st.scope === identity
+            ? {
+                scope: identity,
+                items: st.items.map((d) => (d.dataSourceId === dsId ? { ...d, properties } : d)),
+              }
+            : st,
+        );
+      }
+      if (message !== null && scopeRef.current === scope) {
+        setMoveErrorState({ key: scope, message });
+      }
+    } finally {
+      setMovingScopes((st) => {
+        const next = new Set(st);
+        next.delete(scope);
+        return next;
+      });
     }
-    if (message !== null && scopeRef.current === scope) setMoveErrorState({ key: scope, message });
-    setMovingScopes((st) => {
-      const next = new Set(st);
-      next.delete(scope);
-      return next;
-    });
   };
   const renameDatabase = async (databaseId: string, title: string): Promise<void> => {
     const send = (): Promise<DatabaseItemDto> => api.renameDatabase(databaseId, title);
