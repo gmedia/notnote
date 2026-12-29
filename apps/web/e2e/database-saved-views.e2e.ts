@@ -217,6 +217,66 @@ test('a name conflict keeps the typed name and buttons are disabled during a req
   for (const control of [save, apply, remove]) await expect(control).toBeEnabled();
 });
 
+test('saving clears the name input even if it was edited during the request', async ({ page }) => {
+  await openWorkspace(page);
+  const { panel, select, name, error, save } = viewsUi(page);
+  await createDatabase(panel, 'Tasks');
+  await expect(save).toBeEnabled();
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/views', async (route) => {
+    await gate;
+    return route.continue();
+  });
+  await name.fill('First');
+  await save.click();
+  await expect(save).toBeDisabled();
+  await name.fill('First and more');
+  release();
+  await expect(select.locator('option:checked')).toHaveText('First');
+  await expect(name).toHaveValue('');
+  await expect(save).toBeEnabled();
+  await expect(error).toHaveCount(0);
+});
+
+test('a view of another database is refused without changing controls or rows', async ({
+  page,
+}) => {
+  const workspaceId = await openWorkspace(page);
+  const ui = viewsUi(page);
+  const { panel, database, select, titles, error, save, apply } = ui;
+  const dsA = await createDatabase(panel, 'A');
+  const dsB = await createDatabase(panel, 'B');
+  await addRow(panel, 'Low', '1');
+  await page.route(`**/data-sources/${dsB}/views`, (route) =>
+    route.fulfill({
+      json: {
+        views: [
+          {
+            id: workspaceId,
+            dataSourceId: dsA,
+            name: 'View of A',
+            config: { filters: [{ prop: 'Score', op: 'gt', value: '2' }], sorts: [] },
+            position: 0,
+          },
+        ],
+      },
+    }),
+  );
+  await database.selectOption(dsA);
+  await expect(save).toBeEnabled();
+  await database.selectOption(dsB);
+  await expect(titles).toHaveText(['Low']);
+  await select.selectOption({ label: 'View of A' });
+  const sent = recordRequests(page);
+  await apply.click();
+  await expect(error).toHaveText('This view cannot be applied: it belongs to another database');
+  await ui.expectControls('', 'eq', '', '', 'asc');
+  await expect(titles).toHaveText(['Low']);
+  expect(sent).toEqual([]);
+});
+
 test('a view with two filters is refused without changing controls or rows', async ({
   page,
   request,
@@ -262,7 +322,7 @@ test('a view with two filters is refused without changing controls or rows', asy
 
 test('a late list of views does not reach another database', async ({ page, request }) => {
   const workspaceId = await openWorkspace(page);
-  const { panel, database, select, error, save } = viewsUi(page);
+  const { panel, database, select, error, save, apply, remove } = viewsUi(page);
   const dsA = await createDatabase(panel, 'A');
   const dsB = await createDatabase(panel, 'B');
   for (const [ds, viewName] of [
@@ -286,7 +346,7 @@ test('a late list of views does not reach another database', async ({ page, requ
   });
   await database.selectOption(dsA);
   await expect.poll(() => delayed).toBe(1);
-  await expect(save).toBeDisabled();
+  for (const control of [save, apply, remove]) await expect(control).toBeDisabled();
   await database.selectOption(dsB);
   await expect(select.locator('option')).toHaveText(['Select a saved view', 'View of B']);
   await select.selectOption({ label: 'View of B' });

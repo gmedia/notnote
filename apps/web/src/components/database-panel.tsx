@@ -641,9 +641,10 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const applyFilterSort = (): void => {
     if (selectedDs !== '') void runListRows(selectedDs, filter);
   };
-  const applySavedView = async (controls: FilterState): Promise<void> => {
+  const applySavedView = async (dataSourceId: string, controls: FilterState): Promise<void> => {
+    if (dataSourceId !== viewRef.current.dsId) return;
     setFilter(controls);
-    await runListRows(selectedDs, controls);
+    await runListRows(dataSourceId, controls);
   };
   const patchFilter = (patch: Partial<FilterState>): void => setFilter((s) => ({ ...s, ...patch }));
   const setFilterOp = (op: string): void => patchFilter({ op });

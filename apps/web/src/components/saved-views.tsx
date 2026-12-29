@@ -13,7 +13,7 @@ export interface SavedViewsProps {
   readonly controls: ViewControls;
   readonly options: ViewControlOptions;
   readonly visible: boolean;
-  readonly onApply: (controls: ViewControls) => Promise<void>;
+  readonly onApply: (dataSourceId: string, controls: ViewControls) => Promise<void>;
 }
 
 export function SavedViews({
@@ -74,18 +74,22 @@ export function SavedViews({
       const created = await client.createView(dataSourceId, { name: viewName, config });
       setViews((current) => [...current, created]);
       setSelectedId(created.id);
-      setName((current) => (current === name ? '' : current));
+      setName('');
     });
   };
 
   const handleApply = (): void => {
     if (pending || selected === undefined) return;
+    if (selected.dataSourceId !== dataSourceId) {
+      setError('This view cannot be applied: it belongs to another database');
+      return;
+    }
     const result = viewConfigToControls(selected.config, options);
     if (!result.ok) {
       setError(result.message);
       return;
     }
-    void run(() => onApply(result.controls));
+    void run(() => onApply(selected.dataSourceId, result.controls));
   };
 
   const handleDelete = (): void => {
