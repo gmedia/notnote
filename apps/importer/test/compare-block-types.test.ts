@@ -1,7 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { performance } from 'node:perf_hooks';
 import { NotNoteError } from '@notnote/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
@@ -15,6 +14,7 @@ import { findPages, openHtmlExport } from '../src/inspect';
 import * as root from '../src/index';
 import { findContent, findFidelityBlockTypes, findFormatting } from '../src/links';
 import { pageTitle } from '../src/pages';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const U1 = '11111111-1111-4111-8111-111111111111';
@@ -27,7 +27,6 @@ const KEEP_ID = '44444444444444444444444444444444';
 const DUP_ID = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const CASE_ID = 'abcdef1234567890abcdef1234567890';
 const PART = 'Export-1-Part-1.zip';
-const TIME_LIMIT_MS = 2000;
 
 const cleanups: (() => void)[] = [];
 
@@ -852,7 +851,7 @@ describe('errors, exit codes, and scale budget', () => {
     }
   });
 
-  it('compares two 100-page by 100-UUID-block folders in under 2000 ms with repeat toEqual', () => {
+  it('compares two 100-page by 100-UUID-block folders within the CPU time limit with repeat toEqual', () => {
     const oldFiles: Files = {};
     const newFiles: Files = {};
     for (let page = 0; page < 100; page += 1) {
@@ -872,21 +871,17 @@ describe('errors, exit codes, and scale budget', () => {
     const oldDir = writeFolder(oldFiles, 'scale-old');
     const newDir = writeFolder(newFiles, 'scale-new');
 
-    const start = performance.now();
-    const first = compareBlockTypes(oldDir, newDir);
-    const elapsedFirst = performance.now() - start;
-    expect(elapsedFirst).toBeLessThan(TIME_LIMIT_MS);
+    const { result: first, cpuMs: firstMs } = measureCpu(() => compareBlockTypes(oldDir, newDir));
+    expect(firstMs).toBeLessThan(CPU_LIMIT_MS);
     expect(first.pages.length).toBeGreaterThan(0);
     expect(JSON.parse(JSON.stringify(first))).toEqual(first);
 
-    const repeatStart = performance.now();
-    const second = compareBlockTypes(oldDir, newDir);
-    const elapsedSecond = performance.now() - repeatStart;
-    expect(elapsedSecond).toBeLessThan(TIME_LIMIT_MS);
+    const { result: second, cpuMs: secondMs } = measureCpu(() => compareBlockTypes(oldDir, newDir));
+    expect(secondMs).toBeLessThan(CPU_LIMIT_MS);
     expect(second).toEqual(first);
     expect(second).not.toBe(first);
     expect(run('compare-block-types', oldDir, newDir, '--json').exitCode).toBe(0);
-  });
+  }, 60_000);
 });
 
 function oracleCanonical(

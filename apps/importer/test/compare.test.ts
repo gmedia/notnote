@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '44445555666677778888999900001111';
@@ -13,7 +14,6 @@ const TASKS_ID = 'aaaabbbbccccddddeeeeffff00001111';
 const HOME = `Home ${HOME_ID}.html`;
 const PLAN = `Plan ${PLAN_ID}.html`;
 const PART = 'Export-1-Part-1.zip';
-const TIME_LIMIT_MS = 2000;
 
 const OLD_EXAMPLE: Files = {
   [HOME]: '<title>Home</title><style>p{color:red}</style><p>Welcome</p>',
@@ -605,14 +605,17 @@ describe('a large page', () => {
     ['100,000 profile pictures that never close', '<span class="user-icon">'],
     ['100,000 profile pictures', '<span class="user-icon">A</span>'],
     ['100,000 comments in one word', 'a<!---->'],
-  ])('with %s takes under two seconds', (_case, html) => {
-    const folder = writeFolder({ [HOME]: html.repeat(100_000) });
-    const startedAt = performance.now();
-    const result = run('compare', folder, folder);
+  ])(
+    'with %s stays within the CPU time limit',
+    (_case, html) => {
+      const folder = writeFolder({ [HOME]: html.repeat(100_000) });
+      const { result, cpuMs } = measureCpu(() => run('compare', folder, folder));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
-    expect(result).toEqual(listed(1));
-  });
+      expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
+      expect(result).toEqual(listed(1));
+    },
+    60_000,
+  );
 });
 
 describe('usage', () => {

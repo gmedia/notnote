@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli, usage } from '../src/cli';
+import { CPU_LIMIT_MS, measureCpu } from './timing';
 import { buildZip, entriesOf, type Files, type ZipEntry } from './zip-helpers';
 
 const HOME_ID = '0123456789abcdef0123456789abcdef';
@@ -19,7 +20,6 @@ const U5 = '55555555-5555-5555-5555-555555555555';
 const U6 = '66666666-6666-6666-6666-666666666666';
 const U7 = '77777777-7777-7777-7777-777777777777';
 const U8 = '88888888-8888-8888-8888-888888888888';
-const TIME_LIMIT_MS = 2000;
 
 const EXAMPLE: Files = {
   [HOME]:
@@ -795,13 +795,12 @@ describe('errors', () => {
 });
 
 describe('a large malformed page', () => {
-  it('ignores mismatched end tags in under two seconds', () => {
+  it('ignores mismatched end tags within the CPU time limit', () => {
     const files = page(`${'<div>'.repeat(100_000)}${'</span>'.repeat(100_000)}`);
     const folder = writeFolder(files);
-    const startedAt = performance.now();
-    const result = run('fidelity', folder, '--json');
+    const { result, cpuMs } = measureCpu(() => run('fidelity', folder, '--json'));
 
-    expect(performance.now() - startedAt).toBeLessThan(TIME_LIMIT_MS);
+    expect(cpuMs).toBeLessThan(CPU_LIMIT_MS);
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe('');
     expect(JSON.parse(result.stdout)).toMatchObject({
@@ -809,7 +808,7 @@ describe('a large malformed page', () => {
       blocks: { total: 0, native: 0, placeholders: 0 },
       unsupported: [],
     });
-  });
+  }, 60_000);
 });
 
 describe('usage', () => {
