@@ -179,6 +179,10 @@ function createEntry(parsed: ParsedBlock, position: number, parent: TreeEntry): 
   };
 }
 
+/**
+ * The type decides first: children that belong elsewhere or cannot be read are never requested, so
+ * `separate_page` and `unsupported` win over `cycle`, and `cycle` wins over `max_depth`.
+ */
 function reasonNotToRead(
   entry: TreeEntry,
   type: string,
@@ -198,7 +202,10 @@ function reasonNotToRead(
   return entry.depth >= maxDepth ? 'max_depth' : null;
 }
 
-/** Notion accepts a UUID with or without dashes, so a page ID can differ in form from block IDs. */
+/**
+ * Notion accepts a UUID with or without dashes, so a page ID can differ in form from block IDs.
+ * Any other ID is compared exactly as it is, because its dashes and case could matter.
+ */
 function comparableId(id: string): string {
   const compact = id.replaceAll('-', '').toLowerCase();
   return COMPACT_UUID.test(compact) ? compact : id;
@@ -223,7 +230,10 @@ function flatten(page: TreeEntry): BlockTree {
   return { nodes, skipped };
 }
 
-/** Rejects as soon as the signal aborts, without waiting for requests that are still running. */
+/**
+ * Rejects as soon as the signal aborts, without waiting for requests that are still running.
+ * `work` keeps its handlers after that, so a request that fails late is not an unhandled rejection.
+ */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) {
     return work;

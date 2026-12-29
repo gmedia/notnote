@@ -289,6 +289,36 @@ describe('fetchBlockTree skipped children', () => {
     expect(client.requests).toEqual([compact]);
   });
 
+  it('compares IDs that are not UUIDs exactly', async () => {
+    const client = fakeClient(
+      lists({
+        [PAGE]: [block('a-b', true)],
+        'a-b': [block('ab', true)],
+        ab: [block('A-B', true)],
+        'A-B': [block('end')],
+      }),
+    );
+    const tree = await fetchBlockTree(client, PAGE);
+    expect(ids(tree)).toEqual(['a-b', 'ab', 'A-B', 'end']);
+    expect(tree.skipped).toEqual([]);
+  });
+
+  it('reports the type before a cycle, and a cycle before maxDepth', async () => {
+    const client = fakeClient(
+      lists({
+        [PAGE]: [block('a', true)],
+        a: [block('a', true, 'unsupported'), block('a', true, 'child_page'), block('a', true)],
+      }),
+    );
+    const tree = await fetchBlockTree(client, PAGE, { maxDepth: 2 });
+    expect(tree.skipped).toEqual([
+      { id: 'a', reason: 'unsupported' },
+      { id: 'a', reason: 'separate_page' },
+      { id: 'a', reason: 'cycle' },
+    ]);
+    expect(client.requests).toEqual([PAGE, 'a']);
+  });
+
   it('reads a synced copy next to its original, although the IDs repeat', async () => {
     const original = { ...block('original', true, 'synced_block'), synced_block: {} };
     const copy = {
@@ -423,6 +453,34 @@ describe('fetchBlockTree signal', () => {
     request(client, 'c').fail(new Error('late failure'));
     await settle();
     expect(client.requests).toEqual([PAGE, 'a', 'b', 'c']);
+  });
+
+  it('leaves no unhandled rejection when every open request fails after the abort', async () => {
+    const unhandled: unknown[] = [];
+    const record = (error: unknown): void => {
+      unhandled.push(error);
+    };
+    process.on('unhandledRejection', record);
+    try {
+      const client = heldClient(WIDE);
+      const controller = new AbortController();
+      const work = rejectionOf(fetchBlockTree(client, PAGE, { signal: controller.signal }));
+      await settle();
+      request(client, PAGE).answer();
+      await settle();
+
+      const reason = new Error('stopped by the user');
+      controller.abort(reason);
+      expect(await work).toBe(reason);
+
+      for (const id of ['a', 'b', 'c']) {
+        request(client, id).fail(new Error('late failure of ' + id));
+      }
+      await settle();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', record);
+    }
   });
 
   it('stops when the client itself triggers the abort', async () => {
