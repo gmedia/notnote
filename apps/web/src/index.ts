@@ -35,7 +35,7 @@ export type { TreeKeyResult, TreeNavigationKey, VisibleTreeNode } from './tree-m
 export { createInitialShellState, transition } from './shell-state.js';
 export type { ShellEvent, ShellState } from './shell-state.js';
 export { createShellStore } from './shell-store.js';
-export type { ShellStore, ShellStoreOptions } from './shell-store.js';
+export type { PagesScope, ShellStore, ShellStoreOptions } from './shell-store.js';
 export { SHELL_CSS } from './shell-styles.js';
 export { SLASH_COMMANDS, filterSlashCommands, parseSlashTrigger } from './slash-menu.js';
 export type { SlashCommand, SlashCommandId, SlashTrigger } from './slash-menu.js';

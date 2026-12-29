@@ -1,9 +1,14 @@
 import { formatRequestError, isValidStubSubject } from './api.js';
 import type { WorkspacePageApi } from './api.js';
 import type { ContentSaveTarget } from './content-save-outbox.js';
-import { createInitialShellState, transition } from './shell-state.js';
+import { createInitialShellState, opensCreatedItem, transition } from './shell-state.js';
 import type { ShellEvent, ShellState } from './shell-state.js';
 import type { PageDto } from './types.js';
+
+export interface PagesScope {
+  readonly workspaceId: string;
+  readonly subject: string;
+}
 
 export interface ShellStore {
   getState(): ShellState;
@@ -11,6 +16,7 @@ export interface ShellStore {
   send(event: ShellEvent): void;
   loadWorkspaces(): Promise<void>;
   selectWorkspace(workspaceId: string | null): Promise<void>;
+  refreshPages(scope: PagesScope): Promise<void>;
   createWorkspace(input: { readonly name: string; readonly slug: string }): Promise<boolean>;
   renameWorkspace(workspaceId: string, name: string): Promise<boolean>;
   createPage(input: { readonly title: string; readonly parentId: string | null }): Promise<void>;
@@ -56,14 +62,17 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
     for (const listener of Array.from(listeners)) listener();
   };
 
-  const loadPagesFor = async (workspaceId: string | null): Promise<void> => {
-    const requestId = nextSeq();
-    send({ type: 'workspace/selected', workspaceId, requestId });
-    if (workspaceId === null) return;
+  const fetchPages = async (workspaceId: string, requestId: number): Promise<void> => {
     const api = activeApi;
     try {
-      const pages = await api.listPages(workspaceId);
-      send({ type: 'pages/load-succeeded', workspaceId, requestId, pages });
+      while (getState().pagesRequestId === requestId) {
+        const known = getState().pages;
+        const pages = await api.listPages(workspaceId);
+        if (getState().pages === known) {
+          send({ type: 'pages/load-succeeded', workspaceId, requestId, pages });
+          return;
+        }
+      }
     } catch (error) {
       send({
         type: 'pages/load-failed',
@@ -72,6 +81,18 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
         message: formatRequestError(error),
       });
     }
+  };
+
+  const loadPagesFor = async (workspaceId: string | null): Promise<void> => {
+    const requestId = nextSeq();
+    send({ type: 'workspace/selected', workspaceId, requestId });
+    if (workspaceId !== null) await fetchPages(workspaceId, requestId);
+  };
+
+  const refreshPages = async ({ workspaceId, subject }: PagesScope): Promise<void> => {
+    const requestId = nextSeq();
+    send({ type: 'pages/refresh-started', workspaceId, subject, requestId });
+    await fetchPages(workspaceId, requestId);
   };
 
   const loadWorkspaces = async (): Promise<void> => {
@@ -213,15 +234,17 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
     send,
     loadWorkspaces,
     selectWorkspace: (workspaceId) => loadPagesFor(workspaceId),
+    refreshPages,
     createWorkspace: async (input) => {
       const mutationId = nextSeq();
       send({ type: 'mutation/started', mutationId, workspaceId: null });
       const api = activeApi;
       try {
         const workspace = await api.createWorkspace(input);
+        const opens = opensCreatedItem(getState(), mutationId);
         send({ type: 'workspace-create/succeeded', mutationId, workspace });
         if (!getState().workspaces.some((w) => w.id === workspace.id)) return false;
-        await loadPagesFor(workspace.id);
+        if (opens) await loadPagesFor(workspace.id);
         return true;
       } catch (error) {
         send({

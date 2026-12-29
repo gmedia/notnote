@@ -33,6 +33,7 @@ type Props = {
   readonly pageId: string;
   readonly subject: string;
   readonly collabUrl?: string;
+  readonly onLocalEdit?: (pageId: string) => void;
 };
 type Status = 'loading' | 'ready' | 'dirty' | 'saving' | 'saved' | 'error';
 type MenuState = { readonly query: string };
@@ -88,10 +89,13 @@ export function PageContentEditor({
   pageId,
   subject,
   collabUrl,
+  onLocalEdit,
 }: Props): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const saveRef = useRef<(() => void) | null>(null);
+  const onLocalEditRef = useRef(onLocalEdit);
+  onLocalEditRef.current = onLocalEdit;
   const [status, setStatus] = useState<Status>('loading');
   const [collabState, setCollabState] = useState<CollabStatus>('closed');
   const rawCollabBase = collabUrl ?? resolveCollabBaseUrl();
@@ -183,7 +187,10 @@ export function PageContentEditor({
     };
     let editorOnlyChange = false;
     const onDocUpdate = (_update: Uint8Array, origin: unknown): void => {
-      if (!editorOnlyChange && isLocalEditOrigin(origin)) tracker.markDirty();
+      if (!editorOnlyChange && isLocalEditOrigin(origin)) {
+        tracker.markDirty();
+        onLocalEditRef.current?.(pageId);
+      }
       syncUnloadGuard();
     };
     const restoreQueued = (): boolean => {

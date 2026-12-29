@@ -21,6 +21,7 @@ export interface ShellState {
   readonly workspacesRequestId: number;
   readonly pagesRequestId: number;
   readonly activeMutationId: number | null;
+  readonly keepOpenPage: boolean;
 }
 
 export function createInitialShellState(subject: string): ShellState {
@@ -44,6 +45,7 @@ export function createInitialShellState(subject: string): ShellState {
     workspacesRequestId: 0,
     pagesRequestId: 0,
     activeMutationId: null,
+    keepOpenPage: false,
   };
 }
 
@@ -65,6 +67,12 @@ export type ShellEvent =
       readonly requestId: number;
     }
   | {
+      readonly type: 'pages/refresh-started';
+      readonly workspaceId: string;
+      readonly subject: string;
+      readonly requestId: number;
+    }
+  | {
       readonly type: 'pages/load-succeeded';
       readonly workspaceId: string;
       readonly requestId: number;
@@ -83,6 +91,7 @@ export type ShellEvent =
   | { readonly type: 'create/title-changed'; readonly title: string }
   | { readonly type: 'create/parent-changed'; readonly parentId: string | null }
   | { readonly type: 'rename/draft-changed'; readonly title: string }
+  | { readonly type: 'page/edited'; readonly pageId: string }
   | { readonly type: 'subject/changed'; readonly subject: string; readonly requestId: number }
   | {
       readonly type: 'mutation/started';
@@ -129,6 +138,16 @@ function resetTreeSelection(): Partial<ShellState> {
     renameDraft: '',
     mutationError: null,
   };
+}
+
+function withUserChoice(state: ShellState): ShellState {
+  return state.mutationStatus === 'pending' && !state.keepOpenPage
+    ? { ...state, keepOpenPage: true }
+    : state;
+}
+
+export function opensCreatedItem(state: ShellState, mutationId: number): boolean {
+  return state.activeMutationId === mutationId && !state.keepOpenPage;
 }
 
 function upsertWorkspace(
@@ -189,11 +208,21 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
       };
     case 'workspace/selected':
       return {
-        ...state,
+        ...(state.selectedWorkspaceId === null ? state : withUserChoice(state)),
         ...resetTreeSelection(),
         selectedWorkspaceId: event.workspaceId,
         pages: [],
         pagesStatus: event.workspaceId === null ? 'idle' : 'loading',
+        pagesError: null,
+        pagesRequestId: event.requestId,
+      };
+    case 'pages/refresh-started':
+      if (event.workspaceId !== state.selectedWorkspaceId || event.subject !== state.subject) {
+        return state;
+      }
+      return {
+        ...state,
+        pagesStatus: state.pagesStatus === 'ready' ? 'ready' : 'loading',
         pagesError: null,
         pagesRequestId: event.requestId,
       };
@@ -222,7 +251,7 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
       ) {
         return state;
       }
-      return { ...state, pages: [], pagesStatus: 'error', pagesError: event.message };
+      return { ...state, pagesStatus: 'error', pagesError: event.message };
     case 'node/toggled':
       if (!state.pages.some((page) => page.id === event.pageId)) return state;
       return {
@@ -242,7 +271,7 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
       const page = state.pages.find((item) => item.id === event.pageId);
       if (!page) return state;
       return {
-        ...state,
+        ...(page.id === state.selectedId ? state : withUserChoice(state)),
         selectedId: page.id,
         focusedId: page.id,
         renameDraft: page.title,
@@ -270,7 +299,7 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
           ? state.pages.find((page) => page.id === result.selectedId)
           : undefined;
       return {
-        ...state,
+        ...(result.selectedId === state.selectedId ? state : withUserChoice(state)),
         expandedIds: result.expandedIds,
         focusedId: result.focusedId,
         selectedId: result.selectedId,
@@ -282,7 +311,9 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
     case 'create/parent-changed':
       return { ...state, createParentId: event.parentId };
     case 'rename/draft-changed':
-      return { ...state, renameDraft: event.title };
+      return { ...withUserChoice(state), renameDraft: event.title };
+    case 'page/edited':
+      return event.pageId === state.selectedId ? withUserChoice(state) : state;
     case 'subject/changed':
       return {
         ...createInitialShellState(event.subject),
@@ -296,6 +327,7 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
         mutationStatus: 'pending',
         activeMutationId: event.mutationId,
         mutationError: null,
+        keepOpenPage: false,
       };
     case 'mutation/succeeded': {
       if (event.mutationId !== state.activeMutationId) return state;
@@ -313,13 +345,17 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
         pagesError: null,
       };
       if (event.kind === 'create') {
-        return {
+        const created: ShellState = {
           ...next,
           createDraftTitle: '',
           expandedIds:
             event.page.parentId !== null
               ? withExpanded(next.expandedIds, event.page.parentId)
               : next.expandedIds,
+        };
+        if (!opensCreatedItem(state, event.mutationId)) return created;
+        return {
+          ...created,
           selectedId: event.page.id,
           focusedId: event.page.id,
           renameDraft: event.page.title,
