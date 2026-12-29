@@ -66,6 +66,8 @@ export type DatabaseViewConfigDto = {
   readonly filters: readonly DatabaseViewFilterDto[];
   readonly sorts: readonly DatabaseViewSortDto[];
 };
+/** Filters and sorts that are not saved. They follow the rules of a view config, and always page. */
+export type RowsQueryInput = DatabaseViewConfigDto & { readonly page: ListRowsPage };
 export type DatabaseViewDto = {
   readonly id: string;
   readonly dataSourceId: string;
@@ -130,6 +132,13 @@ export interface DatabaseRowsStore {
     viewId: string,
     page?: ListRowsPage,
   ): Promise<readonly DatabaseRowDto[] | ListRowsResult>;
+  /** Only reads. The result must be the page that a saved view with this config returns. */
+  queryRows?(
+    userId: string,
+    ws: string,
+    ds: string,
+    query: RowsQueryInput,
+  ): Promise<ListRowsResult>;
   createView?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabaseViewDto>;
   duplicateView?(
     userId: string,
@@ -596,11 +605,14 @@ export const MAX_LIST_ROWS_LIMIT = 200;
 const MAX_LIST_ROWS_OFFSET = 1_000_000;
 const UNSIGNED_INTEGER_PATTERN = /^[0-9]+$/;
 
-function validateListRowsPage({ limit, offset }: ListRowsPage): ListRowsPage {
+function validateListRowsPage(
+  { limit, offset }: ListRowsPage,
+  code: 'invalid_query' | 'invalid_body' = 'invalid_query',
+): ListRowsPage {
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_ROWS_LIMIT)
-    return bad('invalid_query', 'limit must be an integer from 1 to 200');
+    return bad(code, 'limit must be an integer from 1 to 200');
   if (!Number.isInteger(offset) || offset < 0 || offset > MAX_LIST_ROWS_OFFSET)
-    return bad('invalid_query', 'offset must be an integer from 0 to 1000000');
+    return bad(code, 'offset must be an integer from 0 to 1000000');
   return { limit, offset };
 }
 
@@ -622,14 +634,14 @@ export function toListRowsResult(
   };
 }
 
-/** Shapes the store result of a view; a store that did not page a paged request is an error. */
+/** Shapes the rows of a view or query; a store that did not page a paged request is an error. */
 export function toViewRowsResult(
   result: readonly DatabaseRowDto[] | ListRowsResult,
   page: ListRowsPage | undefined,
 ): ListRowsResult {
   if (page === undefined) return { rows: 'rows' in result ? result.rows : result };
   if (!('rows' in result) || result.nextOffset === undefined || result.rows.length > page.limit)
-    return bad('invalid_query', 'Paging is not supported for the rows of this view');
+    return bad('invalid_query', 'The store does not support paging for these rows');
   return { rows: result.rows, nextOffset: result.nextOffset };
 }
 
@@ -660,6 +672,7 @@ function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): 
   return Object.keys(obj).every((k) => allowed.includes(k));
 }
 
+const MAX_FILTER_VALUE_LENGTH = 2000;
 const MAX_VIEW_FILTERS = 20;
 const MAX_VIEW_SORTS = 5;
 
@@ -676,10 +689,8 @@ function viewConfigArray(
   return out;
 }
 
-export function validateViewConfigForTypes(
-  types: ReadonlyMap<string, string>,
-  input: unknown,
-): DatabaseViewConfigDto {
+/** Checks everything about a view config that does not depend on the columns. */
+function parseViewConfig(input: unknown): DatabaseViewConfigDto {
   if (!isPlainObject(input) || !hasOnlyKeys(input, ['filters', 'sorts']))
     return bad('invalid_body', 'View config must be an object with only filters and sorts');
   const filterItems = viewConfigArray(input, 'filters', MAX_VIEW_FILTERS);
@@ -696,18 +707,12 @@ export function validateViewConfigForTypes(
     const needsValue = op !== 'is_empty' && op !== 'is_not_empty';
     if (needsValue && typeof value !== 'string')
       return bad('invalid_body', 'Filter value must be a string');
-    if (typeof value === 'string' && (value.includes(NUL) || hasUnpairedSurrogate(value)))
-      return bad('invalid_body', 'Filter value must be valid text without NUL or lone surrogates');
-    const valueStr = typeof value === 'string' ? value : '';
-    let validatedProp: string;
-    try {
-      const q = validateListRowsQuery(types, { filter: { prop, op, value: valueStr } });
-      if (q.filter === undefined) return bad('invalid_body', 'Invalid filter');
-      validatedProp = q.filter.prop;
-    } catch {
-      return bad('invalid_body', 'Invalid view filter for property type');
-    }
-    filters.push({ prop: validatedProp, op, ...(needsValue ? { value: valueStr } : {}) });
+    if (typeof value === 'string' && !isCleanLength(value, 0, MAX_FILTER_VALUE_LENGTH))
+      return bad(
+        'invalid_body',
+        'Filter value must be at most 2000 characters without NUL or lone surrogates',
+      );
+    filters.push({ prop, op, ...(needsValue && typeof value === 'string' ? { value } : {}) });
   }
   const sorts: DatabaseViewSortDto[] = [];
   for (const item of sortItems) {
@@ -717,17 +722,47 @@ export function validateViewConfigForTypes(
     const order = item['order'];
     if (typeof prop !== 'string' || (order !== 'asc' && order !== 'desc'))
       return bad('invalid_body', 'Invalid sort prop or order');
-    let sortDto: DatabaseViewSortDto;
-    try {
-      const q = validateListRowsQuery(types, { sort: { prop, order } });
-      if (q.sort === undefined) throw new Error('Missing validated sort');
-      sortDto = { prop: q.sort.prop, order: q.sort.order };
-    } catch {
-      return bad('invalid_body', 'Invalid view sort property or order');
-    }
-    sorts.push(sortDto);
+    sorts.push({ prop, order });
   }
   return { filters, sorts };
+}
+
+export function validateViewConfigForTypes(
+  types: ReadonlyMap<string, string>,
+  input: unknown,
+): DatabaseViewConfigDto {
+  const config = parseViewConfig(input);
+  for (const { prop, op, value = '' } of config.filters) {
+    try {
+      validateFilter(prop, op, value, types.get(prop));
+    } catch {
+      return bad('invalid_body', 'Invalid filter for property type');
+    }
+  }
+  for (const { prop, order } of config.sorts) {
+    try {
+      validateSort(prop, order, types.get(prop));
+    } catch {
+      return bad('invalid_body', 'Invalid sort property or order');
+    }
+  }
+  return config;
+}
+
+/** Checks everything about a query body that does not depend on the columns, and fills in the page. */
+export function parseRowsQueryBody(body: unknown): RowsQueryInput {
+  if (!isPlainObject(body) || !hasOnlyKeys(body, ['filters', 'sorts', 'limit', 'offset']))
+    return bad(
+      'invalid_body',
+      'Body must be an object with only filters, sorts, limit, and offset',
+    );
+  const { limit = MAX_LIST_ROWS_LIMIT, offset = 0, ...config } = body;
+  if (typeof limit !== 'number' || typeof offset !== 'number')
+    return bad('invalid_body', 'limit and offset must be numbers');
+  return {
+    ...parseViewConfig(config),
+    page: validateListRowsPage({ limit, offset }, 'invalid_body'),
+  };
 }
 
 export function parseViewOrderBody(input: unknown): string[] {
@@ -842,6 +877,15 @@ export function validateStoredViewRowsQuery(
     ),
     ...(page === undefined ? {} : { page: validateListRowsPage(page) }),
   };
+}
+
+/** Checks a query like a new view and then reads it like a stored one, so both select the same rows. */
+export function validateRowsQuery(
+  types: ReadonlyMap<string, string>,
+  { filters, sorts, page }: RowsQueryInput,
+): ValidatedViewRowsQuery {
+  const config = validateViewConfigForTypes(types, { filters, sorts });
+  return validateStoredViewRowsQuery(types, config, validateListRowsPage(page, 'invalid_body'));
 }
 
 const rawViewConfigJson = new WeakMap<DatabaseViewDto, string>();
@@ -1182,11 +1226,11 @@ function limitSql(page: ListRowsPage | undefined, bind: (v: unknown) => string):
 }
 
 /**
- * Builds the row query of a saved view: every filter joined with `AND`, the sorts in stored order,
- * and `r.id ASC` once as the last tie-break. Placeholders are `$1` = `wsId`, `$2` = `dsId`, then the
- * filter key/value parameters (key only for `is_empty`/`is_not_empty`), then one key parameter per
- * sort, then the page parameters of `limitSql`, then `readerId`. Key placeholders are bound once and
- * reused, so the highest `$n` always equals `params.length`.
+ * Builds the row query of a view config, saved or not: every filter joined with `AND`, the sorts in
+ * their order, and `r.id ASC` once as the last tie-break. Placeholders are `$1` = `wsId`, `$2` =
+ * `dsId`, then the filter key/value parameters (key only for `is_empty`/`is_not_empty`), then one key
+ * parameter per sort, then the page parameters of `limitSql`, then `readerId`. Key placeholders are
+ * bound once and reused, so the highest `$n` always equals `params.length`.
  *
  * The query leaves out rows whose page the reader may not read. This happens before sorting and
  * paging, so a page is always full and hidden rows leave no gap. `null` shows every row; stores must

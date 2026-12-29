@@ -26,6 +26,7 @@ import {
   validateRenameDatabaseTitle,
   validateRenamePropertyName,
   validateRowValues,
+  validateRowsQuery,
   validateStoredViewRowsQuery,
   validateViewConfigForTypes,
 } from './database-rows.js';
@@ -37,7 +38,9 @@ import type {
   DatabaseRowDto,
   DatabaseRowsStore,
   DatabaseViewDto,
+  ListRowsResult,
   RowValues,
+  ValidatedViewRowsQuery,
 } from './database-rows.js';
 import { requireManagerKept } from './page-grants.js';
 import { isUuid } from './repository.js';
@@ -323,6 +326,20 @@ export function createPostgresDatabaseRowsStore(
     requireDatabaseLevel(level, required);
     const props = await c.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
     return new Map(props.rows.map((r) => [String(r.name), String(r.type)]));
+  }
+
+  /** Reads the rows of a view config without those whose page the caller may not see. */
+  async function readRows(
+    client: PoolClient,
+    [ws, ds, userId]: readonly [ws: string, ds: string, userId: string],
+    query: ValidatedViewRowsQuery,
+  ): Promise<ListRowsResult> {
+    const compiled = buildViewRowsSql(ws, ds, query, userId);
+    const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
+    return toListRowsResult(
+      res.rows.map((row) => toRowDto(row)),
+      query.page,
+    );
   }
 
   /**
@@ -640,10 +657,18 @@ export function createPostgresDatabaseRowsStore(
         const view = existing.rows[0];
         if (view === undefined) throw new NotNoteError('view_not_found', 'View not found');
         const query = validateStoredViewRowsQuery(types, view.config, page);
-        const compiled = buildViewRowsSql(ws, ds, query, userId);
-        const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
-        const rows = res.rows.map((row) => toRowDto(row));
-        return query.page === undefined ? rows : toListRowsResult(rows, query.page);
+        const result = await readRows(client, [ws, ds, userId], query);
+        return query.page === undefined ? result.rows : result;
+      });
+    },
+
+    async queryRows(userId, wsId, dsId, query) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const types = await dsProps(client, [ws, ds, userId], 'read');
+        return readRows(client, [ws, ds, userId], validateRowsQuery(types, query));
       });
     },
 

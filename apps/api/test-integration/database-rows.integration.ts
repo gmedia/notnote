@@ -15,6 +15,7 @@ const mkVal = (t: string, b: string, n: number, c: boolean) => ({
 import { Pool, type PoolClient } from 'pg';
 import {
   DATABASE_PROPERTY_TYPES,
+  createInMemoryDatabaseRowsStore,
   createPostgresWorkspacePageStore,
   resolveStubUserId,
   runServer,
@@ -27,6 +28,7 @@ import {
 } from '../test/database-delete-cases.ts';
 import { RENAME_CASES, RENAME_START } from '../test/database-rename-cases.ts';
 import { SORT_CASES } from '../test/database-sort-cases.ts';
+import { QUERY_CASES, QUERY_PROPS, QUERY_ROWS } from '../test/row-query-cases.ts';
 
 type RowDto = { id: string; pageId: string; values: Record<string, unknown> };
 const rowsOf = (j: unknown): RowDto[] => (j as { rows: RowDto[] }).rows;
@@ -6298,3 +6300,166 @@ test(
     });
   },
 );
+
+test('row query over Postgres RLS', { timeout: 120_000 }, async (t) => {
+  await withAccessServer(async ({ ws, uid, adminPool, call }) => {
+    type Page = { rows: RowDto[]; nextOffset: number | null };
+    const root = '/v1/workspaces/' + ws;
+    const created = await call('owner', 'POST', dbP(ws), {
+      title: 'Query',
+      properties: QUERY_PROPS,
+    });
+    assert.equal(created.status, 201, created.text);
+    const { id: db, dataSourceId: ds } = created.json as { id: string; dataSourceId: string };
+    const src = root + '/data-sources/' + ds;
+    const added = await call('owner', 'POST', src + '/bulk-rows', {
+      items: QUERY_ROWS.map((values) => ({ values })),
+    });
+    assert.equal(added.status, 201, added.text);
+    const rows = rowsOf(added.json);
+    const query = (who: AccessUser, body: unknown) => call(who, 'POST', src + '/rows/query', body);
+    const readAll = async (page: (offset: number) => Promise<unknown>): Promise<Page[]> => {
+      const pages: Page[] = [];
+      for (let offset: number | null = 0; offset !== null;) {
+        const result = (await page(offset)) as Page;
+        pages.push(result);
+        offset = result.nextOffset;
+      }
+      return pages;
+    };
+    const ok = async (reply: Promise<AccessReply>): Promise<unknown> => {
+      const r = await reply;
+      assert.equal(r.status, 200, r.text);
+      return r.json;
+    };
+    const namesOf = (pages: readonly Page[]) =>
+      pages.flatMap((page) => page.rows.map((row) => String(row.values['Name'])));
+    const saveView = async (name: string, config: unknown): Promise<string> => {
+      const saved = await call('owner', 'POST', src + '/views', { name, config });
+      assert.equal(saved.status, 201, saved.text);
+      return (saved.json as { id: string }).id;
+    };
+
+    await t.test('equals a saved view page by page, also in the in-memory store', async () => {
+      // The same IDs, because they decide the order of equal rows.
+      const ids = [db, ds, ...rows.flatMap((row) => [row.pageId, row.id])];
+      const memory = createInMemoryDatabaseRowsStore({
+        createId: () => ids.shift() ?? randomUUID(),
+      });
+      await memory.createDatabase(uid.owner, ws, {
+        title: 'Query',
+        properties: QUERY_PROPS.map((prop) => ({ ...prop })),
+      });
+      for (const values of QUERY_ROWS) await memory.addRow(uid.owner, ws, ds, values);
+      for (const { title, config, matches } of QUERY_CASES) {
+        const view = await saveView(title, config);
+        const kept = await memory.createView?.(uid.owner, ws, ds, { name: title, config });
+        assert.ok(kept);
+        const { filters, sorts } = kept.config;
+        for (const limit of [1, 2, 200]) {
+          const queried = await readAll((offset) =>
+            ok(query('owner', { ...config, limit, offset })),
+          );
+          const others = [
+            await readAll((offset) =>
+              ok(
+                call(
+                  'owner',
+                  'GET',
+                  src + '/views/' + view + '/rows?limit=' + limit + '&offset=' + offset,
+                ),
+              ),
+            ),
+            await readAll(async (offset) =>
+              memory.queryRows?.(uid.owner, ws, ds, { filters, sorts, page: { limit, offset } }),
+            ),
+            await readAll(async (offset) =>
+              memory.listViewRows?.(uid.owner, ws, ds, kept.id, { limit, offset }),
+            ),
+          ];
+          for (const other of others) assert.deepEqual(queried, other, title);
+          assert.equal(namesOf(queried).sort().join(''), matches, title);
+        }
+      }
+    });
+
+    // Four rows with the same score, so only the row ID decides where their pages are cut.
+    const tied = {
+      filters: [
+        { prop: 'Score', op: 'gte', value: '3' },
+        { prop: 'Score', op: 'lte', value: '7' },
+      ],
+      sorts: [{ prop: 'Score', order: 'asc' }],
+    };
+    const byId = (names: string) =>
+      rows
+        .filter((row) => names.includes(String(row.values['Name'])))
+        .sort((a, b) => (a.id < b.id ? -1 : 1))
+        .map((row) => String(row.values['Name']));
+
+    await t.test('pages over equal sort values without gaps or repeats', async () => {
+      const pages = await readAll((offset) => ok(query('owner', { ...tied, limit: 2, offset })));
+      assert.deepEqual(namesOf(pages), [...byId('aceh'), 'd']);
+      assert.deepEqual(
+        pages.map((page) => [page.rows.length, page.nextOffset]),
+        [
+          [2, 2],
+          [2, 4],
+          [1, null],
+        ],
+      );
+    });
+
+    await t.test('a row page with the level none leaves no trace', async () => {
+      const hidden = rows.filter((row) => ['c', 'h', 'i'].includes(String(row.values['Name'])));
+      const pageGrant = (row: RowDto) => root + '/pages/' + row.pageId + '/grants/' + uid.guest;
+      for (const row of hidden)
+        assert.equal((await call('owner', 'PUT', pageGrant(row), { level: 'none' })).status, 200);
+      const databaseGrant = root + '/databases/' + db + '/grants/' + uid.guest;
+      assert.equal((await call('owner', 'PUT', databaseGrant, { level: 'read' })).status, 200);
+      const state = async () =>
+        (
+          await adminPool.query(
+            "SELECT 'row' AS kind, id, xmin::text FROM rows UNION ALL SELECT 'view', id, xmin::text FROM views UNION ALL SELECT 'page', id, xmin::text FROM pages ORDER BY kind, id",
+          )
+        ).rows;
+      const before = await state();
+
+      const pages = await readAll((offset) => ok(query('guest', { ...tied, limit: 1, offset })));
+      assert.deepEqual(namesOf(pages), [...byId('ae'), 'd']);
+      assert.deepEqual(
+        pages.map((page) => page.nextOffset),
+        [1, 2, null],
+      );
+      const all = await query('guest', {});
+      assert.equal(rowsOf(all.json).length, rows.length - hidden.length);
+      const only = await query('guest', { filters: [{ prop: 'Name', op: 'eq', value: 'c' }] });
+      const nothing = await query('guest', { filters: [{ prop: 'Name', op: 'eq', value: 'zz' }] });
+      assert.deepEqual([only.status, only.text], [200, nothing.text]);
+      const invalid = await query('guest', { sorts: [{ prop: 'Gone', order: 'asc' }] });
+      assert.deepEqual([invalid.status, invalid.code], [400, 'invalid_body']);
+      for (const { text } of [all, only, invalid])
+        for (const row of hidden) assert.ok(!text.includes(row.id) && !text.includes(row.pageId));
+      assert.deepEqual(await state(), before, 'a query must not write');
+
+      assert.equal((await call('owner', 'PUT', databaseGrant, { level: 'none' })).status, 200);
+      const closed = await query('guest', tied);
+      assert.deepEqual([closed.status, closed.code], [404, 'data_source_not_found']);
+      assert.equal(closed.text, (await call('guest', 'GET', src + '/rows')).text);
+      assert.equal((await call('owner', 'DELETE', databaseGrant)).status, 204);
+    });
+
+    await t.test('a non-member gets the answer of the rows endpoint', async () => {
+      await adminPool.query('DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2', [
+        ws,
+        uid.guest,
+      ]);
+      const listed = await call('guest', 'GET', src + '/rows');
+      for (const body of [{}, tied, { sorts: [{ prop: 'Gone', order: 'asc' }] }]) {
+        const r = await query('guest', body);
+        assert.deepEqual([r.status, r.code], [404, 'workspace_not_found']);
+        assert.equal(r.text, listed.text);
+      }
+    });
+  });
+});
