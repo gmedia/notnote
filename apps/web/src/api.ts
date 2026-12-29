@@ -11,6 +11,7 @@ export interface WorkspacePageApi {
   renamePage(pageId: string, title: string): Promise<PageDto>;
   movePage(pageId: string, parentId: string | null): Promise<PageDto>;
   deletePage?(pageId: string): Promise<void>;
+  renameWorkspace?(workspaceId: string, name: string): Promise<WorkspaceDto>;
 }
 
 export interface HttpApiClientOptions {
@@ -148,5 +149,9 @@ export function createHttpApiClient(options: HttpApiClientOptions): WorkspacePag
     movePage: (pageId, parentId) =>
       requestJson<PageDto>(`/v1/pages/${encodeURIComponent(pageId)}`, 'PATCH', { parentId }),
     deletePage: (pageId) => requestVoid(`/v1/pages/${encodeURIComponent(pageId)}`, 'DELETE'),
+    renameWorkspace: (workspaceId, name) =>
+      requestJson<WorkspaceDto>(`/v1/workspaces/${encodeURIComponent(workspaceId)}`, 'PATCH', {
+        name,
+      }),
   };
 }

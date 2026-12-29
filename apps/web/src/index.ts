@@ -44,6 +44,8 @@ export { App } from './app.js';
 export { focusTreeItem, PageTree } from './components/page-tree.js';
 export type { PageTreeProps } from './components/page-tree.js';
 export { WorkspaceSwitcher } from './components/workspace-switcher.js';
+export { RenameWorkspaceForm } from './components/rename-workspace-form.js';
+export type { RenameWorkspaceFormProps } from './components/rename-workspace-form.js';
 export {
   CreatePageForm,
   DeletePageForm,
