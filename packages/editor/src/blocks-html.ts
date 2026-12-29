@@ -189,19 +189,18 @@ function codeHtml(code: string, language: string): string {
 
 function urlHtml({ type, text = [], url = '' }: MarkdownBlock): BlockHtml {
   const address = allowedUrl(url);
+  const unsupported = address === null;
   const plainCaption = plainText(text);
-  if (address !== null && type === 'image') {
-    const alt = escapeAttribute(plainCaption);
-    return { start: `<p><img src="${escapeAttribute(address)}" alt="${alt}"></p>` };
+  if (type === 'image') {
+    // Without a `src` a browser shows the `alt` and loads nothing.
+    const source = address === null ? '' : ` src="${escapeAttribute(address)}"`;
+    return { start: `<p><img${source} alt="${escapeAttribute(plainCaption)}"></p>`, unsupported };
   }
 
-  const hasCaption = plainCaption.trim() !== '';
   // A link cannot contain another link.
   const caption = richTextToHtml(text.map((span) => ({ ...span, link: null })));
-  if (address === null) {
-    return { start: hasCaption ? `<p>${caption}</p>` : nameHtml(type), unsupported: true };
-  }
-  const label = hasCaption ? caption : escapeText(url.trim());
+  if (address === null) return { start: `<p>${caption}</p>`, unsupported };
+  const label = plainCaption.trim() === '' ? escapeText(url.trim()) : caption;
   return { start: `<p><a href="${escapeAttribute(address)}">${label}</a></p>` };
 }
 

@@ -339,17 +339,23 @@ describe('blocksToHtml', () => {
     ])('refuses %j and keeps the caption', (url) => {
       const text = [span('a', { bold: true }, url)];
       expect(write({ type: 'paragraph', text })).toBe('<p><strong>a</strong></p>');
-      for (const type of ['image', 'embed'] as const) {
+      for (const [type, captioned, empty] of [
+        ['image', '<p><img alt="a"></p>', '<p><img alt=""></p>'],
+        ['embed', '<p><strong>a</strong></p>', '<p></p>'],
+      ] as const) {
         const result = blocksToHtml([{ type, text, url }, block(type, '', [], { url })]);
-        expect(result.html).toBe(`<p><strong>a</strong></p><p>[${type}]</p>`);
+        expect(result.html).toBe(captioned + empty);
         expect([...result.unsupported]).toEqual([[type, 2]]);
       }
     });
 
     it('counts a missing URL', () => {
-      const result = blocksToHtml([block('video', 'a')]);
-      expect(result.html).toBe('<p>a</p>');
-      expect([...result.unsupported]).toEqual([['video', 1]]);
+      const result = blocksToHtml([block('video', 'a'), block('image', '"a"')]);
+      expect(result.html).toBe('<p>a</p><p><img alt="&quot;a&quot;"></p>');
+      expect([...result.unsupported]).toEqual([
+        ['video', 1],
+        ['image', 1],
+      ]);
     });
 
     it('uses the URL or an empty description when there is no caption', () => {
@@ -431,20 +437,20 @@ describe('blocksToHtml', () => {
         const url = `https://example.com/${text}`;
         const { href } = new URL(url);
         const type = text as string as BlockType;
-        const { html } = blocksToHtml(
-          [
-            { type: 'paragraph', text: [span(text, { color: text }, url)] },
-            block('code', text, [], { language: `${text}<` }),
-            block('equation', '', [], { expression: text }),
-            block('image', text, [], { url }),
-            block('file', text, [], { url: `mailto:${text}` }),
-            block('embed', '', [], { url }),
-            block('embed', text, [], { url: `javascript:${text}` }),
-            row(text),
-            block(type),
-          ],
-          { title: text },
-        );
+        const blocks = [
+          { type: 'paragraph', text: [span(text, { color: text }, url)] } as const,
+          block('code', text, [], { language: `${text}<` }),
+          block('equation', '', [], { expression: text }),
+          block('image', text, [], { url }),
+          block('image', text, [], { url: `javascript:${text}` }),
+          block('file', text, [], { url: `mailto:${text}` }),
+          block('embed', '', [], { url }),
+          block('embed', text, [], { url: `javascript:${text}` }),
+          row(text),
+          block(type),
+        ];
+        const { html } = blocksToHtml(blocks, { title: text });
+        expect(html).toContain(`<body>${write(...blocks)}</body>`);
 
         const doctype = '<!doctype html>\n';
         expect(html.startsWith(doctype)).toBe(true);
@@ -472,6 +478,7 @@ describe('blocksToHtml', () => {
               ...element('pre', {}, ...element('code', {}, shown)),
               ...inParagraph(...element('code', {}, shown)),
               ...inParagraph(['img', { 'src=': href, 'alt=': shown }]),
+              ...inParagraph(['img', { 'alt=': shown }]),
               ...inParagraph(...element('a', { 'href=': new URL(`mailto:${text}`).href }, shown)),
               ...inParagraph(...element('a', { 'href=': href }, `https://example.com/${shown}`)),
               ...inParagraph(shown),

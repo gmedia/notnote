@@ -226,6 +226,32 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
     await st(patch(mTok, child.id, { parentId: null }), 200);
     assert.ok((await ids(b2Tok, wsA)).includes(child.id));
   });
+  await t.test('a move that would cost the caller manage is refused', async () => {
+    const page = await mk(mTok, wsA, 'keep-page');
+    const leaf = await mk(mTok, wsA, 'keep-leaf', page.id);
+    const folder = await mk(mTok, wsA, 'keep-folder');
+    await grant(folder.id, uB, 'edit');
+    await grant(page.id, uB2, 'none');
+    const ancestors = async () =>
+      (
+        await adminPool.query(
+          'SELECT page_id, ancestor_id, depth FROM page_ancestors WHERE page_id = ANY($1::uuid[]) ORDER BY 1, 2',
+          [[page.id, leaf.id]],
+        )
+      ).rows;
+    const before = [await snapPages([page.id, leaf.id]), await ancestors()];
+    for (const body of [{ parentId: folder.id }, { parentId: folder.id, title: 'no' }]) {
+      const refused = await patch(bTok, page.id, body);
+      assert.equal(refused.status, 409, refused.text);
+      assert.match(refused.text, /"manager_required"/);
+    }
+    assert.deepEqual([await snapPages([page.id, leaf.id]), await ancestors()], before);
+    // A grant of their own on the page keeps the level, wherever the page goes.
+    await grant(page.id, uB, 'manage');
+    await st(patch(bTok, page.id, { parentId: folder.id }), 200);
+    // Another manager moves pages freely, also where someone else then has less.
+    await st(patch(mTok, leaf.id, { parentId: folder.id }), 200);
+  });
   await t.test('grandchild edit matches pure helper vs ancestor-hidden list', async () => {
     const R2 = await mk(mTok, wsA, 'R2');
     const C2 = await mk(mTok, wsA, 'C2', R2.id);
