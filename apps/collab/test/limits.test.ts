@@ -285,6 +285,103 @@ describe('C3: queued frames after a disconnect', () => {
   });
 });
 
+describe('edits of a tab that closes before its join is complete', () => {
+  async function typeAndClose(options: { readonly slow: 'check' | 'load' }) {
+    const gate = createGate();
+    const access = { revoked: false };
+    let calls = 0;
+    const loadPageUpdates = vi.fn(async () => {
+      if (options.slow === 'load') await gate.opened;
+      return [insert(1)];
+    });
+    const context = await startServer({
+      authorize: async () => {
+        calls += 1;
+        if (options.slow === 'check' && calls === 1) await gate.opened;
+        return access.revoked ? 'none' : undefined;
+      },
+      loadPageUpdates,
+    });
+    const peer = await join(context.port, 'alice');
+    for (let index = 0; index < 3; index += 1) sendUpdate(peer, insert(1));
+    if (options.slow === 'load') await eventually(() => expect(loadPageUpdates).toHaveBeenCalled());
+    peer.socket.close(1000);
+    await peer.closed;
+    await wait(20);
+    return { ...context, gate, access };
+  }
+
+  it.each(['check', 'load'] as const)('saves them after a slow %s', async (slow) => {
+    const { gate, rows, port } = await typeAndClose({ slow });
+    expect(rows.length).toBe(0);
+    gate.open();
+    await eventually(() => expect(rows.length).toBe(3));
+    // The place of the closed socket is free again and the page still works.
+    const reader = await joinSynced(port, 'alice');
+    expect(reader.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it.each(['check', 'load'] as const)(
+    'drops them if access ends during a slow %s',
+    async (slow) => {
+      const { gate, rows, access, tickAt } = await typeAndClose({ slow });
+      access.revoked = true;
+      tickAt(2000);
+      await wait(10);
+      gate.open();
+      await wait(50);
+      expect(rows.length).toBe(0);
+    },
+  );
+
+  it('drops them if access was not confirmed for too long', async () => {
+    const { gate, rows, time } = await typeAndClose({ slow: 'load' });
+    time.now = 4001;
+    gate.open();
+    await wait(50);
+    expect(rows.length).toBe(0);
+  });
+
+  it('does not load the page for a tab that closed without typing', async () => {
+    const gate = createGate();
+    const loadPageUpdates = vi.fn(async () => []);
+    const authorize = vi.fn(() => gate.opened);
+    const { port } = await startServer({ authorize, loadPageUpdates });
+    const peer = await join(port, 'alice');
+    peer.socket.send(EMPTY_VECTOR);
+    await eventually(() => expect(authorize).toHaveBeenCalled());
+    peer.socket.close(1000);
+    await peer.closed;
+    await wait(20);
+    gate.open();
+    await wait(50);
+    expect(loadPageUpdates).not.toHaveBeenCalled();
+  });
+
+  it('frees the places of the user once they are saved', async () => {
+    const gate = createGate();
+    const rows: Uint8Array[] = [];
+    const { port } = await startServer({
+      persistUpdate: async (_workspaceId, _pageId, update) => {
+        rows.push(update);
+      },
+      loadPageUpdates: async () => {
+        await gate.opened;
+        return [];
+      },
+    });
+    const peers = await Promise.all(Array.from({ length: 64 }, () => join(port, 'mallory')));
+    for (const peer of peers) sendUpdate(peer, insert(1));
+    await wait(50);
+    for (const peer of peers) peer.socket.close(1000);
+    await Promise.all(peers.map((peer) => peer.closed));
+    expect(await (await join(port, 'mallory')).closed).toBe(4429);
+    gate.open();
+    await eventually(() => expect(rows.length).toBe(64));
+    await joinSynced(port, 'mallory');
+  });
+});
+
 describe('C4: memory', () => {
   // More than the buffers of the operating system can hold, so the rest stays with the client.
   const PASTE_COUNT = 24;
