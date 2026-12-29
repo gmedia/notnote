@@ -7,6 +7,7 @@ export const SHELL_CSS = `
 .nn-shell input, .nn-shell select { padding: 6px 8px; border: 1px solid var(--nn-border); border-radius: 4px; background: var(--nn-surface); color: var(--nn-text); }
 .nn-shell button { margin: 6px 4px 6px 0; padding: 6px 10px; border: 1px solid var(--nn-border); border-radius: 4px; background: var(--nn-surface); color: var(--nn-text); cursor: pointer; }
 .nn-shell form { margin-bottom: 14px; }
+.nn-bulk-bar { position: sticky; bottom: 0; padding: 8px; border-top: 1px solid var(--nn-border); background: var(--nn-background); }
 .nn-treeitem-row { display: flex; align-items: center; gap: 6px; padding-top: 4px; padding-bottom: 4px; border-radius: 4px; }
 [role='treeitem'][aria-selected='true'] > .nn-treeitem-row { background: var(--nn-surface); font-weight: 600; }
 [role='treeitem']:focus { outline: 1px solid var(--nn-accent); }

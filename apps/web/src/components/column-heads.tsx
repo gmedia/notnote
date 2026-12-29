@@ -4,6 +4,8 @@ import { moveColumnName } from '../column-order.js';
 import type { ColumnMoveDirection } from '../column-order.js';
 
 export interface ColumnHeadsProps {
+  /** The head of the column in front of the names. */
+  readonly leading?: ReactElement;
   readonly names: readonly string[];
   readonly busy: boolean;
   readonly onMove: (name: string, direction: ColumnMoveDirection) => void;
@@ -14,7 +16,7 @@ const DIRECTIONS = [
   ['right', '→'],
 ] as const;
 
-export function ColumnHeads({ names, busy, onMove }: ColumnHeadsProps): ReactElement {
+export function ColumnHeads({ leading, names, busy, onMove }: ColumnHeadsProps): ReactElement {
   const headRef = useRef<HTMLTableSectionElement>(null);
   const usedRef = useRef<{ name: string; direction: ColumnMoveDirection } | null>(null);
 
@@ -35,6 +37,7 @@ export function ColumnHeads({ names, busy, onMove }: ColumnHeadsProps): ReactEle
   return (
     <thead ref={headRef}>
       <tr>
+        {leading}
         {names.map((name) => (
           <th key={name} aria-label={name}>
             <span>{name}</span>

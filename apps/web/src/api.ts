@@ -23,12 +23,15 @@ export interface HttpApiClientOptions {
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string | null;
+  /** The position of the item that failed, when the API refused one item of a bulk request. */
+  readonly index: number | null;
 
-  constructor(message: string, status: number, code: string | null) {
+  constructor(message: string, status: number, code: string | null, index: number | null = null) {
     super(message);
     this.name = 'ApiClientError';
     this.status = status;
     this.code = code;
+    this.index = index;
   }
 }
 
