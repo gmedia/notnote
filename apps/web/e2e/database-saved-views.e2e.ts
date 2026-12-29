@@ -42,24 +42,33 @@ async function openWorkspace(page: Page): Promise<string> {
   return workspaceId;
 }
 
+/** New rows on screen are counted after a pause. Waiting for it keeps the count out of a later recording. */
+function nextCount(page: Page, dataSourceId = '*'): Promise<unknown> {
+  return page.waitForRequest(`**/data-sources/${dataSourceId}/rows/count`);
+}
+
 async function createDatabase(panel: Locator, title: string): Promise<string> {
   const select = panel.locator('#database-select');
   const create = panel.getByRole('button', { name: 'Create database', exact: true });
   const previous = await select.inputValue();
   await panel.getByLabel('New database title').fill(title);
   await panel.getByLabel('Number property name').fill('Score');
+  const counted = nextCount(panel.page());
   await create.click();
   await expect(select).not.toHaveValue(previous);
   await expect(create).toBeEnabled();
   await expect(panel.getByLabel('New database title')).toHaveValue('');
+  await counted;
   return select.inputValue();
 }
 
 async function addRow(panel: Locator, name: string, score: string): Promise<void> {
   await panel.getByLabel('Row Name').fill(name);
   await panel.getByLabel('Row Score').fill(score);
+  const counted = nextCount(panel.page());
   await panel.getByRole('button', { name: 'Add row', exact: true }).click();
   await expect(panel.getByRole('cell', { name, exact: true })).toBeVisible();
+  await counted;
 }
 
 function viewsUi(page: Page) {
@@ -104,7 +113,8 @@ function recordRequests(page: Page): string[] {
     const url = new URL(request.url());
     const marker = url.pathname.indexOf('/data-sources/');
     if (marker === -1) return;
-    const resource = url.pathname.slice(marker).split('/')[3] ?? '';
+    const isCount = url.pathname.endsWith('/rows/count');
+    const resource = isCount ? 'count' : (url.pathname.slice(marker).split('/')[3] ?? '');
     sent.push(`${request.method()} ${resource}${url.search}`);
   });
   return sent;
@@ -183,6 +193,7 @@ test('saves a view, applies it after a reload and deletes only that view', async
   await save.click();
   await expect(select.locator('option:checked')).toHaveText('Everything');
 
+  const countedAfterReload = nextCount(page, ds);
   await page.reload();
   await page.locator('#workspace-switcher').selectOption(workspaceId);
   await expect(ui.database).toHaveValue(ds);
@@ -194,6 +205,7 @@ test('saves a view, applies it after a reload and deletes only that view', async
   ]);
   await expect(select).toHaveValue('');
   await ui.expectControls('', 'eq', '', '', 'asc');
+  await countedAfterReload;
 
   sent.length = 0;
   await select.selectOption({ label: 'High scores' });
@@ -201,18 +213,23 @@ test('saves a view, applies it after a reload and deletes only that view', async
   await expect(titles).toHaveText(['Top', 'Mid']);
   await ui.expectControls('Score', 'gt', '2', 'Name', 'desc');
   await expect(apply).toBeEnabled();
+  const loadAndCount = [
+    'GET rows?filterProp=Score&op=gt&value=2&sortProp=Name&order=desc',
+    'POST count',
+  ];
+  await expect.poll(() => sent).toEqual(loadAndCount);
   await button('Apply filter and sort').click();
-  await expect.poll(() => sent.length).toBe(2);
-  expect(sent[0]).toBe('GET rows?filterProp=Score&op=gt&value=2&sortProp=Name&order=desc');
-  expect(sent[1]).toBe(sent[0]);
+  await expect.poll(() => sent).toEqual([...loadAndCount, ...loadAndCount]);
 
   const selectedId = await select.inputValue();
   await button('Board view').click();
   await expect(panel.getByTestId('board-total-count')).toHaveText('3');
   await expect(select).toHaveCount(0);
   await expect(save).toHaveCount(0);
+  const countedInTable = nextCount(page, ds);
   await button('Table view').click();
   await expect(select).toHaveValue(selectedId);
+  await countedInTable;
   expect(sent.filter((entry) => entry.includes('views'))).toEqual([]);
 
   sent.length = 0;
@@ -308,8 +325,10 @@ test('a view of another database is refused without changing controls or rows', 
   );
   await database.selectOption(dsA);
   await expect(save).toBeEnabled();
+  const counted = nextCount(page, dsB);
   await database.selectOption(dsB);
   await expect(titles).toHaveText(['Low']);
+  await counted;
   await select.selectOption({ label: 'View of A' });
   const sent = recordRequests(page);
   await apply.click();
@@ -344,12 +363,16 @@ test('a view with two filters is applied by the server and not by the controls',
     },
   });
   expect(created.status()).toBe(201);
+  const countedAfterReload = nextCount(page, ds);
   await page.reload();
   await page.locator('#workspace-switcher').selectOption(workspaceId);
   await expect(titles).toHaveCount(3);
+  await countedAfterReload;
   await ui.setControls('Name', 'contains', 'Low', 'Name', 'desc');
+  const countedFilter = nextCount(page, ds);
   await button('Apply filter and sort').click();
   await expect(titles).toHaveText(['Low']);
+  await countedFilter;
 
   await select.selectOption({ label: 'Range' });
   const sent = recordRequests(page);
@@ -360,7 +383,7 @@ test('a view with two filters is applied by the server and not by the controls',
   );
   await expect(error).toHaveCount(0);
   await ui.expectControls('', 'eq', '', '', 'asc');
-  expect(sent).toEqual(['GET views?limit=200&offset=0']);
+  await expect.poll(() => sent).toEqual(['GET views?limit=200&offset=0', 'GET count']);
 });
 
 test('a late list of views does not reach another database', async ({ page, request }) => {
