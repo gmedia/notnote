@@ -528,6 +528,19 @@ describe('search', () => {
     ]);
   });
 
+  it('recognizes a repeated ID without dashes or in another case and keeps its first form', async () => {
+    const id = '0a1b2c3d-0000-4000-8000-00000000abcd';
+    const compact = id.replaceAll('-', '');
+    const { fetchImpl } = fakeFetch(() =>
+      jsonResponse(200, {
+        results: [{ id, url: 'old' }, { id: compact }, { id: compact.toUpperCase(), url: 'new' }],
+        has_more: false,
+      }),
+    );
+    const client = createNotionClient({ token: TOKEN, fetchImpl, sleep: async () => {} });
+    expect(await client.search()).toEqual([{ id, url: 'new' }]);
+  });
+
   it('checks the options before fetching', async () => {
     const { fetchImpl, calls } = fakeFetch(() =>
       jsonResponse(200, { results: [], has_more: false }),

@@ -1,4 +1,5 @@
 import { NotNoteError } from '@notnote/shared';
+import { comparableId } from './block-tree.js';
 
 const BASE_URL = 'https://api.notion.com';
 const NOTION_VERSION = '2022-06-28';
@@ -58,7 +59,7 @@ export interface NotionClient {
   readonly listUsers: (options?: NotionListOptions) => Promise<NotionUser[]>;
   /**
    * Lists every page and database that is shared with the integration. An object that Notion
-   * returns again while the result changes keeps its first place and gets the newest content.
+   * returns again while the result changes keeps its first place and ID and gets the newest content.
    */
   readonly search: (options?: NotionListOptions) => Promise<NotionObject[]>;
 }
@@ -489,18 +490,21 @@ function parseListPage(data: unknown): ListPage {
 
 function withoutRepeatedIds(objects: readonly NotionObject[]): NotionObject[] {
   const unique: NotionObject[] = [];
-  const indexById = new Map<string, number>();
+  const firstByKey = new Map<string, { readonly index: number; readonly id: string }>();
   for (const object of objects) {
     const { id } = object;
-    const index = typeof id === 'string' ? indexById.get(id) : undefined;
-    if (index !== undefined) {
-      unique[index] = object;
+    if (typeof id !== 'string') {
+      unique.push(object);
       continue;
     }
-    if (typeof id === 'string') {
-      indexById.set(id, unique.length);
+    const key = comparableId(id);
+    const first = firstByKey.get(key);
+    if (first === undefined) {
+      firstByKey.set(key, { index: unique.length, id });
+      unique.push(object);
+    } else {
+      unique[first.index] = { ...object, id: first.id };
     }
-    unique.push(object);
   }
   return unique;
 }

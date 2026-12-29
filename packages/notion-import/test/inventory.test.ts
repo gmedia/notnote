@@ -397,6 +397,31 @@ describe('inventory purity and size', () => {
     },
   );
 
+  it.each([
+    ['two-node chains', (index: number) => (index % 2 === 0 ? null : index - 1), 0],
+    [
+      'nested three-node chains',
+      (index: number) => (index === 0 ? null : index - (index % 3 === 0 ? 3 : 1)),
+      0,
+    ],
+    ['one chain that ends in a cycle', (index: number) => (index === 0 ? 1 : index - 1), 2],
+  ])('plans 100,000 objects in %s', { timeout: SIZE_TEST_TIMEOUT_MS }, (_name, parentOf, cycle) => {
+    const objects = Array.from({ length: 100_000 }, (_unused, index) => {
+      const parent = parentOf(index);
+      return page(
+        'p' + String(index),
+        parent === null ? WORKSPACE : below('page_id', 'p' + parent),
+      );
+    });
+    for (const list of [objects, objects.toReversed()]) {
+      const plan = planInventory(list);
+      expect(plan.problems.map((problem) => problem.reason)).toEqual(
+        Array.from({ length: cycle }, () => 'cycle'),
+      );
+      expectValidOrder(plan);
+    }
+  });
+
   it('cuts one cycle of 100,000 objects', { timeout: SIZE_TEST_TIMEOUT_MS }, () => {
     const total = 100_000;
     const plan = planInventory(
