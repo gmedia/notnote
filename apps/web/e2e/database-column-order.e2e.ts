@@ -127,8 +127,13 @@ test('moves a column to the right, keeps the state of the table, and survives a 
   await panel.getByLabel('Filter value').fill('note');
   await panel.getByLabel('Sort property').selectOption('Name');
   await panel.getByLabel('Sort order').selectOption('desc');
+  const counted = page.waitForRequest(
+    (request) =>
+      request.url().endsWith('/rows/count') && (request.postData() ?? '').includes('"note"'),
+  );
   await panel.getByRole('button', { name: 'Apply filter and sort', exact: true }).click();
   await expect(count).toHaveText('200');
+  await counted;
   await panel.getByRole('button', { name: 'Load more rows', exact: true }).click();
   await expect(count).toHaveText('205');
   await panel.getByTestId('edit-row-button').first().click();
@@ -141,7 +146,6 @@ test('moves a column to the right, keeps the state of the table, and survives a 
   const sent: string[] = [];
   page.on('request', (request) => {
     const { pathname } = new URL(request.url());
-    if (pathname.endsWith('/rows/count')) return;
     if (pathname.startsWith('/v1/')) sent.push(`${request.method()} ${pathname.split('/').pop()}`);
   });
   await ui.move('Name', 'right').focus();
@@ -150,7 +154,7 @@ test('moves a column to the right, keeps the state of the table, and survives a 
   await ui.expectOrder(['Notes', 'Name', 'Score']);
   await expect(ui.move('Name', 'right')).toBeFocused();
   await expect(ui.alert).toHaveCount(0);
-  expect(sent).toEqual(['PUT properties-order']);
+  await expect.poll(() => sent).toEqual(['PUT properties-order', 'POST count']);
 
   await expect(count).toHaveText('205');
   expect(await titles.allTextContents()).toEqual(titlesBefore);

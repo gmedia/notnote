@@ -869,3 +869,4 @@ export { blocksToMarkdown } from './blocks-markdown.js';
 export type { BlocksMarkdown, MarkdownBlock } from './blocks-markdown.js';
 export { documentToBlocks } from './document-blocks.js';
 export type { DocumentBlocks } from './document-blocks.js';
+export { markdownToBlocks } from './markdown-blocks.js';

@@ -141,7 +141,7 @@ function recordViewRequests(page: Page): ViewRequest[] {
   page.on('request', (request) => {
     const { pathname } = new URL(request.url());
     const start = pathname.indexOf('/views');
-    if (start === -1 || pathname.endsWith('/rows/count')) return;
+    if (start === -1) return;
     const body = request.postDataJSON() as unknown;
     sent.push({ method: request.method(), path: pathname.slice(start), body });
   });
