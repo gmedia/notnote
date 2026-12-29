@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { NotNoteError } from '@notnote/shared';
 import type { RichTextAnnotations, RichTextSpan } from '@notnote/shared';
-import { blocksToMarkdown, documentToBlocks } from '../src/index';
+import { blocksToHtml, blocksToMarkdown, documentToBlocks } from '../src/index';
 import type { DocumentBlocks, MarkdownBlock } from '../src/index';
 
 const MAX_LARGE_CPU_MS = 6_000;
@@ -41,6 +41,7 @@ const text = (value: string, ...marks: readonly unknown[]): JsonNode =>
   marks.length === 0 ? { type: 'text', text: value } : { type: 'text', text: value, marks };
 const mark = (type: string): JsonNode => ({ type });
 const link = (href: unknown): JsonNode => ({ type: 'link', attrs: { href } });
+const color = (value: unknown): JsonNode => ({ type: 'color', attrs: { color: value } });
 const p = (value = ''): JsonNode =>
   value === '' ? { type: 'paragraph' } : node('paragraph', text(value));
 const item = (...content: readonly unknown[]): JsonNode => node('listItem', ...content);
@@ -177,14 +178,104 @@ const CASES: readonly Case[] = [
     [{ type: 'paragraph', text: [span('a', { bold: true }), span('b')] }],
     [['highlight', 2]],
   ],
-  ['unknown node with text', node('callout', text('a')), [paragraph('a')], [['callout', 1]]],
+  ['unknown node with text', node('widget', text('a')), [paragraph('a')], [['widget', 1]]],
   [
     'unknown node with blocks',
-    node('callout', p('a'), node('bulletList', item(p('b')))),
+    node('widget', p('a'), node('bulletList', item(p('b')))),
     [paragraph('a'), parent('bulleted_list_item', 'b')],
-    [['callout', 1]],
+    [['widget', 1]],
   ],
-  ['unknown node without text', { type: 'image', attrs: { src: URL } }, [], [['image', 1]]],
+  ['unknown node without text', { type: 'chart', attrs: { src: URL } }, [], [['chart', 1]]],
+  [
+    'toggle',
+    node('toggle', p('a'), p('b'), node('bulletList', item(p('c')))),
+    [
+      {
+        type: 'toggle',
+        text: [span('a')],
+        children: [paragraph('b'), parent('bulleted_list_item', 'c')],
+      },
+    ],
+  ],
+  [
+    'callout',
+    withAttrs(node('callout', p('a'), p('b')), { icon: '🔥' }),
+    [{ type: 'callout', icon: '🔥', text: [span('a')], children: [paragraph('b')] }],
+  ],
+  [
+    'callout without an icon',
+    withAttrs(node('callout', p('a')), { icon: null }),
+    [{ type: 'callout', text: [span('a')], children: [] }],
+  ],
+  [
+    'image',
+    { type: 'image', attrs: { src: URL, alt: 'A cat' } },
+    [{ type: 'image', text: [span('A cat')], url: URL }],
+  ],
+  [
+    'image without alt text',
+    { type: 'image', attrs: { src: URL, alt: null } },
+    [{ type: 'image', text: [], url: URL }],
+  ],
+  [
+    'bookmark',
+    { type: 'bookmark', attrs: { url: URL, title: 'a', description: 'b' } },
+    [{ type: 'bookmark', text: [span('a')], url: URL, children: [paragraph('b')] }],
+  ],
+  [
+    'file',
+    { type: 'file', attrs: { url: URL, name: 'a.pdf' } },
+    [{ type: 'file', text: [span('a.pdf')], url: URL }],
+  ],
+  [
+    'childPage',
+    { type: 'childPage', attrs: { pageId: 'x', title: 'Plan' } },
+    [{ type: 'child_page', text: [span('Plan')] }],
+  ],
+  [
+    'columns and column',
+    node('columns', node('column', p('a')), node('column', p('b'))),
+    [
+      {
+        type: 'columns',
+        children: [
+          { type: 'column', children: [paragraph('a')] },
+          { type: 'column', children: [paragraph('b')] },
+        ],
+      },
+    ],
+  ],
+  [
+    'syncedBlock',
+    node('syncedBlock', p('a')),
+    [{ type: 'synced_block', children: [paragraph('a')] }],
+  ],
+  [
+    'mention with a label',
+    node('paragraph', text('a '), { type: 'mention', attrs: { id: 'x', label: '@Bob' } }),
+    [paragraph('a @Bob')],
+    [['mention', 1]],
+  ],
+  [
+    'color',
+    node(
+      'paragraph',
+      text('a', color('red'), mark('bold')),
+      text('b', color('blue_background')),
+      text('c', color('url(x)')),
+    ),
+    [
+      {
+        type: 'paragraph',
+        text: [
+          span('a', { color: 'red', bold: true }),
+          span('b', { color: 'blue_background' }),
+          span('c'),
+        ],
+      },
+    ],
+    [['color', 1]],
+  ],
 ];
 
 describe('documentToBlocks', () => {
@@ -338,9 +429,9 @@ describe('documentToBlocks', () => {
       expect(inParagraph.blocks).toStrictEqual(expected);
       expect([...inParagraph.unsupported]).toEqual(counts);
 
-      const inUnknown = read(node('callout', text('a'), mention, wrapper, text('e')));
+      const inUnknown = read(node('widget', text('a'), mention, wrapper, text('e')));
       expect(inUnknown.blocks).toStrictEqual(expected);
-      expect([...inUnknown.unsupported]).toEqual([['callout', 1], ...counts]);
+      expect([...inUnknown.unsupported]).toEqual([['widget', 1], ...counts]);
     });
 
     it('puts blocks and text of nested nodes in their place', () => {
@@ -389,7 +480,7 @@ describe('documentToBlocks', () => {
       'tableCell',
       p('a'),
       node('bulletList', item(p('b')), item(p('c'))),
-      node('callout', text('d'), node('mention', text('e'))),
+      node('widget', text('d'), node('mention', text('e'))),
       node('codeBlock', text('f')),
       { type: 'horizontalRule' },
       p('g'),
@@ -401,11 +492,52 @@ describe('documentToBlocks', () => {
     expect([...result.unsupported]).toEqual([
       ['bulletList', 1],
       ['listItem', 2],
-      ['callout', 1],
+      ['widget', 1],
       ['mention', 1],
       ['codeBlock', 1],
       ['horizontalRule', 1],
     ]);
+  });
+
+  it('keeps the label and the address of blocks without text in a table cell', () => {
+    const cell = node(
+      'tableCell',
+      p('a'),
+      { type: 'image', attrs: { src: URL, alt: 'cat' } },
+      { type: 'bookmark', attrs: { url: 'javascript:alert(1)', title: '' } },
+      p('b'),
+    );
+    const result = read(node('table', node('tableRow', cell)));
+    expect(result.blocks).toStrictEqual([
+      {
+        type: 'table',
+        children: [row([span('a\n'), span('cat', {}, URL), span('\njavascript:alert(1)\nb')])],
+      },
+    ]);
+    expect([...result.unsupported]).toEqual([
+      ['image', 1],
+      ['bookmark', 1],
+    ]);
+  });
+
+  it('writes the new blocks as Markdown and HTML', () => {
+    const { blocks } = read(
+      node('toggle', p('More'), p('body')),
+      withAttrs(node('callout', p('note')), { icon: '💡' }),
+      { type: 'image', attrs: { src: URL, alt: 'cat' } },
+      node('paragraph', text('red', color('red'))),
+    );
+    expect(blocksToMarkdown(blocks).markdown).toBe(
+      ['- More', '', '  body', '', '> 💡 note', '', `![cat](${URL})`, '', 'red', ''].join('\n'),
+    );
+    expect(blocksToHtml(blocks).html).toBe(
+      [
+        '<details><summary>More</summary><p>body</p></details>',
+        '<blockquote><p>💡 note</p></blockquote>',
+        `<p><img src="${URL}" alt="cat"></p>`,
+        '<p><span data-color="red">red</span></p>',
+      ].join(''),
+    );
   });
 
   describe('errors', () => {
@@ -431,7 +563,7 @@ describe('documentToBlocks', () => {
       ['the first node of an item without a type', inDocument(node('bulletList', item({})))],
       ['a table cell without a type', inDocument(node('table', node('tableRow', {})))],
       ['a node in a table cell without a type', inCell({})],
-      ['a node in an unknown node without a type', inDocument(node('callout', {}))],
+      ['a node in an unknown node without a type', inDocument(node('widget', {}))],
       ['a text node without text', inDocument(node('paragraph', { type: 'text' }))],
       ['marks that are not a list', inDocument({ type: 'paragraph', marks: 'bold' })],
       ['a mark without a type', inDocument(node('paragraph', text('a', {})))],
@@ -474,12 +606,12 @@ describe('documentToBlocks', () => {
         node('tableRow', node('tableHeader', p('A')), node('tableHeader', p('B'))),
         node('tableRow', node('tableCell', p('1'), p('2')), node('tableCell', p('3'))),
       ),
-      node('callout', text('note')),
+      node('widget', text('note')),
       withAttrs(node('heading', text('End', mark('italic'))), { level: 6 }),
     );
     expect([...result.unsupported]).toEqual([
       ['link', 1],
-      ['callout', 1],
+      ['widget', 1],
     ]);
     const { markdown, unsupported } = blocksToMarkdown(result.blocks);
     expect(unsupported.size).toBe(0);
@@ -558,8 +690,8 @@ describe('documentToBlocks', () => {
     it.each([
       ['lists', nest((inner) => node('bulletList', item(p('a'), inner))), 5_000],
       ['quotes', nest((inner) => node('blockquote', p('a'), inner)), 5_000],
-      ['unknown nodes', nest((inner) => node('callout', inner)), 0],
-      ['unknown nodes with text', nest((inner) => node('callout', text('a'), inner)), 0],
+      ['unknown nodes', nest((inner) => node('widget', inner)), 0],
+      ['unknown nodes with text', nest((inner) => node('widget', text('a'), inner)), 0],
     ])(
       'reads 5,000 nested %s',
       (_name, nested, expectedDepth) => {

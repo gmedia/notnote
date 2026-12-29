@@ -870,3 +870,5 @@ export type { BlocksMarkdown, MarkdownBlock } from './blocks-markdown.js';
 export { documentToBlocks } from './document-blocks.js';
 export type { DocumentBlocks } from './document-blocks.js';
 export { markdownToBlocks } from './markdown-blocks.js';
+export { COLOR_NAMES, isInlineColor, isSafeLink, webUrl } from './rich-text.js';
+export type { ColorName, InlineColor } from './rich-text.js';
