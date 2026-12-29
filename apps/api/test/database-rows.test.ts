@@ -259,7 +259,7 @@ it('list invalid query params 400 invalid_query and query edge rules', async () 
   for (const s of preBad) await err(q(s), 400, 'invalid_query');
   const propBad = ['filterProp=Nope&op=eq&value=a', 'filterProp=B&op=gt&value=a'];
   propBad.push('filterProp=N&op=eq&value=abc', 'filterProp=N&op=contains&value=1');
-  propBad.push('filterProp=C&op=eq&value=yes', 'sortProp=C', 'sortProp=');
+  propBad.push('filterProp=C&op=eq&value=yes', 'sortProp=Nope', 'sortProp=');
   for (const s of propBad) await err(q(s), 400, 'invalid_query');
   expect((await q('foo=1&limit=10')).status).toBe(200);
 });

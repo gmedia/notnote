@@ -19,6 +19,7 @@ import {
 } from './database-rows.js';
 import {
   MAX_LIST_ROWS_LIMIT,
+  SORTABLE_DATE_PATTERN,
   matchesValidatedFilter,
   toListRowsResult,
   validateListRowsQuery,
@@ -57,6 +58,7 @@ type DsRec = Rec & { databaseId: string; title: string };
 type PropRec = DatabasePropertyDto & { workspaceId: string; dataSourceId: string };
 type PageRec = Rec & { title: string; parentId: string | null; kind: 'database_row' };
 type RowRec = Rec & { dataSourceId: string; pageId: string; values: RowValues };
+type SortableRow = Pick<RowRec, 'id' | 'values'>;
 type ViewRec = Rec & {
   dataSourceId: string;
   name: string;
@@ -100,36 +102,46 @@ const toViewDto = (v: ViewRec): DatabaseViewDto => ({
   position: v.position,
 });
 
-function sortText(values: RowValues, prop: string): string | null {
-  const v: unknown = Object.hasOwn(values, prop) ? values[prop] : undefined;
-  return typeof v === 'string' ? v : null;
-}
-
-function sortNumber(values: RowValues, prop: string): number | null {
-  const v: unknown = Object.hasOwn(values, prop) ? values[prop] : undefined;
-  return typeof v === 'number' && Number.isFinite(v) ? v : null;
-}
-
-function compareBySort(a: RowRec, b: RowRec, sort: ListRowsSort): number {
-  if (sort.type === 'number') {
-    const an = sortNumber(a.values, sort.prop);
-    const bn = sortNumber(b.values, sort.prop);
-    if (an === null && bn === null) return 0;
-    if (an === null) return 1;
-    if (bn === null) return -1;
-    const nc = an < bn ? -1 : an > bn ? 1 : 0;
-    return sort.order === 'desc' ? -nc : nc;
+/** The value a row is sorted by, or `null` when the stored value cannot be used for this type. */
+function sortValue(values: RowValues, sort: ListRowsSort): string | number | null {
+  const v: unknown = Object.hasOwn(values, sort.prop) ? values[sort.prop] : undefined;
+  switch (sort.type) {
+    case 'number':
+      return typeof v === 'number' && Number.isFinite(v) ? v : null;
+    case 'checkbox':
+      return typeof v === 'boolean' ? Number(v) : null;
+    case 'date':
+      return typeof v === 'string' && SORTABLE_DATE_PATTERN.test(v) ? v : null;
+    case 'select':
+    case 'status':
+    case 'url':
+    case 'email':
+    case 'phone':
+      return typeof v === 'string' && v !== '' ? v : null;
+    default:
+      return typeof v === 'string' ? v : null;
   }
-  const av = sortText(a.values, sort.prop);
-  const bv = sortText(b.values, sort.prop);
-  if (av === null && bv === null) return 0;
-  if (av === null) return sort.order === 'desc' ? -1 : 1;
-  if (bv === null) return sort.order === 'desc' ? 1 : -1;
-  const c = cmp(av, bv);
+}
+
+function compareBySort(a: SortableRow, b: SortableRow, sort: ListRowsSort): number {
+  const av = sortValue(a.values, sort);
+  const bv = sortValue(b.values, sort);
+  if (av === null || bv === null) {
+    if (av === bv) return 0;
+    const isText = sort.type === undefined || sort.type === 'title' || sort.type === 'text';
+    const nullsFirst = isText && sort.order === 'desc';
+    return (av === null) === nullsFirst ? -1 : 1;
+  }
+  const c = av < bv ? -1 : av > bv ? 1 : 0;
   return sort.order === 'desc' ? -c : c;
 }
 
-function compareRows(a: RowRec, b: RowRec, sorts: readonly ListRowsSort[]): number {
+/** In-memory counterpart of the `ORDER BY` of the row queries, with `id` as the last tie-break. */
+export function compareRows(
+  a: SortableRow,
+  b: SortableRow,
+  sorts: readonly ListRowsSort[],
+): number {
   for (const sort of sorts) {
     const c = compareBySort(a, b, sort);
     if (c !== 0) return c;
