@@ -4,6 +4,7 @@ import { NotNoteError } from '@notnote/shared';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
   atBulkItem,
+  copyRowValues,
   isDatabaseGrantLevel,
   isPlainObject,
   mergeRowPatch,
@@ -14,6 +15,7 @@ import {
   parseViewBody,
   parseViewOrderBody,
   readStoredViewConfig,
+  requireNoCopyOptions,
   validateAddPropertyInput,
   validateBulkRowItems,
   validateCreateDatabaseInput,
@@ -49,6 +51,7 @@ import type {
   RowChange,
   RowValues,
   ValidatedListRowsFilter,
+  ValidatedRowValues,
   ValidatedViewRowsQuery,
 } from './database-rows.js';
 import { requireManagerKept } from './page-grants.js';
@@ -250,6 +253,32 @@ export function createInMemoryDatabaseRowsStore(
     return row;
   }
 
+  function insertRow(
+    ws: string,
+    ds: string,
+    { values, pageTitle }: ValidatedRowValues,
+  ): DatabaseRowDto {
+    const pageId = nextId((x) => pages.has(key(ws, x)));
+    const id = nextId((x) => x === pageId || rows.has(key(ws, x)));
+    const page: PageRec = {
+      id: pageId,
+      workspaceId: ws,
+      title: pageTitle,
+      parentId: null,
+      kind: 'database_row',
+    };
+    pages.set(key(ws, pageId), page);
+    const row: RowRec = {
+      id,
+      workspaceId: ws,
+      dataSourceId: ds,
+      pageId,
+      values: structuredClone(values),
+    };
+    rows.set(key(ws, id), row);
+    return toRowDto(row);
+  }
+
   function storeRowChange(row: RowRec, change: RowChange): DatabaseRowDto {
     const pageKey = key(row.workspaceId, row.pageId);
     const page = pages.get(pageKey);
@@ -343,26 +372,18 @@ export function createInMemoryDatabaseRowsStore(
         throw new NotNoteError('invalid_body', 'values must be a plain object');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'edit');
-      const valid = validateRowValues(values, typeMap(ws, ds));
-      const pageId = nextId((x) => pages.has(key(ws, x)));
-      const id = nextId((x) => x === pageId || rows.has(key(ws, x)));
-      const page: PageRec = {
-        id: pageId,
-        workspaceId: ws,
-        title: valid.pageTitle,
-        parentId: null,
-        kind: 'database_row',
-      };
-      pages.set(key(ws, pageId), page);
-      const row: RowRec = {
-        id,
-        workspaceId: ws,
-        dataSourceId: ds,
-        pageId,
-        values: structuredClone(valid.values),
-      };
-      rows.set(key(ws, id), row);
-      return toRowDto(row);
+      return insertRow(ws, ds, validateRowValues(values, typeMap(ws, ds)));
+    },
+
+    async duplicateRow(userId, wsId, dsId, rowId, body?: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'edit');
+      const original = requireRow(ws, ds, rid);
+      requireNoCopyOptions(body);
+      return insertRow(ws, ds, copyRowValues(original.values, typeMap(ws, ds)));
     },
 
     async bulkAddRows(userId, wsId, dsId, body: unknown) {

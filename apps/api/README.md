@@ -203,6 +203,16 @@ Endpoints over schema v0 tables `databases`, `data_sources`, `properties`, `page
   - **Postgres:** one `SELECT count(*)` in the transaction of the access checks; no row is sent to the API. `selectRowsSql` builds the filter and visibility conditions for row queries and counts alike. The database still reads every row of the data source, so the time grows with their number.
   - Backed by one optional method for both routes, `DatabaseRowsStore.countRows?(userId, ws, ds, source)`, where `source` is `{ filters }` or `{ viewId }`. Both built-in stores implement it; custom stores without it get `404 data_source_not_found`.
 
+- **Duplicate a row:** `POST /v1/workspaces/:workspaceId/data-sources/:dataSourceId/rows/:rowId/duplicate` adds a row with the values of an existing one and returns `201 { id, pageId, values }`, like `POST .../rows`. The original does not change.
+  - **Only the values are copied.** The content of the row page, its child pages, its parent page, and its grants are not. The new page is empty and has no parent page, so everyone who may see the database sees the copy, also when the original is restricted.
+  - **Title:** the title of the original followed by ` (copy)`, for the row and its page. If that would be longer than 500 characters, the original title is shortened first, and never inside of a visible character such as an emoji. A row without a title gets a copy without one.
+  - **Body:** none, or `{}`. Everything else returns `400 invalid_body`, also malformed JSON and a body above 1 MiB. Other methods return `405` with `Allow: POST`.
+  - **Access:** `edit` on the database, as for a new row, and any level except `none` on the page of the original. A row that is missing or hidden returns `404 row_not_found`. The errors come in the order of `PATCH .../rows/:rowId`: auth, path UUIDs, JSON, membership, data source and its level, the row and the level on its page, the keys of the body, and then the values.
+  - **Values that are no longer valid:** the stored values follow the rules of a new row. If one does not fit its column any more, the answer is `400 invalid_body` and nothing is written. Correct it with `PATCH` first.
+  - **Consistency:** the values and the access are read in one statement, after the locks of a new row, so the copy never mixes two states of the original or of the columns. The row and its page are written in the same transaction.
+  - **Position:** lists without a sort are ordered by row ID, so the copy does not have to appear next to its original.
+  - Backed by optional `DatabaseRowsStore.duplicateRow?` (implemented by both built-in stores, which share the code of `addRow`; custom stores without it get `404 row_not_found`).
+
 - **Change rows in bulk:** two routes change `1..50` rows of one data source, the same maximum as `POST .../bulk-rows`.
   - `POST /v1/workspaces/:workspaceId/data-sources/:dataSourceId/bulk-rows/update` takes `{ "items": [{ "rowId", "values" }] }` and returns `200 { "rows": [{ id, pageId, values }] }` in the order of the request.
   - `POST /v1/workspaces/:workspaceId/data-sources/:dataSourceId/bulk-rows/delete` takes `{ "rowIds": ["<rowId>"] }` and returns `204` with an empty body.
