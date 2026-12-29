@@ -6,8 +6,8 @@ import {
   canWriteUnderParent,
   effectivePageAccess,
   isAccessLevel,
-  isPageListVisible,
   pageChainFromParents,
+  visiblePageIds,
   type GrantsByPageId,
 } from './page-grants.js';
 import {
@@ -251,15 +251,8 @@ export function createInMemoryWorkspacePageStore(
     }
     const beforeMap = workspaceParentMap(normalizedWorkspaceId);
     const grants = grantsForWorkspace(normalizedWorkspaceId);
-    const visible = result.filter((page) =>
-      isPageListVisible(
-        grants,
-        pageChainFromParents(beforeMap, page.id),
-        userId.toLowerCase(),
-        'manage',
-      ),
-    );
-    return sortByCreatedThenId(visible).map(toPageDto);
+    const visible = visiblePageIds(grants, beforeMap, userId.toLowerCase());
+    return sortByCreatedThenId(result.filter((page) => visible.has(page.id))).map(toPageDto);
   }
 
   return {
@@ -382,9 +375,8 @@ export function createInMemoryWorkspacePageStore(
       requireMembership(userId, normalizedWorkspaceId);
       const beforeMap = workspaceParentMap(normalizedWorkspaceId);
       const grants = grantsForWorkspace(normalizedWorkspaceId);
-      const uid = userId.toLowerCase();
-      const isVisible = (id: string): boolean =>
-        isPageListVisible(grants, pageChainFromParents(beforeMap, id), uid, 'manage');
+      const visible = visiblePageIds(grants, beforeMap, userId.toLowerCase());
+      const isVisible = (id: string): boolean => visible.has(id);
       const target = pages.get(normalizedPageId);
       if (
         target === undefined ||
@@ -509,7 +501,9 @@ export function createInMemoryWorkspacePageStore(
       }
       const nextParent = hasParent ? normalizePageParent(patch.parentId) : page.parentId;
       const beforeMap = workspaceParentMap(page.workspaceId);
-      assertPageLevel(page.workspaceId, beforeMap, normalizedPageId, userId, 'edit');
+      // A move replaces the parent chain and with it the access of every member.
+      const required = nextParent === page.parentId ? 'edit' : 'manage';
+      assertPageLevel(page.workspaceId, beforeMap, normalizedPageId, userId, required);
       if (nextParent !== null && !beforeMap.has(nextParent)) {
         throw new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
       }

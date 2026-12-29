@@ -17,6 +17,7 @@ import {
   isAccessLevel,
   isPageListVisible,
   pageChainFromParents,
+  visiblePageIds,
   type GrantsByPageId,
 } from '../src/page-grants';
 import type { PageDto, WorkspacePageStore } from '../src/repository';
@@ -320,11 +321,69 @@ describe('page grants', () => {
     for (const id of [ctx.C, ctx.G, ctx.H]) expect(ids).not.toContain(id);
     const pId = ((await postUnder(ctx, U_M)).json() as PageDto).id;
     await grant(ctx, pId, U_B, 'read');
+    await forbid(patch(ctx, U_B, ctx.G, { parentId: null }));
+    await grant(ctx, ctx.G, U_B, 'manage');
     await forbid(patch(ctx, U_B, ctx.G, { parentId: pId }));
     await ok(patch(ctx, U_B, ctx.G, { parentId: null }), 200);
     const after = await listIds(ctx, U_B);
     hasAll(after, [ctx.G, ctx.H]);
     expect(after).not.toContain(ctx.C);
+  });
+  it('an editor cannot change access by moving a page', async () => {
+    const ctx = await fixture();
+    await grant(ctx, ctx.C, U_B, 'edit');
+    await grant(ctx, ctx.C, U_B2, 'none');
+    const own = ((await postUnder(ctx, U_B)).json() as PageDto).id;
+    const before = await ctx.store.listPages(U_M, W_A);
+    for (const parentId of [null, ctx.L, own]) await forbid(patch(ctx, U_B, ctx.G, { parentId }));
+    await forbid(patch(ctx, U_B, ctx.G, { title: 'no', parentId: null }));
+    await forbid(del(ctx, U_B, ctx.D));
+    expect(await listIds(ctx, U_B2)).not.toContain(ctx.G);
+    expect(await ctx.store.listPages(U_M, W_A)).toEqual(before);
+    await ok(patch(ctx, U_B, ctx.G, { title: 'same parent', parentId: ctx.C }), 200);
+    await ok(patch(ctx, U_M, ctx.G, { parentId: null }), 200);
+  });
+  it('resolves every page of a deep tree once and agrees with the single-page rule', () => {
+    let seed = 7;
+    const next = (n: number): number => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % n;
+    };
+    for (let round = 0; round < 300; round += 1) {
+      const parents = new Map<string, string | null>();
+      const grants = new Map<string, Map<string, AccessLevel>>();
+      for (let i = 0; i < 25; i += 1) {
+        parents.set('p' + i, i === 0 || next(6) === 0 ? null : 'p' + next(i));
+        const level = ACCESS_LEVELS[next(ACCESS_LEVELS.length * 2)];
+        if (level !== undefined) grants.set('p' + i, new Map([[U_B, level]]));
+      }
+      const visible = visiblePageIds(grants, parents, U_B);
+      for (const id of parents.keys()) {
+        const chain = pageChainFromParents(parents, id);
+        const levels = (fallback: AccessLevel) =>
+          chain.map((_, i) => effectivePageAccess(grants, chain.slice(i), U_B, fallback));
+        expect(visible.has(id)).toBe(!levels('manage').includes('none'));
+        expect(isPageListVisible(grants, chain, U_B)).toBe(visible.has(id));
+        for (const fallback of ['none', 'read'] as const)
+          expect(hasDeniedAncestorOnChain(grants, chain, U_B, fallback)).toBe(
+            levels(fallback).slice(1).includes('none'),
+          );
+      }
+    }
+
+    const size = 20_000;
+    const parents = new Map<string, string | null>();
+    for (let i = 0; i < size; i += 1) parents.set('d' + i, i === 0 ? null : 'd' + (i - 1));
+    let lookups = 0;
+    class CountingMap extends Map<string, ReadonlyMap<string, AccessLevel>> {
+      override get(id: string) {
+        lookups += 1;
+        return super.get(id);
+      }
+    }
+    const grants = new CountingMap([['d' + (size - 1), new Map([[U_B, 'manage' as const]])]]);
+    expect(visiblePageIds(grants, parents, U_B).size).toBe(size);
+    expect(lookups).toBe(size);
   });
   it('(e) non-manager PUT is 403 and manager PUT applies on immediate next request (no cache)', async () => {
     const ctx = await fixture();

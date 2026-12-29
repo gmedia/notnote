@@ -23,11 +23,37 @@ export function hasDeniedAncestorOnChain(
   memberId: string,
   workspaceDefault: AccessLevel = 'manage',
 ): boolean {
-  for (let i = 1; i < chain.length; i++) {
-    if (effectivePageAccess(grants, chain.slice(i), memberId, workspaceDefault) === 'none')
-      return true;
+  // An ancestor is denied when the nearest grant above it is `none`. That is the case for some
+  // ancestor exactly when any of them holds `none`, or when the root falls back to a `none` default.
+  const levels = chain.slice(1).map((id) => grants.get(id)?.get(memberId));
+  if (levels.includes('none')) return true;
+  return workspaceDefault === 'none' && levels.length > 0 && levels.at(-1) === undefined;
+}
+/**
+ * Pages of one workspace that a member may see in lists: no page on the way to the root is denied.
+ * Every page is resolved once, so the cost does not depend on how deep the tree is.
+ */
+export function visiblePageIds(
+  grants: GrantsByPageId,
+  parents: ReadonlyMap<string, string | null>,
+  memberId: string,
+): ReadonlySet<string> {
+  const hidden = new Map<string, boolean>();
+  for (const id of parents.keys()) {
+    const path: string[] = [];
+    let current: string | null = id;
+    while (current !== null && !hidden.has(current)) {
+      hidden.set(current, false);
+      path.push(current);
+      current = parents.get(current) ?? null;
+    }
+    let denied = current !== null && hidden.get(current) === true;
+    for (const pageId of path.reverse()) {
+      denied ||= grants.get(pageId)?.get(memberId) === 'none';
+      hidden.set(pageId, denied);
+    }
   }
-  return false;
+  return new Set([...parents.keys()].filter((id) => hidden.get(id) === false));
 }
 export function isPageListVisible(
   grants: GrantsByPageId,
