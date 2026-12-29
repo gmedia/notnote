@@ -699,6 +699,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     setMovingScopes((st) => new Set(st).add(scope));
     try {
       const { properties, error: message } = await requestColumnOrder(api, dsId, names);
+      if (!mountedRef.current || scopeRef.current !== scope) return;
       if (properties !== null) {
         setDatabasesState((st) =>
           st.scope === identity
@@ -709,9 +710,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
             : st,
         );
       }
-      if (message !== null && scopeRef.current === scope) {
-        setMoveErrorState({ key: scope, message });
-      }
+      if (message !== null) setMoveErrorState({ key: scope, message });
     } finally {
       setMovingScopes((st) => {
         const next = new Set(st);

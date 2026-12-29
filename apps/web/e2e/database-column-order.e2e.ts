@@ -294,8 +294,24 @@ test('a late response does not touch another database, workspace or user', async
     await ui.select.selectOption(ui.dsId);
     await expect(ui.count).toHaveText('2');
     await expect(ui.alert).toHaveCount(0);
-    await ui.expectOrder(fail ? ['Name', 'Notes', 'Score'] : ['Notes', 'Name', 'Score']);
+    await ui.expectOrder(['Name', 'Notes', 'Score']);
   }
+
+  await seedPost(`/v1/workspaces/${ui.wsId}/data-sources/${ui.dsId}/properties`, {
+    name: 'Done',
+    type: 'checkbox',
+  });
+  await startMove('Name');
+  await ui.select.selectOption(otherDs);
+  await expect(ui.count).toHaveText('1');
+  const reloaded = page.waitForResponse((r) => r.url().endsWith('/databases'));
+  await finishMove(false);
+  expect((await reloaded).status()).toBe(200);
+  await expect(ui.alert).toHaveCount(0);
+  await ui.select.selectOption(ui.dsId);
+  await expect(ui.count).toHaveText('2');
+  await expect(ui.alert).toHaveCount(0);
+  await ui.expectOrder(['Name', 'Notes', 'Score']);
 
   await startMove('Name');
   await openWorkspace(page, otherWs);
