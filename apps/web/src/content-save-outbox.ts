@@ -1,3 +1,4 @@
+import { isAccessDenied } from './api.js';
 import type { PageUpdatesClient } from './page-content-sync.js';
 
 export type ContentSaveResult =
@@ -34,9 +35,19 @@ export interface ContentSaveEvent {
 interface StoredFailure {
   readonly input: PendingContentSaveInput;
   message: string;
+  /** The server refuses this user, so only the user may cause another attempt. */
+  denied: boolean;
+}
+
+interface FailedAttempt {
+  readonly state: 'error';
+  readonly message: string;
+  readonly denied: boolean;
 }
 
 const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1_000];
+const HELD_MESSAGE =
+  'You lost access before the server confirmed this text, so it may not have been saved.';
 
 function describeError(error: unknown): string {
   return error instanceof Error && error.message !== '' ? error.message : 'Request failed';
@@ -124,11 +135,16 @@ export class ContentSaveOutbox {
 
   enqueue(input: PendingContentSaveInput): Promise<ContentSaveResult> {
     const key = contentSaveKey(input);
-    const inputs = this.pending.get(key);
-    if (inputs === undefined) this.pending.set(key, [input]);
-    else inputs.push(input);
-    this.emit({ type: 'queued', input });
+    this.addPending(key, input);
     return this.schedule(key, () => this.runNew(key, input));
+  }
+
+  /** Keeps text of a user who lost access: it is reported like a failed save but never sent. */
+  hold(input: PendingContentSaveInput): ContentSaveResult {
+    const key = contentSaveKey(input);
+    this.addPending(key, input);
+    this.addFailure(key, { input, message: HELD_MESSAGE, denied: true });
+    return { state: 'error', message: HELD_MESSAGE };
   }
 
   retry(key: string): Promise<ContentSaveResult> {
@@ -150,6 +166,7 @@ export class ContentSaveOutbox {
         if (this.discardedInputs.has(entry.input)) continue;
         const messageChanged = entry.message !== result.message;
         entry.message = result.message;
+        entry.denied = result.denied;
         if (messageChanged) {
           this.rebuildSnapshot();
           this.notify();
@@ -166,16 +183,26 @@ export class ContentSaveOutbox {
     await Promise.all(keys.map((key) => this.retry(key)));
   }
 
-  private async runWithRetries(input: PendingContentSaveInput): Promise<ContentSaveResult> {
+  /** For retries without a user action. */
+  async retryAllowed(): Promise<void> {
+    const allowed = [...this.failed].filter(([, entries]) => !entries.some(({ denied }) => denied));
+    await Promise.all(allowed.map(([key]) => this.retry(key)));
+  }
+
+  private async runWithRetries(
+    input: PendingContentSaveInput,
+  ): Promise<{ readonly state: 'saved' } | FailedAttempt> {
     for (let attempt = 0; ; attempt += 1) {
-      if (this.discardedInputs.has(input)) return { state: 'error', message: 'Page was deleted' };
+      if (this.discardedInputs.has(input))
+        return { state: 'error', message: 'Page was deleted', denied: true };
       try {
         await input.client.append(input.encoded);
         return { state: 'saved' };
       } catch (error) {
         const message = describeError(error);
+        const denied = isAccessDenied(error);
         const delay = this.retryDelaysMs[attempt];
-        if (delay === undefined) return { state: 'error', message };
+        if (denied || delay === undefined) return { state: 'error', message, denied };
         await new Promise<void>((resolve) => setTimeout(resolve, delay));
       }
     }
@@ -204,16 +231,29 @@ export class ContentSaveOutbox {
       this.settle(input, 'saved');
       return result;
     }
-    if (this.discardedInputs.has(input)) return result;
-    const entry: StoredFailure = { input, message: result.message };
+    const { message, denied } = result;
+    if (!this.discardedInputs.has(input)) {
+      const entry: StoredFailure = { input, message, denied };
+      this.addFailure(key, entry);
+      this.onFailure(this.toFailedSave(key, entry));
+    }
+    return { state: 'error', message };
+  }
+
+  private addPending(key: string, input: PendingContentSaveInput): void {
+    const inputs = this.pending.get(key);
+    if (inputs === undefined) this.pending.set(key, [input]);
+    else inputs.push(input);
+    this.emit({ type: 'queued', input });
+  }
+
+  private addFailure(key: string, entry: StoredFailure): void {
     const queue = this.failed.get(key);
     if (queue === undefined) this.failed.set(key, [entry]);
     else queue.push(entry);
     this.rebuildSnapshot();
     this.notify();
-    this.onFailure(this.toFailedSave(key, entry));
-    this.emit({ type: 'failed', input });
-    return result;
+    this.emit({ type: 'failed', input: entry.input });
   }
 
   private settle(input: PendingContentSaveInput, type: 'saved' | 'discarded'): void {
@@ -294,6 +334,7 @@ export async function recoverFailedContentSave(
     if (options.isAlreadyQueued?.() === true) {
       return { state: 'error', message: describeError(error) };
     }
+    if (isAccessDenied(error)) return options.outbox.hold(options.pending);
     return options.outbox.enqueue(options.pending);
   }
 }

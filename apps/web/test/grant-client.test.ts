@@ -128,7 +128,14 @@ describe('grant-client levels and requests', () => {
   const notFound = 'Page not found';
   const nfBody = { error: { code: 'page_not_found', message: notFound } };
   const errorRows: ReadonlyArray<ErrRow> = [
-    ['403 string error', 403, { error: 'forbidden' }, 403, null, 'Request failed with status 403'],
+    [
+      '403 string error',
+      403,
+      { error: 'forbidden' },
+      403,
+      'forbidden',
+      'Request failed with status 403',
+    ],
     ['403 envelope', 403, forbBody, 403, 'forbidden', 'Forbidden'],
     ['400 invalid_body', 400, badBody, 400, 'invalid_body', forbiddenMsg],
     ['404 missing', 404, nfBody, 404, 'page_not_found', notFound],

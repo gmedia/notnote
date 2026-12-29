@@ -18,7 +18,7 @@ export function PendingContentSaveAlert({
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const onOnline = (): void => {
-      void outbox.retryAll();
+      void outbox.retryAllowed();
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
@@ -30,8 +30,8 @@ export function PendingContentSaveAlert({
     <div role="alert" data-testid="pending-content-save-alert" data-state="pending-save-error">
       <p>
         {failed.length === 1
-          ? 'A content save could not be persisted. Your changes are kept in memory for retry.'
-          : `${failed.length} content saves could not be persisted. Your changes are kept in memory for retry.`}
+          ? 'A content save could not be confirmed. Your changes are kept in memory for retry.'
+          : `${failed.length} content saves could not be confirmed. Your changes are kept in memory for retry.`}
         {first !== undefined ? ` Last error: ${first.message}` : ''}
       </p>
       <button type="button" onClick={() => void outbox.retryAll()}>

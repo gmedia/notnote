@@ -23,6 +23,8 @@ export interface ShellStore {
   renamePage(pageId: string, title: string): Promise<void>;
   movePage(pageId: string, parentId: string | null): Promise<void>;
   deletePage(pageId: string): Promise<void>;
+  /** Closes a page that this user may no longer read, and reloads the page list. */
+  endPageAccess(target: ContentSaveTarget): Promise<void>;
   changeSubject(nextSubject: string): Promise<void>;
 }
 
@@ -266,6 +268,10 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
     movePage: (pageId, parentId) =>
       runPageMutation('move', pageId, (api) => api.movePage(pageId, parentId)),
     deletePage,
+    endPageAccess: async ({ workspaceId, pageId, subject }) => {
+      send({ type: 'page/access-ended', workspaceId, pageId, subject });
+      await refreshPages({ workspaceId, subject });
+    },
     changeSubject: async (nextSubject) => {
       if (!isValidStubSubject(nextSubject)) return;
       activeApi = options.createApi(nextSubject);

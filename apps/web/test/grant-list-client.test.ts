@@ -277,7 +277,7 @@ function propsOfElement(node: unknown): Record<string, unknown> {
 }
 
 describe('PageSharingPanel per-user revoke state', () => {
-  it('runs concurrent revokes on different rows, blocks same-row duplicates, and keeps rows on failed revoke', async () => {
+  it('runs concurrent revokes on different rows, blocks same-row duplicates, and hides rows on a forbidden revoke', async () => {
     const pageId = 'p-1';
     const grantB: PageGrantItem = { pageId, userId: 'user-b', level: 'read' };
     const grantC: PageGrantItem = { pageId, userId: 'user-c', level: 'edit' };
@@ -364,8 +364,14 @@ describe('PageSharingPanel per-user revoke state', () => {
 
     try {
       const Panel = (await import('../src/components/page-sharing-panel.js')).PageSharingPanel;
+      // The panel recognizes a 403 by the error class, so both must come from the same modules.
+      const client = await import('../src/grant-client.js');
       const createClient = (opts: { workspaceId: string; subject: string }) =>
-        createGrantClient({ workspaceId: opts.workspaceId, subject: opts.subject, fetchImpl });
+        client.createGrantClient({
+          workspaceId: opts.workspaceId,
+          subject: opts.subject,
+          fetchImpl,
+        });
 
       const renderListView = () => {
         cursor = 0;
@@ -456,9 +462,7 @@ describe('PageSharingPanel per-user revoke state', () => {
       await settle();
       v = renderListView();
       expect(v.alertMessage).toBe('Forbidden');
-      expect(v.rows).toHaveLength(2);
-      expect(rowForId(v.rows, 'user-c').disabled).toBe(false);
-      expect(rowForId(v.rows, 'user-b').disabled).toBe(true);
+      expect(v.rows).toHaveLength(0);
 
       finishDelete('user-b', true);
       await settle();

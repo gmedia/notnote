@@ -32,6 +32,24 @@ export class ApiClientError extends Error {
   }
 }
 
+const REFUSAL_CODES: ReadonlySet<string | null> = new Set([
+  'forbidden',
+  'page_not_found',
+  'workspace_not_found',
+]);
+
+/**
+ * The API refused this user. It answers 404 where 403 would reveal a page. Without a code of the
+ * API, a 403 or 404 can come from a reverse proxy and says nothing about permissions.
+ */
+export function isAccessDenied(error: unknown): boolean {
+  return (
+    error instanceof ApiClientError &&
+    (error.status === 403 || error.status === 404) &&
+    REFUSAL_CODES.has(error.code)
+  );
+}
+
 export function isValidStubSubject(subject: string): boolean {
   return (
     subject.length > 0 && !subject.startsWith('stub:') && /^[^\s\x00-\x1f\x7f]+$/.test(subject)
@@ -46,7 +64,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function parseErrorMessage(res: Response): Promise<{ message: string; code: string | null }> {
+export async function parseErrorMessage(
+  res: Response,
+): Promise<{ readonly message: string; readonly code: string | null }> {
   const text = await res.text().catch(() => '');
   let parsed: unknown;
   try {
@@ -66,7 +86,12 @@ async function parseErrorMessage(res: Response): Promise<{ message: string; code
       code: typeof code === 'string' ? code : null,
     };
   }
-  return { message: `Request failed with status ${res.status}`, code: null };
+  // The API sends this one code without a message, as { "error": "forbidden" }.
+  const isForbidden = isRecord(parsed) && parsed['error'] === 'forbidden';
+  return {
+    message: `Request failed with status ${res.status}`,
+    code: isForbidden ? 'forbidden' : null,
+  };
 }
 
 export function createHttpApiClient(options: HttpApiClientOptions): WorkspacePageApi {
