@@ -4363,6 +4363,216 @@ test('saved view rows over Postgres RLS', { timeout: 120_000 }, async () => {
   }
 });
 
+test('saved view row paging over Postgres RLS', { timeout: 120_000 }, async () => {
+  type Page = { rows: RowDto[]; nextOffset?: number | null };
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_viewpaging_it_' + randomBytes(6).toString('hex');
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: withDb(adminBase, testDb), max: 4 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  let done: Promise<number> | undefined;
+  let createdDb = false;
+  const out: string[] = [];
+  const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    createdDb = true;
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    for (const subj of ['viewpaging-alice', 'viewpaging-bob'])
+      await adminPool.query(
+        'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)',
+        [resolveStubUserId(subj), 'stub:' + subj, subj],
+      );
+    const ws = randomUUID();
+    await adminPool.query(WS_SQL, [ws, 'ViewPagingWS', 'itvp-' + ws.slice(0, 8)]);
+    await adminPool.query(MEM_SQL, [ws, resolveStubUserId('viewpaging-alice')]);
+
+    done = runServer({
+      env: {
+        API_PORT: '0',
+        DATABASE_URL: withDb(appBase, testDb),
+        DATABASE_ADMIN_URL: withDb(adminBase, testDb),
+      },
+      signals,
+      stdout: { write: (s: string) => out.push(s) },
+      stderr: { write: (s: string) => errs.push(s) },
+      stopLimitMs: 2_000,
+    });
+    for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
+    assert.ok(url !== '', 'server listening URL not found');
+    const call = async (
+      method: string,
+      path: string,
+      body?: unknown,
+      subj = 'viewpaging-alice',
+    ) => {
+      const res = await fetch(url + path, {
+        method,
+        headers: { authorization: 'Bearer stub:' + subj, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const text = await res.text();
+      return { status: res.status, text, json: JSON.parse(text) as unknown };
+    };
+    const createDb = async (title: string): Promise<string> => {
+      const properties = [p('T', 'title'), p('B', 'text'), p('N', 'number'), p('C', 'checkbox')];
+      const r = await call('POST', dbP(ws), { title, properties });
+      assert.equal(r.status, 201, r.text);
+      return (r.json as { dataSourceId: string }).dataSourceId;
+    };
+    const addRows = async (ds: string, items: unknown[]) => {
+      const r = await call('POST', `/v1/workspaces/${ws}/data-sources/${ds}/bulk-rows`, { items });
+      assert.equal(r.status, 201, r.text);
+    };
+    const createView = async (ds: string, name: string, config: unknown): Promise<string> => {
+      const views = `/v1/workspaces/${ws}/data-sources/${ds}/views`;
+      const r = await call('POST', views, { name, config });
+      assert.equal(r.status, 201, r.text);
+      return `${views}/${(r.json as { id: string }).id}/rows`;
+    };
+    const read = async (path: string): Promise<Page> => {
+      const r = await call('GET', path);
+      assert.equal(r.status, 200, r.text);
+      return r.json as Page;
+    };
+    const follow = async (path: string, limit: number): Promise<RowDto[]> => {
+      const rows: RowDto[] = [];
+      let offset: number | null = 0;
+      while (offset !== null) {
+        const page: Page = await read(`${path}?limit=${limit}&offset=${offset}`);
+        assert.deepEqual(Object.keys(page).sort(), ['nextOffset', 'rows']);
+        rows.push(...page.rows);
+        const next: number | null | undefined = page.nextOffset;
+        assert.ok(next !== undefined);
+        if (next !== null) {
+          assert.equal(next, offset + limit);
+          assert.equal(page.rows.length, limit);
+        }
+        offset = next;
+      }
+      return rows;
+    };
+
+    const ds = await createDb('View paging');
+    const other = await createDb('Other');
+    await addRows(ds, [
+      mkVal('same', 'x', 2, true),
+      mkVal('same', 'x', 2, true),
+      mkVal('no', 'y', 2, true),
+      mkVal('same', 'x', 2, true),
+      mkVal('same', 'x', 2, true),
+      mkVal('no', 'x', 2, false),
+      mkVal('same', 'x', 2, true),
+      mkVal('same', 'x', 2, true),
+      mkVal('same', 'x', 2, true),
+      mkVal('first', 'x', 1, true),
+      { values: { T: 'last', B: 'x', C: true } },
+    ]);
+    await addRows(other, [mkVal('same', 'x', 2, true)]);
+    const filters = [
+      { prop: 'B', op: 'eq', value: 'x' },
+      { prop: 'C', op: 'eq', value: 'true' },
+    ];
+    const sorts = [
+      { prop: 'N', order: 'asc' },
+      { prop: 'T', order: 'desc' },
+    ];
+    const both = await createView(ds, 'two filters and two sorts', { filters, sorts });
+    const onlySorts = await createView(ds, 'two sorts', { filters: [], sorts });
+    const neither = await createView(ds, 'empty', { filters: [], sorts: [] });
+    for (const [path, total] of [
+      [both, 9],
+      [onlySorts, 11],
+      [neither, 11],
+    ] as const) {
+      const unpaged = await read(path);
+      assert.deepEqual(Object.keys(unpaged), ['rows']);
+      assert.equal(unpaged.rows.length, total);
+      assert.equal(new Set(unpaged.rows.map((row) => row.id)).size, total);
+      for (const limit of [1, 2, 3, total - 1, total, 200])
+        assert.deepEqual(await follow(path, limit), unpaged.rows);
+      const pastEnd = await read(`${path}?limit=3&offset=${total}`);
+      assert.deepEqual(pastEnd, { rows: [], nextOffset: null });
+    }
+    const matching = (await read(both)).rows;
+    assert.deepEqual(
+      matching.map((row) => row.values['T']),
+      ['first', ...Array.from({ length: 7 }, () => 'same'), 'last'],
+    );
+    const tied = matching.slice(1, 8).map((row) => row.id);
+    assert.deepEqual(tied, [...tied].sort());
+
+    const big = await createDb('Big');
+    for (let start = 0; start < 205; start += 50)
+      await addRows(
+        big,
+        Array.from({ length: Math.min(50, 205 - start) }, () => mkVal('r', 'x', 1, true)),
+      );
+    const bigView = await createView(big, 'big', { filters, sorts });
+    const capped = await read(bigView);
+    assert.equal(capped.rows.length, 200);
+    const everything = await follow(bigView, 200);
+    assert.equal(everything.length, 205);
+    assert.equal(new Set(everything.map((row) => row.id)).size, 205);
+    assert.deepEqual(everything.slice(0, 200), capped.rows);
+    const defaults = await read(bigView + '?offset=3');
+    assert.deepEqual(defaults, { rows: everything.slice(3, 203), nextOffset: 203 });
+
+    for (const query of ['limit=0', 'limit=201', 'limit=', 'offset=-1', 'limit=1&sortProp=T']) {
+      const bad = await call('GET', both + '?' + query);
+      assert.equal(bad.status, 400, bad.text);
+      assert.equal((bad.json as { error: { code: string } }).error.code, 'invalid_query');
+    }
+    const stranger = await call('GET', both + '?limit=1', undefined, 'viewpaging-bob');
+    assert.equal(stranger.status, 404, stranger.text);
+    assert.deepEqual(errs, []);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(done, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    try {
+      if (done !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(done, 15_000), 0);
+      }
+    } finally {
+      try {
+        await adminPool.end();
+      } finally {
+        try {
+          if (createdDb) await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+          assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+        } finally {
+          await maint.end();
+        }
+      }
+    }
+  }
+});
+
 test('database access levels over Postgres RLS', { timeout: 120_000 }, async () => {
   const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
   const appBase = process.env['DATABASE_URL'] ?? '';

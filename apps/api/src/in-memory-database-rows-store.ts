@@ -35,7 +35,9 @@ import type {
   DatabaseViewDto,
 } from './database-rows.js';
 import type {
+  ListRowsPage,
   ListRowsQuery,
+  ListRowsResult,
   ListRowsSort,
   RowValues,
   ValidatedListRowsFilter,
@@ -85,6 +87,11 @@ const toRowDto = (r: RowRec): DatabaseRowDto => ({
   pageId: r.pageId,
   values: structuredClone(r.values),
 });
+function cutPage(matched: readonly RowRec[], page: ListRowsPage | undefined): ListRowsResult {
+  const start = page?.offset ?? 0;
+  const count = page === undefined ? MAX_LIST_ROWS_LIMIT : page.limit + 1;
+  return toListRowsResult(matched.slice(start, start + count).map(toRowDto), page);
+}
 const toViewDto = (v: ViewRec): DatabaseViewDto => ({
   id: v.id,
   dataSourceId: v.dataSourceId,
@@ -391,10 +398,7 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
       const { filter, sort, page } = validateListRowsQuery(typeMap(ws, ds), query);
-      const matched = selectRows(ws, ds, filter ? [filter] : [], sort ? [sort] : []);
-      const start = page?.offset ?? 0;
-      const count = page === undefined ? MAX_LIST_ROWS_LIMIT : page.limit + 1;
-      return toListRowsResult(matched.slice(start, start + count).map(toRowDto), page);
+      return cutPage(selectRows(ws, ds, filter ? [filter] : [], sort ? [sort] : []), page);
     },
 
     async listDatabases(userId, wsId) {
@@ -482,7 +486,7 @@ export function createInMemoryDatabaseRowsStore(
       return toViewDto(existing);
     },
 
-    async listViewRows(userId, wsId, dsId, viewId) {
+    async listViewRows(userId, wsId, dsId, viewId, page) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
@@ -491,8 +495,9 @@ export function createInMemoryDatabaseRowsStore(
       const view = views.get(key(ws, vid));
       if (view === undefined || view.workspaceId !== ws || view.dataSourceId !== ds)
         throw new NotNoteError('view_not_found', 'View not found');
-      const { filters, sorts } = validateStoredViewRowsQuery(typeMap(ws, ds), view.config);
-      return selectRows(ws, ds, filters, sorts).slice(0, MAX_LIST_ROWS_LIMIT).map(toRowDto);
+      const query = validateStoredViewRowsQuery(typeMap(ws, ds), view.config, page);
+      const result = cutPage(selectRows(ws, ds, query.filters, query.sorts), query.page);
+      return query.page === undefined ? result.rows : result;
     },
 
     async createView(userId, wsId, dsId, body: unknown) {

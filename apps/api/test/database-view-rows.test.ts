@@ -10,7 +10,13 @@ import {
   validateListRowsQuery,
   validateStoredViewRowsQuery,
 } from '../src/database-rows';
-import type { DatabaseRowDto, DatabaseRowsStore, RowValues } from '../src/database-rows';
+import type {
+  DatabaseRowDto,
+  DatabaseRowsStore,
+  ListRowsPage,
+  ListRowsResult,
+  RowValues,
+} from '../src/database-rows';
 import { createInMemoryDatabaseRowsStore } from '../src/in-memory-database-rows-store';
 import {
   DATA_SOURCE_ID_SQL,
@@ -99,6 +105,7 @@ async function seeded(items: readonly RowValues[] = ROWS) {
   };
   const names = async (config: unknown): Promise<unknown[]> => {
     const rows = await listViewRows.call(store, USER, ws, ds, await addView(config));
+    if ('rows' in rows) throw new Error('an unpaged call must return a plain list');
     return rows.map((row) => row.values['Name']);
   };
   return { store, ws, ds, addView, names, listViewRows };
@@ -260,17 +267,49 @@ describe('Postgres query of a saved view', () => {
     expect(build({ filters: [filter], sorts: [sort] })).toEqual(list({ filter, sort }));
   });
 
-  async function run(config: unknown, missing?: string) {
+  it('binds limit + 1 and offset after two filters and two sorts', () => {
+    const config = {
+      filters: [
+        { prop: 'Notes', op: 'eq', value: 'x' },
+        { prop: 'Score', op: 'gte', value: '5' },
+      ],
+      sorts: [
+        { prop: 'Notes', order: 'desc' },
+        { prop: 'Name', order: 'asc' },
+      ],
+    };
+    const page = { limit: 200, offset: 7 };
+    const unpaged = build(config);
+    expect(unpaged.sql.endsWith(' r.id ASC LIMIT 200')).toBe(true);
+    expect(buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(TYPES, config, page))).toEqual({
+      sql: unpaged.sql.replace(' LIMIT 200', ' LIMIT $9 OFFSET $10'),
+      params: [...unpaged.params, 201, 7],
+    });
+    expect(buildViewRowsSql('ws', 'ds', validateStoredViewRowsQuery(TYPES, {}, page))).toEqual(
+      buildListRowsSql('ws', 'ds', validateListRowsQuery(TYPES, { page })),
+    );
+  });
+
+  async function run(config: unknown, missing?: string, page?: ListRowsPage, found = 1) {
     const [ws, ds, view] = [randomUUID(), randomUUID(), randomUUID()];
     const queries: string[] = [];
+    const rowParams: unknown[] = [];
     const client = {
-      query: async (sql: string) => {
+      query: async (sql: string, params: unknown[] = []) => {
         queries.push(sql);
+        if (sql.startsWith(BASE)) rowParams.push(...params.slice(2));
         if (sql === missing) return { rows: [] };
         if (sql === MEMBERSHIP_SQL || sql === DATA_SOURCE_ID_SQL) return { rows: [{ id: ds }] };
         if (sql === DATA_SOURCE_PROPERTIES_SQL) return { rows: PROPS };
         if (sql === SELECT_VIEW_SQL) return { rows: [{ id: view, config }] };
-        if (sql.startsWith(BASE)) return { rows: [{ id: 'R1', page_id: 'P1', values: {} }] };
+        if (sql.startsWith(BASE))
+          return {
+            rows: Array.from({ length: found }, (_, i) => ({
+              id: 'R' + String(i + 1),
+              page_id: 'P' + String(i + 1),
+              values: {},
+            })),
+          };
         return { rows: [] };
       },
       release: () => undefined,
@@ -279,11 +318,24 @@ describe('Postgres query of a saved view', () => {
     const store = createPostgresDatabaseRowsStore({ pool: { connect } as unknown as Pool });
     const listViewRows = store.listViewRows;
     if (!listViewRows) throw new Error('listViewRows missing');
-    const result: readonly DatabaseRowDto[] | { code: string } = await listViewRows
-      .call(store, USER, ws, ds, view)
+    const result: readonly DatabaseRowDto[] | ListRowsResult | { code: string } = await listViewRows
+      .call(store, USER, ws, ds, view, page)
       .catch((error: { code: string }) => ({ code: error.code }));
-    return { result, queries, connect };
+    return { result, queries, connect, rowParams };
   }
+
+  it('uses the extra row only to decide nextOffset', async () => {
+    const page = { limit: 2, offset: 4 };
+    const rows = [
+      { id: 'r1', pageId: 'p1', values: {} },
+      { id: 'r2', pageId: 'p2', values: {} },
+    ];
+    const more = await run({}, undefined, page, 3);
+    expect(more.rowParams).toEqual([3, 4]);
+    expect(more.result).toEqual({ rows, nextOffset: 6 });
+    expect((await run({}, undefined, page, 2)).result).toEqual({ rows, nextOffset: null });
+    expect((await run({}, undefined, page, 0)).result).toEqual({ rows: [], nextOffset: null });
+  });
 
   it('reads membership, data source, view and rows in one transaction', async () => {
     const { result, queries, connect } = await run({});
@@ -333,12 +385,21 @@ describe('GET /views/:viewId/rows', () => {
     expect(Object.keys(rows[0] ?? {}).sort()).toEqual(['id', 'pageId', 'values']);
   });
 
-  it('rejects any query parameter before the store is called', async () => {
+  it('rejects any other query parameter before the store is called', async () => {
     const { store, ws, ds, addView } = await seeded();
     const listViewRows = vi.fn(store.listViewRows);
     const request = await serve({ ...store, listViewRows });
     const path = viewPath(ws, ds, await addView()) + '/rows';
-    for (const query of ['limit=5', 'offset=0', 'filterProp=Name&op=eq&value=a', 'foo', 'x=']) {
+    for (const query of [
+      'filterProp=Name&op=eq&value=a',
+      'sortProp=Name',
+      'foo',
+      'x=',
+      'Limit=5',
+      'limit=5&foo=1',
+      'foo=1&limit=5&offset=0',
+      'offset=0&order=asc',
+    ]) {
       const res = await request(path + '?' + query);
       expect([res.status, res.code], query).toEqual([400, 'invalid_query']);
     }
@@ -389,6 +450,126 @@ describe('GET /views/:viewId/rows', () => {
     };
     const request = await serve(custom);
     const res = await request(viewPath(ws, ds, view) + '/rows');
+    expect([res.status, res.code]).toEqual([404, 'view_not_found']);
+  });
+});
+
+describe('paging GET /views/:viewId/rows', () => {
+  const TWO_BY_TWO = {
+    filters: [
+      { prop: 'Done', op: 'eq', value: 'true' },
+      { prop: 'Score', op: 'lte', value: '7' },
+    ],
+    sorts: [
+      { prop: 'Score', order: 'asc' },
+      { prop: 'Name', order: 'desc' },
+    ],
+  };
+
+  it('rejects the same limit and offset values as the rows endpoint', async () => {
+    const { store, ws, ds, addView } = await seeded();
+    const listViewRows = vi.fn(store.listViewRows);
+    const request = await serve({ ...store, listViewRows });
+    const path = viewPath(ws, ds, await addView()) + '/rows';
+    const malformed = ['', '+5', '-1', '1.5', '1e2', ' 5', '5 ', '0x10', 'abc', '9'.repeat(400)];
+    const cases: Record<string, string>[] = [
+      ...malformed.flatMap((raw) => [{ limit: raw }, { offset: raw }]),
+      { limit: '0' },
+      { limit: '201' },
+      { offset: '1000001' },
+      { limit: '5', offset: '-1' },
+      { limit: '0', offset: '0' },
+    ];
+    for (const params of cases) {
+      const query = '?' + new URLSearchParams(params).toString();
+      const res = await request(path + query);
+      expect([res.status, res.code], query).toEqual([400, 'invalid_query']);
+      const plain = await request(`/v1/workspaces/${ws}/data-sources/${ds}/rows` + query);
+      expect(res.json, query).toEqual(plain.json);
+    }
+    expect(listViewRows).not.toHaveBeenCalled();
+  });
+
+  it('cuts exact pages after two filters and two sorts', async () => {
+    const { store, ws, ds, addView } = await seeded();
+    const request = await serve(store);
+    const path = viewPath(ws, ds, await addView(TWO_BY_TWO)) + '/rows';
+    const unpaged = await request(path);
+    expect(Object.keys(unpaged.json as object)).toEqual(['rows']);
+    const { rows } = unpaged.json as ListRowsResult;
+    expect(rows.map((row) => row.values['Name'])).toEqual(['g', 'a', 'd', 'f']);
+    const expected: [string, ListRowsResult][] = [
+      ['limit=1', { rows: rows.slice(0, 1), nextOffset: 1 }],
+      ['limit=1&offset=3', { rows: rows.slice(3), nextOffset: null }],
+      ['limit=3', { rows: rows.slice(0, 3), nextOffset: 3 }],
+      ['offset=2&limit=2', { rows: rows.slice(2), nextOffset: null }],
+      ['limit=4', { rows, nextOffset: null }],
+      ['offset=1', { rows: rows.slice(1), nextOffset: null }],
+      ['limit=2&offset=4', { rows: [], nextOffset: null }],
+      ['offset=1000000', { rows: [], nextOffset: null }],
+    ];
+    for (const [query, body] of expected) {
+      const res = await request(path + '?' + query);
+      expect(res.status, query).toBe(200);
+      expect(res.json, query).toEqual(body);
+    }
+  });
+
+  it('reads past the 200-row cap with the default limit', async () => {
+    const many = Array.from({ length: 201 }, (_, i) => ({ Name: 'r' + String(i) }));
+    const { store, ws, ds, addView } = await seeded(many);
+    const request = await serve(store);
+    const path = viewPath(ws, ds, await addView()) + '/rows';
+    const first = (await request(path + '?offset=0')).json as ListRowsResult;
+    const second = (await request(path + '?offset=200')).json as ListRowsResult;
+    expect([first.rows.length, first.nextOffset]).toEqual([200, 200]);
+    expect([second.rows.length, second.nextOffset]).toEqual([1, null]);
+    expect(new Set([...first.rows, ...second.rows].map((row) => row.id)).size).toBe(201);
+  });
+
+  it('rejects a bad page from a direct store caller', async () => {
+    const { store, ws, ds, addView, listViewRows } = await seeded();
+    const view = await addView();
+    for (const page of [
+      { limit: 0, offset: 0 },
+      { limit: 201, offset: 0 },
+      { limit: 1, offset: 1_000_001 },
+      { limit: 1, offset: Number.NaN },
+    ])
+      await expect(listViewRows.call(store, USER, ws, ds, view, page)).rejects.toMatchObject({
+        code: 'invalid_query',
+      });
+  });
+
+  it('answers a paged request with an error when a custom store ignores the page', async () => {
+    const { store, ws, ds, addView } = await seeded();
+    const path = viewPath(ws, ds, await addView()) + '/rows';
+    const { rows } = await store.listRows(USER, ws, ds, {});
+    for (const result of [rows, { rows }, []]) {
+      const request = await serve({ ...store, listViewRows: async () => result });
+      for (const query of ['limit=200', 'offset=0', 'limit=1&offset=1']) {
+        const res = await request(path + '?' + query);
+        expect([res.status, res.code], query).toEqual([400, 'invalid_query']);
+      }
+      const unpaged = await request(path);
+      expect(unpaged.status).toBe(200);
+      expect(unpaged.json).toEqual({ rows: Array.isArray(result) ? result : rows });
+    }
+    const tooLong = { rows, nextOffset: null };
+    const request = await serve({ ...store, listViewRows: async () => tooLong });
+    const res = await request(path + '?limit=1');
+    expect([res.status, res.code]).toEqual([400, 'invalid_query']);
+  });
+
+  it('keeps 404 view_not_found for a paged request without listViewRows', async () => {
+    const { store, ws, ds, addView } = await seeded();
+    const path = viewPath(ws, ds, await addView()) + '/rows';
+    const request = await serve({
+      createDatabase: store.createDatabase,
+      addRow: store.addRow,
+      listRows: store.listRows,
+    });
+    const res = await request(path + '?limit=1');
     expect([res.status, res.code]).toEqual([404, 'view_not_found']);
   });
 });
