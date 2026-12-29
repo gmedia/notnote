@@ -37,6 +37,7 @@ import {
   startRowsRequest,
 } from '../rows-paging.js';
 import { ColumnHeads } from './column-heads.js';
+import { ExportCsvButton } from './export-csv-button.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
 import { SavedViews } from './saved-views.js';
 
@@ -262,7 +263,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     } catch (err) {
       if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
       if (options?.keepRowsOnError === true) setPaging((prev) => failRowsRequest(prev, null));
-      else showFirstRows([]);
+      else showFirstRows([], params);
       const message = formatRequestError(err);
       if (errSeq === errorSeqRef.current) setError(message);
       return { status: 'failed', message };
@@ -897,6 +898,15 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
           options={viewOptions}
           visible={viewMode === 'table'}
           onApply={applySavedView}
+        />
+      ) : null}
+      {selDb !== undefined ? (
+        <ExportCsvButton
+          key={'export:' + scopeKey}
+          title={selDb.title}
+          columns={orderedProps.map((p) => p.name)}
+          loadPage={(page) => api.listRowsPage(selDb.dataSourceId, paging.params, page)}
+          visible={viewMode === 'table'}
         />
       ) : null}
       {viewMode === 'board' ? boardView : null}
