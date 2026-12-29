@@ -343,6 +343,23 @@ describe('page grants', () => {
     await ok(patch(ctx, U_B, ctx.G, { title: 'same parent', parentId: ctx.C }), 200);
     await ok(patch(ctx, U_M, ctx.G, { parentId: null }), 200);
   });
+  it('refuses a move that would cost the caller manage', async () => {
+    const ctx = await fixture();
+    await grant(ctx, ctx.L, U_B, 'edit');
+    const before = await ctx.store.listPages(U_M, W_A);
+    for (const body of [{ parentId: ctx.L }, { parentId: ctx.L, title: 'no' }]) {
+      const refused = await patch(ctx, U_B, ctx.G, body);
+      expect(refused.status).toBe(409);
+      expect(codeOf(refused)).toBe('manager_required');
+    }
+    expect(await ctx.store.listPages(U_M, W_A)).toEqual(before);
+    await grant(ctx, ctx.G, U_B, 'manage');
+    await ok(patch(ctx, U_B, ctx.G, { parentId: ctx.L }), 200);
+    // A cycle is reported as one, also when the level would be lost as well.
+    const child = ((await postUnder(ctx, U_M, ctx.D)).json() as PageDto).id;
+    await grant(ctx, child, U_B, 'edit');
+    await codeIs(patch(ctx, U_B, ctx.D, { parentId: child }), 'page_cycle');
+  });
   it('resolves every page of a deep tree once and agrees with the single-page rule', () => {
     let seed = 7;
     const next = (n: number): number => {

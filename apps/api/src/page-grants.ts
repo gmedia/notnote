@@ -92,8 +92,8 @@ export function isParentHidden(
   return parentChain.length > 0 && !isPageListVisible(grants, parentChain, memberId);
 }
 /**
- * Checks the level a manager has left after changing their own grant. The last manager could never
- * undo such a change, so only another manager may lower or remove them.
+ * Checks the level a manager has left after changing their own grant or moving a page. The last
+ * manager could never undo such a change, so only another manager may lower or remove them.
  */
 export function requireManagerKept(level: AccessLevel): void {
   if (level !== 'manage')
