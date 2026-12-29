@@ -4362,3 +4362,292 @@ test('saved view rows over Postgres RLS', { timeout: 120_000 }, async () => {
     }
   }
 });
+
+test('database access levels over Postgres RLS', { timeout: 120_000 }, async () => {
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_acc_it_' + randomBytes(6).toString('hex');
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: withDb(adminBase, testDb), max: 2 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  const out: string[] = [];
+  const errs: string[] = [];
+  let done: Promise<number> | undefined;
+  const bounded = async (running: Promise<number>): Promise<number> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('shutdown timed out')), 15_000);
+    });
+    try {
+      return await Promise.race([running, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    await applyMigrations(adminPool);
+    const uid = {
+      owner: resolveStubUserId('acc-owner'),
+      denied: resolveStubUserId('acc-denied'),
+      reader: resolveStubUserId('acc-reader'),
+      editor: resolveStubUserId('acc-editor'),
+    };
+    type Who = keyof typeof uid;
+    const ws = randomUUID();
+    await adminPool.query(WS_SQL, [ws, 'AccessWS', 'itacc-' + ws.slice(0, 8)]);
+    for (const [name, id] of Object.entries(uid)) {
+      await adminPool.query(
+        'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)',
+        [id, 'stub:acc-' + name, name],
+      );
+      await adminPool.query(MEM_SQL, [ws, id]);
+    }
+    const running = runServer({
+      env: {
+        API_PORT: '0',
+        DATABASE_URL: withDb(appBase, testDb),
+        DATABASE_ADMIN_URL: withDb(adminBase, testDb),
+      },
+      signals,
+      stdout: { write: (s: string) => void out.push(s) },
+      stderr: { write: (s: string) => void errs.push(s) },
+      stopLimitMs: 2_000,
+    });
+    done = running;
+    for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
+    assert.ok(url !== '');
+    const call = async (who: Who, method: string, path: string, body?: unknown) => {
+      const headers: Record<string, string> = { authorization: 'Bearer stub:acc-' + who };
+      if (body !== undefined) headers['content-type'] = 'application/json';
+      const res = await fetch(url + path, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, text, json };
+    };
+
+    const root = '/v1/workspaces/' + ws;
+    const props = [p('Name', 'title'), p('Points', 'number')];
+    const made = await call('owner', 'POST', dbP(ws), { title: 'Payroll', properties: props });
+    assert.equal(made.status, 201, made.text);
+    const { id: db, dataSourceId: ds } = made.json as { id: string; dataSourceId: string };
+    const open = await call('owner', 'POST', dbP(ws), { title: 'Open', properties: props });
+    assert.equal(open.status, 201, open.text);
+    const src = root + '/data-sources/' + ds;
+    const added = await call('owner', 'POST', src + '/rows', {
+      values: { Name: 'Secret salary', Points: 1 },
+    });
+    assert.equal(added.status, 201, added.text);
+    const row = added.json as RowDto;
+    const viewRes = await call('owner', 'POST', src + '/views', { name: 'Main' });
+    assert.equal(viewRes.status, 201, viewRes.text);
+    const view = (viewRes.json as { id: string }).id;
+    const grants = root + '/databases/' + db + '/grants';
+    for (const [who, level] of [
+      ['denied', 'none'],
+      ['reader', 'read'],
+      ['editor', 'edit'],
+    ] as const) {
+      const put = await call('owner', 'PUT', grants + '/' + uid[who], { level });
+      assert.equal(put.status, 200, put.text);
+    }
+
+    const state = async () => ({
+      rows: (await adminPool.query('SELECT id, values FROM rows ORDER BY id')).rows,
+      pages: (await adminPool.query('SELECT id, title, parent_id FROM pages ORDER BY id')).rows,
+      databases: (await adminPool.query('SELECT id, title FROM databases ORDER BY id')).rows,
+      views: (await adminPool.query('SELECT id, name, position FROM views ORDER BY id')).rows,
+      properties: (await adminPool.query('SELECT id, name, position FROM properties ORDER BY id'))
+        .rows,
+      grants: (await adminPool.query('SELECT id, page_id, level FROM grants ORDER BY id')).rows,
+      updates: (await adminPool.query('SELECT page_id, seq FROM doc_updates')).rows,
+    });
+    const before = await state();
+    const update = { update: Buffer.from([0, 0]).toString('base64') };
+    const reads: ReadonlyArray<readonly [string, string]> = [
+      ['database', root + '/databases/' + db],
+      ['rows', src + '/rows'],
+      ['row page', src + '/rows?limit=1'],
+      ['row', src + '/rows/' + row.id],
+      ['views', src + '/views'],
+      ['view', src + '/views/' + view],
+      ['view rows', src + '/views/' + view + '/rows'],
+      ['properties', src + '/properties'],
+      ['page updates', root + '/pages/' + row.pageId + '/updates'],
+    ];
+    const edits: ReadonlyArray<readonly [string, string, string, unknown]> = [
+      ['order views', 'PUT', src + '/views-order', { viewIds: [view] }],
+      ['order properties', 'PUT', src + '/properties-order', { names: ['Points', 'Name'] }],
+      ['rename database', 'PATCH', root + '/databases/' + db, { title: 'Mine' }],
+      ['add row', 'POST', src + '/rows', { values: { Name: 'x' } }],
+      ['bulk rows', 'POST', src + '/bulk-rows', { items: [{ values: { Name: 'x' } }] }],
+      ['update row', 'PATCH', src + '/rows/' + row.id, { values: { Name: 'x' } }],
+      ['delete row', 'DELETE', src + '/rows/' + row.id, undefined],
+      ['add view', 'POST', src + '/views', { name: 'x' }],
+      ['duplicate view', 'POST', src + '/views/' + view + '/duplicate', { name: 'copy' }],
+      ['update view', 'PUT', src + '/views/' + view, { name: 'renamed' }],
+      ['delete view', 'DELETE', src + '/views/' + view, undefined],
+      ['add property', 'POST', src + '/properties', { name: 'x', type: 'text' }],
+      ['append page update', 'POST', root + '/pages/' + row.pageId + '/updates', update],
+      ['rename row page', 'PATCH', '/v1/pages/' + row.pageId, { title: 'x' }],
+    ];
+    const manages: ReadonlyArray<readonly [string, string, string, unknown]> = [
+      ['raise own grant', 'PUT', grants + '/' + uid.denied, { level: 'manage' }],
+      ['list grants', 'GET', grants, undefined],
+      ['revoke grant', 'DELETE', grants + '/' + uid.denied, undefined],
+      ['delete row page', 'DELETE', '/v1/pages/' + row.pageId, undefined],
+      [
+        'share row page',
+        'PUT',
+        root + '/pages/' + row.pageId + '/grants/' + uid.denied,
+        { level: 'manage' },
+      ],
+    ];
+
+    // Collect every mismatch first, so one run shows the whole picture.
+    const wrong: string[] = [];
+    const expectStatus = async (
+      who: Who,
+      [name, method, path, body]: readonly [string, string, string, unknown],
+      allowed: readonly number[],
+    ) => {
+      const res = await call(who, method, path, body);
+      if (!allowed.includes(res.status)) wrong.push(who + ' ' + name + ': ' + String(res.status));
+      if (who === 'denied' && res.text.includes('Secret salary')) wrong.push(name + ' leaks');
+    };
+    for (const [name, path] of reads) {
+      await expectStatus('denied', [name, 'GET', path, undefined], [404]);
+      await expectStatus('reader', [name, 'GET', path, undefined], [200]);
+      await expectStatus('editor', [name, 'GET', path, undefined], [200]);
+    }
+    for (const item of [...edits, ...manages]) {
+      await expectStatus('denied', item, item[2].includes(row.pageId) ? [403, 404] : [404]);
+      await expectStatus('reader', item, [403]);
+    }
+    for (const item of manages) await expectStatus('editor', item, [403]);
+    for (const [who, names] of [
+      ['denied', ['Open']],
+      ['reader', ['Open', 'Payroll']],
+    ] as const) {
+      const listed = await call(who, 'GET', dbP(ws));
+      const titles = (listed.json as { databases: Array<{ title: string }> }).databases
+        .map((d) => d.title)
+        .sort();
+      if (titles.join() !== names.join()) wrong.push(who + ' lists databases: ' + titles.join());
+    }
+    const pagesOf = async (who: Who) =>
+      (await call(who, 'GET', root + '/pages')).json as Array<{ id: string }>;
+    if ((await pagesOf('denied')).length !== 0) wrong.push('denied lists row pages');
+    if ((await pagesOf('reader')).length !== 1) wrong.push('reader misses row pages');
+    assert.deepEqual(wrong, []);
+    assert.deepEqual(await state(), before, 'denied requests must not write');
+
+    // A denied database looks exactly like a missing one.
+    const missing = await call('denied', 'GET', root + '/databases/' + randomUUID());
+    const hidden = await call('denied', 'GET', root + '/databases/' + db);
+    assert.deepEqual([hidden.status, hidden.text], [missing.status, missing.text]);
+    const noSource = root + '/data-sources/' + randomUUID() + '/rows';
+    const missingRows = await call('denied', 'GET', noSource);
+    const hiddenRows = await call('denied', 'GET', src + '/rows');
+    assert.deepEqual([hiddenRows.status, hiddenRows.text], [missingRows.status, missingRows.text]);
+
+    // The grant on the row page itself is nearer than the database grant.
+    const share = root + '/pages/' + row.pageId + '/grants/' + uid.denied;
+    assert.equal((await call('owner', 'PUT', share, { level: 'read' })).status, 200);
+    const updates = root + '/pages/' + row.pageId + '/updates';
+    assert.equal((await call('denied', 'GET', updates)).status, 200);
+    assert.equal((await call('denied', 'POST', updates, update)).status, 403);
+    assert.equal((await pagesOf('denied')).length, 1);
+    assert.equal((await call('denied', 'GET', src + '/rows')).status, 404);
+    assert.equal((await call('owner', 'DELETE', share)).status, 204);
+
+    // A grant on the database never opens a row page below a page that is denied.
+    const pageRes = await call('owner', 'POST', root + '/pages', { title: 'Folder' });
+    assert.equal(pageRes.status, 201, pageRes.text);
+    const folder = (pageRes.json as { id: string }).id;
+    const move = (parentId: string | null) =>
+      call('owner', 'PATCH', '/v1/pages/' + row.pageId, { parentId });
+    assert.equal((await move(folder)).status, 200);
+    const folderGrant = root + '/pages/' + folder + '/grants/' + uid.denied;
+    assert.equal((await call('owner', 'PUT', folderGrant, { level: 'none' })).status, 200);
+    const own = grants + '/' + uid.denied;
+    assert.equal((await call('owner', 'DELETE', own)).status, 204);
+    assert.equal((await call('denied', 'PUT', own, { level: 'manage' })).status, 200);
+    assert.equal((await call('denied', 'GET', updates)).status, 404);
+    assert.equal((await call('denied', 'POST', updates, update)).status, 404);
+    assert.equal((await pagesOf('denied')).length, 0);
+    assert.equal((await call('denied', 'DELETE', '/v1/pages/' + row.pageId)).status, 403);
+
+    // A revocation that is still committing wins over a grant change that is already waiting.
+    for (const method of ['PUT', 'DELETE']) {
+      assert.equal((await call('owner', 'PUT', own, { level: 'manage' })).status, 200);
+      const owner = await adminPool.connect();
+      try {
+        await owner.query('BEGIN');
+        await owner.query('SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [ws]);
+        await owner.query(
+          "UPDATE grants SET level = 'none' WHERE database_id = $1 AND user_id = $2",
+          [db, uid.denied],
+        );
+        const late = call(
+          'denied',
+          method,
+          own,
+          method === 'PUT' ? { level: 'manage' } : undefined,
+        );
+        const waiting =
+          "SELECT count(*)::int AS c FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'";
+        let blocked = 0;
+        for (let i = 0; i < 200 && blocked === 0; i += 1) {
+          await new Promise((r) => setTimeout(r, 25));
+          blocked = await countSql(maint, waiting, [testDb]);
+        }
+        assert.equal(blocked, 1, 'the late request must wait for the lock');
+        await owner.query('COMMIT');
+        assert.equal((await late).status, 404, method + ' after a revocation');
+      } finally {
+        owner.release();
+      }
+      assert.equal((await call('denied', 'GET', src + '/rows')).status, 404);
+    }
+    assert.equal((await move(null)).status, 200);
+
+    // An editor can use every edit route, and removing a grant restores the member default.
+    for (const [name, method, path, body] of edits) {
+      if (name === 'delete row' || name === 'delete view') continue;
+      if (name === 'append page update') continue;
+      const res = await call('editor', method, path, body);
+      if (res.status < 200 || res.status > 299)
+        wrong.push('editor ' + name + ': ' + String(res.status) + ' ' + res.text);
+    }
+    assert.equal((await call('editor', 'DELETE', src + '/views/' + view)).status, 204);
+    assert.equal((await call('editor', 'DELETE', src + '/rows/' + row.id)).status, 204);
+    assert.equal((await call('owner', 'DELETE', grants + '/' + uid.denied)).status, 204);
+    assert.equal((await call('denied', 'GET', src + '/rows')).status, 200);
+    assert.equal((await call('denied', 'GET', grants)).status, 200);
+    assert.deepEqual(wrong, []);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(running), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    if (done !== undefined) {
+      signals.emit('SIGTERM');
+      await bounded(done);
+    }
+    await adminPool.end();
+    await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+    await maint.end();
+  }
+});

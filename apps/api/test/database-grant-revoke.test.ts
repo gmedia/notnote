@@ -239,7 +239,7 @@ it('Postgres store checks membership, then the database, then runs one bound DEL
   await revoke(USER_A, ws, db, USER_B.toUpperCase());
   expect(tenantCalls()).toEqual([
     { sql: MEMBERSHIP_SQL, params: [ws, USER_A] },
-    { sql: SELECT_DATABASE_ID_SQL, params: [ws, db] },
+    { sql: SELECT_DATABASE_ID_SQL, params: [ws, db, USER_A] },
     { sql: DELETE_DATABASE_GRANT_SQL, params: [ws, db, USER_B] },
   ]);
   expect(calls.at(-1)?.sql).toBe('COMMIT');

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { withWorkspaceTransaction } from '@notnote/db-engine';
-import { atLeast, type AccessLevel } from '@notnote/permissions';
+import { atLeast, chainLevelsWithDatabases, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
 import { validateRenameWorkspaceName } from './database-rows.js';
@@ -58,10 +58,11 @@ export const PROVISION_USER_SQL =
 export const ADMIN_WORKSPACES_FOR_USER_SQL =
   'SELECT w.id, w.name, w.slug FROM memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = $1';
 export const ADMIN_PAGE_WORKSPACE_SQL = 'SELECT workspace_id FROM pages WHERE id = $1';
+// `database_level` is the caller's grant on the database of a row page; see chainLevelsWithDatabases.
 export const CHAIN_GRANTS_CTE_SQL =
-  'WITH RECURSIVE page_chain AS (SELECT id, parent_id, 0 AS depth FROM pages WHERE workspace_id = $1 AND id = $2 UNION ALL SELECT p.id, p.parent_id, pc.depth + 1 FROM pages p INNER JOIN page_chain pc ON p.id = pc.parent_id WHERE p.workspace_id = $1) SELECT pc.id AS page_id, pc.depth, g.level FROM page_chain pc LEFT JOIN grants g ON g.workspace_id = $1 AND g.page_id = pc.id AND g.user_id = $3 AND g.page_id IS NOT NULL ORDER BY pc.depth ASC';
+  'WITH RECURSIVE page_chain AS (SELECT id, parent_id, 0 AS depth FROM pages WHERE workspace_id = $1 AND id = $2 UNION ALL SELECT p.id, p.parent_id, pc.depth + 1 FROM pages p INNER JOIN page_chain pc ON p.id = pc.parent_id WHERE p.workspace_id = $1) SELECT pc.id AS page_id, pc.depth, g.level, dg.level AS database_level FROM page_chain pc LEFT JOIN grants g ON g.workspace_id = $1 AND g.page_id = pc.id AND g.user_id = $3 AND g.page_id IS NOT NULL LEFT JOIN rows r ON r.workspace_id = $1 AND r.page_id = pc.id LEFT JOIN data_sources ds ON ds.workspace_id = $1 AND ds.id = r.data_source_id LEFT JOIN grants dg ON dg.workspace_id = $1 AND dg.database_id = ds.database_id AND dg.user_id = $3 ORDER BY pc.depth ASC';
 export const WORKSPACE_USER_GRANTS_SQL =
-  'SELECT page_id, level FROM grants WHERE workspace_id = $1 AND user_id = $2 AND page_id IS NOT NULL';
+  'SELECT page_id, level FROM grants WHERE workspace_id = $1 AND user_id = $2 AND page_id IS NOT NULL UNION ALL SELECT r.page_id, dg.level FROM grants dg JOIN data_sources ds ON ds.workspace_id = $1 AND ds.database_id = dg.database_id JOIN rows r ON r.workspace_id = $1 AND r.data_source_id = ds.id WHERE dg.workspace_id = $1 AND dg.user_id = $2 AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.workspace_id = $1 AND g.page_id = r.page_id AND g.user_id = $2)';
 export const UPSERT_PAGE_GRANT_SQL =
   'INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, page_id, user_id) WHERE page_id IS NOT NULL AND user_id IS NOT NULL DO UPDATE SET level = EXCLUDED.level, updated_at = now() RETURNING level';
 export const LIST_PAGE_GRANTS_SQL =
@@ -101,7 +102,12 @@ type PageWorkspaceRow = {
   workspace_id: string;
 };
 
-type ChainGrantRow = { page_id: string; depth: number | string; level: string | null };
+type ChainGrantRow = {
+  page_id: string;
+  depth: number | string;
+  level: string | null;
+  database_level?: string | null;
+};
 type UserGrantRow = { page_id: string; level: string };
 type PageGrantListRow = { page_id: unknown; user_id: unknown; level: unknown };
 function parseGrantLevel(value: string): AccessLevel {
@@ -109,12 +115,21 @@ function parseGrantLevel(value: string): AccessLevel {
   return value;
 }
 function chainFromCteRows(rows: readonly ChainGrantRow[], userId: string) {
-  const pageIdChain: string[] = [];
+  const sorted = [...rows].sort((a, b) => Number(a.depth) - Number(b.depth));
+  const pageIdChain = sorted.map((row) => String(row.page_id).toLowerCase());
+  const levels = chainLevelsWithDatabases(
+    sorted.map(({ level, database_level: database }) => ({
+      ...(level === null ? {} : { own: parseGrantLevel(level) }),
+      ...(database === null || database === undefined
+        ? {}
+        : { database: parseGrantLevel(database) }),
+    })),
+    'manage',
+  );
   const byPage = new Map<string, Map<string, AccessLevel>>();
-  for (const row of [...rows].sort((a, b) => Number(a.depth) - Number(b.depth))) {
-    const pageId = String(row.page_id).toLowerCase();
-    pageIdChain.push(pageId);
-    if (row.level !== null) byPage.set(pageId, new Map([[userId, parseGrantLevel(row.level)]]));
+  for (const [index, pageId] of pageIdChain.entries()) {
+    const level = levels[index];
+    if (level !== undefined) byPage.set(pageId, new Map([[userId, level]]));
   }
   return { pageIdChain, grantsByPageId: byPage };
 }
