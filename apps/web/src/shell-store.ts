@@ -22,6 +22,7 @@ export interface ShellStore {
 export interface ShellStoreOptions {
   readonly createApi: (subject: string) => WorkspacePageApi;
   readonly subject?: string;
+  readonly onPageDeleted?: (workspaceId: string, pageId: string) => void;
 }
 
 export function createShellStore(options: ShellStoreOptions): ShellStore {
@@ -145,6 +146,7 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
       try {
         if (api.deletePage === undefined) throw new Error('Delete is not supported');
         await api.deletePage(pageId);
+        options.onPageDeleted?.(workspaceId, pageId);
         send({ type: 'page/deleted', mutationId, workspaceId, pageId });
       } catch (error) {
         send({

@@ -24,6 +24,11 @@ export interface ContentSaveOutboxOptions {
   readonly onFailure?: (failure: FailedContentSave) => void;
 }
 
+export interface ContentSaveEvent {
+  readonly type: 'queued' | 'saved' | 'failed' | 'discarded';
+  readonly input: PendingContentSaveInput;
+}
+
 interface StoredFailure {
   readonly input: PendingContentSaveInput;
   message: string;
@@ -52,6 +57,9 @@ export class ContentSaveOutbox {
   private readonly failed = new Map<string, StoredFailure[]>();
   private readonly listeners = new Set<() => void>();
   private failedSnapshot: readonly FailedContentSave[] = [];
+  private readonly pending = new Map<string, PendingContentSaveInput[]>();
+  private readonly eventListeners = new Set<(event: ContentSaveEvent) => void>();
+  private readonly discardedPages = new Set<string>();
 
   constructor(options: ContentSaveOutboxOptions = {}) {
     this.retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
@@ -67,8 +75,54 @@ export class ContentSaveOutbox {
 
   readonly getFailed = (): readonly FailedContentSave[] => this.failedSnapshot;
 
+  readonly subscribeEvents = (listener: (event: ContentSaveEvent) => void): (() => void) => {
+    this.eventListeners.add(listener);
+    return () => {
+      this.eventListeners.delete(listener);
+    };
+  };
+
+  readonly getPendingCount = (): number => {
+    let count = 0;
+    for (const inputs of this.pending.values()) count += inputs.length;
+    return count;
+  };
+
+  getPending(
+    target: Pick<PendingContentSaveInput, 'workspaceId' | 'pageId' | 'subject'>,
+  ): readonly PendingContentSaveInput[] {
+    return [...(this.pending.get(contentSaveKey(target)) ?? [])];
+  }
+
+  isFailed(input: PendingContentSaveInput): boolean {
+    const entries = this.failed.get(contentSaveKey(input)) ?? [];
+    return entries.some((entry) => entry.input === input);
+  }
+
+  discardPage(workspaceId: string, pageId: string): void {
+    this.discardedPages.add(`${workspaceId}:${pageId}`);
+    let failedChanged = false;
+    for (const [key, inputs] of [...this.pending]) {
+      const matching = inputs.filter((input) => this.isDiscarded(input));
+      if (matching.length === 0) continue;
+      failedChanged = this.failed.delete(key) || failedChanged;
+      for (const input of matching) this.settle(input, 'discarded');
+    }
+    if (failedChanged) {
+      this.rebuildSnapshot();
+      this.notify();
+    }
+  }
+
   enqueue(input: PendingContentSaveInput): Promise<ContentSaveResult> {
+    if (this.isDiscarded(input)) {
+      return Promise.resolve({ state: 'error', message: 'Page was deleted' });
+    }
     const key = contentSaveKey(input);
+    const inputs = this.pending.get(key);
+    if (inputs === undefined) this.pending.set(key, [input]);
+    else inputs.push(input);
+    this.emit({ type: 'queued', input });
     return this.schedule(key, () => this.runNew(key, input));
   }
 
@@ -83,10 +137,12 @@ export class ContentSaveOutbox {
           if (this.removeEntry(key, entry)) {
             this.rebuildSnapshot();
             this.notify();
+            this.settle(entry.input, 'saved');
           }
           continue;
         }
         if (firstError === null) firstError = result.message;
+        if (this.isDiscarded(entry.input)) continue;
         const messageChanged = entry.message !== result.message;
         entry.message = result.message;
         if (messageChanged) {
@@ -94,6 +150,7 @@ export class ContentSaveOutbox {
           this.notify();
         }
         this.onFailure(this.toFailedSave(key, entry));
+        this.emit({ type: 'failed', input: entry.input });
       }
       return firstError === null ? { state: 'saved' } : { state: 'error', message: firstError };
     });
@@ -106,6 +163,7 @@ export class ContentSaveOutbox {
 
   private async runWithRetries(input: PendingContentSaveInput): Promise<ContentSaveResult> {
     for (let attempt = 0; ; attempt += 1) {
+      if (this.isDiscarded(input)) return { state: 'error', message: 'Page was deleted' };
       try {
         await input.client.append(input.encoded);
         return { state: 'saved' };
@@ -137,7 +195,11 @@ export class ContentSaveOutbox {
 
   private async runNew(key: string, input: PendingContentSaveInput): Promise<ContentSaveResult> {
     const result = await this.runWithRetries(input);
-    if (result.state === 'saved') return result;
+    if (result.state === 'saved') {
+      this.settle(input, 'saved');
+      return result;
+    }
+    if (this.isDiscarded(input)) return result;
     const entry: StoredFailure = { input, message: result.message };
     const queue = this.failed.get(key);
     if (queue === undefined) this.failed.set(key, [entry]);
@@ -145,7 +207,26 @@ export class ContentSaveOutbox {
     this.rebuildSnapshot();
     this.notify();
     this.onFailure(this.toFailedSave(key, entry));
+    this.emit({ type: 'failed', input });
     return result;
+  }
+
+  private isDiscarded(input: PendingContentSaveInput): boolean {
+    return this.discardedPages.has(`${input.workspaceId}:${input.pageId}`);
+  }
+
+  private settle(input: PendingContentSaveInput, type: 'saved' | 'discarded'): void {
+    const key = contentSaveKey(input);
+    const inputs = this.pending.get(key);
+    const index = inputs?.indexOf(input) ?? -1;
+    if (inputs === undefined || index === -1) return;
+    inputs.splice(index, 1);
+    if (inputs.length === 0) this.pending.delete(key);
+    this.emit({ type, input });
+  }
+
+  private emit(event: ContentSaveEvent): void {
+    for (const listener of [...this.eventListeners]) listener(event);
   }
 
   private removeEntry(key: string, entry: StoredFailure): boolean {
@@ -199,6 +280,7 @@ export interface RecoverFailedContentSaveOptions {
   readonly save: () => Promise<void>;
   readonly outbox: ContentSaveOutbox;
   readonly pending: PendingContentSaveInput;
+  readonly isAlreadyQueued?: () => boolean;
 }
 
 export async function recoverFailedContentSave(
@@ -207,7 +289,10 @@ export async function recoverFailedContentSave(
   try {
     await options.save();
     return { state: 'saved' };
-  } catch {
+  } catch (error) {
+    if (options.isAlreadyQueued?.() === true) {
+      return { state: 'error', message: describeError(error) };
+    }
     return options.outbox.enqueue(options.pending);
   }
 }

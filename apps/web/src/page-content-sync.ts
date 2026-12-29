@@ -1,8 +1,11 @@
 import { ApiClientError, isValidStubSubject } from './api.js';
 import type { HttpApiClientOptions as ClientOpts } from './api.js';
+import { REMOTE_ORIGIN } from './collab-client.js';
 import * as Y from 'yjs';
 
 export const CONTENT_FIELD = 'content';
+export const APPEND_TIMEOUT_MS = 15_000;
+export const CONTENT_LOAD_ORIGIN: symbol = Symbol('notnote-content-load-origin');
 type UpdateRow = { readonly seq: string; readonly update: string; readonly createdAt: string };
 type LogEntry = { readonly seq: string; readonly update: string };
 type FetchFn = (afterSeq: string, limit: number) => Promise<ReplayPage>;
@@ -29,13 +32,17 @@ export function decodeBase64(value: string): Uint8Array {
 export function encodeStateUpdate(document: Y.Doc): string {
   return encodeBase64(Y.encodeStateAsUpdate(document));
 }
+export function isLocalEditOrigin(origin: unknown): boolean {
+  return origin !== REMOTE_ORIGIN && origin !== CONTENT_LOAD_ORIGIN;
+}
 export function applyLogToDoc(document: Y.Doc, entries: readonly LogEntry[]): string {
   if (entries.length === 0) return '0';
   const sorted = [...entries].sort((a, b) => {
     const diff = BigInt(a.seq) - BigInt(b.seq);
     return diff < 0n ? -1 : diff > 0n ? 1 : 0;
   });
-  for (const entry of sorted) Y.applyUpdate(document, decodeBase64(entry.update));
+  for (const entry of sorted)
+    Y.applyUpdate(document, decodeBase64(entry.update), CONTENT_LOAD_ORIGIN);
   return sorted[sorted.length - 1]?.seq ?? '0';
 }
 export async function loadPageContent(doc: Y.Doc, pageFn: FetchFn, limit = 500): Promise<string> {
@@ -56,17 +63,45 @@ export type PageUpdatesClient = {
   replay(afterSeq: string, limit?: number): Promise<ReplayPage>;
   append(encoded: string): Promise<AppendResult>;
 };
+async function withTimeout<T>(
+  timeoutMs: number,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`No answer within ${timeoutMs / 1_000} seconds`));
+      controller.abort();
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([run(controller.signal), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 export function createPageUpdatesClient(options: PageUpdatesClientOptions): PageUpdatesClient {
   const { subject, workspaceId, pageId } = options;
   if (!isValidStubSubject(subject)) throw new Error('Invalid stub subject');
   const base = (options.baseUrl ?? '').replace(/\/+$/, '');
   const fetchImpl: typeof fetch = options.fetchImpl ?? ((i, init) => globalThis.fetch(i, init));
   const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/pages/${encodeURIComponent(pageId)}/updates`;
-  const send = async <T>(method: 'GET' | 'POST', url: string, body?: string): Promise<T> => {
+  const send = async <T>(
+    method: 'GET' | 'POST',
+    url: string,
+    body?: string,
+    signal?: AbortSignal,
+  ): Promise<T> => {
     const auth = `Bearer stub:${subject}`;
     const headers: Record<string, string> = { accept: 'application/json', authorization: auth };
     if (body !== undefined) headers['content-type'] = 'application/json';
-    const init: RequestInit = { method, headers, ...(body !== undefined ? { body } : {}) };
+    const init: RequestInit = {
+      method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    };
     const res = await fetchImpl(`${base}${url}`, init);
     if (!res.ok)
       throw new ApiClientError(`Request failed with status ${res.status}`, res.status, null);
@@ -75,17 +110,54 @@ export function createPageUpdatesClient(options: PageUpdatesClientOptions): Page
   return {
     replay: (a, limit = 500) =>
       send('GET', `${path}?afterSeq=${encodeURIComponent(a)}&limit=${limit}`),
-    append: (encoded) => send('POST', path, JSON.stringify({ update: encoded })),
+    append: (encoded) =>
+      withTimeout(APPEND_TIMEOUT_MS, (signal) =>
+        send('POST', path, JSON.stringify({ update: encoded }), signal),
+      ),
   };
 }
 export class ContentSaveTracker {
   state: ContentSaveState = 'ready';
   private revision = 0;
+  private savedRevision = 0;
+  private queuedRevision = -1;
   private inFlight: Promise<void> | null = null;
   constructor(private readonly options: ContentSaveTrackerOptions) {}
+  get currentRevision(): number {
+    return this.revision;
+  }
+  get isSaving(): boolean {
+    return this.inFlight !== null;
+  }
+  get hasUnsavedEdits(): boolean {
+    return this.savedRevision < this.revision;
+  }
+  get hasUnqueuedEdits(): boolean {
+    return this.hasUnsavedEdits && !this.isQueued(this.revision);
+  }
+  isQueued(revision: number): boolean {
+    return this.queuedRevision >= revision;
+  }
   markDirty(): void {
     this.revision += 1;
     this.setState('dirty');
+  }
+  restoreQueued(failed: boolean): number {
+    this.revision += 1;
+    this.markQueued(this.revision);
+    this.setState(failed ? 'error' : 'dirty');
+    return this.revision;
+  }
+  markQueued(revision: number): void {
+    this.queuedRevision = Math.max(this.queuedRevision, revision);
+  }
+  markQueueSaved(revision: number): void {
+    this.savedRevision = Math.max(this.savedRevision, revision);
+    if (this.inFlight === null) this.setState(this.hasUnsavedEdits ? 'dirty' : 'saved');
+  }
+  markQueueFailed(revision: number): void {
+    if (this.inFlight === null && this.hasUnsavedEdits && this.revision === revision)
+      this.setState('error');
   }
   saveNow(): Promise<void> {
     if (this.inFlight !== null) return this.inFlight;
@@ -94,7 +166,8 @@ export class ContentSaveTracker {
     const promise = this.options.append(this.options.getEncoded()).then(
       () => {
         this.inFlight = null;
-        this.setState(this.revision === captured ? 'saved' : 'dirty');
+        this.savedRevision = Math.max(this.savedRevision, captured);
+        this.setState(this.hasUnsavedEdits ? 'dirty' : 'saved');
       },
       (error: unknown) => {
         this.inFlight = null;
