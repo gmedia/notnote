@@ -293,7 +293,10 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     setColumnDraft(INIT_COLUMN);
   };
   const selDb = databases.find((d) => d.dataSourceId === selectedDs);
-  const orderedProps = [...(selDb?.properties ?? [])].sort((a, b) => a.position - b.position);
+  const orderedProps = useMemo(
+    () => [...(selDb?.properties ?? [])].sort((a, b) => a.position - b.position),
+    [selDb],
+  );
   const editingRowId = editState !== null && editState.key === scopeKey ? editState.rowId : null;
   const editingRow = editingRowId === null ? undefined : rows.find((r) => r.id === editingRowId);
   const deleteTargetId =
@@ -627,16 +630,21 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     'Select a database',
     databases.map((d) => [d.dataSourceId, d.title] as const),
   );
-  const filterOps = new Map(
-    orderedProps
-      .filter((p) => p.type !== 'multi_select')
-      .map((p) => [p.name, allowedOpsForType(p.type)] as const),
+  const viewOptions = useMemo(
+    () => ({
+      filterOps: new Map(
+        orderedProps
+          .filter((p) => p.type !== 'multi_select')
+          .map((p) => [p.name, allowedOpsForType(p.type)] as const),
+      ),
+      sortProps: orderedProps
+        .filter((p) => p.type === 'title' || p.type === 'text' || p.type === 'number')
+        .map((p) => p.name),
+    }),
+    [orderedProps],
   );
-  const filterPropOptions = withEmpty('No filter', pairOf([...filterOps.keys()]));
-  const sortNames = orderedProps
-    .filter((p) => p.type === 'title' || p.type === 'text' || p.type === 'number')
-    .map((p) => p.name);
-  const sortPropOptions = withEmpty('No sort', pairOf(sortNames));
+  const filterPropOptions = withEmpty('No filter', pairOf([...viewOptions.filterOps.keys()]));
+  const sortPropOptions = withEmpty('No sort', pairOf(viewOptions.sortProps));
   const busy = createPending || listDatabasesPending;
   const applyFilterSort = (): void => {
     if (selectedDs !== '') void runListRows(selectedDs, filter);
@@ -771,7 +779,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
           client={api}
           dataSourceId={selDb.dataSourceId}
           controls={filter}
-          options={{ filterOps, sortProps: sortNames }}
+          options={viewOptions}
           visible={viewMode === 'table'}
           onApply={applySavedView}
         />
