@@ -62,6 +62,7 @@ export type {
   CreateDatabaseRequest,
   CreateDatabaseViewRequest,
   DatabaseClient,
+  DatabaseRowsPage,
   DatabaseType,
   DatabaseViewConfigDto,
   DatabaseViewDto,
@@ -69,7 +70,17 @@ export type {
   DatabaseViewSortDto,
   RowFilterParams,
   RowValues,
+  RowsPageRequest,
 } from './database-client.js';
+export {
+  ROWS_PAGE_SIZE,
+  appendNewRows,
+  failRowsRequest,
+  finishRowsPage,
+  firstRowsPaging,
+  startRowsRequest,
+} from './rows-paging.js';
+export type { RowsPaging } from './rows-paging.js';
 export { buildUpdateValues, findClearError, initialEditDrafts } from './row-edit-model.js';
 export type {
   BuildUpdateValuesResult,

@@ -17,6 +17,14 @@ import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
 import type { BoardRowLike } from '../board-model.js';
 import { buildUpdateValues, findClearError, initialEditDrafts } from '../row-edit-model.js';
 import type { RowEditDraft } from '../row-edit-model.js';
+import {
+  ROWS_PAGE_SIZE,
+  appendNewRows,
+  failRowsRequest,
+  finishRowsPage,
+  firstRowsPaging,
+  startRowsRequest,
+} from '../rows-paging.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
 import { SavedViews } from './saved-views.js';
 
@@ -148,6 +156,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     setSelectedDsState({ scope: identity, dsId });
   };
   const [rows, setRows] = useState<readonly DatabaseRowDto[]>([]);
+  const [paging, setPaging] = useState(() => firstRowsPaging(0));
   const [error, setError] = useState<string | null>(null);
   const [listDatabasesPending, setListDatabasesPending] = useState(true);
   const [createPending, setCreatePending] = useState(false);
@@ -199,6 +208,11 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     setMutationBusyState(null);
     setEditDrafts(new Map());
   }, [scopeKey]);
+  const showFirstRows = (loaded: readonly DatabaseRowDto[], params?: RowFilterParams): void => {
+    setRows(loaded);
+    setPaging(firstRowsPaging(loaded.length, params));
+    setMutationErrorState((prev) => (prev?.reloadFailed === true ? null : prev));
+  };
   const runListRows = async (
     dataSourceId: string,
     params?: RowFilterParams,
@@ -207,19 +221,38 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     const seq = ++rowsSeqRef.current;
     const errSeq = ++errorSeqRef.current;
     rowsParamsRef.current = params;
+    setPaging(startRowsRequest);
     setError(null);
     try {
       const loaded = await api.listRows(dataSourceId, params);
       if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
-      setRows(loaded);
+      showFirstRows(loaded, params);
       if (errSeq === errorSeqRef.current) setError(null);
       return { status: 'loaded' };
     } catch (err) {
       if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
-      if (options?.keepRowsOnError !== true) setRows([]);
+      if (options?.keepRowsOnError === true) setPaging((prev) => failRowsRequest(prev, null));
+      else showFirstRows([]);
       const message = formatRequestError(err);
       if (errSeq === errorSeqRef.current) setError(message);
       return { status: 'failed', message };
+    }
+  };
+  const loadMoreRows = async (): Promise<void> => {
+    if (paging.busy || paging.nextOffset === null || selectedDs === '') return;
+    const seq = rowsSeqRef.current;
+    setPaging(startRowsRequest);
+    try {
+      const page = await api.listRowsPage(selectedDs, paging.params, {
+        limit: ROWS_PAGE_SIZE,
+        offset: paging.nextOffset,
+      });
+      if (seq !== rowsSeqRef.current) return;
+      setRows((prev) => appendNewRows(prev, page.rows));
+      setPaging((prev) => finishRowsPage(prev, page));
+    } catch (err) {
+      if (seq !== rowsSeqRef.current) return;
+      setPaging((prev) => failRowsRequest(prev, formatRequestError(err)));
     }
   };
   useEffect(() => {
@@ -318,9 +351,6 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       setDeleteState((prev) => (prev !== null && prev.rowId === deleteTargetId ? null : prev));
     }
   }, [editingRowId, deleteTargetId, rows]);
-  useEffect(() => {
-    setMutationErrorState((prev) => (prev?.reloadFailed === true ? null : prev));
-  }, [rows]);
   const filterPropDto = orderedProps.find((p) => p.name === filter.filterProp);
   const allowedOps = allowedOpsForType(filterPropDto ? filterPropDto.type : null);
   const selectDb = (nextDataSourceId: string): void => {
@@ -330,7 +360,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     setSelectedDs(nextDataSourceId);
     replaceDbUrlParam(nextDataSourceId);
     resetViewControls();
-    setRows([]);
+    showFirstRows([]);
     if (nextDataSourceId === '') {
       rowsSeqRef.current += 1;
       return;
@@ -365,7 +395,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       setDatabases(dbs);
       setSelectedDs(created.dataSourceId);
       resetViewControls();
-      setRows([]);
+      showFirstRows([]);
       replaceDbUrlParam(created.dataSourceId);
       const { status } = await runListRows(created.dataSourceId);
       if (mountedRef.current && status === 'loaded') for (const f of createFields) f[2]('');
@@ -580,6 +610,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     if (!draft.ok) return;
     const stale = (): boolean => !mountedRef.current || scopeRef.current !== scope;
     let added = false;
+    let rowsSeq: number | null = null;
     setPendingColumnScopes((st) => new Set(st).add(scope));
     try {
       await api.addProperty(dsId, { name: draft.name, type: draft.type });
@@ -592,16 +623,19 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
           : st,
       );
       if (stale()) return;
-      const seq = ++rowsSeqRef.current;
-      const loaded = await api.listRows(dsId, rowsParamsRef.current);
+      rowsSeq = ++rowsSeqRef.current;
+      setPaging(startRowsRequest);
+      const params = rowsParamsRef.current;
+      const loaded = await api.listRows(dsId, params);
       if (stale()) return;
-      if (seq === rowsSeqRef.current) setRows(loaded);
+      if (rowsSeq === rowsSeqRef.current) showFirstRows(loaded, params);
       patchColumnDraft({ name: '', error: null }, scope);
     } catch (err) {
       if (stale()) return;
       const reason = formatRequestError(err);
       const prefix = added ? 'Column added, but the table could not be reloaded: ' : '';
       patchColumnDraft({ error: prefix + reason }, scope);
+      if (rowsSeq === rowsSeqRef.current) setPaging((prev) => failRowsRequest(prev, null));
     } finally {
       setPendingColumnScopes((st) => {
         const next = new Set(st);
@@ -836,6 +870,9 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
             })}
             {h('button', { type: 'button', onClick: applyFilterSort }, 'Apply filter and sort')}
             <div data-testid="db-rows-count">{rows.length}</div>
+            {paging.nextOffset !== null ? (
+              <span data-testid="db-rows-more">More rows are available</span>
+            ) : null}
           </div>
           <form
             aria-label="Add column to database"
@@ -907,6 +944,16 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
               ))}
             </tbody>
           </table>
+          {paging.error !== null ? (
+            <div role="alert" data-testid="load-more-error">
+              {paging.error}
+            </div>
+          ) : null}
+          {paging.nextOffset !== null ? (
+            <button type="button" disabled={paging.busy} onClick={() => void loadMoreRows()}>
+              Load more rows
+            </button>
+          ) : null}
           {mutationError !== null ? (
             <div role="alert" data-testid="row-mutation-error">
               {mutationError}
