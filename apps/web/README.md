@@ -9,4 +9,6 @@ Closing the editor queues text that is not saved yet in an in-memory outbox, whi
 
 `Apply view` puts a saved view into the filter and sort controls when they can show it. The server applies every other view, for example one with two filters: a status line then lists its filters and sorts, and the controls stay disabled until `Clear view`.
 
+`Change column` renames or deletes a column of the open database. A new name also replaces the old one in the filter, the sort, the drafts and the saved views. A deletion asks first, because the values of the column are lost for all rows; it is refused while a saved view filters or sorts by the column. Requests that use column names, for example an export, cannot run at the same time as such a change.
+
 `Export CSV` downloads all rows of the open database with the filter and sort of the rows on screen. Spreadsheet programs run cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return as formulas, so text and column names that start like this get a leading apostrophe; numbers stay unchanged. The export loads the rows in pages, not as a snapshot: if a row is added or deleted while it runs, the file can miss rows.
