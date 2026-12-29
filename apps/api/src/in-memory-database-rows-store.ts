@@ -25,6 +25,7 @@ import {
   toListRowsResult,
   validateListRowsQuery,
   validateRowValues,
+  validateRowsQuery,
   validateStoredViewRowsQuery,
 } from './database-rows.js';
 import type {
@@ -43,6 +44,7 @@ import type {
   ListRowsSort,
   RowValues,
   ValidatedListRowsFilter,
+  ValidatedViewRowsQuery,
 } from './database-rows.js';
 import { requireManagerKept } from './page-grants.js';
 import { isUuid } from './repository.js';
@@ -250,6 +252,10 @@ export function createInMemoryDatabaseRowsStore(
           filters.every((filter) => matchesValidatedFilter(r.values, filter)),
       )
       .sort((a, b) => compareRows(a, b, sorts));
+  }
+
+  function readRows(ws: string, ds: string, query: ValidatedViewRowsQuery): ListRowsResult {
+    return cutPage(selectRows(ws, ds, query.filters, query.sorts), query.page);
   }
 
   function databaseDto(ws: string, d: DbRec): CreatedDatabaseDto | undefined {
@@ -510,8 +516,16 @@ export function createInMemoryDatabaseRowsStore(
       if (view === undefined || view.workspaceId !== ws || view.dataSourceId !== ds)
         throw new NotNoteError('view_not_found', 'View not found');
       const query = validateStoredViewRowsQuery(typeMap(ws, ds), view.config, page);
-      const result = cutPage(selectRows(ws, ds, query.filters, query.sorts), query.page);
+      const result = readRows(ws, ds, query);
       return query.page === undefined ? result.rows : result;
+    },
+
+    async queryRows(userId, wsId, dsId, query) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'read');
+      return readRows(ws, ds, validateRowsQuery(typeMap(ws, ds), query));
     },
 
     async createView(userId, wsId, dsId, body: unknown) {

@@ -64,6 +64,7 @@ export type {
   DatabaseViewDto,
   DatabaseViewFilterDto,
   DatabaseViewSortDto,
+  RowsQueryInput,
 } from './database-rows.js';
 export { createInMemoryDatabaseRowsStore } from './in-memory-database-rows-store.js';
 export type { InMemoryDatabaseRowsStoreOptions } from './in-memory-database-rows-store.js';
