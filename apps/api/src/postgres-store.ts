@@ -8,8 +8,7 @@ import {
   canWriteUnderParent,
   effectivePageAccess,
   isAccessLevel,
-  isPageListVisible,
-  pageChainFromParents as chainOf,
+  visiblePageIds,
 } from './page-grants.js';
 import {
   isUuid,
@@ -247,10 +246,10 @@ export function shouldEnforcePageGrants(client: PoolClient, explicit?: boolean):
 }
 function visibleRows(rows: readonly PageRow[], gs: readonly UserGrantRow[], u: string): PageRow[] {
   if (gs.length === 0) return [...rows];
-  const par = parentMapOf(rows);
   const bp = new Map<string, Map<string, AccessLevel>>();
   for (const g of gs) bp.set(g.page_id.toLowerCase(), new Map([[u, parseGrantLevel(g.level)]]));
-  return rows.filter((r) => isPageListVisible(bp, chainOf(par, r.id.toLowerCase()), u, 'manage'));
+  const visible = visiblePageIds(bp, parentMapOf(rows), u);
+  return rows.filter((r) => visible.has(r.id.toLowerCase()));
 }
 export async function chainGrantsInTx(client: PoolClient, ws: string, pid: string, uid: string) {
   const r = await client.query<ChainGrantRow>(CHAIN_GRANTS_CTE_SQL, [ws, pid, uid]);
@@ -687,7 +686,9 @@ export function createPostgresWorkspacePageStore(
               const nextParent = hasParent ? patchParent : currentParent;
               const beforeMap = parentMapOf(rows);
               const acl = shouldEnforcePageGrants(client, options.enforcePageGrants);
-              if (acl) await assertMin(client, workspaceId, normalizedPageId, userId, 'edit');
+              // A move replaces the parent chain and with it the access of every member.
+              const required = nextParent === currentParent ? 'edit' : 'manage';
+              if (acl) await assertMin(client, workspaceId, normalizedPageId, userId, required);
               if (nextParent !== null && !beforeMap.has(nextParent)) {
                 throw new NotNoteError(
                   'invalid_parent',

@@ -209,6 +209,23 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
     await grant(C.id, uB, 'edit');
     await st(patch(bTok, G.id, { title: 'ok' }), 200);
   });
+  await t.test('moving a page needs manage, because it changes who has access', async () => {
+    const top = await mk(mTok, wsA, 'mv-top');
+    const child = await mk(mTok, wsA, 'mv-child', top.id);
+    const other = await mk(mTok, wsA, 'mv-other');
+    await grant(top.id, uB, 'edit');
+    await grant(top.id, uB2, 'none');
+    const before = await snapPages([top.id, child.id]);
+    for (const parentId of [null, other.id]) {
+      await forbid(patch(bTok, child.id, { parentId }));
+      await forbid(patch(bTok, child.id, { title: 'no', parentId }));
+    }
+    assert.deepEqual(await snapPages([top.id, child.id]), before);
+    assert.ok(!(await ids(b2Tok, wsA)).includes(child.id));
+    await st(patch(bTok, child.id, { title: 'renamed', parentId: top.id }), 200);
+    await st(patch(mTok, child.id, { parentId: null }), 200);
+    assert.ok((await ids(b2Tok, wsA)).includes(child.id));
+  });
   await t.test('grandchild edit matches pure helper vs ancestor-hidden list', async () => {
     const R2 = await mk(mTok, wsA, 'R2');
     const C2 = await mk(mTok, wsA, 'C2', R2.id);

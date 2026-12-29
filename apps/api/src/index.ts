@@ -24,6 +24,7 @@ export {
   isAccessLevel,
   isPageListVisible,
   pageChainFromParents,
+  visiblePageIds,
   type GrantsByPageId,
 } from './page-grants.js';
 export {
