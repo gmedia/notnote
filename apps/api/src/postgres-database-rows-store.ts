@@ -526,7 +526,7 @@ export function createPostgresDatabaseRowsStore(
       });
     },
 
-    async listViewRows(userId, wsId, dsId, viewId) {
+    async listViewRows(userId, wsId, dsId, viewId, page) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
@@ -536,10 +536,11 @@ export function createPostgresDatabaseRowsStore(
         const existing = await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, vid]);
         const view = existing.rows[0];
         if (view === undefined) throw new NotNoteError('view_not_found', 'View not found');
-        const query = validateStoredViewRowsQuery(types, view.config);
+        const query = validateStoredViewRowsQuery(types, view.config, page);
         const compiled = buildViewRowsSql(ws, ds, query);
         const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
-        return res.rows.map((row) => toRowDto(row));
+        const rows = res.rows.map((row) => toRowDto(row));
+        return query.page === undefined ? rows : toListRowsResult(rows, query.page);
       });
     },
 

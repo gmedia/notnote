@@ -5,8 +5,10 @@ import { Pool } from 'pg';
 import { parseStubSubject, resolveStubUserId } from './auth.js';
 import {
   parseListRowsQueryParams,
+  parseViewRowsQueryParams,
   serializeDatabaseViewJson,
   serializeDatabaseViewListJson,
+  toViewRowsResult,
   validateCreateDatabaseInput,
 } from './database-rows.js';
 import { isPlainObject, type DatabaseRowsStore } from './database-rows.js';
@@ -1232,18 +1234,18 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         const viewId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
         request.resume();
         const searchParams = new URL(request.url ?? '/', 'http://localhost').searchParams;
-        if (searchParams.size > 0)
-          throw new NotNoteError('invalid_query', 'Query parameters are not supported here');
+        const page = parseViewRowsQueryParams(searchParams);
         const listViewRows = databaseRowsStore.listViewRows;
         if (!listViewRows) throw new NotNoteError('view_not_found', 'View not found');
-        const rows = await listViewRows.call(
+        const result = await listViewRows.call(
           databaseRowsStore,
           userId,
           workspaceId,
           dataSourceId,
           viewId,
+          page,
         );
-        sendJson(response, 200, { rows });
+        sendJson(response, 200, toViewRowsResult(result, page));
         return;
       }
 
