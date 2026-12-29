@@ -4167,3 +4167,198 @@ test('database row paging over Postgres RLS', { timeout: 120_000 }, async () => 
     }
   }
 });
+
+test('saved view rows over Postgres RLS', { timeout: 120_000 }, async () => {
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_viewrows_it_' + randomBytes(6).toString('hex');
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: withDb(adminBase, testDb), max: 4 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  let done: Promise<number> | undefined;
+  let createdDb = false;
+  const out: string[] = [];
+  const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    createdDb = true;
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    for (const subj of ['viewrows-alice', 'viewrows-bob'])
+      await adminPool.query(
+        'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)',
+        [resolveStubUserId(subj), 'stub:' + subj, subj],
+      );
+    const ws = randomUUID();
+    await adminPool.query(WS_SQL, [ws, 'ViewRowsWS', 'itvr-' + ws.slice(0, 8)]);
+    await adminPool.query(MEM_SQL, [ws, resolveStubUserId('viewrows-alice')]);
+
+    done = runServer({
+      env: {
+        API_PORT: '0',
+        DATABASE_URL: withDb(appBase, testDb),
+        DATABASE_ADMIN_URL: withDb(adminBase, testDb),
+      },
+      signals,
+      stdout: { write: (s: string) => out.push(s) },
+      stderr: { write: (s: string) => errs.push(s) },
+      stopLimitMs: 2_000,
+    });
+    for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
+    assert.ok(url !== '', 'server listening URL not found');
+    const call = async (method: string, path: string, body?: unknown, subj = 'viewrows-alice') => {
+      const res = await fetch(url + path, {
+        method,
+        headers: { authorization: 'Bearer stub:' + subj, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const text = await res.text();
+      return { status: res.status, text, json: JSON.parse(text) as unknown };
+    };
+    const dsP = (ds: string) => `/v1/workspaces/${ws}/data-sources/${ds}`;
+    const createDb = async (title: string): Promise<string> => {
+      const properties = [p('T', 'title'), p('B', 'text'), p('N', 'number'), p('C', 'checkbox')];
+      const r = await call('POST', dbP(ws), { title, properties });
+      assert.equal(r.status, 201, r.text);
+      return (r.json as { dataSourceId: string }).dataSourceId;
+    };
+    const addRows = async (ds: string, items: unknown[]) => {
+      const r = await call('POST', dsP(ds) + '/bulk-rows', { items });
+      assert.equal(r.status, 201, r.text);
+    };
+    const createView = async (ds: string, name: string, config?: unknown): Promise<string> => {
+      const r = await call('POST', dsP(ds) + '/views', { name, ...(config ? { config } : {}) });
+      assert.equal(r.status, 201, r.text);
+      return (r.json as { id: string }).id;
+    };
+    const viewRowsP = (ds: string, view: string) => `${dsP(ds)}/views/${view}/rows`;
+    const readRows = async (ds: string, view: string): Promise<RowDto[]> => {
+      const r = await call('GET', viewRowsP(ds, view));
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual(Object.keys(r.json as object), ['rows']);
+      return rowsOf(r.json);
+    };
+    const titles = async (ds: string, view: string): Promise<unknown[]> =>
+      (await readRows(ds, view)).map((row) => row.values['T']);
+    const expectCode = async (path: string, status: number, code: string, subj?: string) => {
+      const r = await call('GET', path, undefined, subj);
+      assert.equal(r.status, status, r.text);
+      assert.equal((r.json as { error: { code: string } }).error.code, code);
+    };
+
+    const ds = await createDb('Rows');
+    const other = await createDb('Other');
+    await addRows(ds, [
+      mkVal('a', 'x', 2, true),
+      mkVal('b', 'y', 10, true),
+      mkVal('c', 'x', 2, false),
+      mkVal('d', 'x', 9, true),
+      { values: { T: 'e', B: 'x', C: true } },
+      mkVal('f', 'x', 10, true),
+      mkVal('g', 'x', 2, true),
+    ]);
+    await addRows(other, [mkVal('foreign', 'x', 2, true)]);
+
+    const filters = [
+      { prop: 'B', op: 'eq', value: 'x' },
+      { prop: 'C', op: 'eq', value: 'true' },
+    ];
+    const byNumberThenTitle = (number: string, title: string) => [
+      { prop: 'N', order: number },
+      { prop: 'T', order: title },
+    ];
+    const asc = await createView(ds, 'asc', { filters, sorts: byNumberThenTitle('asc', 'desc') });
+    assert.deepEqual(await titles(ds, asc), ['g', 'a', 'd', 'f', 'e']);
+    const desc = await createView(ds, 'desc', { filters, sorts: byNumberThenTitle('desc', 'asc') });
+    assert.deepEqual(await titles(ds, desc), ['f', 'd', 'a', 'g', 'e']);
+    const range = await createView(ds, 'range', {
+      filters: [
+        { prop: 'N', op: 'gte', value: '9' },
+        { prop: 'N', op: 'lte', value: '10' },
+      ],
+      sorts: byNumberThenTitle('asc', 'asc'),
+    });
+    assert.deepEqual(await titles(ds, range), ['d', 'b', 'f']);
+    const noNumber = await createView(ds, 'no number', {
+      filters: [{ prop: 'N', op: 'is_empty' }],
+    });
+    assert.deepEqual(await titles(ds, noNumber), ['e']);
+
+    const empty = await createView(ds, 'empty');
+    const plain = await call('GET', rp(ws, ds));
+    assert.equal(plain.status, 200, plain.text);
+    const emptyRows = await readRows(ds, empty);
+    assert.equal(emptyRows.length, 7);
+    assert.deepEqual(emptyRows, rowsOf(plain.json));
+
+    const setConfig = (config: unknown) =>
+      adminPool.query('UPDATE views SET config = $2::jsonb WHERE id = $1', [
+        empty,
+        JSON.stringify(config),
+      ]);
+    await setConfig({});
+    assert.deepEqual(await readRows(ds, empty), emptyRows);
+    for (const config of [
+      { filters: [...filters, { prop: 'Gone', op: 'eq', value: 'x' }], sorts: [] },
+      { filters: [{ prop: 'N', op: 'contains', value: '1' }], sorts: [] },
+      { filters: [{ prop: 'N', op: 'gt', value: 'abc' }], sorts: [] },
+      { filters: [], sorts: [{ prop: 'Gone', order: 'asc' }] },
+      { filters: [], sorts: [{ prop: 'C', order: 'asc' }] },
+    ]) {
+      await setConfig(config);
+      await expectCode(viewRowsP(ds, empty), 400, 'invalid_query');
+    }
+    await adminPool.query(
+      "UPDATE properties SET type = 'checkbox' WHERE data_source_id = $1 AND name = 'N'",
+      [ds],
+    );
+    await expectCode(viewRowsP(ds, asc), 400, 'invalid_query');
+
+    await expectCode(viewRowsP(ds, desc) + '?limit=1', 400, 'invalid_query');
+    await expectCode(viewRowsP(other, desc), 404, 'view_not_found');
+    await expectCode(viewRowsP(ds, desc), 404, 'workspace_not_found', 'viewrows-bob');
+    assert.deepEqual(errs, []);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(done, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    try {
+      if (done !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(done, 15_000), 0);
+      }
+    } finally {
+      try {
+        await adminPool.end();
+      } finally {
+        try {
+          if (createdDb) await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+          assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+        } finally {
+          await maint.end();
+        }
+      }
+    }
+  }
+});

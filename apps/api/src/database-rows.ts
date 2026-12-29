@@ -119,6 +119,12 @@ export interface DatabaseRowsStore {
     body: unknown,
   ): Promise<readonly DatabaseViewDto[]>;
   getView?(userId: string, ws: string, ds: string, viewId: string): Promise<DatabaseViewDto>;
+  listViewRows?(
+    userId: string,
+    ws: string,
+    ds: string,
+    viewId: string,
+  ): Promise<readonly DatabaseRowDto[]>;
   createView?(userId: string, ws: string, ds: string, body: unknown): Promise<DatabaseViewDto>;
   duplicateView?(
     userId: string,
@@ -201,6 +207,10 @@ export type ValidatedListRowsQuery = {
   filter?: ValidatedListRowsFilter;
   sort?: ListRowsSort;
   page?: ListRowsPage;
+};
+export type ValidatedViewRowsQuery = {
+  readonly filters: readonly ValidatedListRowsFilter[];
+  readonly sorts: readonly ListRowsSort[];
 };
 export type CompiledListRowsSql = { sql: string; params: readonly unknown[] };
 export type ValidatedRowValues = { values: RowValues; pageTitle: string };
@@ -562,6 +572,13 @@ export function toListRowsResult(
   };
 }
 
+function validateSort(prop: string, order: string, propType: string | undefined): ListRowsSort {
+  if (propType !== 'title' && propType !== 'text' && propType !== 'number')
+    return bad('invalid_query', 'sortProp');
+  if (order !== 'asc' && order !== 'desc') return bad('invalid_query', 'Bad order');
+  return { prop, order, type: propType };
+}
+
 export function validateListRowsQuery(
   types: ReadonlyMap<string, string>,
   query: ListRowsQuery,
@@ -569,14 +586,8 @@ export function validateListRowsQuery(
   const f = query.filter;
   const filter =
     f === undefined ? undefined : validateFilter(f.prop, f.op, f.value, types.get(f.prop));
-  let sort: ListRowsSort | undefined;
-  if (query.sort !== undefined) {
-    const t = types.get(query.sort.prop);
-    if (t !== 'title' && t !== 'text' && t !== 'number') return bad('invalid_query', 'sortProp');
-    if (query.sort.order !== 'asc' && query.sort.order !== 'desc')
-      return bad('invalid_query', 'Bad order');
-    sort = { prop: query.sort.prop, order: query.sort.order, type: t };
-  }
+  const s = query.sort;
+  const sort = s === undefined ? undefined : validateSort(s.prop, s.order, types.get(s.prop));
   return {
     ...(filter === undefined ? {} : { filter }),
     ...(sort === undefined ? {} : { sort }),
@@ -587,6 +598,9 @@ export function validateListRowsQuery(
 function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(obj).every((k) => allowed.includes(k));
 }
+
+const MAX_VIEW_FILTERS = 20;
+const MAX_VIEW_SORTS = 5;
 
 function viewConfigArray(
   obj: Record<string, unknown>,
@@ -607,8 +621,8 @@ export function validateViewConfigForTypes(
 ): DatabaseViewConfigDto {
   if (!isPlainObject(input) || !hasOnlyKeys(input, ['filters', 'sorts']))
     return bad('invalid_body', 'View config must be an object with only filters and sorts');
-  const filterItems = viewConfigArray(input, 'filters', 20);
-  const sortItems = viewConfigArray(input, 'sorts', 5);
+  const filterItems = viewConfigArray(input, 'filters', MAX_VIEW_FILTERS);
+  const sortItems = viewConfigArray(input, 'sorts', MAX_VIEW_SORTS);
   const filters: DatabaseViewFilterDto[] = [];
   for (const item of filterItems) {
     if (!isPlainObject(item) || !hasOnlyKeys(item, ['prop', 'op', 'value']))
@@ -719,6 +733,52 @@ export function readStoredViewConfig(value: unknown): DatabaseViewConfigDto {
       'Stored view config filters/sorts have an invalid shape',
     );
   return structuredClone(value) as DatabaseViewConfigDto;
+}
+
+function storedViewItems(
+  config: Record<string, unknown>,
+  key: 'filters' | 'sorts',
+  max: number,
+  allowedKeys: readonly string[],
+): readonly Record<string, unknown>[] {
+  if (!Object.hasOwn(config, key)) return [];
+  const value: unknown = config[key];
+  if (!Array.isArray(value) || value.length > max)
+    return bad('invalid_query', `Stored view ${key} must be an array of at most ${max} items`);
+  const items: readonly unknown[] = value;
+  return items.map((item) =>
+    isPlainObject(item) && hasOnlyKeys(item, allowedKeys)
+      ? item
+      : bad('invalid_query', `Stored view ${key} contain an invalid item`),
+  );
+}
+
+/**
+ * Checks a stored view config against the current properties before its rows are read. A filter or
+ * sort that no longer applies throws `invalid_query`, so it is never dropped from the result.
+ */
+export function validateStoredViewRowsQuery(
+  types: ReadonlyMap<string, string>,
+  config: unknown,
+): ValidatedViewRowsQuery {
+  if (!isPlainObject(config)) return bad('invalid_query', 'Stored view config must be an object');
+  const filters = storedViewItems(config, 'filters', MAX_VIEW_FILTERS, ['prop', 'op', 'value']);
+  const sorts = storedViewItems(config, 'sorts', MAX_VIEW_SORTS, ['prop', 'order']);
+  return {
+    filters: filters.map(({ prop, op, value }) => {
+      if (typeof prop !== 'string' || !isRowFilterOp(op))
+        return bad('invalid_query', 'Stored view filter has an invalid prop or op');
+      const needsValue = op !== 'is_empty' && op !== 'is_not_empty';
+      if (needsValue && typeof value !== 'string')
+        return bad('invalid_query', 'Stored view filter value must be a string');
+      return validateFilter(prop, op, typeof value === 'string' ? value : '', types.get(prop));
+    }),
+    sorts: sorts.map(({ prop, order }) =>
+      typeof prop === 'string' && typeof order === 'string'
+        ? validateSort(prop, order, types.get(prop))
+        : bad('invalid_query', 'Stored view sort has an invalid prop or order'),
+    ),
+  };
 }
 
 const rawViewConfigJson = new WeakMap<DatabaseViewDto, string>();
@@ -980,6 +1040,48 @@ export function matchesValidatedFilter(
   }
 }
 
+function sortFragment(sort: ListRowsSort, bind: (v: unknown) => string): string {
+  const k = bind(sort.prop);
+  if (sort.type === 'number')
+    return (
+      'CASE WHEN jsonb_typeof(r.values -> ' +
+      k +
+      ") = 'number' THEN (r.values ->> " +
+      k +
+      ')::numeric END' +
+      (sort.order === 'desc' ? ' DESC NULLS LAST' : ' ASC NULLS LAST')
+    );
+  return '(r.values ->> ' + k + ')' + (sort.order === 'desc' ? ' DESC' : ' ASC');
+}
+
+function selectRowsSql(
+  filters: readonly ValidatedListRowsFilter[],
+  sorts: readonly ListRowsSort[],
+  bind: (v: unknown) => string,
+): string {
+  const where = filters.map((filter) => ' AND ' + filterFragment(filter, bind)).join('');
+  const order = [...sorts.map((sort) => sortFragment(sort, bind)), 'r.id ASC'].join(', ');
+  return BASE_SQL + where + ' ORDER BY ' + order;
+}
+
+/**
+ * Builds the row query of a saved view: every filter joined with `AND`, the sorts in stored order,
+ * and `r.id ASC` once as the last tie-break. Placeholders are `$1` = `wsId`, `$2` = `dsId`, then the
+ * filter parameters, then one key parameter per sort.
+ */
+export function buildViewRowsSql(
+  wsId: string,
+  dsId: string,
+  query: ValidatedViewRowsQuery,
+): CompiledListRowsSql {
+  const params: unknown[] = [wsId, dsId];
+  const bind = (v: unknown): string => {
+    params.push(v);
+    return '$' + String(params.length);
+  };
+  return { sql: selectRowsSql(query.filters, query.sorts, bind) + ' LIMIT 200', params };
+}
+
 /**
  * Builds parameterized list SQL starting from `params = [wsId, dsId]`.
  * Placeholders map to `params` in push order: `$1` = `wsId`, `$2` = `dsId`, then filter key/value
@@ -997,28 +1099,11 @@ export function buildListRowsSql(
     params.push(v);
     return '$' + String(params.length);
   };
-  let sql = BASE_SQL;
-  const f = query.filter;
-  if (f !== undefined) {
-    sql += ' AND ' + filterFragment(f, bind);
-  }
-  if (query.sort === undefined) {
-    sql += ' ORDER BY r.id ASC';
-  } else {
-    const k = bind(query.sort.prop);
-    if (query.sort.type === 'number') {
-      sql +=
-        ' ORDER BY CASE WHEN jsonb_typeof(r.values -> ' +
-        k +
-        ") = 'number' THEN (r.values ->> " +
-        k +
-        ')::numeric END' +
-        (query.sort.order === 'desc' ? ' DESC NULLS LAST, r.id ASC' : ' ASC NULLS LAST, r.id ASC');
-    } else {
-      const dir = query.sort.order === 'desc' ? ' DESC, r.id ASC' : ' ASC, r.id ASC';
-      sql += ' ORDER BY (r.values ->> ' + k + ')' + dir;
-    }
-  }
+  const sql = selectRowsSql(
+    query.filter === undefined ? [] : [query.filter],
+    query.sort === undefined ? [] : [query.sort],
+    bind,
+  );
   if (query.page === undefined) return { sql: sql + ' LIMIT 200', params };
   const limit = bind(query.page.limit + 1);
   const offset = bind(query.page.offset);
