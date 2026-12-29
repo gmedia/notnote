@@ -30,6 +30,14 @@ export interface RowFilterParams {
   readonly sortProp?: string;
   readonly order?: 'asc' | 'desc';
 }
+export interface RowsPageRequest {
+  readonly limit: number;
+  readonly offset: number;
+}
+export interface DatabaseRowsPage {
+  readonly rows: readonly DatabaseRowDto[];
+  readonly nextOffset: number | null;
+}
 
 export interface DatabaseViewFilterDto {
   readonly prop: string;
@@ -71,6 +79,11 @@ export interface DatabaseClient {
   updateRow(dataSourceId: string, rowId: string, values: RowValues): Promise<DatabaseRowDto>;
   deleteRow(dataSourceId: string, rowId: string): Promise<void>;
   listRows(dataSourceId: string, params?: RowFilterParams): Promise<readonly DatabaseRowDto[]>;
+  listRowsPage(
+    dataSourceId: string,
+    params: RowFilterParams | undefined,
+    page: RowsPageRequest,
+  ): Promise<DatabaseRowsPage>;
   addProperty(
     dataSourceId: string,
     input: { readonly name: string; readonly type: DatabaseType },
@@ -138,6 +151,15 @@ function isDatabaseItemDto(value: unknown): value is DatabaseItemDto {
     typeof value['dataSourceId'] === 'string' &&
     typeof value['title'] === 'string' &&
     Array.isArray(value['properties'])
+  );
+}
+
+function isRowsPage(value: unknown): value is DatabaseRowsPage {
+  if (!isRecord(value) || !Array.isArray(value['rows'])) return false;
+  const nextOffset = value['nextOffset'];
+  return (
+    nextOffset === null ||
+    (typeof nextOffset === 'number' && Number.isInteger(nextOffset) && nextOffset >= 0)
   );
 }
 
@@ -290,6 +312,16 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
       const path = rowsPath(dataSourceId) + (qs ? `?${qs}` : '');
       const b = await requestJson<{ rows: readonly DatabaseRowDto[] }>(path, 'GET');
       return b.rows;
+    },
+    listRowsPage: async (dataSourceId, params, page) => {
+      const query = new URLSearchParams(buildRowsQuery(params));
+      query.set('limit', String(page.limit));
+      query.set('offset', String(page.offset));
+      const body = await requestJson<unknown>(`${rowsPath(dataSourceId)}?${query}`, 'GET');
+      if (!isRowsPage(body)) {
+        throw new ApiClientError('The API returned invalid rows', 200, 'invalid_response');
+      }
+      return { rows: body.rows, nextOffset: body.nextOffset };
     },
     addProperty: async (dataSourceId, input) => {
       const path = `${dataSourcePath(dataSourceId)}/properties`;
