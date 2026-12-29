@@ -8,6 +8,10 @@ export const CLOSE_GOING_AWAY = 1001;
 export const CLOSE_INTERNAL_ERROR = 1011;
 export const CLOSE_INVALID_FRAME = 4400;
 export const CLOSE_FORBIDDEN = 4403;
+export const CLOSE_TOO_MANY_SOCKETS = 4429;
+/** Access could not be checked (database error or timeout). 4403 means that access was denied. */
+export const CLOSE_ACCESS_UNVERIFIED = 4503;
+/** Edits of this client were not saved. */
 export const CLOSE_PERSIST_FAILED = 4511;
 
 const OWNED_POOL_END_TIMEOUT_MS = 1000;
@@ -39,6 +43,10 @@ export function closeSocket(socket: WebSocket, code: number): void {
   }
   try {
     socket.close(code);
+    // A paused socket would never read the answer to the close frame.
+    if (socket.isPaused) {
+      socket.resume();
+    }
   } catch {
     try {
       socket.terminate();
@@ -56,12 +64,12 @@ export function failSocket(
   closeSocket(ctx.socket, code);
 }
 
-export function sendOpenSocket(socket: WebSocket, data: Uint8Array): boolean {
+export function sendOpenSocket(socket: WebSocket, data: Uint8Array, onSent?: () => void): boolean {
   if (socket.readyState !== WebSocket.OPEN) {
     return false;
   }
   try {
-    socket.send(data);
+    socket.send(data, onSent);
     return true;
   } catch {
     return false;

@@ -14,6 +14,7 @@ const WS_A = '11111111-1111-4111-8111-111111111111';
 const PAGE_A = '22222222-2222-4222-8222-222222222222';
 const ALICE_ID = 'fb197f7b-e3bd-8f8a-a050-9efd778686b4';
 const CLOSE_FORBIDDEN = 4403;
+const CLOSE_ACCESS_UNVERIFIED = 4503;
 
 interface ScheduledEntry {
   readonly fn: () => void;
@@ -247,7 +248,7 @@ describe('revalidateIntervalMs validation and scheduling options', () => {
     });
     try {
       const client = makeClient(server.port, 'alice');
-      expect(await withTimeout(client.closed)).toBe(CLOSE_FORBIDDEN);
+      expect(await withTimeout(client.closed)).toBe(CLOSE_ACCESS_UNVERIFIED);
       await flush();
       expect(scheduler.scheduleRevalidation).not.toHaveBeenCalled();
       expect(scheduler.activeCount()).toBe(0);
@@ -543,7 +544,7 @@ describe('live revalidation authorization outcomes', () => {
 });
 
 describe('transient revalidation error tolerance and staleness bound', () => {
-  it('keeps socket open on 1500ms transient failure and closes 4403 once 4500ms stale', async () => {
+  it('keeps socket open on 1500ms transient failure and closes 4503 once 4500ms stale', async () => {
     let clock = 1_000_000;
     const mode = new Map<string, string>();
     const authorize = modeAuthorize(mode);
@@ -569,7 +570,7 @@ describe('transient revalidation error tolerance and staleness bound', () => {
       expect(authorize).toHaveBeenCalledTimes(2);
       clock = 1_004_500;
       await runTick(scheduler.entries[0]);
-      expect(await withTimeout(client.closed)).toBe(CLOSE_FORBIDDEN);
+      expect(await withTimeout(client.closed)).toBe(CLOSE_ACCESS_UNVERIFIED);
       expect(authorize).toHaveBeenCalledTimes(2);
       expect(scheduler.activeCount()).toBe(0);
       expect(requiredEntry(scheduler.entries[0]).disposeCalls).toBe(1);
@@ -578,7 +579,7 @@ describe('transient revalidation error tolerance and staleness bound', () => {
     }
   });
 
-  it('closes 4403 before starting a slow second check once stale at 3000ms interval', async () => {
+  it('closes 4503 before starting a slow second check once stale at 3000ms interval', async () => {
     let clock = 500_000;
     const slowSecond = deferred<unknown>();
     void slowSecond.promise.catch(() => undefined);
@@ -629,7 +630,7 @@ describe('transient revalidation error tolerance and staleness bound', () => {
 
       clock = 506_000;
       requiredEntry(scheduler.entries[0]).fn();
-      expect(await withTimeout(a.closed, 1000)).toBe(CLOSE_FORBIDDEN);
+      expect(await withTimeout(a.closed, 1000)).toBe(CLOSE_ACCESS_UNVERIFIED);
       expect(aliceCalls).toBe(2);
       expect(a.socket.readyState).toBe(WebSocket.CLOSED);
       expect(requiredEntry(scheduler.entries[0]).disposeCalls).toBe(1);
@@ -648,7 +649,7 @@ describe('transient revalidation error tolerance and staleness bound', () => {
     }
   });
 
-  it('closes 4403 when a check started within budget settles transiently after 4000ms staleness', async () => {
+  it('closes 4503 when a check started within budget settles transiently after 4000ms staleness', async () => {
     let clock = 10_000;
     const slowGate = deferred<unknown>();
     let aliceCalls = 0;
@@ -688,7 +689,7 @@ describe('transient revalidation error tolerance and staleness bound', () => {
 
       clock = 14_500;
       slowGate.reject(new Error('db timeout'));
-      expect(await withTimeout(client.closed, 1000)).toBe(CLOSE_FORBIDDEN);
+      expect(await withTimeout(client.closed, 1000)).toBe(CLOSE_ACCESS_UNVERIFIED);
       expect(aliceCalls).toBe(2);
       expect(entry.disposeCalls).toBe(1);
       expect(scheduler.activeCount()).toBe(0);
@@ -739,7 +740,7 @@ describe('transient revalidation error tolerance and staleness bound', () => {
       mode.set('alice', 'boom');
       clock = 56_001;
       await runTick(scheduler.entries[0]);
-      expect(await withTimeout(client.closed)).toBe(CLOSE_FORBIDDEN);
+      expect(await withTimeout(client.closed)).toBe(CLOSE_ACCESS_UNVERIFIED);
     } finally {
       await server.close();
     }
@@ -760,7 +761,9 @@ describe('revalidation teardown, serialization, and stale-async safety', () => {
       scheduleRevalidation: scheduler.scheduleRevalidation,
     });
     try {
+      // One after the other, so that the first entry belongs to alice.
       const a = makeClient(server.port, 'alice');
+      await vi.waitFor(() => expect(scheduler.entries).toHaveLength(1));
       const b = makeClient(server.port, 'bob');
       await vi.waitFor(() => expect(scheduler.entries).toHaveLength(2));
       await vi.waitFor(() => {
@@ -771,7 +774,8 @@ describe('revalidation teardown, serialization, and stale-async safety', () => {
       const tickB = requiredEntry(scheduler.entries[1]).fn;
       await a.close();
       expect(b.socket.readyState).toBe(WebSocket.OPEN);
-      expect(requiredEntry(scheduler.entries[0]).disposeCalls).toBe(1);
+      // The server can notice the close a little later than the client.
+      await vi.waitFor(() => expect(requiredEntry(scheduler.entries[0]).disposeCalls).toBe(1));
       expect(scheduler.activeCount()).toBe(1);
       const aliceCallsAfterClose = authorize.mock.calls.filter(
         ([info]) => info.subject === 'alice',

@@ -383,7 +383,7 @@ describe('collab WebSocket sync over injected ports', () => {
     expect(otherWorkspace.receivedType2Count).toBe(otherWorkspaceType2);
   });
 
-  it('closes injected authorize failures with 4403 and sends them zero room frames', async () => {
+  it('closes injected authorize failures with 4503 and sends them zero room frames', async () => {
     const store = memoryStore();
     const authorize = vi.fn(async (info: JoinInfo) => {
       if (info.subject === 'mallory') {
@@ -399,7 +399,7 @@ describe('collab WebSocket sync over injected ports', () => {
     const good = makeClient(server.port, { subject: 'alice' });
     await waitForInitialSync([good]);
     const mallory = makeClient(server.port, { subject: 'mallory' });
-    expect(await mallory.closed).toBe(4403);
+    expect(await mallory.closed).toBe(4503);
 
     const peer = makeClient(server.port, { subject: 'bob' });
     await waitForInitialSync([peer]);
@@ -1004,7 +1004,7 @@ describe('collab WebSocket sync over injected ports', () => {
     const startedAt = Date.now();
     await server.close();
     expect(Date.now() - startedAt).toBeLessThan(3000);
-    expect(await closed).toBe(1001);
+    expect(await closed).toBe(4511);
     expect(persistUpdate).toHaveBeenCalledTimes(1);
 
     releasePersist?.();
@@ -1102,7 +1102,7 @@ describe('owned pool bounded shutdown through default Postgres ports', () => {
             clearTimeout(timer);
           }
         }
-        expect(await closed).toBe(1001);
+        expect(await closed).toBe(gateSql === INSERT_DOC_UPDATE_SQL ? 4511 : 1001);
         await vi.waitFor(() => expect(fakeDb.socketCount()).toBe(0), { timeout: 2000 });
         await server.close();
       } finally {
@@ -1149,18 +1149,22 @@ describe('collab close codes and malformed input resilience', () => {
     expect(client.receivedFrames).toEqual([]);
   });
 
-  const badFrames: readonly { readonly name: string; readonly bytes: Uint8Array }[] = [
+  const badFrames: readonly {
+    readonly name: string;
+    readonly bytes: Uint8Array;
+    readonly code?: number;
+  }[] = [
     { name: 'zero-length frame', bytes: new Uint8Array(0) },
     { name: 'unknown type byte', bytes: Uint8Array.from([9, 1, 2]) },
-    { name: 'oversized frame', bytes: new Uint8Array(MAX_FRAME_BYTES + 1) },
+    { name: 'oversized frame', bytes: new Uint8Array(MAX_FRAME_BYTES + 1), code: 1009 },
     { name: 'malformed state vector', bytes: Uint8Array.from([MSG_STATE_VECTOR, 255, 255]) },
     { name: 'empty state vector payload', bytes: Uint8Array.from([MSG_STATE_VECTOR]) },
     { name: 'malformed sync update', bytes: Uint8Array.from([MSG_SYNC_UPDATE, 255, 255]) },
   ];
 
   it.each(badFrames)(
-    'closes $name with 4400 and keeps server and room healthy',
-    async ({ bytes }) => {
+    'closes $name and keeps server and room healthy',
+    async ({ bytes, code = 4400 }) => {
       const store = memoryStore();
       const server = await startTracked({
         port: 0,
@@ -1171,7 +1175,7 @@ describe('collab close codes and malformed input resilience', () => {
       const offender = await openRaw(server.port, validQuery);
       const closed = new Promise<number>((resolve) => offender.on('close', resolve));
       offender.send(bytes);
-      expect(await closed).toBe(4400);
+      expect(await closed).toBe(code);
       expect(store.persistUpdate).not.toHaveBeenCalled();
 
       const healthy = makeClient(server.port, { subject: 'survivor' });

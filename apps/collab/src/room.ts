@@ -1,5 +1,7 @@
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
+import { createRoomIntake } from './intake.js';
+import type { RoomIntake } from './intake.js';
 import type { LoadPageUpdatesPort } from './postgres-ports.js';
 import { createDoc, replayUpdates } from './safe-update.js';
 
@@ -12,6 +14,7 @@ export interface Room {
   readonly doc: Y.Doc;
   readonly clients: Set<WebSocket>;
   readonly ready: Promise<void>;
+  readonly intake: RoomIntake;
   tail: Promise<void>;
   destroyed: boolean;
 }
@@ -88,6 +91,7 @@ export function createRoomRegistry(): RoomRegistry {
         doc,
         clients: new Set(),
         ready: replayRoomUpdates(doc, workspaceId, pageId, loadUpdates),
+        intake: createRoomIntake(),
         tail: Promise.resolve(),
         destroyed: false,
       };
@@ -122,9 +126,27 @@ export function createRoomRegistry(): RoomRegistry {
   };
 }
 
+let lastTurn: Promise<void> = Promise.resolve();
+
+/**
+ * Waits for a turn of the event loop that no other room task uses. Tasks that wait for nothing
+ * would otherwise run back to back, and frames for many rooms could keep timers, access checks and
+ * the users of other pages waiting for seconds.
+ */
+function ownTurn(): Promise<void> {
+  lastTurn = lastTurn.then(
+    () =>
+      new Promise((resolve) => {
+        setImmediate(resolve);
+      }),
+  );
+  return lastTurn;
+}
+
 export function enqueueRoomTask(room: Room, task: () => Promise<void> | void): Promise<void> {
   const run = room.tail.then(async () => {
     await room.ready;
+    await ownTurn();
     if (room.destroyed) {
       return;
     }
