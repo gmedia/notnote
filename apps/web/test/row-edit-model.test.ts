@@ -166,4 +166,14 @@ describe('findClearError', () => {
     drafts.set('Active', false);
     expect(findClearError(row, props, drafts)).toBeNull();
   });
+
+  it('does not report a stored value of a column without a draft', () => {
+    const row = { values: { Name: 'Alpha', Score: 5 } };
+    const drafts = new Map<string, string | boolean>([['Name', 'Alpha']]);
+    expect(findClearError(row, props, drafts)).toBeNull();
+    drafts.set('Score', '');
+    expect(findClearError(row, props, drafts)).toBe(
+      'Row Score cannot be cleared; enter a value or cancel',
+    );
+  });
 });

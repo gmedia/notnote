@@ -507,7 +507,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
       setMutationErrorState({ key: capturedScope, message: result.message });
       return;
     }
-    const clearError = findClearError(editingRow, orderedProps, editDrafts);
+    const clearError = findClearError(editingRow, draftedProps, editDrafts);
     if (clearError !== null) {
       setMutationErrorState({ key: capturedScope, message: clearError });
       return;

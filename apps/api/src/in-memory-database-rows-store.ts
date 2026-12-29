@@ -15,6 +15,7 @@ import {
   validateBulkRowItems,
   validateCreateDatabaseInput,
   validateRenameDatabaseTitle,
+  validateRenamePropertyName,
   validateViewConfigForTypes,
 } from './database-rows.js';
 import {
@@ -659,6 +660,47 @@ export function createInMemoryDatabaseRowsStore(
       }
       propsByDs.set(key(ws, ds), reordered);
       return reordered.map((p) => ({ name: p.name, type: p.type, position: p.position }));
+    },
+
+    async renameProperty(userId, wsId, dsId, propertyName, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      const name = validateRenamePropertyName(body);
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'edit');
+      const list = propsByDs.get(key(ws, ds)) ?? [];
+      const current = list.find((p) => p.name === propertyName);
+      if (current === undefined) throw new NotNoteError('property_not_found', 'Property not found');
+      const renamed: DatabasePropertyDto = {
+        name,
+        type: current.type,
+        position: current.position,
+      };
+      if (name === propertyName) return renamed;
+      if (list.some((p) => p.name === name))
+        throw new NotNoteError(
+          'property_name_conflict',
+          'Property name already exists in data source',
+        );
+      const newName = (prop: string): string => (prop === propertyName ? name : prop);
+      propsByDs.set(
+        key(ws, ds),
+        list.map((p) => ({ ...p, name: newName(p.name) })),
+      );
+      for (const [rowKey, row] of rows) {
+        if (row.workspaceId !== ws || row.dataSourceId !== ds) continue;
+        const values = Object.entries(row.values).map(([prop, v]) => [newName(prop), v] as const);
+        rows.set(rowKey, { ...row, values: Object.fromEntries(values) });
+      }
+      for (const [viewKey, view] of views) {
+        if (view.workspaceId !== ws || view.dataSourceId !== ds) continue;
+        const config: DatabaseViewConfigDto = {
+          filters: view.config.filters.map((f) => ({ ...f, prop: newName(f.prop) })),
+          sorts: view.config.sorts.map((s) => ({ ...s, prop: newName(s.prop) })),
+        };
+        views.set(viewKey, { ...view, config });
+      }
+      return renamed;
     },
 
     async listDataSourceProperties(userId, wsId, dsId) {
