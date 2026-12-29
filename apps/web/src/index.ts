@@ -81,6 +81,10 @@ export {
   startRowsRequest,
 } from './rows-paging.js';
 export type { RowsPaging } from './rows-paging.js';
+export { CSV_BYTE_ORDER_MARK, buildCsv, csvFileName } from './csv-export.js';
+export { loadAllRows } from './export-rows.js';
+export { ExportCsvButton } from './components/export-csv-button.js';
+export type { ExportCsvButtonProps } from './components/export-csv-button.js';
 export { buildUpdateValues, findClearError, initialEditDrafts } from './row-edit-model.js';
 export type {
   BuildUpdateValuesResult,
