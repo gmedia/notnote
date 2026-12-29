@@ -41,6 +41,7 @@ interface DatabaseClientOptions {
 interface DatabaseClient {
   listDatabases(): Promise<readonly DatabaseItemDto[]>;
   createDatabase(input: CreateDatabaseRequest): Promise<DatabaseItemDto>;
+  renameDatabase(databaseId: string, title: string): Promise<DatabaseItemDto>;
   addRow(dataSourceId: string, values: RowValues): Promise<DatabaseRowDto>;
   updateRow(dataSourceId: string, rowId: string, values: RowValues): Promise<DatabaseRowDto>;
   deleteRow(dataSourceId: string, rowId: string): Promise<void>;
@@ -99,6 +100,16 @@ function isPropertyDto(value: unknown): value is DatabasePropertyDto {
     typeof value['name'] === 'string' &&
     isAddColumnType(value['type']) &&
     Number.isInteger(value['position'])
+  );
+}
+
+function isDatabaseItemDto(value: unknown): value is DatabaseItemDto {
+  return (
+    isRecord(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['dataSourceId'] === 'string' &&
+    typeof value['title'] === 'string' &&
+    Array.isArray(value['properties'])
   );
 }
 
@@ -194,6 +205,14 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
       return b.databases;
     },
     createDatabase: (input) => requestJson<DatabaseItemDto>(databasesPath, 'POST', input),
+    renameDatabase: async (databaseId, title) => {
+      const path = `${databasesPath}/${encodeURIComponent(databaseId)}`;
+      const renamed = await requestJson<unknown>(path, 'PATCH', { title });
+      if (!isDatabaseItemDto(renamed)) {
+        throw new ApiClientError('The API returned an invalid database', 200, 'invalid_response');
+      }
+      return renamed;
+    },
     addRow: (dataSourceId, values) =>
       requestJson<DatabaseRowDto>(rowsPath(dataSourceId), 'POST', { values }),
     updateRow: (dataSourceId, rowId, values) =>
