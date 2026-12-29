@@ -911,3 +911,6 @@ export function richTextToMarkdown(spans: readonly RichTextSpan[]): string {
   appendCloseWrappers(openWrappers, out);
   return out.join('');
 }
+
+export { blocksToMarkdown } from './blocks-markdown.js';
+export type { BlocksMarkdown, MarkdownBlock } from './blocks-markdown.js';
