@@ -13,6 +13,7 @@ import {
   INSERT_VIEW_SQL,
   LIST_DATA_SOURCE_PROPERTIES_SQL,
   LOCK_DATA_SOURCE_SQL,
+  RENAME_LOCK_WORKSPACE_SQL,
   RENAME_PROPERTY_SQL,
   RENAME_ROW_VALUES_KEY_SQL,
   RENAME_VIEW_CONFIG_PROP_SQL,
@@ -269,7 +270,7 @@ it('answers 404 property_not_found for a custom store without renameProperty', a
 /** Columns are `T` and `Old` until a lock is taken, then `T` and `New`, as after a waiting rename. */
 function fakePool() {
   const queries: { sql: string; params: unknown[] }[] = [];
-  const locks = new Set([LOCK_WORKSPACE_SQL, SHARE_DATA_SOURCE_SQL]);
+  const locks = new Set([LOCK_WORKSPACE_SQL, LOCK_DATA_SOURCE_SQL, SHARE_DATA_SOURCE_SQL]);
   const id = randomUUID();
   const client = {
     query: async (sql: string, params: unknown[] = []): Promise<{ rows: RawRow[] }> => {
@@ -313,9 +314,9 @@ it('Postgres rename locks the workspace, then the data source, then reads and wr
       (error: unknown) => (error as { code?: string }).code,
     );
     const sqls = queries.map((q) => q.sql);
-    return { result, queries, tail: sqls.slice(sqls.indexOf(LOCK_WORKSPACE_SQL)) };
+    return { result, queries, tail: sqls.slice(sqls.indexOf(RENAME_LOCK_WORKSPACE_SQL)) };
   };
-  const locked = [LOCK_WORKSPACE_SQL, LOCK_DATA_SOURCE_SQL, LIST_DATA_SOURCE_PROPERTIES_SQL];
+  const locked = [RENAME_LOCK_WORKSPACE_SQL, LOCK_DATA_SOURCE_SQL, LIST_DATA_SOURCE_PROPERTIES_SQL];
   const writes = [RENAME_PROPERTY_SQL, RENAME_ROW_VALUES_KEY_SQL, RENAME_VIEW_CONFIG_PROP_SQL];
 
   const renamed = await run('New', 'Newer');

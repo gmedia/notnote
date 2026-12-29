@@ -5052,10 +5052,10 @@ test('database property rename over Postgres RLS', { timeout: 120_000 }, async (
   const out: string[] = [];
   const errs: string[] = [];
   let done: Promise<number> | undefined;
-  const bounded = async (running: Promise<number>): Promise<number> => {
+  const bounded = async <T>(running: Promise<T>, label = 'shutdown'): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('shutdown timed out')), 15_000);
+      timer = setTimeout(() => reject(new Error(label + ' timed out')), 15_000);
     });
     try {
       return await Promise.race([running, late]);
@@ -5156,6 +5156,7 @@ test('database property rename over Postgres RLS', { timeout: 120_000 }, async (
     };
     const one = await seed('Rename 1');
     const two = await seed('Rename 2');
+    const three = await seed('Rename 3');
     const { ds } = one;
     // Numbers that JavaScript cannot hold must survive the rewrite of the row.
     await adminPool.query(
@@ -5234,6 +5235,18 @@ test('database property rename over Postgres RLS', { timeout: 120_000 }, async (
       ],
     );
 
+    // The title column is renamed like any other, and the pages of its rows keep their titles.
+    const titled = await stateOf(ds);
+    assert.deepEqual(titled.pages.map((page) => page['title']).sort(), ['one', 'three', 'two']);
+    const heading = await rename(ds, 'T', { name: 'Heading' });
+    assert.deepEqual(heading.json, { name: 'Heading', type: 'title', position: 0 }, heading.text);
+    const retitled = await stateOf(ds);
+    assert.deepEqual(retitled.pages, titled.pages);
+    assert.deepEqual(withName(retitled, 'Heading', 'Heading'), withName(titled, 'T', 'Heading'));
+    assert.ok(retitled.rows.every((r) => String(r['json']).includes('"Heading": ')));
+    assert.equal((await rename(ds, 'Heading', { name: 'T' })).status, 200);
+    assert.deepEqual((await stateOf(ds)).pages, titled.pages);
+
     const settled = await stateOf(ds);
     const stranger = await rename(ds, current, { name: 'New' }, 'prename-bob');
     assert.deepEqual([stranger.status, codeOf(stranger)], [404, 'workspace_not_found']);
@@ -5288,6 +5301,14 @@ test('database property rename over Postgres RLS', { timeout: 120_000 }, async (
     const during = await holding('views', one.views[1], async () => {
       const renaming = rename(ds, current, { name: 'Mid' });
       await waitFor(1, 'the rename must wait for the view');
+      const elsewhere = [
+        call('POST', rp(ws, three.ds), fresh),
+        call('POST', srcP(three.ds) + '/bulk-rows', { items: [fresh] }),
+      ];
+      assert.deepEqual(await bounded(statuses(elsewhere), 'new rows of another data source'), [
+        [201, ''],
+        [201, ''],
+      ]);
       const writers = [
         call('PATCH', rowP(0), old),
         call('POST', rp(ws, ds), old),
@@ -5325,6 +5346,15 @@ test('database property rename over Postgres RLS', { timeout: 120_000 }, async (
       ]);
       const renaming = rename(ds, 'Mid', { name: 'End' });
       await waitFor(2, 'the rename must wait for the edit');
+      // The rename holds only the workspace now, which must not stop new rows.
+      const added = [
+        call('POST', rp(ws, ds), fresh),
+        call('POST', srcP(ds) + '/bulk-rows', { items: [fresh] }),
+      ];
+      assert.deepEqual(await bounded(statuses(added), 'new rows next to a waiting rename'), [
+        [201, ''],
+        [201, ''],
+      ]);
       return { editing, renaming };
     });
     assert.deepEqual(await statuses([before.editing, before.renaming]), [

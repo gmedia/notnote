@@ -125,9 +125,12 @@ export const RENAME_ROW_VALUES_KEY_SQL =
   'UPDATE rows SET values = (values - $3::text) || jsonb_build_object($4::text, values -> $3::text), updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND values ? $3::text';
 export const RENAME_VIEW_CONFIG_PROP_SQL =
   "UPDATE views SET config = config || CASE WHEN jsonb_typeof(config -> 'filters') = 'array' THEN jsonb_build_object('filters', (SELECT COALESCE(jsonb_agg(CASE WHEN item -> 'prop' = to_jsonb($3::text) THEN jsonb_set(item, '{prop}', to_jsonb($4::text)) ELSE item END ORDER BY n), '[]'::jsonb) FROM jsonb_array_elements(config -> 'filters') WITH ORDINALITY AS items (item, n))) ELSE '{}'::jsonb END || CASE WHEN jsonb_typeof(config -> 'sorts') = 'array' THEN jsonb_build_object('sorts', (SELECT COALESCE(jsonb_agg(CASE WHEN item -> 'prop' = to_jsonb($3::text) THEN jsonb_set(item, '{prop}', to_jsonb($4::text)) ELSE item END ORDER BY n), '[]'::jsonb) FROM jsonb_array_elements(config -> 'sorts') WITH ORDINALITY AS items (item, n))) ELSE '{}'::jsonb END, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND (config -> 'filters' @> jsonb_build_array(jsonb_build_object('prop', $3::text)) OR config -> 'sorts' @> jsonb_build_array(jsonb_build_object('prop', $3::text)))";
-// Locks are always taken in the order workspace, data source, rows. A rename takes the first two
-// `FOR UPDATE`. Row writers take them `FOR KEY SHARE`, which waits for a rename but not for each
-// other.
+// Locks are always taken in the order workspace, data source, rows. A rename locks the workspace
+// `FOR NO KEY UPDATE`, which excludes other column and view changes but not the `FOR KEY SHARE` that
+// the foreign keys of every new row take. Only its `FOR UPDATE` on the data source makes row writers
+// of that data source wait. Their own `FOR KEY SHARE` locks do not block each other.
+export const RENAME_LOCK_WORKSPACE_SQL =
+  'SELECT id FROM workspaces WHERE id = $1 FOR NO KEY UPDATE';
 export const SHARE_WORKSPACE_SQL = 'SELECT id FROM workspaces WHERE id = $1 FOR KEY SHARE';
 export const SHARE_DATA_SOURCE_SQL =
   'SELECT id FROM data_sources WHERE workspace_id = $1 AND id = $2 FOR KEY SHARE';
@@ -306,8 +309,9 @@ export function createPostgresDatabaseRowsStore(
 
   /**
    * Keeps the columns as they are until the transaction ends, so it must run before `dsProps`. The
-   * foreign keys of a new row lock the workspace too; taking that lock only after the data source
-   * could deadlock with a rename.
+   * foreign keys of a new row lock the workspace anyway, and a rename does not block that lock. Taking
+   * it only after the data source can still deadlock with a rename, when another column change is
+   * queued for the workspace between the two.
    */
   async function shareColumns(
     client: PoolClient,
@@ -767,7 +771,7 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
         await dsProps(client, [ws, ds, userId], 'edit');
-        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        await client.query(RENAME_LOCK_WORKSPACE_SQL, [ws]);
         await client.query(LOCK_DATA_SOURCE_SQL, [ws, ds]);
         const res = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
         const current = toPropertyDtos(res.rows).find((p) => p.name === propertyName);
