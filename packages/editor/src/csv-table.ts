@@ -190,6 +190,12 @@ function findSeparator(text: string): CsvSeparator {
   return candidates[0]?.separator ?? ',';
 }
 
+/** A UTF-16 unit is 1 to 3 bytes of UTF-8, so only a length in between needs the exact size. */
+function isTooLarge(text: string): boolean {
+  if (text.length > MAX_BYTES) return true;
+  return text.length * 3 > MAX_BYTES && new TextEncoder().encode(text).length > MAX_BYTES;
+}
+
 /**
  * Reads CSV as in RFC 4180. Lines end with CRLF, LF or CR, and a byte order mark is left out.
  * Only a quote at the start of a cell opens a quoted cell. Any other quote, as in `5" pipe`, is text.
@@ -199,8 +205,7 @@ function findSeparator(text: string): CsvSeparator {
  * The names are a line, and a row with line breaks in its quotes counts as one.
  */
 export function parseCsv(text: string, options: CsvParseOptions = {}): readonly CsvRow[] {
-  if (text.length > MAX_BYTES || new TextEncoder().encode(text).length > MAX_BYTES)
-    throw new NotNoteError('csv_too_large', 'The file is larger than 10 MB');
+  if (isTooLarge(text)) throw new NotNoteError('csv_too_large', 'The file is larger than 10 MB');
   const { rows, openQuote } = readRows(text, options.separator ?? findSeparator(text), false);
   if (openQuote !== undefined)
     throw new NotNoteError(
@@ -496,7 +501,8 @@ function guessType(texts: readonly string[], isText: boolean): Guess {
   if (texts.length === 0) return { type: 'text', reason: 'The column has no values' };
 
   for (const [type, label] of GUESSED_TYPES) {
-    // The export writes no number, checkbox or date with an apostrophe, so with one it was text.
+    // The export writes no number, checkbox or date with an apostrophe, so with one it was text. An
+    // email address can start with `-` or `+` and then has one, so it says nothing about that type.
     if (isText && type !== 'url' && type !== 'email') continue;
     if (type === 'number' && texts.some((text) => CODE_LIKE.test(text.trim()))) continue;
     const { read, format } = readerOf(type, texts);

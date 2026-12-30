@@ -144,6 +144,8 @@ describe('parseCsv', () => {
     ['10 MB', 'x'.repeat(10 * MEGABYTE), undefined],
     ['more than 10 MB', 'x'.repeat(10 * MEGABYTE + 1), 'csv_too_large'],
     ['more than 10 MB of bytes', 'é'.repeat(5 * MEGABYTE + 1), 'csv_too_large'],
+    ['10 MB of the widest characters', '€'.repeat(3_333_333), undefined],
+    ['more than 10 MB of the widest characters', '€'.repeat(3_333_334), 'csv_too_large'],
   ])('limits the size: %s', (_label, text, code) => {
     if (code === undefined) expect(parseCsv(text).length).toBeGreaterThan(0);
     else expect(errorOf(() => parseCsv(text)).code).toBe(code);
@@ -217,6 +219,8 @@ describe('planCsvTable', () => {
       ['ftp://a.example', 'javascript:a'],
     ],
     ['email', 'an email address', ['a@example.com'], ['a@example.com']],
+    ['email', 'an email address', ["'-a@example.com"], ['-a@example.com']],
+    ['text', 'no other type', ["'@x"], ['@x']],
     ['text', 'no other type', ['@a', 'a@b@c'], ['@a', 'a@b@c']],
     ['select', '2 different short values', ['Open', 'Done', 'Open'], ['Open', 'Done', 'Open']],
     ['text', 'no other type', ['Ani', 'Budi', 'Ani', 'Citra'], ['Ani', 'Budi', 'Ani', 'Citra']],
@@ -506,6 +510,7 @@ describe('any text', () => {
         ],
         ['https://a.example', 'a@b.c', '\0', '\ud800', '🎉', ' ', '1e400', 'x'.repeat(60)],
       );
+      const otherTypes = CSV_COLUMN_TYPES.filter((type) => type !== 'title');
       const codes = new Set<string>();
       let planned = 0;
       for (let round = 0; round < 2_000; round += 1) {
@@ -522,7 +527,7 @@ describe('any text', () => {
           expect(new Set(columns.map(({ name }) => name)).size, label).toBe(columns.length);
           const free = columns.filter(({ type }) => type !== 'title').map(({ name }) => name);
           const types = new Map(
-            free.map((name) => [name, CSV_COLUMN_TYPES[1 + random(10)] ?? 'text'] as const),
+            free.map((name) => [name, otherTypes[random(otherTypes.length)] ?? 'text'] as const),
           );
           const chosen = planCsvTable(rows, { types });
           // Every value that is not empty is either in its row or in the list of problems.
