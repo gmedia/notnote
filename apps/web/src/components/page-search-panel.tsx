@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactElement } from 'react';
+import { createHttpApiClient } from '../api.js';
 import { nextListIndex } from '../list-keys.js';
 import { createHttpSearchClient } from '../search-client.js';
+import { searchWithRows } from '../search-rows.js';
 import { pageDisplayTitle } from '../tree-model.js';
 import type { PageDto } from '../types.js';
 import { Icon } from './icons.js';
@@ -23,6 +25,7 @@ export function PageSearchPanel({
   onSelectPage,
 }: PageSearchPanelProps): ReactElement {
   const client = useMemo(() => createHttpSearchClient({ subject }), [subject]);
+  const pageList = useMemo(() => createHttpApiClient({ subject }), [subject]);
   const [draft, setDraft] = useState('');
   const [status, setStatus] = useState<SearchStatus>('idle');
   const [results, setResults] = useState<readonly PageDto[]>([]);
@@ -67,7 +70,11 @@ export function PageSearchPanel({
     setResults([]);
     setErrorMessage('');
     try {
-      const pages = await client.searchPages(workspaceId, query);
+      const pages = await searchWithRows(
+        () => client.searchPages(workspaceId, query),
+        () => pageList.listPages(workspaceId),
+        query,
+      );
       if (!mountedRef.current || myId !== reqIdRef.current) return;
       setResults(pages);
       setStatus('done');

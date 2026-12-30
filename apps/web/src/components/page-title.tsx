@@ -43,6 +43,7 @@ export function PageTitle(props: PageTitleProps): ReactElement {
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.nativeEvent.isComposing) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') save();
     if (event.key === 'Enter') {
       event.preventDefault();
       save();

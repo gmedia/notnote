@@ -9,10 +9,13 @@ import {
   expectOtherWorkspace,
   expectWorkspace,
   openWorkspaceForm,
+  save,
   selectedWorkspaceId,
   switchStubUser,
 } from './shell-helpers.ts';
 
+const NARROW = { width: 390, height: 844 };
+const WIDE = { width: 1280, height: 720 };
 const workspacesToClean: string[] = [];
 
 test.afterEach(async () => {
@@ -80,13 +83,22 @@ async function selectLastChars(page: Page, length: number): Promise<void> {
   }
 }
 
-test('formatting toolbar applies bold, heading and bullet list with live state and persists across reload', async ({
+test('the compact toolbar of a narrow screen formats with live state and persists across reload', async ({
   page,
 }) => {
   const runId = randomBytes(4).toString('hex');
   const { wsId, pageId, status, editor } = await openFreshEditor(page, runId);
 
+  // A wide screen has no permanent toolbar: selection, slash menu, block handle and keys do it.
   const toolbar = page.locator('[data-testid="format-toolbar"]');
+  await editor.click();
+  await expect(toolbar).toHaveCount(0);
+
+  // A narrow screen shows one above the keyboard, only while the text has the focus.
+  await page.setViewportSize(NARROW);
+  await page.getByLabel('Page title', { exact: true }).click();
+  await expect(toolbar).toHaveCount(0);
+  await editor.click();
   await expect(toolbar).toBeVisible();
   await expect(toolbar.locator('button')).toHaveCount(11);
   await expect(page.locator('[data-testid="format-btn-bold"]')).toHaveCount(1);
@@ -135,15 +147,26 @@ test('formatting toolbar applies bold, heading and bullet list with live state a
   await expect(page.locator('[data-testid="content-editor"] ul')).toContainText(bulletText);
   await expect(bulletButton).toHaveAttribute('aria-pressed', 'true');
 
-  await page.getByRole('button', { name: 'Save content', exact: true }).click();
-  await expect(status).toHaveAttribute('data-state', 'saved');
-  await expect(status).toHaveText('Saved');
+  // The block menu has no handle to stand at here. It is a sheet that fits in the window.
+  await page.getByTestId('compact-toolbar').getByRole('button', { name: 'Block actions' }).click();
+  const menu = page.getByTestId('block-menu');
+  await expect(menu).toBeVisible();
+  const sheet = await menu.boundingBox();
+  if (sheet === null) throw new Error('The menu has no place');
+  expect(sheet.height).toBeGreaterThan(200);
+  expect(sheet.y + sheet.height).toBeLessThanOrEqual(NARROW.height);
+  expect(sheet.x + sheet.width).toBeLessThanOrEqual(NARROW.width);
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
 
+  await save(page);
+  await expect(status).toHaveAttribute('data-state', 'saved');
+
+  await page.setViewportSize(WIDE);
   await page.reload();
   await expect(page.getByLabel('Stub user subject')).toHaveValue('alice');
   const reopened = await openEditor(page, wsId, pageId);
-  await expect(page.locator('[data-testid="format-toolbar"]')).toHaveCount(1);
-  await expect(page.locator('[data-testid="format-toolbar"]')).toBeVisible();
+  await expect(toolbar).toHaveCount(0);
   await expect(boldStrong).toContainText(boldText);
   await expect(page.locator('[data-testid="content-editor"] h1')).toContainText(headingText);
   await expect(page.locator('[data-testid="content-editor"] ul')).toContainText(bulletText);

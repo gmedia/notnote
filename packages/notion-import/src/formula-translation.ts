@@ -307,7 +307,7 @@ export const NOTION_FORMULA_FUNCTIONS: ReadonlyMap<string, NotionFunctionRule> =
   ['sign', reason(NO_FUNCTION)],
   ['pi', { kind: 'constant', text: String(Math.PI) }],
   ['e', { kind: 'constant', text: String(Math.E) }],
-  // A date is a number of milliseconds in Notion.
+  // Both languages give 1 for `true`. A date is a number of milliseconds in Notion, so it is a reason.
   ['toNumber', call('toNumber', 'number', [['text', 'number', 'checkbox']])],
   ['now', reason(TIME_ZONE)],
   ['today', reason(TIME_ZONE)],
@@ -328,7 +328,7 @@ export const NOTION_FORMULA_FUNCTIONS: ReadonlyMap<string, NotionFunctionRule> =
     call('dateBetween', 'number', ['date', 'date', 'text'], { special: unitSpecial }),
   ],
   ['dateRange', reason(NO_RANGES)],
-  // A date column keeps the start of a range.
+  // The import writes only the start of a range to a date column (`mapPageProperties`).
   ['dateStart', { kind: 'argument', type: 'date' }],
   ['dateEnd', reason(NO_RANGES)],
   ['timestamp', reason(NO_FUNCTION)],
@@ -522,6 +522,7 @@ class Translator {
       }
       return text;
     } catch (error) {
+      // From `tokenize`, the parser and the limits: all of them become a reason.
       if (!(error instanceof UnreadableFormula)) throw error;
       this.fail(error.part, error.message);
       return '';

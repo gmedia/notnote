@@ -15,11 +15,11 @@ export function EmptyMain(props: EmptyMainProps): ReactElement | null {
   if (state.selectedWorkspaceId === null) {
     if (state.workspacesStatus !== 'ready') {
       return props.isSidebarVisible ? null : (
-        <p className="nn-empty nn-muted">Open the sidebar to see your workspaces.</p>
+        <p className="nn-empty-state nn-muted">Open the sidebar to see your workspaces.</p>
       );
     }
     return (
-      <div className="nn-empty">
+      <div className="nn-empty-state">
         <p data-state="no-workspace">Select a workspace to see its pages</p>
         {state.workspaces.length === 0 ? (
           <button type="button" className="nn-button" onClick={props.onNewWorkspace}>
@@ -31,7 +31,7 @@ export function EmptyMain(props: EmptyMainProps): ReactElement | null {
   }
   if (state.pagesStatus === 'idle') {
     return (
-      <div className="nn-empty">
+      <div className="nn-empty-state">
         <p data-state="no-workspace">Select a workspace to see its pages</p>
       </div>
     );
@@ -39,7 +39,7 @@ export function EmptyMain(props: EmptyMainProps): ReactElement | null {
   if (state.pagesStatus !== 'ready') {
     if (props.isSidebarVisible) return null;
     return (
-      <p className="nn-empty nn-muted">
+      <p className="nn-empty-state nn-muted">
         {state.pagesStatus === 'loading'
           ? 'Loading pages...'
           : 'Pages could not be loaded. Open the sidebar to retry.'}
@@ -47,7 +47,7 @@ export function EmptyMain(props: EmptyMainProps): ReactElement | null {
     );
   }
   return (
-    <div className="nn-empty">
+    <div className="nn-empty-state">
       <h2>{state.pages.length === 0 ? 'A blank workspace' : 'Nothing open'}</h2>
       <p className="nn-muted">
         {state.pages.length === 0

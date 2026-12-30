@@ -219,6 +219,62 @@ describe('NOTION_FORMULA_FUNCTIONS', () => {
   });
 });
 
+describe('functions with several types', () => {
+  const readme = readFileSync(
+    new URL('../../db-engine/src/formula/README.md', import.meta.url),
+    'utf8',
+  );
+  const cells = readme.split('\n').map((line) => line.split('|').map((cell) => cell.trim()));
+
+  // The examples are from the Notion documentation, the other columns from the README of NotNote.
+  it.each([
+    [
+      'toNumber(true) = 1',
+      'toNumber(prop("Done"))',
+      'toNumber(prop("Done"))',
+      '`toNumber(text, number or checkbox)`',
+      '`true` is 1',
+    ],
+    [
+      'length([1, 2, 3]) = 3',
+      'prop("Tags").length()',
+      'length(prop("Tags"))',
+      '`length(text or list)`',
+      'or items',
+    ],
+    [
+      'empty([]) = true',
+      'empty(prop("Tags"))',
+      'empty(prop("Tags"))',
+      '`empty(value)`',
+      '`true`, also for a list without items',
+    ],
+    [
+      'includes(["a", "b", "c"], "b") = true',
+      'prop("Tags").includes("b")',
+      'contains(prop("Tags"), "b")',
+      '`contains(text or list, search)`',
+      'the list has this item',
+    ],
+  ])('has the result of %s in NotNote', (_example, source, expected, name, result) => {
+    expect(translate(source)).toBe(expected);
+    const row = cells.find((columns) => columns[1] === name);
+    expect(row?.slice(2).join(' ')).toContain(result);
+  });
+
+  it('uses the date column for dateStart, because the import writes the start of a range', () => {
+    expect(translate('dateStart(prop("Due"))')).toBe('prop("Due")');
+    const { columns } = planDatabaseSchema({
+      properties: { Name: { type: 'title' }, Due: { type: 'date' } },
+    });
+    const date = { start: '2026-09-15', end: '2026-09-18', time_zone: null };
+    const page = {
+      properties: { Name: { type: 'title', title: [] }, Due: { type: 'date', date } },
+    };
+    expect(mapPageProperties(page, columns).values).toEqual(new Map([['Due', '2026-09-15']]));
+  });
+});
+
 describe('translateNotionFormula', () => {
   it.each(FORMULAS)('translates or explains %s', (source, expected) => {
     if (typeof expected === 'string') expect(translate(source)).toBe(expected);
@@ -383,6 +439,25 @@ describe('limits', () => {
     for (const piece of ['{{', '/*', '"', '\\', 'a.', '{{notion:block_property:x}}', '[']) {
       expect(parts(piece.repeat(10_000).slice(0, 10_000)).length).toBeGreaterThan(0);
     }
+  });
+
+  it.each([
+    ['{{notion:block_property:a}}', '{{notion:block_property:a}}', 'not expected'],
+    ['{{notion:block_property:n1}}', 'notion:block_property:n1', 'not expected'],
+    ['{{notion:block_property:n1}', '{{notion:block_property:n1}', 'is missing'],
+    ['[', 'nesting', 'more than 100 levels'],
+    ['[1, ', 'nesting', 'more than 100 levels'],
+  ])('has a reason and never throws for a long text of %s', (piece, part, message) => {
+    const source = piece.repeat(Math.floor(10_000 / piece.length));
+    const result = translateNotionFormula(source, PROPERTIES);
+    const reasons = result.ok ? [] : result.reasons;
+    expect(reasons.some((reason) => reason.part.startsWith(part))).toBe(true);
+    expect(reasons.some((reason) => reason.message.includes(message))).toBe(true);
+  });
+
+  it('translates a long text of references by ID', () => {
+    const source = Array.from({ length: 300 }, () => '{{notion:block_property:n1}}').join(' + ');
+    expect(translate(source)).toBe(Array.from({ length: 300 }, () => 'prop("Price")').join(' + '));
   });
 
   it('has a result for 2,000 random texts', () => {

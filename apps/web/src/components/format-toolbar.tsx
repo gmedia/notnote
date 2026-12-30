@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import { TOOLBAR_ACTIONS } from '../format-toolbar.js';
 import type { ToolbarActionId } from '../format-toolbar.js';
+import { Icon } from './editor/icons.js';
 
 export interface FormatToolbarProps {
   readonly disabled: boolean;
@@ -30,6 +31,8 @@ export function FormatToolbar({
             onRunAction(meta.id);
           }}
         >
+          <Icon name={meta.id} />
+          {/* The style hides this text, so that only the icon shows. */}
           {meta.label}
         </button>
       ))}

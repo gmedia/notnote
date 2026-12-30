@@ -6,6 +6,8 @@ import {
   chooseWorkspace,
   deleteOpenPage,
   expectWorkspace,
+  pressSave,
+  save,
   switchStubUser,
   workspaceOption,
 } from './shell-helpers.ts';
@@ -78,7 +80,6 @@ const nextSave = (page: Page) =>
   );
 const editorOf = (page: Page) => page.locator('[data-testid="content-editor"] .ProseMirror');
 const statusOf = (page: Page) => page.getByTestId('content-status');
-const saveButton = (page: Page) => page.getByRole('button', { name: 'Save content', exact: true });
 
 async function selectWorkspace(page: Page, workspaceId: string): Promise<void> {
   await expect(workspaceOption(page, workspaceId)).toHaveCount(1);
@@ -118,6 +119,13 @@ async function expectUnloadDialog(page: Page): Promise<void> {
   ]);
   expect(dialog.type()).toBe('beforeunload');
   await dialog.dismiss();
+}
+
+/** Waits until nothing is left that the tab has to warn about. */
+async function expectGuardReleased(page: Page): Promise<void> {
+  await page.waitForFunction(() =>
+    window.dispatchEvent(new Event('beforeunload', { cancelable: true })),
+  );
 }
 
 async function expectNoUnloadDialog(page: Page): Promise<void> {
@@ -192,7 +200,7 @@ test('edits typed while a save is held back are kept and shown at once', async (
   await selectWorkspace(page, seed.wsA);
   await openPage(page, seed.pageA);
   await typeText(page, 'before save ');
-  await saveButton(page).click();
+  await pressSave(page);
   await expect(statusOf(page)).toHaveAttribute('data-state', 'saving');
   await typeText(page, 'during save');
   await openPage(page, seed.pageB);
@@ -206,7 +214,7 @@ test('edits typed while a save is held back are kept and shown at once', async (
   });
   await openPage(page, seed.pageA);
   await expect(editorOf(page)).toContainText('before save during save');
-  await expect(statusOf(page)).toHaveText('Unsaved changes');
+  await expect(statusOf(page)).toHaveAttribute('data-state', 'dirty');
   releaseLoad();
   release();
   await expect(statusOf(page)).toHaveText('Saved');
@@ -221,8 +229,7 @@ test('older saved text does not come back when a page with queued text is reopen
   await selectWorkspace(page, seed.wsA);
   await openPage(page, seed.pageA);
   await typeText(page, 'old saved text');
-  await saveButton(page).click();
-  await expect(statusOf(page)).toHaveText('Saved');
+  await save(page);
   const release = await holdSaves(page);
   await editorOf(page).click();
   await page.keyboard.press('Control+A');
@@ -262,11 +269,11 @@ test('nothing is sent when nothing was typed', async ({ page, request }) => {
   await expect(editorOf(page)).toContainText('Only a heading');
   await editorOf(page).click();
   await page.keyboard.press('ArrowLeft');
-  await expect(statusOf(page)).toHaveText('Ready');
+  await expect(statusOf(page)).toHaveAttribute('data-state', 'ready');
   await openPage(page, seed.pageB);
   await editorOf(page).click();
   await openPage(page, seed.pageA);
-  await expect(statusOf(page)).toHaveText('Ready');
+  await expect(statusOf(page)).toHaveAttribute('data-state', 'ready');
   await expectNoUnloadDialog(page);
   expect(saves()).toBe(0);
 });
@@ -277,8 +284,7 @@ test('the tab warns about unsaved text until it is saved', async ({ page, reques
   await openPage(page, seed.pageA);
   await typeText(page, 'unsaved');
   await expectUnloadDialog(page);
-  await saveButton(page).click();
-  await expect(statusOf(page)).toHaveText('Saved');
+  await save(page);
   await expectNoUnloadDialog(page);
 });
 
@@ -290,14 +296,14 @@ test('the tab warns while a save is running, also after its editor closed', asyn
   const release = await holdSaves(page);
   await selectWorkspace(page, seed.wsA);
   await openPage(page, seed.pageA);
-  await saveButton(page).click();
+  await typeText(page, 'running');
+  await pressSave(page);
   await expect(statusOf(page)).toHaveText('Saving...');
   await expectUnloadDialog(page);
   await openPage(page, seed.pageB);
   await expectUnloadDialog(page);
-  const answered = nextSave(page);
   release();
-  await (await answered).finished();
+  await expectGuardReleased(page);
   await expectNoUnloadDialog(page);
 });
 
@@ -315,7 +321,8 @@ test('the tab warns about a failed save until a retry succeeds', async ({ page, 
   await expectUnloadDialog(page);
   await openPage(page, seed.pageA);
   await expect(editorOf(page)).toContainText('failed save');
-  await expect(statusOf(page)).toHaveText('Error');
+  await expect(statusOf(page)).toHaveAttribute('data-state', 'error');
+  await expect(statusOf(page)).toHaveText("Couldn't save");
   offline = false;
   await page.getByRole('button', { name: 'Retry content saves', exact: true }).click();
   await expect(statusOf(page)).toHaveText('Saved');
@@ -338,7 +345,7 @@ test('the status follows every queued save of a reopened page', async ({ page, r
   await openPage(page, seed.pageB);
   await expect(alert).toContainText('2 content saves could not');
   await openPage(page, seed.pageA);
-  await expect(statusOf(page)).toHaveText('Error');
+  await expect(statusOf(page)).toHaveAttribute('data-state', 'error');
 
   let failSecond: () => void = () => {};
   const secondGate = new Promise<void>((resolve) => {
@@ -354,9 +361,9 @@ test('the status follows every queued save of a reopened page', async ({ page, r
   const retry = page.getByRole('button', { name: 'Retry content saves', exact: true });
   await retry.click();
   await expect(alert).toContainText('A content save could not');
-  await expect(statusOf(page)).toHaveText('Unsaved changes');
+  await expect(statusOf(page)).toHaveAttribute('data-state', 'dirty');
   failSecond();
-  await expect(statusOf(page)).toHaveText('Error');
+  await expect(statusOf(page)).toHaveAttribute('data-state', 'error');
   respond = (route) => route.continue();
   await retry.click();
   await expect(statusOf(page)).toHaveText('Saved');
@@ -372,6 +379,9 @@ test('deleting a page with unsaved text leaves no failed save behind', async ({
   const saves = countSaves(page);
   await selectWorkspace(page, seed.wsA);
   await openPage(page, seed.pageA);
+  // Stops the clock of the page, so that the automatic save cannot start before the deletion.
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 1_000);
   await typeText(page, 'deleted text');
   await deleteOpenPage(page);
   await expect(page.locator(`#treeitem-${seed.pageA}`)).toHaveCount(0);
@@ -391,16 +401,14 @@ test('deleting a page while its save is running leaves no failed save behind', a
   await selectWorkspace(page, seed.wsA);
   await openPage(page, seed.pageA);
   await typeText(page, 'deleted text');
-  await saveButton(page).click();
+  await pressSave(page);
   await expect(statusOf(page)).toHaveText('Saving...');
   await deleteOpenPage(page);
   await expect(editorOf(page)).toHaveCount(0);
   const answered = nextSave(page);
   release();
   expect((await answered).status()).toBe(404);
-  await page.waitForFunction(() =>
-    window.dispatchEvent(new Event('beforeunload', { cancelable: true })),
-  );
+  await expectGuardReleased(page);
   await expectNoUnloadDialog(page);
   expect(saves()).toBe(1);
 });

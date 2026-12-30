@@ -10,6 +10,7 @@ import {
   storeDoc,
   topBlocks,
 } from './editor-harness.ts';
+import { choosePageOption } from './shell-helpers.ts';
 import type { SeededPage } from './editor-harness.ts';
 
 let seed: SeededPage;
@@ -171,7 +172,7 @@ test('keyboard: reorder blocks and list items, and undo it as one step', async (
   await expect(editor.locator('li').first()).toHaveText('a');
   await page.keyboard.press('ControlOrMeta+z');
   await expect(editor.locator('li').last()).toHaveText('a');
-  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await choosePageOption(page, 'Redo');
   await expect(editor.locator('li').first()).toHaveText('a');
 });
 

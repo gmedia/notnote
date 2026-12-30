@@ -11,6 +11,7 @@ import { readableContent, readableExtensions } from './readable-content.js';
 import { RemoteChanges } from './remote-changes.js';
 import { NODE_NAMES, documentExtensions } from './schema.js';
 import { storeSchemaVersion } from './schema-guard.js';
+import { TitleExit } from './title-exit.js';
 import { TrailingParagraph } from './trailing-paragraph.js';
 import { syncControls } from './view-controls.js';
 
@@ -50,13 +51,15 @@ export interface PageEditorOptions {
   readonly element: HTMLElement;
   readonly doc: Y.Doc;
   readonly editable: boolean;
+  readonly onExitStart?: () => void;
 }
 
 /**
  * The editor of a page. It deletes content that the schema does not know from `doc`, so it must
  * only exist while a `SchemaGuard` has found nothing.
  */
-export function createPageEditor({ element, doc, editable }: PageEditorOptions): Editor {
+export function createPageEditor(options: PageEditorOptions): Editor {
+  const { element, doc, editable, onExitStart } = options;
   const editor = new Editor({
     element,
     editable,
@@ -69,6 +72,7 @@ export function createPageEditor({ element, doc, editable }: PageEditorOptions):
       PasteStructure,
       BlockKeys,
       ReadOnlyControls,
+      ...(onExitStart === undefined ? [] : [TitleExit.configure({ onExit: onExitStart })]),
     ],
   });
   editor.on('beforeTransaction', ({ transaction, nextState }) => {

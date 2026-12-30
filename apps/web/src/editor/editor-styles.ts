@@ -3,7 +3,9 @@ import { notionColorCss } from '@notnote/ui';
 /** The text of a page and everything that floats over it. The colors come from the theme. */
 export const EDITOR_CSS = `
 .nn-editor-area { position: relative; }
-.nn-editor-area .ProseMirror, [data-testid='content-reader'] .ProseMirror { min-height: 8em; padding: 8px 8px 48px 48px; outline: none; line-height: 1.6; }
+/* The gutter for the block handle hangs into the margin, so title and text share one left edge. */
+.nn-editor-area, [data-testid='content-reader'] { margin-left: -32px; }
+.nn-editor-area .ProseMirror, [data-testid='content-reader'] .ProseMirror { min-height: 8em; padding: 8px 0 48px 32px; outline: none; line-height: 1.6; }
 .nn-editor-area .ProseMirror > * + *, [data-testid='content-reader'] .ProseMirror > * + * { margin-top: 6px; }
 .ProseMirror p, .ProseMirror h1, .ProseMirror h2, .ProseMirror h3, .ProseMirror h4, .ProseMirror h5, .ProseMirror h6 { margin: 2px 0; }
 .ProseMirror h1 { padding: 0; border: 0; font-size: 1.8em; }
@@ -23,7 +25,7 @@ export const EDITOR_CSS = `
 .ProseMirror ul[data-type='taskList'] { padding-left: 0; list-style: none; }
 .ProseMirror li[data-type='taskItem'] { display: flex; align-items: flex-start; gap: 8px; }
 .ProseMirror li[data-type='taskItem'] > label { display: block; position: relative; flex: none; margin: 0; line-height: inherit; font-size: inherit; }
-.ProseMirror li[data-type='taskItem'] > label input { width: 15px; height: 15px; margin: 7px 0 0; padding: 0; accent-color: var(--nn-accent); }
+.ProseMirror li[data-type='taskItem'] > label input { width: 15px; height: 15px; margin: 5px 0 0; padding: 0; accent-color: var(--nn-accent); }
 .ProseMirror li[data-type='taskItem'] > div { flex: 1; min-width: 0; }
 .ProseMirror li[data-type='taskItem'][data-checked='true'] > div > p:first-child { color: var(--nn-text-muted); text-decoration: line-through; }
 
@@ -65,6 +67,8 @@ export const EDITOR_CSS = `
 
 .nn-floating { position: absolute; z-index: 20; }
 .nn-editor-area .nn-menu { box-sizing: border-box; width: 240px; max-height: 340px; overflow-y: auto; padding: 6px; border: 1px solid var(--nn-border); border-radius: 8px; background: var(--nn-background); color: var(--nn-text); box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); }
+/* The menus of the shell are fixed to the window. Here the element around a menu places it. */
+.nn-editor-area .nn-menu:not(.nn-floating) { position: static; }
 .nn-menu-title { padding: 6px 8px 2px; color: var(--nn-text-muted); font-size: 11px; font-weight: 600; }
 .nn-editor-area .nn-menu button { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0; padding: 6px 8px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
 .nn-editor-area .nn-menu button:hover, .nn-editor-area .nn-menu button:focus, .nn-editor-area .nn-menu button[data-highlighted='true'] { background: var(--nn-gray-background); }

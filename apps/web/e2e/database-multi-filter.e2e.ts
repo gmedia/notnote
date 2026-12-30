@@ -184,11 +184,9 @@ async function openTable(page: Page) {
   };
   await page.goto('/');
   const switchUser = (subject: string): Promise<void> => switchStubUser(page, subject);
-  const openWorkspace = async (id = wsId): Promise<void> => {
-    await chooseWorkspace(page, id);
-    await openDatabases(page);
-  };
+  const openWorkspace = (id = wsId): Promise<void> => chooseWorkspace(page, id);
   const openDatabase = async (id = dataSourceId): Promise<void> => {
+    await openDatabases(page);
     await expect(ui.database.locator(`option[value="${id}"]`)).toHaveCount(1);
     await ui.database.selectOption(id);
   };
@@ -207,6 +205,7 @@ async function openTable(page: Page) {
       queries.length = 0;
       await page.reload();
       await openWorkspace();
+      await openDatabases(page);
       await ui.expectPlainTable();
       expect(lists).toEqual(['/rows']);
       await expect(button('Save view')).toBeEnabled();

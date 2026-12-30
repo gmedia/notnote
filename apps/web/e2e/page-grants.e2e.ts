@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
 import {
+  save,
   chooseWorkspace,
   createPageInShell,
   expectOtherWorkspace,
@@ -136,7 +137,7 @@ test('page grant none isolates subtree and blocks non-member access', async ({ p
   await dataState(contentStatus, 'ready');
   await page.locator('[data-testid="content-editor"] .ProseMirror').click();
   await page.keyboard.type(`Secret body ${runId}`);
-  await page.getByRole('button', { name: 'Save content', exact: true }).click();
+  await save(page);
   await dataState(contentStatus, 'saved');
   const seed = await readUpdates(request, workspaceAId, secretParentId, 'alice');
   expect(seed.b64.length).toBeGreaterThan(0);

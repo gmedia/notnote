@@ -165,7 +165,7 @@ function renderLevel(
           if (row === event.currentTarget) props.onFocusNode(node.id);
         }}
       >
-        <div className="nn-treeitem-row" style={{ paddingLeft: `${node.depth * 14 + 4}px` }}>
+        <div className="nn-treeitem-row" style={{ paddingLeft: `${node.depth * 14 + 8}px` }}>
           {node.hasChildren ? (
             <button
               type="button"

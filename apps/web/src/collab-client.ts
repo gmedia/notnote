@@ -54,6 +54,8 @@ export interface CollabSessionOptions {
   readonly onStatus?: (status: CollabStatus) => void;
   /** The server refused this user. The session has ended and does not connect again. */
   readonly onAccessDenied?: () => void;
+  /** The server has confirmed that it saved every edit of this session. */
+  readonly onConfirmed?: () => void;
   readonly schedule?: Schedule;
   readonly random?: () => number;
 }
@@ -106,6 +108,20 @@ export class CollabSession {
   /** False only when the server has confirmed that it saved every edit of this session. */
   get hasUnconfirmedEdits(): boolean {
     return this.edits > this.confirmedEdits;
+  }
+
+  get isLive(): boolean {
+    return this.status === 'open';
+  }
+
+  /** Resolves to true once the server has confirmed every edit made before this call. */
+  async confirmEdits(): Promise<boolean> {
+    const wanted = this.edits;
+    // The first answer may belong to a question that was asked before the last of these edits.
+    for (let round = 0; round < 2 && this.isLive && this.confirmedEdits < wanted; round += 1) {
+      await this.flush();
+    }
+    return this.isLive && this.confirmedEdits >= wanted;
   }
 
   start(): void {
@@ -219,6 +235,7 @@ export class CollabSession {
       if (this.connection !== connection) return;
     } else if (question !== null) {
       this.confirmedEdits = question.edits;
+      if (!this.hasUnconfirmedEdits) this.options.onConfirmed?.();
     }
     if (isFirstAnswer) {
       this.unansweredConnections = 0;

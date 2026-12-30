@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import type { ShellState } from '../shell-state.js';
 import type { ShellStore } from '../shell-store.js';
+import { treePages } from '../tree-model.js';
 import { Icon } from './icons.js';
 import { PageTree } from './page-tree.js';
 import type { PageTreeActions } from './page-tree.js';
@@ -20,6 +21,7 @@ export interface SidebarPagesProps {
 export function SidebarPages(props: SidebarPagesProps): ReactElement {
   const { state, store } = props;
   const hasWorkspace = state.selectedWorkspaceId !== null;
+  const hasPages = treePages(state.pages).length > 0;
   return (
     <section aria-label="Pages" className="nn-sidebar-section">
       <h2>Pages</h2>
@@ -40,7 +42,7 @@ export function SidebarPages(props: SidebarPagesProps): ReactElement {
       ) : null}
       {hasWorkspace && state.pagesStatus === 'ready' ? (
         <>
-          {state.pages.length === 0 ? (
+          {!hasPages ? (
             <p data-state="pages-empty" className="nn-muted nn-sidebar-note">
               No pages in this workspace
             </p>
