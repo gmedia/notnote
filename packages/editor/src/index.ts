@@ -863,6 +863,8 @@ export function richTextToMarkdown(spans: readonly RichTextSpan[]): string {
   return out.join('');
 }
 
+export { blocksToDocument, markdownToDocument } from './blocks-document.js';
+export type { BlocksDocument, EditorDocument, EditorMark, EditorNode } from './blocks-document.js';
 export { blocksToHtml } from './blocks-html.js';
 export type { BlocksHtml, BlocksHtmlOptions } from './blocks-html.js';
 export { blocksToMarkdown } from './blocks-markdown.js';
