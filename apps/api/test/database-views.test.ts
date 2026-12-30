@@ -36,6 +36,8 @@ const ALICE = 'Bearer stub:alice';
 const BOB = 'Bearer stub:bob';
 const VIEW_KEYS = ['config', 'dataSourceId', 'id', 'name', 'position'];
 const uuid = randomUUID;
+/** What the answer of a view without a stored layout adds to its config. */
+const TABLE = { layout: { type: 'table' } };
 const servers: Server[] = [];
 const TYPES: ReadonlyMap<string, string> = new Map([
   ['Name', 'title'],
@@ -293,13 +295,13 @@ describe('database views HTTP CRUD (in-memory)', () => {
     expect(v1.name).toBe('First view');
     expect(v1.dataSourceId).toBe(dbA.dataSourceId);
     expect(Object.keys(v1).sort()).toEqual(VIEW_KEYS);
-    expect(v1.config).toEqual(cfg1);
+    expect(v1.config).toEqual({ ...cfg1, ...TABLE });
 
     const p2 = await api(u, 'POST', vp(ws, dbA.dataSourceId), ALICE, { name: 'Second view' });
     expect(p2.status).toBe(201);
     const v2 = p2.json as DatabaseViewDto;
     expect(v2.position).toBe(1);
-    expect(v2.config).toEqual({ filters: [], sorts: [] });
+    expect(v2.config).toEqual({ filters: [], sorts: [], ...TABLE });
 
     const list = await api(u, 'GET', vp(ws, dbA.dataSourceId), ALICE);
     expect(list.status).toBe(200);
@@ -316,7 +318,7 @@ describe('database views HTTP CRUD (in-memory)', () => {
     expect(u1.status).toBe(200);
     const ru1 = u1.json as DatabaseViewDto;
     expect(ru1.name).toBe('Renamed view');
-    expect(ru1.config).toEqual(cfg1);
+    expect(ru1.config).toEqual({ ...cfg1, ...TABLE });
     expect(ru1.position).toBe(0);
 
     const cfg2: DatabaseViewConfigDto = {
@@ -328,7 +330,7 @@ describe('database views HTTP CRUD (in-memory)', () => {
       config: cfg2,
     });
     expect(u2.status).toBe(200);
-    expect((u2.json as DatabaseViewDto).config).toEqual(cfg2);
+    expect((u2.json as DatabaseViewDto).config).toEqual({ ...cfg2, ...TABLE });
 
     await errOf(
       api(u, 'PUT', vpOne(ws, dbA.dataSourceId, v1.id), ALICE, {
@@ -339,7 +341,7 @@ describe('database views HTTP CRUD (in-memory)', () => {
       'invalid_body',
     );
     const afterBad = await api(u, 'GET', vp(ws, dbA.dataSourceId), ALICE);
-    expect(viewsOf(afterBad.json)[0]?.config).toEqual(cfg2);
+    expect(viewsOf(afterBad.json)[0]?.config).toEqual({ ...cfg2, ...TABLE });
 
     await errOf(
       api(u, 'POST', vp(ws, dbA.dataSourceId), ALICE, { name: '  Renamed view ' }),
@@ -401,7 +403,7 @@ describe('database views HTTP CRUD (in-memory)', () => {
     const views = viewsOf(listed.json);
     expect(views.length).toBe(1);
     expect(views[0]?.name).toBe('Keep me');
-    expect(views[0]?.config).toEqual(cfg);
+    expect(views[0]?.config).toEqual({ ...cfg, ...TABLE });
   });
 
   it('enforces per-data-source name scope, cross-data-source/workspace isolation, and non-member 404', async () => {
@@ -696,7 +698,7 @@ describe('postgres database views store transactions', () => {
     const store = createPostgresDatabaseRowsStore({ pool: f.pool });
     const updated = await store.updateView!('u1', ws, ds, vid, { name: 'New name' });
     expect(updated.name).toBe('New name');
-    expect(updated.config).toEqual(existingCfg);
+    expect(updated.config).toEqual({ ...existingCfg, ...TABLE });
     const upd = f.queries.find((q) => q.sql === UPDATE_VIEW_NAME_SQL);
     expect(upd?.params).toEqual([ws, ds, vid, 'New name']);
     expect(f.queries.some((q) => q.sql === UPDATE_VIEW_SQL)).toBe(false);
@@ -735,7 +737,7 @@ describe('postgres database views store transactions', () => {
       const store = createPostgresDatabaseRowsStore({ pool: f.pool });
       const updated = await store.updateView!('u1', ws, ds, vid, { name: 'Renamed legacy' });
       expect(updated.name).toBe('Renamed legacy');
-      expect(updated.config).toEqual(legacyConfig);
+      expect(updated.config).toEqual({ ...legacyConfig, ...TABLE });
       expect(updated.config).not.toBe(legacyConfig);
       expect(legacyConfig).toEqual(snapshot);
       const upd = f.queries.find((q) => q.sql === UPDATE_VIEW_NAME_SQL);
@@ -772,6 +774,7 @@ describe('postgres database views store transactions', () => {
       '1' +
       '0'.repeat(400) +
       ', "sorts": []}';
+    const answered = pgConfigText.slice(0, -1) + ',"layout":{"type":"table"}}';
     const parsedByPg = JSON.parse(pgConfigText) as RawRow;
     expect((parsedByPg['filters'] as RawRow[])[0]?.['value']).toBe(1.2345678901234568e29);
     expect(parsedByPg['huge']).toBe(Infinity);
@@ -802,7 +805,7 @@ describe('postgres database views store transactions', () => {
     const putRes = await api(base, 'PUT', vpOne(ws, ds, vid), ALICE, { name: 'HTTP rename' });
     expect(putRes.status).toBe(200);
     expect(putRes.text).toBe(
-      `{"id":"${vid}","dataSourceId":"${ds}","name":"HTTP rename","config":${pgConfigText},"position":2}`,
+      `{"id":"${vid}","dataSourceId":"${ds}","name":"HTTP rename","config":${answered},"position":2}`,
     );
     expect(putRes.text).not.toContain('"huge":null');
     expect(putRes.text).not.toContain('1.2345678901234568e');
@@ -810,7 +813,7 @@ describe('postgres database views store transactions', () => {
     const getRes = await api(base, 'GET', vp(ws, ds), ALICE);
     expect(getRes.status).toBe(200);
     expect(getRes.text).toContain('123456789012345678901234567890');
-    expect(getRes.text).toContain(pgConfigText);
+    expect(getRes.text).toContain(answered);
 
     const replaced = await store.updateView!('u1', ws, ds, vid, {
       name: 'Replaced config',

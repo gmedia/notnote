@@ -17,6 +17,7 @@ import {
   RENAME_PROPERTY_SQL,
   RENAME_ROW_VALUES_KEY_SQL,
   RENAME_VIEW_CONFIG_PROP_SQL,
+  RENAME_VIEW_LAYOUT_PROP_SQL,
   SELECT_ROW_FOR_UPDATE_SQL,
   SELECT_VIEW_SQL,
   SHARE_DATA_SOURCE_SQL,
@@ -317,7 +318,12 @@ it('Postgres rename locks the workspace, then the data source, then reads and wr
     return { result, queries, tail: sqls.slice(sqls.indexOf(RENAME_LOCK_WORKSPACE_SQL)) };
   };
   const locked = [RENAME_LOCK_WORKSPACE_SQL, LOCK_DATA_SOURCE_SQL, LIST_DATA_SOURCE_PROPERTIES_SQL];
-  const writes = [RENAME_PROPERTY_SQL, RENAME_ROW_VALUES_KEY_SQL, RENAME_VIEW_CONFIG_PROP_SQL];
+  const writes = [
+    RENAME_PROPERTY_SQL,
+    RENAME_ROW_VALUES_KEY_SQL,
+    RENAME_VIEW_CONFIG_PROP_SQL,
+    RENAME_VIEW_LAYOUT_PROP_SQL,
+  ];
 
   const renamed = await run('New', 'Newer');
   expect(renamed.result).toEqual({ name: 'Newer', type: 'text', position: 1, config: {} });

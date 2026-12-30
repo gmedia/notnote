@@ -12,6 +12,7 @@ import {
   DELETE_ROW_VALUES_KEY_SQL,
   LIST_DATA_SOURCE_PROPERTIES_SQL,
   LOCK_DATA_SOURCE_SQL,
+  REMOVE_VIEW_LAYOUT_PROP_SQL,
   RENAME_LOCK_WORKSPACE_SQL,
   VIEW_USING_PROPERTY_SQL,
   createPostgresDatabaseRowsStore,
@@ -262,7 +263,7 @@ it('Postgres takes the locks of a rename, then checks the views, then writes', a
     return { result, queries, tail: sqls.slice(sqls.indexOf(RENAME_LOCK_WORKSPACE_SQL)) };
   };
   const locked = [RENAME_LOCK_WORKSPACE_SQL, LOCK_DATA_SOURCE_SQL, LIST_DATA_SOURCE_PROPERTIES_SQL];
-  const writes = [DELETE_PROPERTY_SQL, DELETE_ROW_VALUES_KEY_SQL];
+  const writes = [DELETE_PROPERTY_SQL, DELETE_ROW_VALUES_KEY_SQL, REMOVE_VIEW_LAYOUT_PROP_SQL];
 
   const free = await run('Free');
   expect(free.result).toBe('deleted');

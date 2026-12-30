@@ -153,7 +153,7 @@ it('reorders views atomically and matches the GET views list serialization', asy
     expect(reordered.map((v) => v.id)).toEqual([v3.id, v1.id, v2.id]);
     expect(reordered.map((v) => v.name)).toEqual(['V3', 'V1', 'V2']);
     expect(reordered.map((v) => v.position)).toEqual([0, 1, 2]);
-    expect(reordered[1]?.config).toEqual(config);
+    expect(reordered[1]?.config).toEqual({ ...config, layout: { type: 'table' } });
 
     const after = await api(base, 'GET', viewsPath(ws, dsA), TOK_A);
     expect(after.status, after.text).toBe(200);
@@ -189,7 +189,7 @@ it('reorders views atomically and matches the GET views list serialization', asy
     if (!listViews) throw new Error('listViews missing');
     const stored = await listViews.call(store, USER_A, ws, dsA);
     expect(stored.map((v) => v.name)).toEqual(['V1', 'V3', 'V2']);
-    expect(stored[0]?.config).toEqual(config);
+    expect(stored[0]?.config).toEqual({ ...config, layout: { type: 'table' } });
   });
 });
 

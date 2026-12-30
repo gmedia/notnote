@@ -441,6 +441,7 @@ it('Postgres store duplicateView locks workspace, binds raw config_text, and ser
     '1' +
     '0'.repeat(400) +
     '}}';
+  const answered = rawConfig.slice(0, -1) + ',"layout":{"type":"table"}}';
   const srcRow: RawRow = {
     id: vid,
     data_source_id: ds,
@@ -459,7 +460,7 @@ it('Postgres store duplicateView locks workspace, binds raw config_text, and ser
   expect(dto.dataSourceId).toBe(ds);
   expect(dto.position).toBe(7);
   expect(res.text).toBe(
-    `{"id":"${dto.id}","dataSourceId":"${ds}","name":"Raw copy","config":${rawConfig},"position":7}`,
+    `{"id":"${dto.id}","dataSourceId":"${ds}","name":"Raw copy","config":${answered},"position":7}`,
   );
   expect(res.text).toContain('123456789012345678901234567890');
   expect(res.text).not.toContain('"big":null');
@@ -481,7 +482,7 @@ it('Postgres store duplicateView locks workspace, binds raw config_text, and ser
   expect(ins?.params).toEqual([ws, ds, 'Raw copy', rawConfig, 7]);
 
   const directDto = await store.duplicateView!(USER_A, ws, ds, vid, { name: 'Direct' });
-  expect(serializeDatabaseViewJson(directDto)).toContain(rawConfig);
+  expect(serializeDatabaseViewJson(directDto)).toContain(answered);
 
   const dupPool = fakeDupPgPool({ sourceRows: [srcRow], dup: true });
   const dupStore = createPostgresDatabaseRowsStore({ pool: dupPool.pool });

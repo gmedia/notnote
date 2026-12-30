@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { livePageSql } from '@notnote/db-engine';
 import { ACCESS_LEVELS, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
@@ -56,6 +57,8 @@ export const NUMBER_FORMATS = [
 ] as const;
 export type NumberFormat = (typeof NUMBER_FORMATS)[number];
 export type RowSortOrder = 'asc' | 'desc';
+export const VIEW_LAYOUT_TYPES = ['table', 'board', 'list'] as const;
+export type ViewLayoutType = (typeof VIEW_LAYOUT_TYPES)[number];
 export const NUMBER_QUERY_PATTERN = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
 
 export type RowValues = Record<string, unknown>;
@@ -103,12 +106,24 @@ export type DatabaseViewSortDto = {
   readonly prop: string;
   readonly order: RowSortOrder;
 };
+export type DatabaseViewLayoutDto = {
+  readonly type: ViewLayoutType;
+  /** The column of a board. No other type has one. */
+  readonly groupBy?: string;
+  readonly hidden?: readonly string[];
+  readonly widths?: Readonly<Record<string, number>>;
+  readonly wrap?: boolean;
+};
 export type DatabaseViewConfigDto = {
   readonly filters: readonly DatabaseViewFilterDto[];
   readonly sorts: readonly DatabaseViewSortDto[];
+  /** Both built-in stores always set it in a view. Custom stores from before this feature may not. */
+  readonly layout?: DatabaseViewLayoutDto;
 };
 /** Filters and sorts that are not saved. They follow the rules of a view config, and always page. */
-export type RowsQueryInput = DatabaseViewConfigDto & { readonly page: ListRowsPage };
+export type RowsQueryInput = Omit<DatabaseViewConfigDto, 'layout'> & {
+  readonly page: ListRowsPage;
+};
 /** What to count: filters that are not saved, or the config of a saved view. */
 export type RowCountSource = Pick<DatabaseViewConfigDto, 'filters'> | { readonly viewId: string };
 export type DatabaseViewDto = {
@@ -1082,10 +1097,13 @@ function viewConfigArray(
   return out;
 }
 
-/** Checks everything about a view config that does not depend on the columns. */
+/** Checks the filters and sorts of a view config without the columns. A layout is not allowed here. */
 function parseViewConfig(input: unknown): DatabaseViewConfigDto {
   if (!isPlainObject(input) || !hasOnlyKeys(input, ['filters', 'sorts']))
-    return bad('invalid_body', 'View config must be an object with only filters and sorts');
+    return bad(
+      'invalid_body',
+      'View config must be an object with only filters, sorts, and layout',
+    );
   const filterItems = viewConfigArray(input, 'filters', MAX_VIEW_FILTERS);
   const sortItems = viewConfigArray(input, 'sorts', MAX_VIEW_SORTS);
   const filters: DatabaseViewFilterDto[] = [];
@@ -1120,11 +1138,71 @@ function parseViewConfig(input: unknown): DatabaseViewConfigDto {
   return { filters, sorts };
 }
 
+const GROUPABLE_TYPES: ReadonlySet<string> = new Set(['select', 'status', 'checkbox']);
+const MIN_COLUMN_WIDTH = 60;
+const MAX_COLUMN_WIDTH = 1000;
+
+function isColumnWidth(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_COLUMN_WIDTH &&
+    value <= MAX_COLUMN_WIDTH
+  );
+}
+
+/**
+ * Reads a layout and leaves out every part that is not valid for the current columns. A board that
+ * cannot be grouped any more is a table, because a board always has a `groupBy`.
+ */
+export function readViewLayout(
+  types: ReadonlyMap<string, string>,
+  value: unknown,
+): DatabaseViewLayoutDto {
+  if (!isPlainObject(value)) return { type: 'table' };
+  const { type, groupBy, hidden, widths, wrap } = value;
+  const canHide = (name: unknown): name is string =>
+    typeof name === 'string' && types.has(name) && types.get(name) !== 'title';
+  const canGroup = typeof groupBy === 'string' && GROUPABLE_TYPES.has(types.get(groupBy) ?? '');
+  return {
+    ...(type === 'board' && canGroup
+      ? { type, groupBy }
+      : { type: type === 'list' ? 'list' : 'table' }),
+    ...(Array.isArray(hidden) ? { hidden: [...new Set<unknown>(hidden)].filter(canHide) } : {}),
+    ...(isPlainObject(widths)
+      ? {
+          widths: Object.fromEntries(
+            Object.entries(widths).filter(
+              (entry): entry is [string, number] => types.has(entry[0]) && isColumnWidth(entry[1]),
+            ),
+          ),
+        }
+      : {}),
+    ...(typeof wrap === 'boolean' ? { wrap } : {}),
+  };
+}
+
+/** A new layout is valid when reading it leaves nothing out, so both directions share their rules. */
+function validateViewLayout(
+  types: ReadonlyMap<string, string>,
+  value: unknown,
+): DatabaseViewLayoutDto {
+  const layout = readViewLayout(types, value);
+  if (!isDeepStrictEqual(layout, value))
+    return bad(
+      'invalid_body',
+      'layout must have a type (table, board, or list), groupBy with a select, status, or checkbox column for a board only, and optionally hidden (unique columns, not the title), widths (integers from 60 to 1000 by column), and wrap (boolean)',
+    );
+  return layout;
+}
+
 export function validateViewConfigForTypes(
   types: ReadonlyMap<string, string>,
   input: unknown,
 ): DatabaseViewConfigDto {
-  const config = parseViewConfig(input);
+  if (!isPlainObject(input)) return bad('invalid_body', 'View config must be an object');
+  const { layout, ...rest } = input;
+  const config = parseViewConfig(rest);
   for (const { prop, op, value = '' } of config.filters) {
     try {
       validateFilter(prop, op, value, types.get(prop));
@@ -1139,7 +1217,9 @@ export function validateViewConfigForTypes(
       return bad('invalid_body', 'Invalid sort property or order');
     }
   }
-  return config;
+  return Object.hasOwn(input, 'layout')
+    ? { ...config, layout: validateViewLayout(types, layout) }
+    : config;
 }
 
 /** Checks everything about a query body that does not depend on the columns, and fills in the page. */
@@ -1229,6 +1309,15 @@ export function readStoredViewConfig(value: unknown): DatabaseViewConfigDto {
   return structuredClone(value) as DatabaseViewConfigDto;
 }
 
+/** The config of a view as it is answered: what is stored, always with a layout that is valid. */
+export function readViewConfig(
+  types: ReadonlyMap<string, string>,
+  value: unknown,
+): DatabaseViewConfigDto & { readonly layout: DatabaseViewLayoutDto } {
+  const config = readStoredViewConfig(value);
+  return { ...config, layout: readViewLayout(types, config.layout) };
+}
+
 function storedViewItems(
   config: Record<string, unknown>,
   key: 'filters' | 'sorts',
@@ -1293,6 +1382,12 @@ export function validateRowCountFilters(
 ): readonly ValidatedListRowsFilter[] {
   const config = validateViewConfigForTypes(types, { filters });
   return validateStoredViewRowsQuery(types, config).filters;
+}
+
+/** Adds a layout to the JSON text of a config that has none, without parsing its numbers. */
+export function withLayoutJson(configJson: string, layoutJson: string): string {
+  const start = configJson.slice(0, -1);
+  return `${start}${start.trim() === '{' ? '' : ','}"layout":${layoutJson}}`;
 }
 
 const rawViewConfigJson = new WeakMap<DatabaseViewDto, string>();

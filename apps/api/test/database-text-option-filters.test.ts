@@ -104,7 +104,7 @@ describe('text endings and options', () => {
       });
       expect(view.status).toBe(201);
       const saved = view.json as { id: string; config: unknown };
-      expect(saved.config).toEqual({ filters, sorts: [] });
+      expect(saved.config).toEqual({ filters, sorts: [], layout: { type: 'table' } });
       const params = new URLSearchParams({ filterProp: 'V', op, value }).toString();
       for (const { status, json } of [
         await request('GET', `${source}/rows?${params}`),
