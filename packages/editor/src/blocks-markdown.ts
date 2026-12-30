@@ -217,7 +217,7 @@ function leafLines(block: MarkdownBlock): readonly string[] | null {
   }
 }
 
-function plainSpan(text: string, link: string | null = null): RichTextSpan {
+export function plainSpan(text: string, link: string | null = null): RichTextSpan {
   return { text, annotations: PLAIN, link };
 }
 
