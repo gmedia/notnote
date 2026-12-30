@@ -90,6 +90,11 @@ function sumOf(numbers: readonly Decimal[]): Decimal {
   return { units: units.reduce((sum, next) => sum + next, 0n), scale };
 }
 
+function isLess(a: Decimal, b: Decimal): boolean {
+  const scale = Math.max(a.scale, b.scale);
+  return a.units * 10n ** BigInt(scale - a.scale) < b.units * 10n ** BigInt(scale - b.scale);
+}
+
 /** Enough digits for the nearest JavaScript number of a quotient, whatever its size. */
 const QUOTIENT_DIGITS = 40;
 
@@ -117,6 +122,11 @@ export function computeRollup(
   if (config === undefined || !canRollUp(config.function, type)) return null;
   const name = config.function;
   const items = links.flatMap(({ value }) => itemsIn(type, value));
+  /** The numbers among the links, with every stored digit. */
+  const decimals = () =>
+    links
+      .filter(({ value }) => itemsIn(type, value).length > 0)
+      .map(({ value, digits }) => toDecimal(digits ?? String(value)));
   switch (name) {
     case 'count':
       return numberValue(links.length);
@@ -131,17 +141,19 @@ export function computeRollup(
       return numberValue((items.filter((item) => item === true).length * 100) / links.length);
     case 'sum':
     case 'average': {
-      const used = links.filter(({ value }) => itemsIn(type, value).length > 0);
-      const sum = sumOf(used.map(({ value, digits }) => toDecimal(digits ?? String(value))));
+      const used = decimals();
+      const sum = sumOf(used);
       if (name === 'sum') return numberValue(toNumber(sum));
       return used.length === 0 ? null : numberValue(toNumber(divide(sum, used.length)));
     }
     case 'min':
     case 'max': {
       if (type === 'number') {
-        const numbers = items.map(Number);
-        // Without a number this is infinite, so there is no value.
-        return numberValue(name === 'min' ? Math.min(...numbers) : Math.max(...numbers));
+        let best: Decimal | undefined;
+        for (const next of decimals())
+          if (best === undefined || (name === 'min' ? isLess(next, best) : isLess(best, next)))
+            best = next;
+        return best === undefined ? null : numberValue(toNumber(best));
       }
       // Days and times are in ISO 8601, so their order is that of their texts.
       const found = items

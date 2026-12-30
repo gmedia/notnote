@@ -8233,7 +8233,15 @@ test('rollups over Postgres RLS', { timeout: 180_000 }, async (t) => {
       assert.deepEqual((last as { config: object }).config, rollup('Made', 'max'));
       const time = { type: 'date', value: x.values['Made'] };
       assert.deepEqual((await valuesOf(patched))['Sum'], time);
+      await ok('owner', 'POST', targetColumns, p('Edited', 'last_edited_time'));
+      const target = `${invoices.src}/rows/${x.id}`;
+      const edited = (await ok('owner', 'PATCH', target, { values: { Name: 'x' } })) as RowDto;
+      assert.notEqual(edited.values['Edited'], edited.values['Made']);
+      await ok('owner', 'PUT', columns + '/Sum/config', rollup('Edited', 'max'));
+      const lastEdit = { type: 'date', value: edited.values['Edited'] };
+      assert.deepEqual((await valuesOf(patched))['Sum'], lastEdit);
       await ok('owner', 'PUT', columns + '/Sum/config', rollup('Amount', 'sum'));
+      await ok('owner', 'DELETE', targetColumns + '/Edited');
       for (const name of names)
         await ok('owner', 'DELETE', `${columns}/${encodeURIComponent(name)}`);
 

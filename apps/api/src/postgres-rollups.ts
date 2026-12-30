@@ -1,9 +1,9 @@
 import type { PoolClient } from 'pg';
 import {
   hasRollupColumns,
+  isoTimeSql,
   readRelationConfig,
   readRollupConfig,
-  rowTimesSql,
   visibleTargetSql,
 } from './database-rows.js';
 import type { DatabaseRowDto } from './database-rows.js';
@@ -18,7 +18,7 @@ import type { RollupLink } from './rollups.js';
  * that is not valid any more finds nothing and never fails a cast. `OFFSET 0` is there for the same
  * reason as in `ROW_LINKS_SQL`.
  */
-export const ROLLUPS_SQL = `SELECT p.name, p.config, rel.config AS relation_config, target.type AS property_type, (SELECT json_agg(json_build_object('rowId', l.source_row_id, 'value', CASE target.type WHEN 'created_time' THEN to_jsonb(v.created_time) WHEN 'last_edited_time' THEN to_jsonb(v.last_edited_time) ELSE v.value END, 'digits', CASE jsonb_typeof(v.value) WHEN 'number' THEN v.value #>> '{}' END) ORDER BY l.position ASC, l.id ASC) FROM relations l CROSS JOIN LATERAL (SELECT r.values -> target.name AS value, ${rowTimesSql('r')} FROM rows r WHERE r.workspace_id = $1 AND r.id = l.target_row_id${visibleTargetSql('$4')} OFFSET 0) v WHERE l.workspace_id = $1 AND l.property_id = rel.id AND l.source_row_id = ANY($3::uuid[])) AS links FROM properties p LEFT JOIN properties rel ON rel.workspace_id = $1 AND rel.data_source_id = $2 AND rel.type = 'relation' AND rel.name = p.config ->> 'relation' LEFT JOIN properties target ON target.workspace_id = $1 AND target.data_source_id::text = lower(rel.config ->> 'dataSourceId') AND target.name = p.config ->> 'property' WHERE p.workspace_id = $1 AND p.data_source_id = $2 AND p.type = 'rollup'`;
+export const ROLLUPS_SQL = `SELECT p.name, p.config, rel.config AS relation_config, target.type AS property_type, (SELECT json_agg(json_build_object('rowId', l.source_row_id, 'value', v.value, 'digits', CASE jsonb_typeof(v.value) WHEN 'number' THEN v.value #>> '{}' END) ORDER BY l.position ASC, l.id ASC) FROM relations l CROSS JOIN LATERAL (SELECT CASE target.type WHEN 'created_time' THEN to_jsonb(${isoTimeSql('r', 'created_time')}) WHEN 'last_edited_time' THEN to_jsonb(${isoTimeSql('r', 'last_edited_time')}) ELSE r.values -> target.name END AS value FROM rows r WHERE r.workspace_id = $1 AND r.id = l.target_row_id${visibleTargetSql('$4')} OFFSET 0) v WHERE l.workspace_id = $1 AND l.property_id = rel.id AND l.source_row_id = ANY($3::uuid[])) AS links FROM properties p LEFT JOIN properties rel ON rel.workspace_id = $1 AND rel.data_source_id = $2 AND rel.type = 'relation' AND rel.name = p.config ->> 'relation' LEFT JOIN properties target ON target.workspace_id = $1 AND target.data_source_id::text = lower(rel.config ->> 'dataSourceId') AND target.name = p.config ->> 'property' WHERE p.workspace_id = $1 AND p.data_source_id = $2 AND p.type = 'rollup'`;
 
 // The rollups `p` that use the column `$3` of the data source `$2`, as their relation `rel` or as the
 // column in its target. They can be in every data source of the workspace.

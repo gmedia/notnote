@@ -102,6 +102,29 @@ describe('computing a rollup', () => {
     expect(compute('average', 'number', numbers('1e308', '1e308'))).toMatchObject({ value: 1e308 });
   });
 
+  it('finds the smallest and the largest number, whatever their order, size, or notation', () => {
+    for (const [min, middle, max] of [
+      ['9007199254740993', '9007199254740995', '9007199254740997'],
+      ['-1e21', '-2.5', '-1.5E-7'],
+      ['0.10', '0.2', '1e1'],
+      ['-9007199254740993.5', '0', '9007199254740993.5'],
+    ] as const)
+      for (const order of [
+        [min, middle, max],
+        [max, middle, min],
+        [middle, max, min],
+        [middle, min, max],
+      ]) {
+        const links = numbers(...order);
+        expect(compute('min', 'number', links)).toEqual({ type: 'number', value: Number(min) });
+        expect(compute('max', 'number', links)).toEqual({ type: 'number', value: Number(max) });
+      }
+    const many = Array.from({ length: 200_000 }, (_, value) => ({ value }));
+    expect(compute('min', 'number', many)).toEqual({ type: 'number', value: 0 });
+    expect(compute('max', 'number', many)).toEqual({ type: 'number', value: 199_999 });
+    for (const name of ['min', 'max']) expect(compute(name, 'number', [])).toBeNull();
+  });
+
   it('ignores stored values of a wrong type', () => {
     const links = ['5', null, true, {}, Number.NaN, 4].map((value) => ({ value }));
     expect(compute('sum', 'number', links)).toEqual({ type: 'number', value: 4 });

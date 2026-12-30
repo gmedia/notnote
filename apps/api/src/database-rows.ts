@@ -1749,12 +1749,13 @@ const TIME_COLUMN_SQL: Readonly<Record<TimePropertyType, string>> = {
   last_edited_time: 'updated_at',
 };
 
-const isoTimeSql = (row: string, type: TimePropertyType): string =>
-  `to_char(${row}.${TIME_COLUMN_SQL[type]} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ${type}`;
+/** The time of a row as text in ISO 8601. */
+export const isoTimeSql = (row: string, type: TimePropertyType): string =>
+  `to_char(${row}.${TIME_COLUMN_SQL[type]} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 /** Selects or returns the `RowTimes` of a row. `row` is the name of `rows` in the statement. */
 export const rowTimesSql = (row: 'r' | 'rows'): string =>
-  `${isoTimeSql(row, 'created_time')}, ${isoTimeSql(row, 'last_edited_time')}`;
+  `${isoTimeSql(row, 'created_time')} AS created_time, ${isoTimeSql(row, 'last_edited_time')} AS last_edited_time`;
 
 /** Compares with the start of the day in UTC or of the next one, so a filter means the whole day. */
 function timeFilterSql(
