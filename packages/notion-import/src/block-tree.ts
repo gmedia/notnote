@@ -278,7 +278,7 @@ function flatten(page: TreeEntry): BlockTree {
  * Rejects as soon as the signal aborts, without waiting for requests that are still running.
  * `work` keeps its handlers after that, so a request that fails late is not an unhandled rejection.
  */
-function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) {
     return work;
   }

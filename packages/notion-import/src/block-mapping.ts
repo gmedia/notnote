@@ -18,7 +18,10 @@ export interface MappedBlockProps {
   readonly expression?: string;
   /** `callout` with an emoji */
   readonly icon?: string;
-  /** `bookmark`, `embed`, `link_preview` and media. Absent when the URL is not safe. */
+  /**
+   * `bookmark`, `embed`, `link_preview` and media. Absent when the URL is not safe.
+   * `runImport` also sets it for `link_to_page`, `child_page` and `child_database`.
+   */
   readonly url?: string;
   /** `bookmark`, `embed`, `link_preview` and media */
   readonly caption?: readonly RichTextSpan[];
