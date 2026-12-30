@@ -1,7 +1,11 @@
 import { NotNoteError } from '@notnote/shared';
 import type { NotionPage } from './client.js';
 import { NOTION_COLUMN_TYPE_MAP, isNotionColumnType, isRecord } from './database-schema.js';
-import type { DatabaseColumnType, PlannedDatabaseColumn } from './database-schema.js';
+import type {
+  DatabaseColumnType,
+  PlannedDatabaseColumn,
+  PlannedFormulaColumn,
+} from './database-schema.js';
 import { normalizeNotionPropertyValue } from './property-values.js';
 import type { NotionPropertyInput } from './property-values.js';
 
@@ -179,12 +183,13 @@ function readProperty(type: DatabaseColumnType, property: unknown): PropertyRead
  * Maps the properties of one Notion page to row values for the columns of `planDatabaseSchema`.
  *
  * Every column ends up in exactly one of `values`, `empty`, `missing` or `invalid`, in column order.
+ * Only formulas are in none of them, because NotNote computes their values.
  * `lossy` lists what was dropped from columns that are in `values`. `null` is empty for every type.
  * A time on the end date also counts as `date_time`, because it is dropped with that date.
  */
 export function mapPageProperties(
   page: NotionPage,
-  columns: readonly PlannedDatabaseColumn[],
+  columns: readonly (PlannedDatabaseColumn | PlannedFormulaColumn)[],
 ): PagePropertyMapping {
   const properties = page['properties'];
   if (!isRecord(properties)) {
@@ -198,6 +203,9 @@ export function mapPageProperties(
   const lossy: LossyPageProperty[] = [];
 
   for (const { sourceName, name, type } of columns) {
+    if (type === 'formula') {
+      continue;
+    }
     if (!Object.hasOwn(properties, sourceName)) {
       missing.push(name);
       continue;

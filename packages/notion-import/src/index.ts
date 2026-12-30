@@ -174,9 +174,17 @@ export type {
   DatabaseSchemaPlan,
   NotionColumnType,
   PlannedDatabaseColumn,
+  PlannedFormulaColumn,
   SkippedDatabaseProperty,
   SkippedPropertyReason,
 } from './database-schema.js';
+export { NOTION_FORMULA_FUNCTIONS, translateNotionFormula } from './formula-translation.js';
+export type {
+  FormulaReason,
+  FormulaTranslation,
+  NotionFormulaProperty,
+  NotionFunctionRule,
+} from './formula-translation.js';
 export { mapPageProperties } from './page-properties.js';
 export type {
   InvalidPageProperty,
