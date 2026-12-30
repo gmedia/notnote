@@ -7,6 +7,7 @@ export const ROW_FILTER_OPS = [
   'contains',
   'not_contains',
   'starts_with',
+  'ends_with',
   'gt',
   'gte',
   'lt',

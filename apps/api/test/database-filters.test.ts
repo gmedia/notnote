@@ -35,6 +35,7 @@ const ALL_OPS = [
   'contains',
   'not_contains',
   'starts_with',
+  'ends_with',
   'gt',
   'gte',
   'lt',
@@ -71,17 +72,17 @@ const PROP_OF: Record<(typeof ALL_TYPES)[number], string> = {
 };
 
 const ALLOWED_NON_EMPTY: Record<DatabasePropertyType, readonly string[]> = {
-  title: ['eq', 'neq', 'contains', 'not_contains', 'starts_with'],
-  text: ['eq', 'neq', 'contains', 'not_contains', 'starts_with'],
-  url: ['eq', 'neq', 'contains', 'not_contains', 'starts_with'],
-  email: ['eq', 'neq', 'contains', 'not_contains', 'starts_with'],
-  phone: ['eq', 'neq', 'contains', 'not_contains', 'starts_with'],
+  title: ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'ends_with'],
+  text: ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'ends_with'],
+  url: ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'ends_with'],
+  email: ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'ends_with'],
+  phone: ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'ends_with'],
   select: ['eq', 'neq'],
   status: ['eq', 'neq'],
   number: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte'],
   date: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte'],
   checkbox: ['eq', 'neq'],
-  multi_select: [],
+  multi_select: ['contains', 'not_contains'],
 };
 
 function expectCode(fn: () => unknown, code: string): void {
@@ -135,7 +136,7 @@ function expectDensePlaceholders(sql: string, params: readonly unknown[]): void 
 }
 
 describe('constants and row value validation (11 types)', () => {
-  it('exports exact 11 property types and 11 filter ops in order', () => {
+  it('exports exact 11 property types and 12 filter ops in order', () => {
     expect([...DATABASE_PROPERTY_TYPES]).toEqual([...ALL_TYPES]);
     expect([...ROW_FILTER_OPS]).toEqual([...ALL_OPS]);
   });
@@ -198,7 +199,7 @@ describe('constants and row value validation (11 types)', () => {
 });
 
 describe('filter/sort operator matrix and query param parsing', () => {
-  it('enforces exact 11x11 operator matrix and value rules with invalid_query', () => {
+  it('enforces exact 11x12 operator matrix and value rules with invalid_query', () => {
     for (const type of ALL_TYPES) {
       const prop = PROP_OF[type];
       for (const op of ALL_OPS) {
@@ -219,6 +220,7 @@ describe('filter/sort operator matrix and query param parsing', () => {
     const badVals: Array<[string, string, string]> = [
       ['Name', 'starts_with', ''],
       ['Site', 'starts_with', ''],
+      ['Name', 'ends_with', ''],
       ['Score', 'contains', '1'],
       ['Score', 'eq', 'abc'],
       ['Score', 'gt', '1e400'],
@@ -228,7 +230,8 @@ describe('filter/sort operator matrix and query param parsing', () => {
       ['Color', 'contains', 'r'],
       ['Stage', 'not_contains', 'r'],
       ['Tags', 'eq', 'a'],
-      ['Tags', 'contains', 'a'],
+      ['Tags', 'starts_with', 'a'],
+      ['Tags', 'ends_with', 'a'],
       ['Name', 'eq', 'a' + String.fromCharCode(0)],
       ['Notes', 'eq', 'x'.repeat(2001)],
     ];
