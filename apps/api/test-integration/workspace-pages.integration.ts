@@ -107,7 +107,7 @@ async function requestJson(
 function assertPageShape(value: unknown): PageShape {
   assert.ok(typeof value === 'object' && value !== null);
   const keys = Object.keys(value).sort();
-  assert.deepEqual(keys, ['id', 'kind', 'parentId', 'title']);
+  assert.deepEqual(keys, ['cover', 'icon', 'id', 'kind', 'parentId', 'title']);
   const page = value as PageShape;
   assert.equal(typeof page.id, 'string');
   assert.equal(typeof page.title, 'string');
@@ -691,6 +691,8 @@ test(
               title: 'A-leaf-combined',
               parentId: null,
               kind: 'page',
+              icon: null,
+              cover: null,
             });
           } finally {
             await closeHttpServer(secondServer);
@@ -1716,7 +1718,7 @@ test('page breadcrumbs ACL and ordering over Postgres RLS', { timeout: 120_000 }
     await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     createdDb = true;
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002']);
+    assert.deepEqual(applied, ['0001', '0002', '0003']);
 
     srvDone = runServer({
       env: {
@@ -2015,7 +2017,7 @@ test('workspace detail and rename over Postgres RLS', { timeout: 120_000 }, asyn
   try {
     await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     createdDb = true;
-    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002', '0003']);
 
     srvDone = runServer({
       env: {
@@ -2162,7 +2164,7 @@ test('workspace members over Postgres RLS', { timeout: 120_000 }, async () => {
   try {
     await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     createdDb = true;
-    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002', '0003']);
 
     srvDone = runServer({
       env: {

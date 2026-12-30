@@ -48,10 +48,10 @@ export interface SkippedDatabaseProperty {
   readonly reason: SkippedPropertyReason;
 }
 
-/** A formula that cannot be translated. Only `formulaReasons` tells it from the other entries. */
+/** A formula with a text that does not become a column. Only `formulaReasons` is not in the others. */
 export interface SkippedFormulaProperty extends SkippedDatabaseProperty {
   readonly notionType: 'formula';
-  readonly reason: 'unsupported_type';
+  /** What cannot be translated, or why a translated formula has no column. Never empty. */
   readonly formulaReasons: readonly FormulaReason[];
 }
 
@@ -74,6 +74,13 @@ const MAX_NAME_LENGTH = 100;
 const FALLBACK_TITLE_NAME = 'Name';
 const NUL = '\0';
 const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
+/** For a formula that has a translation. */
+const NO_COLUMN_MESSAGES: Readonly<Record<SkippedPropertyReason, string>> = {
+  unsupported_type: 'NotNote has no column for it',
+  invalid_name: 'NotNote cannot use this name for a column',
+  duplicate_name: 'another column has this name',
+  column_limit: `a database can have at most ${MAX_COLUMNS} columns`,
+};
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -125,7 +132,8 @@ function readProperties(database: NotionDatabase): SourceProperty[] {
  * planned columns reserve a name.
  *
  * Formulas that can be translated come after all other columns, because they use them. So they also
- * never take the name or the place of a column with values.
+ * never take the name or the place of a column with values. Every formula that has a text and does not
+ * become a column has `formulaReasons`.
  */
 export function planDatabaseSchema(database: NotionDatabase): DatabaseSchemaPlan {
   const properties = readProperties(database);
@@ -146,9 +154,20 @@ export function planDatabaseSchema(database: NotionDatabase): DatabaseSchemaPlan
   const skipped = new Map<SourceProperty, SkippedDatabaseProperty | SkippedFormulaProperty>();
   const usedNames = new Set([titleName]);
 
-  const skip = (property: SourceProperty, reason: SkippedPropertyReason): void => {
-    const { sourceName, notionType } = property;
-    skipped.set(property, { sourceName, notionType, reason });
+  const skip = (
+    property: SourceProperty,
+    reason: SkippedPropertyReason,
+    formulaReasons: readonly FormulaReason[] = [
+      { part: `prop(${JSON.stringify(property.sourceName)})`, message: NO_COLUMN_MESSAGES[reason] },
+    ],
+  ): void => {
+    const { sourceName, notionType, expression } = property;
+    skipped.set(
+      property,
+      expression === null
+        ? { sourceName, notionType, reason }
+        : { sourceName, notionType: 'formula', reason, formulaReasons },
+    );
   };
   const add = (
     property: SourceProperty,
@@ -196,12 +215,7 @@ export function planDatabaseSchema(database: NotionDatabase): DatabaseSchemaPlan
     if (translation.ok) {
       add(property, { type: 'formula', expression: translation.expression });
     } else {
-      skipped.set(property, {
-        sourceName: property.sourceName,
-        notionType: 'formula',
-        reason: 'unsupported_type',
-        formulaReasons: translation.reasons,
-      });
+      skip(property, 'unsupported_type', translation.reasons);
     }
   }
 

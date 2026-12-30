@@ -851,6 +851,7 @@ describe('0002_doc_updates SQL invariants', () => {
     expect(loaded.map((m) => ({ version: m.version, name: m.name }))).toEqual([
       { version: '0001', name: '0001_schema_v0' },
       { version: '0002', name: '0002_doc_updates' },
+      { version: '0003', name: '0003_page_features' },
     ]);
     expect(loaded[1]?.upSql).toBe(upSql);
     expect(loaded[1]?.downSql).toBe(downSql);

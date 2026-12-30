@@ -140,7 +140,7 @@ test('page grants over real migrated Postgres with RLS', { timeout: 180_000 }, a
   const ids = async (tok: string, ws: string) => {
     const arr = (await st(api(tok, 'GET', pagesUrl(ws)), 200)).json() as PageShape[];
     for (const p of arr)
-      assert.deepEqual(Object.keys(p).sort(), ['id', 'kind', 'parentId', 'title']);
+      assert.deepEqual(Object.keys(p).sort(), ['cover', 'icon', 'id', 'kind', 'parentId', 'title']);
     return arr.map((p) => p.id);
   };
   const qAdmin = (sql: string, ...p: unknown[]) => adminPool.query(sql, p).then((r) => r.rows);
@@ -512,7 +512,7 @@ test('page grant list and revoke over Postgres RLS', { timeout: 120_000 }, async
   try {
     await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002']);
+    assert.deepEqual(applied, ['0001', '0002', '0003']);
     const srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     try {
       let base = '';
@@ -685,7 +685,7 @@ test('database user grants over Postgres RLS', { timeout: 120_000 }, async () =>
   try {
     await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002']);
+    assert.deepEqual(applied, ['0001', '0002', '0003']);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
 
     let base = '';
@@ -905,7 +905,7 @@ test('database grant revoke over Postgres RLS', { timeout: 120_000 }, async () =
   let srvDone: Promise<number> | undefined;
   try {
     await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
-    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002']);
+    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002', '0003']);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     let base = '';
     for (let i = 0; i < 200 && base === ''; i += 1) {
@@ -1222,7 +1222,14 @@ test('page access rules over Postgres RLS', { timeout: 180_000 }, async (t) => {
       await st(put(uA, top, uB, 'none'), 200);
       await st(put(uA, child, uB, 'edit'), 200);
       const renamed = await st(call(uB, 'PATCH', pgUrl(child), { title: 'new' }), 200);
-      assert.deepEqual(renamed.json(), { id: child, title: 'new', parentId: null, kind: 'page' });
+      assert.deepEqual(renamed.json(), {
+        id: child,
+        title: 'new',
+        parentId: null,
+        kind: 'page',
+        icon: null,
+        cover: null,
+      });
       const seen = await st(call(uA, 'PATCH', pgUrl(child), { title: 'new' }), 200);
       assert.equal((seen.json() as PageShape).parentId, middle);
     });

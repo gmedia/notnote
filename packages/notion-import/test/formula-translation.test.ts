@@ -242,6 +242,28 @@ describe('translateNotionFormula', () => {
     expect(parts('{{notion:user:n1}}')).toEqual(['{{notion:user:n1}}']);
   });
 
+  it.each([
+    ['Tasks', 'r1', 'relation'],
+    ['Total', 'r2', 'rollup'],
+    ['Owner', 'p1', 'people'],
+  ])('explains the type of %s by name and by ID, also without a column', (name, id, type) => {
+    const message = `NotNote formulas cannot use a property of the type ${type}`;
+    const expected = { ok: false, reasons: [{ part: `prop("${name}")`, message }] };
+    for (const properties of [PROPERTIES, [{ id, name, type, columnName: null }]]) {
+      for (const source of [`prop("${name}")`, `{{notion:block_property:${id}:x:y}}`]) {
+        expect(translateNotionFormula(source, properties)).toEqual(expected);
+      }
+    }
+  });
+
+  it('finds a name only with prop and an ID only with a reference', () => {
+    const message = 'the database has no such property';
+    for (const part of ['prop("n1")', 'prop("gone")', '{{notion:block_property:Price}}']) {
+      const expected = { ok: false, reasons: [{ part, message }] };
+      expect(translateNotionFormula(part, PROPERTIES)).toEqual(expected);
+    }
+  });
+
   it('uses the name of the column and explains a property without one', () => {
     const property = { id: 'a', name: ' A ', type: 'number' };
     const run = (columnName: string | null) =>
@@ -328,6 +350,30 @@ describe('limits', () => {
     expect(parts(`"a"${'.trim()'.repeat(101)}`)).toEqual(['nesting']);
   });
 
+  it.each<[string, (levels: number) => string]>([
+    ['the right side of +', (levels) => `${'1 + ('.repeat(levels)}1 + 1${')'.repeat(levels)}`],
+    ['add()', (levels) => `${'add(1, '.repeat(levels)}1${')'.repeat(levels)}`],
+    ['the right side of ^', (levels) => `${'1 ^ '.repeat(levels)}1`],
+    ['not', (levels) => `${'not '.repeat(levels)}true`],
+    ['the results of ? :', (levels) => `${'true ? 1 : '.repeat(levels)}1`],
+    ['if()', (levels) => `${'if(true, 1, '.repeat(levels)}1${')'.repeat(levels)}`],
+    ['ifs()', (levels) => `${'ifs(true, 1, '.repeat(levels)}1${')'.repeat(levels)}`],
+    ['methods', (levels) => `"a"${'.trim()'.repeat(levels)}`],
+  ])('counts the levels of %s', (_name, nested) => {
+    expect(parts(nested(100))).toEqual([]);
+    expect(parts(nested(101))).toEqual(['nesting']);
+  });
+
+  it('does not count a long chain or many arguments as nesting, as in NotNote', () => {
+    const readme = new URL('../../db-engine/src/formula/README.md', import.meta.url);
+    expect(readFileSync(readme, 'utf8')).toContain(
+      'A long chain such as `a + b + c` is not nested.',
+    );
+    const ifs = `ifs(${'true, 1, '.repeat(500)}2)`;
+    expect(translate(ifs)).toBe(ifs);
+    expect(translate(`true${' and true'.repeat(500)}`)).toBe(`true${' and true'.repeat(500)}`);
+  });
+
   it('reads 10,000 characters and has a reason for more', () => {
     const sum = `1${'+1'.repeat(4999)}`;
     expect(parts(`${sum} `)).not.toEqual([]);
@@ -401,11 +447,16 @@ describe('planDatabaseSchema with formulas', () => {
       { sourceName: 'Rounded', notionType, reason, formulaReasons: because('round') },
       { sourceName: 'Owner', notionType: 'people', reason },
       { sourceName: 'Nested', notionType, reason, formulaReasons: because('prop(" Sum ")') },
-      { sourceName: 'Amount ', notionType, reason: 'duplicate_name' },
+      {
+        sourceName: 'Amount ',
+        notionType,
+        reason: 'duplicate_name',
+        formulaReasons: because('prop("Amount ")'),
+      },
     ]);
   });
 
-  it('adds a field only to formulas that cannot be translated', () => {
+  it('adds the reasons to every skipped formula with a text and to nothing else', () => {
     const { skipped } = planDatabaseSchema({
       properties: {
         Task: { type: 'title' },
@@ -413,19 +464,23 @@ describe('planDatabaseSchema with formulas', () => {
         'Task ': formula('f1', '1'),
         'No text': { type: 'formula', formula: {} },
         Rounded: formula('f2', 'round(1.5)'),
+        ' ': formula('f3', '1'),
+        'Rounded ': formula('f4', 'let(a, 1, a) + prop("Owner")'),
       },
     });
     const fields = ['sourceName', 'notionType', 'reason'];
     expect(skipped.map((entry) => [entry.sourceName, Object.keys(entry)])).toEqual([
       ['Owner', fields],
-      ['Task ', fields],
+      ['Task ', [...fields, 'formulaReasons']],
       ['No text', fields],
       ['Rounded', [...fields, 'formulaReasons']],
+      [' ', [...fields, 'formulaReasons']],
+      ['Rounded ', [...fields, 'formulaReasons']],
     ]);
     const named = skipped.flatMap((entry) =>
       'formulaReasons' in entry ? entry.formulaReasons.map(({ part }) => part) : [],
     );
-    expect(named).toEqual(['round']);
+    expect(named).toEqual(['prop("Task ")', 'round', 'prop(" ")', 'let', 'prop("Owner")']);
   });
 
   it('has no value to write to a row', () => {
@@ -461,7 +516,7 @@ describe('planDatabaseSchema with formulas', () => {
     expect(plan.columns).toHaveLength(30);
     expect(plan.columns.every(({ type }) => type !== 'formula')).toBe(true);
     expect(plan.skipped).toMatchObject([
-      { sourceName: 'Sum', reason: 'column_limit' },
+      { sourceName: 'Sum', reason: 'column_limit', formulaReasons: [{ part: 'prop("Sum")' }] },
       { sourceName: 'Late', reason: 'unsupported_type', formulaReasons: [{ part: 'prop("N29")' }] },
       { sourceName: 'N29', reason: 'column_limit' },
     ]);

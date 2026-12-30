@@ -10,11 +10,13 @@ import { NotNoteError } from '@notnote/shared';
 
 type ValueType = 'number' | 'text' | 'checkbox' | 'date' | 'text_list';
 
+/** A property of the Notion database. All of them belong in the list, also those without a column. */
 export interface NotionFormulaProperty {
-  /** The ID from the API, with or without URL encoding. */
+  /** The ID from the API, with or without URL encoding. Only `{{notion:block_property:…}}` uses it. */
   readonly id: string;
+  /** The exact name in Notion. Only `prop("…")` uses it. */
   readonly name: string;
-  /** The Notion type, such as `rich_text`. */
+  /** The type as the Notion API names it, such as `rich_text` or `relation`, not a NotNote type. */
   readonly type: string;
   /** The name of the NotNote column if it is not `name`, or `null` if there is no column. */
   readonly columnName?: string | null;
@@ -36,7 +38,11 @@ interface Fragment {
   readonly type: ValueType | null;
   /** How strongly the outermost operator binds, as in the README of the formulas. */
   readonly level: number;
-  /** The levels of nesting as NotNote counts them. */
+  /**
+   * The levels of nesting in `text`, as the parser of NotNote counts them: parentheses, arguments,
+   * `not`, `-` before a value, the right side of `^` and the results of `? :`. A chain such as
+   * `a + b + c` is not nested there, however long it is.
+   */
   readonly depth: number;
   /** The value of a text in quotes. */
   readonly literal?: string;
@@ -808,6 +814,10 @@ class Translator {
 
 /**
  * Translates a Notion formula, or says which parts have no translation with the same result.
+ *
+ * `prop("…")` is found by `name` and `{{notion:block_property:…}}` by `id`. For both, a property that
+ * is not in `properties` is a reason, and so is one with a type that formulas cannot use, such as
+ * `relation`, `rollup` or `people`. The type is checked before `columnName`.
  *
  * It never throws. If the text cannot be read to its end, the reasons cover the part before.
  */

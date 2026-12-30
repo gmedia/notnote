@@ -478,3 +478,4 @@ export { FormulaSyntaxError, parseFormula } from './formula/parse.js';
 export type { FormulaAst, FormulaNode } from './formula/parse.js';
 export { FORMULA_ERROR_CODES, FORMULA_LIMITS, FORMULA_TYPES } from './formula/values.js';
 export type { FormulaErrorCode, FormulaType } from './formula/values.js';
+export { livePageSql } from './page-trash.js';

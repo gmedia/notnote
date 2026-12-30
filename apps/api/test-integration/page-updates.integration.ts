@@ -271,13 +271,13 @@ test(
       appPool.on('error', (err: Error) => poolErrors.push(err));
 
       const applied = await applyMigrations(adminPool);
-      assert.deepEqual(applied, ['0001', '0002']);
+      assert.deepEqual(applied, ['0001', '0002', '0003']);
       const ledger = await adminPool.query<{ version: string }>(
         'SELECT version FROM schema_migrations ORDER BY version',
       );
       assert.deepEqual(
         ledger.rows.map((row) => row.version),
-        ['0001', '0002'],
+        ['0001', '0002', '0003'],
       );
 
       const roleCheck = await appPool.query<{

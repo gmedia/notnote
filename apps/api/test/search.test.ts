@@ -19,7 +19,7 @@ import { createApiServer } from '../src/server';
 type Res = { status: number; headers: Headers; text: string; json: unknown };
 type H = Record<string, string>;
 
-const PAGE_KEYS = ['id', 'kind', 'parentId', 'title'];
+const PAGE_KEYS = ['cover', 'icon', 'id', 'kind', 'parentId', 'title'];
 const SET_WORKSPACE_SQL = "SELECT set_config('app.workspace_id', $1, true)";
 const ORIGIN = 'https://app.example.test';
 const servers: Server[] = [];

@@ -359,7 +359,14 @@ test(
       const pagesThree = await listW1Pages();
       assert.equal(pagesThree.length, 3);
       for (const item of pagesThree) {
-        assert.deepEqual(Object.keys(item).sort(), ['id', 'kind', 'parentId', 'title']);
+        assert.deepEqual(Object.keys(item).sort(), [
+          'cover',
+          'icon',
+          'id',
+          'kind',
+          'parentId',
+          'title',
+        ]);
         assert.equal(item['kind'], 'page');
       }
       assert.equal(pagesThree.find((item) => item['id'] === p2Id)?.['parentId'], p1Id);
