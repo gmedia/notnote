@@ -55,7 +55,9 @@ export async function addConfigs<T extends readonly Columns[]>(
 ): Promise<T> {
   const ids = sources
     .filter(({ properties }) =>
-      properties.some(({ type }) => type === 'number' || readsOptionsFromRows(type, {})),
+      properties.some(
+        ({ type }) => type === 'number' || type === 'relation' || readsOptionsFromRows(type, {}),
+      ),
     )
     .map(({ dataSourceId }) => dataSourceId);
   const stored =

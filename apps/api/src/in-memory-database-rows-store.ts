@@ -24,8 +24,10 @@ import {
   parseRowPatchBody,
   parseViewBody,
   parseViewOrderBody,
+  readRelationConfig,
   readViewConfig,
   readViewLayout,
+  requireLinkTargets,
   requireNoCopyOptions,
   validateAddPropertyInput,
   validateBulkRowItems,
@@ -47,6 +49,7 @@ import {
   withRowTimes,
 } from './database-rows.js';
 import type {
+  CreateDatabasePropertyInput,
   CreatedDatabaseDto,
   DatabaseGrantDto,
   DatabasePropertyDto,
@@ -61,7 +64,9 @@ import type {
   ListRowsQuery,
   ListRowsResult,
   ListRowsSort,
+  RelationValueDto,
   RowChange,
+  RowLinks,
   RowTimes,
   RowValues,
   ValidatedListRowsFilter,
@@ -90,6 +95,7 @@ type RowRec = Rec & {
   pageId: string;
   values: RowValues;
   times: RowTimes;
+  links: RowLinks;
 };
 type SortableRow = Pick<RowRec, 'id' | 'values'>;
 type ViewRec = Rec & {
@@ -105,7 +111,7 @@ export type InMemoryDatabaseRowsSnapshot = {
   dataSources: DsRec[];
   properties: PropRec[];
   pages: PageRec[];
-  rows: Omit<RowRec, 'times'>[];
+  rows: Omit<RowRec, 'times' | 'links'>[];
 };
 export type InMemoryDatabaseRowsStore = DatabaseRowsStore & {
   snapshot(): InMemoryDatabaseRowsSnapshot;
@@ -279,9 +285,72 @@ export function createInMemoryDatabaseRowsStore(
     return new Map((propsByDs.get(key(wsId, dsId)) ?? []).map((p) => [p.name, p.type]));
   }
 
-  /** The row as it is answered. Its stored values never include those of the time columns. */
-  function answered(row: RowRec, types = typeMap(row.workspaceId, row.dataSourceId)): RowRec {
-    return { ...row, values: withRowTimes(row.values, types, row.times) };
+  /** The data source of a relation column and whether the user may see its rows. */
+  function relationTarget(
+    userId: string,
+    row: Pick<RowRec, 'workspaceId' | 'dataSourceId'>,
+    name: string,
+  ) {
+    const ws = row.workspaceId;
+    const column = (propsByDs.get(key(ws, row.dataSourceId)) ?? []).find((p) => p.name === name);
+    const config = readRelationConfig(column?.config);
+    const target = config && dataSources.get(key(ws, config.dataSourceId));
+    const open = target !== undefined && levelOf(userId, ws, target.databaseId) !== 'none';
+    return { config, open };
+  }
+
+  /** Row pages have no grants here, so the rows of a data source are all visible or all hidden. */
+  function relationValue(userId: string, row: RowRec, name: string): RelationValueDto {
+    const links = row.links.get(name) ?? [];
+    if (!relationTarget(userId, row, name).open) return { items: [], hiddenCount: links.length };
+    const items = links.map((rowId) => {
+      const pageId = rows.get(key(row.workspaceId, rowId))?.pageId ?? '';
+      return { rowId, title: pages.get(key(row.workspaceId, pageId))?.title ?? '' };
+    });
+    return { items, hiddenCount: 0 };
+  }
+
+  /** The row as it is answered. Its stored values have neither times nor links. */
+  function answered(
+    userId: string,
+    row: RowRec,
+    types = typeMap(row.workspaceId, row.dataSourceId),
+  ): RowRec {
+    const links = [...types]
+      .filter(([, type]) => type === 'relation')
+      .map(([name]) => [name, relationValue(userId, row, name)] as const);
+    const values = withRowTimes(row.values, types, row.times);
+    return { ...row, values: { ...values, ...Object.fromEntries(links) } };
+  }
+
+  /** Checks changed links and returns all links of the row. Hidden links always stay. */
+  function changedLinks(
+    userId: string,
+    row: Pick<RowRec, 'workspaceId' | 'dataSourceId' | 'links'>,
+    changed: RowLinks = new Map(),
+  ): RowLinks {
+    const next = new Map(row.links);
+    for (const [name, rowIds] of changed) {
+      const { config, open } = relationTarget(userId, row, name);
+      const hidden = open ? [] : (row.links.get(name) ?? []);
+      requireLinkTargets(name, config, rowIds, hidden.length, (id) =>
+        open ? rows.get(key(row.workspaceId, id))?.dataSourceId : undefined,
+      );
+      next.set(name, [...hidden, ...rowIds]);
+    }
+    return next;
+  }
+
+  /** The relation columns of a request may lead only to data sources that the caller may read. */
+  function requireRelationTargets(
+    userId: string,
+    ws: string,
+    properties: readonly CreateDatabasePropertyInput[],
+  ): void {
+    for (const { type, config } of properties) {
+      const target = type === 'relation' ? readRelationConfig(config) : undefined;
+      if (target !== undefined) requireDs(userId, ws, target.dataSourceId, 'read');
+    }
   }
 
   /** Every change of a stored row goes through here, so none forgets the time. */
@@ -332,9 +401,9 @@ export function createInMemoryDatabaseRowsStore(
   }
 
   function insertRow(
-    ws: string,
-    ds: string,
+    [userId, ws, ds]: readonly [userId: string, ws: string, ds: string],
     { values, pageTitle }: ValidatedRowValues,
+    links: RowLinks,
   ): DatabaseRowDto {
     const pageId = nextId((x) => pages.has(key(ws, x)));
     const id = nextId((x) => x === pageId || rows.has(key(ws, x)));
@@ -355,17 +424,24 @@ export function createInMemoryDatabaseRowsStore(
       pageId,
       values: structuredClone(values),
       times: { created_time: time, last_edited_time: time },
+      links,
     };
     rows.set(key(ws, id), row);
-    return toRowDto(answered(row));
+    return toRowDto(answered(userId, row));
   }
 
-  function storeRowChange(row: RowRec, change: RowChange, time: string): DatabaseRowDto {
+  /** `row` has its new links already, because they are checked before anything is stored. */
+  function storeRowChange(
+    userId: string,
+    row: RowRec,
+    change: RowChange,
+    time: string,
+  ): DatabaseRowDto {
     const pageKey = key(row.workspaceId, row.pageId);
     const page = pages.get(pageKey);
     if (change.pageTitle !== undefined && page !== undefined)
       pages.set(pageKey, { ...page, title: change.pageTitle });
-    return toRowDto(answered(editRow(row, structuredClone(change.values), time)));
+    return toRowDto(answered(userId, editRow(row, structuredClone(change.values), time)));
   }
 
   /** `gone` holds the pages that the same request deletes before this one. */
@@ -379,24 +455,34 @@ export function createInMemoryDatabaseRowsStore(
   function removeRow(row: RowRec): void {
     rows.delete(key(row.workspaceId, row.id));
     pages.delete(key(row.workspaceId, row.pageId));
+    for (const [rowKey, other] of rows) {
+      if (other.workspaceId !== row.workspaceId) continue;
+      if (![...other.links.values()].some((rowIds) => rowIds.includes(row.id))) continue;
+      const left = [...other.links].map(
+        ([name, rowIds]) => [name, rowIds.filter((id) => id !== row.id)] as const,
+      );
+      rows.set(rowKey, { ...other, links: new Map(left) });
+    }
   }
 
   function selectRows(
-    ws: string,
-    ds: string,
+    [userId, ws, ds]: readonly [userId: string, ws: string, ds: string],
     filters: readonly ValidatedListRowsFilter[],
     sorts: readonly ListRowsSort[],
   ): RowRec[] {
     const types = typeMap(ws, ds);
     return [...rows.values()]
       .filter((r) => r.workspaceId === ws && r.dataSourceId === ds)
-      .map((r) => answered(r, types))
+      .map((r) => answered(userId, r, types))
       .filter((r) => filters.every((filter) => matchesValidatedFilter(r.values, filter)))
       .sort((a, b) => compareRows(a, b, sorts));
   }
 
-  function readRows(ws: string, ds: string, query: ValidatedViewRowsQuery): ListRowsResult {
-    return cutPage(selectRows(ws, ds, query.filters, query.sorts), query.page);
+  function readRows(
+    target: readonly [userId: string, ws: string, ds: string],
+    query: ValidatedViewRowsQuery,
+  ): ListRowsResult {
+    return cutPage(selectRows(target, query.filters, query.sorts), query.page);
   }
 
   function storedQuery(
@@ -429,6 +515,7 @@ export function createInMemoryDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const input = validateCreateDatabaseInput(body);
       await requireMembership(userId, ws);
+      requireRelationTargets(userId, ws, input.properties);
       const id = nextId((x) => databases.has(key(ws, x)));
       const dsId = nextId((x) => x === id || dataSources.has(key(ws, x)));
       const properties = input.properties.map((p, position): PropRec => {
@@ -449,7 +536,9 @@ export function createInMemoryDatabaseRowsStore(
         throw new NotNoteError('invalid_body', 'values must be a plain object');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'edit');
-      return insertRow(ws, ds, validateRowValues(values, typeMap(ws, ds)));
+      const valid = validateRowValues(values, typeMap(ws, ds));
+      const empty = { workspaceId: ws, dataSourceId: ds, links: new Map() };
+      return insertRow([userId, ws, ds], valid, changedLinks(userId, empty, valid.links));
     },
 
     async duplicateRow(userId, wsId, dsId, rowId, body?: unknown) {
@@ -460,7 +549,8 @@ export function createInMemoryDatabaseRowsStore(
       requireDs(userId, ws, ds, 'edit');
       const original = requireRow(ws, ds, rid);
       requireNoCopyOptions(body);
-      return insertRow(ws, ds, copyRowValues(original.values, typeMap(ws, ds)));
+      const copy = copyRowValues(original.values, typeMap(ws, ds));
+      return insertRow([userId, ws, ds], copy, original.links);
     },
 
     async bulkAddRows(userId, wsId, dsId, body: unknown) {
@@ -469,10 +559,12 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'edit');
       const validatedItems = validateBulkRowItems(body, typeMap(ws, ds));
+      const empty = { workspaceId: ws, dataSourceId: ds, links: new Map() };
+      const newLinks = validatedItems.map(({ links }) => changedLinks(userId, empty, links));
       const staged: { row: RowRec; page: PageRec }[] = [];
       const time = now();
       const reservedIds = new Set<string>();
-      for (const vi of validatedItems) {
+      for (const [index, vi] of validatedItems.entries()) {
         const pageId = nextId((x) => pages.has(key(ws, x)) || reservedIds.has(x));
         reservedIds.add(pageId);
         const id = nextId((x) => x === pageId || rows.has(key(ws, x)) || reservedIds.has(x));
@@ -492,6 +584,7 @@ export function createInMemoryDatabaseRowsStore(
             pageId,
             values: structuredClone(vi.values),
             times: { created_time: time, last_edited_time: time },
+            links: newLinks[index] ?? new Map(),
           },
         });
       }
@@ -501,7 +594,7 @@ export function createInMemoryDatabaseRowsStore(
       for (const { page, row } of staged) {
         pages.set(key(ws, page.id), page);
         rows.set(key(ws, row.id), row);
-        created.push(toRowDto(answered(row)));
+        created.push(toRowDto(answered(userId, row)));
       }
       return created;
     },
@@ -515,8 +608,9 @@ export function createInMemoryDatabaseRowsStore(
       const existing = requireRow(ws, ds, rid);
       const patch = parseRowPatchBody(body);
       const change = mergeRowPatch(existing.values, patch, typeMap(ws, ds));
+      const links = changedLinks(userId, existing, change.links);
       storeNewOptions(ws, ds, [patch]);
-      return storeRowChange(existing, change, now());
+      return storeRowChange(userId, { ...existing, links }, change, now());
     },
 
     async bulkUpdateRows(userId, wsId, dsId, body: unknown) {
@@ -529,13 +623,14 @@ export function createInMemoryDatabaseRowsStore(
       const changes = items.map(({ rowId, patch }, index) =>
         atBulkItem(index, () => {
           const row = requireRow(ws, ds, rowId);
-          return { row, change: mergeRowPatch(row.values, patch, types) };
+          const change = mergeRowPatch(row.values, patch, types);
+          return { row: { ...row, links: changedLinks(userId, row, change.links) }, change };
         }),
       );
       const patches = items.map((item) => item.patch);
       storeNewOptions(ws, ds, patches);
       const time = now();
-      return changes.map(({ row, change }) => storeRowChange(row, change, time));
+      return changes.map(({ row, change }) => storeRowChange(userId, row, change, time));
     },
 
     async deleteRow(userId, wsId, dsId, rowId) {
@@ -572,7 +667,7 @@ export function createInMemoryDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
-      return toRowDto(answered(requireRow(ws, ds, rid)));
+      return toRowDto(answered(userId, requireRow(ws, ds, rid)));
     },
 
     async listRows(userId, wsId, dsId, query: ListRowsQuery) {
@@ -581,7 +676,10 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
       const { filter, sort, page } = validateListRowsQuery(typeMap(ws, ds), query);
-      return cutPage(selectRows(ws, ds, filter ? [filter] : [], sort ? [sort] : []), page);
+      return cutPage(
+        selectRows([userId, ws, ds], filter ? [filter] : [], sort ? [sort] : []),
+        page,
+      );
     },
 
     async listDatabases(userId, wsId) {
@@ -676,7 +774,7 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
       const query = storedQuery([ws, ds, vid], page);
-      const result = readRows(ws, ds, query);
+      const result = readRows([userId, ws, ds], query);
       return query.page === undefined ? result.rows : result;
     },
 
@@ -685,7 +783,7 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
-      return readRows(ws, ds, validateRowsQuery(typeMap(ws, ds), query));
+      return readRows([userId, ws, ds], validateRowsQuery(typeMap(ws, ds), query));
     },
 
     async countRows(userId, wsId, dsId, source) {
@@ -701,7 +799,7 @@ export function createInMemoryDatabaseRowsStore(
         'viewId' in wanted
           ? storedQuery([ws, ds, wanted.viewId]).filters
           : validateRowCountFilters(typeMap(ws, ds), wanted.filters);
-      return selectRows(ws, ds, filters, []).length;
+      return selectRows([userId, ws, ds], filters, []).length;
     },
 
     async createView(userId, wsId, dsId, body: unknown) {
@@ -820,6 +918,7 @@ export function createInMemoryDatabaseRowsStore(
         );
       if (input.type === 'title' && list.some((p) => p.type === 'title'))
         throw new NotNoteError('invalid_body', 'Data source already has a title property');
+      requireRelationTargets(userId, ws, [input]);
       let maxPosition = -1;
       for (const p of list) {
         if (p.position > maxPosition) maxPosition = p.position;
@@ -880,11 +979,13 @@ export function createInMemoryDatabaseRowsStore(
         list.map((p) => ({ ...p, name: newName(p.name) })),
       );
       const time = now();
-      for (const row of rows.values()) {
+      for (const [rowKey, row] of rows) {
         if (row.workspaceId !== ws || row.dataSourceId !== ds) continue;
+        const links = [...row.links].map(([prop, rowIds]) => [newName(prop), rowIds] as const);
+        rows.set(rowKey, { ...row, links: new Map(links) });
         if (!Object.hasOwn(row.values, propertyName)) continue;
         const values = Object.entries(row.values).map(([prop, v]) => [newName(prop), v] as const);
-        editRow(row, Object.fromEntries(values), time);
+        editRow({ ...row, links: new Map(links) }, Object.fromEntries(values), time);
       }
       for (const [viewKey, view] of views) {
         if (view.workspaceId !== ws || view.dataSourceId !== ds) continue;
@@ -975,11 +1076,13 @@ export function createInMemoryDatabaseRowsStore(
           .map((p, position) => ({ ...p, position })),
       );
       const time = now();
-      for (const row of rows.values()) {
+      for (const [rowKey, row] of rows) {
         if (row.workspaceId !== ws || row.dataSourceId !== ds) continue;
+        const links = new Map([...row.links].filter(([prop]) => prop !== propertyName));
+        rows.set(rowKey, { ...row, links });
         if (!Object.hasOwn(row.values, propertyName)) continue;
         const values = Object.entries(row.values).filter(([prop]) => prop !== propertyName);
-        editRow(row, Object.fromEntries(values), time);
+        editRow({ ...row, links }, Object.fromEntries(values), time);
       }
       for (const [viewKey, view] of views) {
         const { layout } = view.config;
