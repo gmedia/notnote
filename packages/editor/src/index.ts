@@ -884,6 +884,14 @@ export type {
 } from './csv-table.js';
 export { documentToBlocks } from './document-blocks.js';
 export type { DocumentBlocks } from './document-blocks.js';
+export { documentToText, findSnippets } from './document-text.js';
+export type {
+  DocumentText,
+  DocumentTextOptions,
+  Snippet,
+  SnippetHit,
+  SnippetOptions,
+} from './document-text.js';
 export { markdownToBlocks } from './markdown-blocks.js';
 export { COLOR_NAMES, isInlineColor, isSafeLink, webUrl } from './rich-text.js';
 export type { ColorName, InlineColor } from './rich-text.js';

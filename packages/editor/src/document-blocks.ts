@@ -13,7 +13,7 @@ export interface DocumentBlocks {
   readonly unsupported: ReadonlyMap<string, number>;
 }
 
-interface DocumentNode {
+export interface DocumentNode {
   readonly type: string;
   readonly text: string;
   readonly attrs: Readonly<Record<string, unknown>>;
@@ -75,7 +75,7 @@ const ANNOTATION_MARKS: ReadonlyMap<string, Partial<RichTextAnnotations>> = new 
   ['code', { code: true }],
 ]);
 
-const TEXT_BLOCKS: ReadonlySet<string> = new Set(['paragraph', 'heading', 'codeBlock']);
+export const TEXT_BLOCKS: ReadonlySet<string> = new Set(['paragraph', 'heading', 'codeBlock']);
 
 /** Blocks without content. The attributes hold what a reader sees. */
 const LEAF_BLOCKS: ReadonlySet<string> = new Set(['image', 'bookmark', 'file', 'childPage']);
@@ -108,9 +108,7 @@ const KNOWN_BLOCKS: ReadonlySet<string> = new Set([
  * `unsupported`. Throws `invalid_document` when the value is not a document.
  */
 export function documentToBlocks(document: unknown): DocumentBlocks {
-  const root = readNode(document);
-  if (root.type !== 'doc') throw invalidDocument('The type of a document must be "doc"');
-
+  const root = readDocument(document);
   const blocks: MarkdownBlock[] = [];
   const unsupported: Counts = new Map();
   const stack: BlockFrame[] = [];
@@ -239,7 +237,13 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function readNode(value: unknown): DocumentNode {
+export function readDocument(value: unknown): DocumentNode {
+  const root = readNode(value);
+  if (root.type !== 'doc') throw invalidDocument('The type of a document must be "doc"');
+  return root;
+}
+
+export function readNode(value: unknown): DocumentNode {
   if (!isRecord(value) || typeof value.type !== 'string') {
     throw invalidDocument('Every node must be an object with a type');
   }
@@ -261,7 +265,7 @@ function readNode(value: unknown): DocumentNode {
   };
 }
 
-function textOf(value: unknown): string {
+export function textOf(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
@@ -300,12 +304,12 @@ function isInlineType(type: string): boolean {
   return type === 'text' || type === 'hardBreak';
 }
 
-function hasInlineNode(nodes: readonly unknown[]): boolean {
+export function hasInlineNode(nodes: readonly unknown[]): boolean {
   return nodes.some((node) => isInlineType(readNode(node).type));
 }
 
 /** An unknown node is inline when it has a text itself or stands next to text without blocks. */
-function isInline({ type, text, content }: DocumentNode, nextToText: boolean): boolean {
+export function isInline({ type, text, content }: DocumentNode, nextToText: boolean): boolean {
   if (isInlineType(type)) return true;
   if (KNOWN_BLOCKS.has(type)) return false;
   return text !== '' || (nextToText && !content.some((node) => isKnownBlock(readNode(node))));
@@ -321,12 +325,20 @@ function headingType(level: unknown): 'heading1' | 'heading2' | 'heading3' | 'he
   return level >= 3 ? 'heading3' : 'heading2';
 }
 
+export function readMark(value: unknown): {
+  readonly type: string;
+  readonly attrs?: unknown;
+} {
+  if (!isRecord(value) || typeof value.type !== 'string') {
+    throw invalidDocument('Every mark must be an object with a type');
+  }
+  return { type: value.type, attrs: value.attrs };
+}
+
 function readFormat({ marks }: DocumentNode, outer: Format, unsupported: Counts): Format {
   let { annotations, link } = outer;
-  for (const mark of marks) {
-    if (!isRecord(mark) || typeof mark.type !== 'string') {
-      throw invalidDocument('Every mark must be an object with a type');
-    }
+  for (const value of marks) {
+    const mark = readMark(value);
     const annotation = ANNOTATION_MARKS.get(mark.type);
     const href = mark.type === 'link' && isRecord(mark.attrs) ? mark.attrs.href : undefined;
     if (annotation !== undefined) {
