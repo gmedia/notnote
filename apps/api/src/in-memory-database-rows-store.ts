@@ -3,6 +3,16 @@ import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
+  addOptions,
+  hasAllOptions,
+  optionsInRows,
+  optionsInValue,
+  parsePropertyConfigBody,
+  readPropertyConfig,
+  readsOptionsFromRows,
+  removedOptions,
+} from './database-rows.js';
+import {
   atBulkItem,
   copyRowValues,
   isDatabaseGrantLevel,
@@ -246,6 +256,29 @@ export function createInMemoryDatabaseRowsStore(
     return new Map((propsByDs.get(key(wsId, dsId)) ?? []).map((p) => [p.name, p.type]));
   }
 
+  /** The complete column. `config` is what was stored; without options, they are read from the rows. */
+  function propertyDto({ name, type, position, config, ...rec }: PropRec) {
+    const used = [...(readsOptionsFromRows(type, config) ? rows.values() : [])]
+      .filter((r) => r.workspaceId === rec.workspaceId && r.dataSourceId === rec.dataSourceId)
+      .flatMap((r) => (Object.hasOwn(r.values, name) ? optionsInValue(r.values[name]) : []));
+    return { name, type, position, config: readPropertyConfig(type, config, used) };
+  }
+
+  /** Must run before the values are stored, because the options that were in use before come first. */
+  function storeNewOptions(ws: string, ds: string, values: readonly RowValues[]): void {
+    const wanted = optionsInRows(typeMap(ws, ds), values);
+    if (wanted.size === 0) return;
+    propsByDs.set(
+      key(ws, ds),
+      (propsByDs.get(key(ws, ds)) ?? []).map((p) => {
+        const names = wanted.get(p.name);
+        return names === undefined || hasAllOptions(p.config, names)
+          ? p
+          : { ...p, config: addOptions(propertyDto(p).config, names) };
+      }),
+    );
+  }
+
   function requireRow(ws: string, ds: string, rowId: string): RowRec {
     const row = rows.get(key(ws, rowId));
     if (row === undefined || row.workspaceId !== ws || row.dataSourceId !== ds)
@@ -260,6 +293,7 @@ export function createInMemoryDatabaseRowsStore(
   ): DatabaseRowDto {
     const pageId = nextId((x) => pages.has(key(ws, x)));
     const id = nextId((x) => x === pageId || rows.has(key(ws, x)));
+    storeNewOptions(ws, ds, [values]);
     const page: PageRec = {
       id: pageId,
       workspaceId: ws,
@@ -343,7 +377,7 @@ export function createInMemoryDatabaseRowsStore(
     const properties = (propsByDs.get(key(ws, dataSourceId)) ?? [])
       .slice()
       .sort((a, b) => a.position - b.position)
-      .map((p) => ({ name: p.name, type: p.type, position: p.position }));
+      .map(propertyDto);
     return { id: d.id, dataSourceId, title: d.title, properties };
   }
 
@@ -354,15 +388,15 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       const id = nextId((x) => databases.has(key(ws, x)));
       const dsId = nextId((x) => x === id || dataSources.has(key(ws, x)));
-      const properties = input.properties.map((p, position) => ({ ...p, position }));
+      const properties = input.properties.map((p, position): PropRec => {
+        return { config: {}, ...p, position, workspaceId: ws, dataSourceId: dsId };
+      });
       databases.set(key(ws, id), { id, workspaceId: ws, title: input.title });
       const dsRec: DsRec = { id: dsId, workspaceId: ws, databaseId: id, title: input.title };
       dataSources.set(key(ws, dsId), dsRec);
-      propsByDs.set(
-        key(ws, dsId),
-        properties.map((p) => ({ ...p, workspaceId: ws, dataSourceId: dsId })),
-      );
-      return { id, dataSourceId: dsId, title: input.title, properties };
+      propsByDs.set(key(ws, dsId), properties);
+      const dtos = properties.map(propertyDto);
+      return { id, dataSourceId: dsId, title: input.title, properties: dtos };
     },
 
     async addRow(userId, wsId, dsId, values) {
@@ -416,6 +450,8 @@ export function createInMemoryDatabaseRowsStore(
           },
         });
       }
+      const newValues = validatedItems.map((item) => item.values);
+      storeNewOptions(ws, ds, newValues);
       const created: DatabaseRowDto[] = [];
       for (const { page, row } of staged) {
         pages.set(key(ws, page.id), page);
@@ -433,7 +469,9 @@ export function createInMemoryDatabaseRowsStore(
       requireDs(userId, ws, ds, 'edit');
       const existing = requireRow(ws, ds, rid);
       const patch = parseRowPatchBody(body);
-      return storeRowChange(existing, mergeRowPatch(existing.values, patch, typeMap(ws, ds)));
+      const change = mergeRowPatch(existing.values, patch, typeMap(ws, ds));
+      storeNewOptions(ws, ds, [patch]);
+      return storeRowChange(existing, change);
     },
 
     async bulkUpdateRows(userId, wsId, dsId, body: unknown) {
@@ -442,12 +480,15 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'edit');
       const types = typeMap(ws, ds);
-      const changes = parseBulkRowPatches(body).map(({ rowId, patch }, index) =>
+      const items = parseBulkRowPatches(body);
+      const changes = items.map(({ rowId, patch }, index) =>
         atBulkItem(index, () => {
           const row = requireRow(ws, ds, rowId);
           return { row, change: mergeRowPatch(row.values, patch, types) };
         }),
       );
+      const patches = items.map((item) => item.patch);
+      storeNewOptions(ws, ds, patches);
       return changes.map(({ row, change }) => storeRowChange(row, change));
     },
 
@@ -737,11 +778,12 @@ export function createInMemoryDatabaseRowsStore(
         name: input.name,
         type: input.type,
         position: maxPosition + 1,
+        config: input.config ?? {},
         workspaceId: ws,
         dataSourceId: ds,
       };
       propsByDs.set(key(ws, ds), [...list, rec]);
-      return { name: rec.name, type: rec.type, position: rec.position };
+      return propertyDto(rec);
     },
 
     async reorderProperties(userId, wsId, dsId, body: unknown) {
@@ -763,7 +805,7 @@ export function createInMemoryDatabaseRowsStore(
         );
       }
       propsByDs.set(key(ws, ds), reordered);
-      return reordered.map((p) => ({ name: p.name, type: p.type, position: p.position }));
+      return reordered.map(propertyDto);
     },
 
     async renameProperty(userId, wsId, dsId, propertyName, body: unknown) {
@@ -775,11 +817,7 @@ export function createInMemoryDatabaseRowsStore(
       const list = propsByDs.get(key(ws, ds)) ?? [];
       const current = list.find((p) => p.name === propertyName);
       if (current === undefined) throw new NotNoteError('property_not_found', 'Property not found');
-      const renamed: DatabasePropertyDto = {
-        name,
-        type: current.type,
-        position: current.position,
-      };
+      const renamed: DatabasePropertyDto = { ...propertyDto(current), name };
       if (name === propertyName) return renamed;
       if (list.some((p) => p.name === name))
         throw new NotNoteError(
@@ -805,6 +843,49 @@ export function createInMemoryDatabaseRowsStore(
         views.set(viewKey, { ...view, config });
       }
       return renamed;
+    },
+
+    async updatePropertyConfig(userId, wsId, dsId, propertyName, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'edit');
+      const list = propsByDs.get(key(ws, ds)) ?? [];
+      const current = list.find((p) => p.name === propertyName);
+      if (current === undefined) throw new NotNoteError('property_not_found', 'Property not found');
+      const { config, renames, removeFromRows } = parsePropertyConfigBody(current.type, body);
+      const removed = new Set<unknown>(
+        removedOptions(propertyDto(current).config, config, renames),
+      );
+      const ownRows = [...rows].filter(([, r]) => r.workspaceId === ws && r.dataSourceId === ds);
+      const used = ownRows.filter(([, row]) => Object.hasOwn(row.values, propertyName));
+      const usesRemoved = ([, row]: readonly [string, RowRec]): boolean =>
+        optionsInValue(row.values[propertyName]).some((name) => removed.has(name));
+      if (!removeFromRows && used.some(usesRemoved))
+        throw new NotNoteError('option_in_use', 'Rows still use an option that would be removed');
+      const newName = (value: unknown): unknown =>
+        typeof value === 'string' ? (renames.get(value) ?? value) : value;
+      for (const [rowKey, row] of used) {
+        const { [propertyName]: old, ...values } = row.values;
+        if (Array.isArray(old))
+          values[propertyName] = old.filter((item) => !removed.has(item)).map(newName);
+        else if (!removed.has(old)) values[propertyName] = newName(old);
+        rows.set(rowKey, { ...row, values });
+      }
+      for (const [viewKey, view] of views) {
+        if (view.workspaceId !== ws || view.dataSourceId !== ds) continue;
+        const filters = view.config.filters.map((f) => {
+          const value = f.value === undefined ? undefined : renames.get(f.value);
+          return f.prop === propertyName && value !== undefined ? { ...f, value } : f;
+        });
+        views.set(viewKey, { ...view, config: { ...view.config, filters } });
+      }
+      const updated: PropRec = { ...current, config };
+      propsByDs.set(
+        key(ws, ds),
+        list.map((p) => (p === current ? updated : p)),
+      );
+      return propertyDto(updated);
     },
 
     async deleteProperty(userId, wsId, dsId, propertyName) {
@@ -847,7 +928,7 @@ export function createInMemoryDatabaseRowsStore(
       return (propsByDs.get(key(ws, ds)) ?? [])
         .slice()
         .sort((a, b) => (a.position !== b.position ? a.position - b.position : cmp(a.name, b.name)))
-        .map((p) => ({ name: p.name, type: p.type, position: p.position }));
+        .map(propertyDto);
     },
 
     async putDatabaseGrant(userId, wsId, databaseId, targetUserId, level) {

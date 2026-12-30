@@ -4,6 +4,13 @@ import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
+  addColumnConfigs,
+  addConfigs,
+  changePropertyConfig,
+  storeNewOptions,
+  writeConfig,
+} from './postgres-property-config.js';
+import {
   DATABASE_PROPERTY_TYPES,
   atBulkItem,
   attachRawViewConfigJson,
@@ -553,9 +560,14 @@ export function createPostgresDatabaseRowsStore(
         const dataSourceId = oneId(dsRes.rows);
         for (const [position, p] of input.properties.entries()) {
           await client.query(INSERT_PROPERTY_SQL, [ws, dataSourceId, p.name, p.type, position]);
+          await writeConfig(client, [ws, dataSourceId, p.name], p.config);
         }
-        const properties = input.properties.map((p, position) => ({ ...p, position }));
-        return { id: databaseId, dataSourceId, title: input.title, properties };
+        const properties = input.properties.map(({ name, type }, position) => {
+          return { name, type, position };
+        });
+        const database = { id: databaseId, dataSourceId, title: input.title, properties };
+        await addConfigs(client, [ws, userId], [database]);
+        return database;
       });
     },
 
@@ -566,7 +578,9 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
         await shareColumns(client, [ws, ds], 'insert');
-        const valid = validateRowValues(values, await dsProps(client, [ws, ds, userId], 'edit'));
+        const types = await dsProps(client, [ws, ds, userId], 'edit');
+        const valid = validateRowValues(values, types);
+        await storeNewOptions(client, [ws, ds, userId], types, [valid.values]);
         return insertRow(client, [ws, ds], valid);
       });
     },
@@ -581,7 +595,9 @@ export function createPostgresDatabaseRowsStore(
         const types = await dsProps(client, [ws, ds, userId], 'edit');
         const original = await visibleRow(client, [ws, ds, rid, userId]);
         requireNoCopyOptions(body);
-        return insertRow(client, [ws, ds], copyRowValues(original.values, types));
+        const copy = copyRowValues(original.values, types);
+        await storeNewOptions(client, [ws, ds, userId], types, [copy.values]);
+        return insertRow(client, [ws, ds], copy);
       });
     },
 
@@ -593,6 +609,8 @@ export function createPostgresDatabaseRowsStore(
         await shareColumns(client, [ws, ds], 'insert');
         const types = await dsProps(client, [ws, ds, userId], 'edit');
         const validatedItems = validateBulkRowItems(body, types);
+        const newValues = validatedItems.map((item) => item.values);
+        await storeNewOptions(client, [ws, ds, userId], types, newValues);
         const created: DatabaseRowDto[] = [];
         for (const valid of validatedItems) created.push(await insertRow(client, [ws, ds], valid));
         return created;
@@ -611,7 +629,9 @@ export function createPostgresDatabaseRowsStore(
         const currentRow = locked.rows[0];
         if (currentRow === undefined) throw new NotNoteError('row_not_found', 'Row not found');
         await requireRowEdit(client, [ws, String(currentRow.page_id).toLowerCase(), userId]);
-        const change = mergeRowPatch(currentRow.values, parseRowPatchBody(body), types);
+        const patch = parseRowPatchBody(body);
+        const change = mergeRowPatch(currentRow.values, patch, types);
+        await storeNewOptions(client, [ws, ds, userId], types, [patch]);
         return storeRowChange(client, [ws, ds, rid], change);
       });
     },
@@ -632,6 +652,8 @@ export function createPostgresDatabaseRowsStore(
             return { rowId, change: mergeRowPatch(row.values, patch, types) };
           }),
         );
+        const patches = items.map((item) => item.patch);
+        await storeNewOptions(client, [ws, ds, userId], types, patches);
         const updated: DatabaseRowDto[] = [];
         for (const { rowId, change } of changes)
           updated.push(await storeRowChange(client, [ws, ds, rowId], change));
@@ -721,7 +743,8 @@ export function createPostgresDatabaseRowsStore(
         const visible = dbsRes.rows.filter((r) => databaseAccessLevel(r.access_level) !== 'none');
         const dsRes = await client.query<DbRow>(LIST_DATA_SOURCES_SQL, [ws]);
         const propRes = await client.query<DbRow>(LIST_PROPERTIES_SQL, [ws]);
-        return toCreatedDatabaseDtos(visible, dsRes.rows, propRes.rows);
+        const databases = toCreatedDatabaseDtos(visible, dsRes.rows, propRes.rows);
+        return addConfigs(client, [ws, userId], databases);
       });
     },
 
@@ -731,7 +754,9 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
         const row = await findDatabase(client, SELECT_DATABASE_SQL, [ws, dbId, userId], 'read');
-        return databaseDto(client, ws, dbId, row);
+        const database = await databaseDto(client, ws, dbId, row);
+        await addConfigs(client, [ws, userId], [database]);
+        return database;
       });
     },
 
@@ -745,7 +770,9 @@ export function createPostgresDatabaseRowsStore(
         const storedTitle = validateRenameDatabaseTitle(body);
         await client.query(UPDATE_DATABASE_TITLE_SQL, [ws, dbId, storedTitle]);
         const row = await findDatabase(client, SELECT_DATABASE_SQL, target, 'edit');
-        return databaseDto(client, ws, dbId, row);
+        const database = await databaseDto(client, ws, dbId, row);
+        await addConfigs(client, [ws, userId], [database]);
+        return database;
       });
     },
 
@@ -988,7 +1015,10 @@ export function createPostgresDatabaseRowsStore(
         const insertedPosition = Number(row.position);
         if (!Number.isInteger(insertedPosition) || insertedPosition < 0)
           throw new Error('Bad inserted property position');
-        return { name: row.name, type: row.type, position: insertedPosition };
+        await writeConfig(client, [ws, ds, input.name], input.config);
+        const added = { name: row.name, type: row.type, position: insertedPosition };
+        await addColumnConfigs(client, [ws, ds, userId], [added]);
+        return added;
       });
     },
 
@@ -1000,6 +1030,7 @@ export function createPostgresDatabaseRowsStore(
         await member(client, ws, userId);
         await dsProps(client, [ws, ds, userId], 'edit');
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        await client.query(LOCK_DATA_SOURCE_SQL, [ws, ds]);
         const existing = await client.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
         const existingNames = new Set(existing.rows.map((row) => String(row.name)));
         if (names.length !== existingNames.size || names.some((name) => !existingNames.has(name))) {
@@ -1012,7 +1043,7 @@ export function createPostgresDatabaseRowsStore(
           await client.query(UPDATE_PROPERTY_POSITION_SQL, [ws, ds, position, name]);
         }
         const res = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
-        return toPropertyDtos(res.rows);
+        return addColumnConfigs(client, [ws, ds, userId], toPropertyDtos(res.rows));
       });
     },
 
@@ -1022,6 +1053,7 @@ export function createPostgresDatabaseRowsStore(
       const name = validateRenamePropertyName(body);
       return withWorkspaceTransaction(pool, ws, async (client) => {
         const { current, columns } = await lockProperty(client, [ws, ds, userId], propertyName);
+        await addColumnConfigs(client, [ws, ds, userId], [current]);
         if (name === propertyName) return current;
         if (columns.some((row) => row.name === name))
           throw new NotNoteError(
@@ -1033,6 +1065,16 @@ export function createPostgresDatabaseRowsStore(
         await client.query(RENAME_ROW_VALUES_KEY_SQL, params);
         await client.query(RENAME_VIEW_CONFIG_PROP_SQL, params);
         return { ...current, name };
+      });
+    },
+
+    async updatePropertyConfig(userId, wsId, dsId, propertyName, body: unknown) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        const { current } = await lockProperty(client, [ws, ds, userId], propertyName);
+        await addColumnConfigs(client, [ws, ds, userId], [current]);
+        return changePropertyConfig(client, [ws, ds], current, body);
       });
     },
 
@@ -1063,7 +1105,7 @@ export function createPostgresDatabaseRowsStore(
         await member(client, ws, userId);
         await dsProps(client, [ws, ds, userId], 'read');
         const res = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
-        return toPropertyDtos(res.rows);
+        return addColumnConfigs(client, [ws, ds, userId], toPropertyDtos(res.rows));
       });
     },
 

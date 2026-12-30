@@ -166,8 +166,10 @@ it('GET matches exact list item DTO and PATCH stores trimmed title visible in GE
     expect(Object.keys(single.json as object)).toEqual(DB_KEYS);
     expect(Object.keys(single.json as object).sort()).toEqual(DB_KEYS_SORTED);
     for (const pr of (single.json as CreatedDatabaseDto).properties) {
-      expect(Object.keys(pr).sort()).toEqual(['name', 'position', 'type']);
+      expect(Object.keys(pr).sort()).toEqual(['config', 'name', 'position', 'type']);
+      expect(pr.config).toEqual({});
     }
+    expect(d2.properties.map((pr) => pr.config)).toEqual([{}, { format: 'plain' }]);
 
     const patched = await api(u, 'PATCH', dbItemPath(ws, d1.id), ALICE, {
       title: '  Renamed DB  ',

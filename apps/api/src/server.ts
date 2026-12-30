@@ -91,6 +91,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   property_name_conflict: 409,
   property_not_found: 404,
   property_in_use: 409,
+  option_in_use: 409,
   title_property_required: 409,
   manager_required: 409,
   database_not_found: 404,
@@ -599,6 +600,22 @@ function matchRoute(pathname: string): MatchedRoute | null {
         shape: 'dataSourcePropertiesOrder',
         param: w,
         secondParam: ds,
+        allow: 'PUT',
+        methods: ['PUT'],
+      };
+  }
+  const configMatch =
+    /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/properties\/([^/]+)\/config$/.exec(
+      pathname,
+    );
+  if (configMatch !== null) {
+    const [, w, ds, name] = configMatch;
+    if (w !== undefined && ds !== undefined && name !== undefined)
+      return {
+        shape: 'dataSourceProperty',
+        param: w,
+        secondParam: ds,
+        thirdParam: name,
         allow: 'PUT',
         methods: ['PUT'],
       };
@@ -1625,10 +1642,19 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           response.end();
           return;
         }
-        const body = await readJsonObject(request, undefined, undefined, undefined, 'invalid_body');
+        const malformed = method === 'PUT' ? 'invalid_body' : 'invalid_json';
+        const limits = [undefined, undefined, undefined] as const;
+        const body = await readJsonObject(request, ...limits, 'invalid_body', malformed);
+        if (method === 'PUT') {
+          const change = databaseRowsStore.updatePropertyConfig;
+          if (!change) throw new NotNoteError('property_not_found', 'Property not found');
+          const target = [userId, workspaceId, dataSourceId, propertyName] as const;
+          sendJson(response, 200, await change.call(databaseRowsStore, ...target, body));
+          return;
+        }
         const renameProperty = databaseRowsStore.renameProperty;
         if (!renameProperty) throw new NotNoteError('property_not_found', 'Property not found');
-        const { name, type, position } = await renameProperty.call(
+        const { name, type, position, config } = await renameProperty.call(
           databaseRowsStore,
           userId,
           workspaceId,
@@ -1636,7 +1662,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           propertyName,
           body,
         );
-        sendJson(response, 200, { name, type, position });
+        sendJson(response, 200, { name, type, position, config });
         return;
       }
 

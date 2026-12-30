@@ -126,7 +126,7 @@ async function getProps(
   const list = (r.json as { properties: DatabasePropertyDto[] }).properties;
   expect(Array.isArray(list)).toBe(true);
   for (const item of list) {
-    expect(Object.keys(item).sort()).toEqual(PROP_KEYS);
+    expect(Object.keys(item).sort()).toEqual(['config', ...PROP_KEYS]);
   }
   return list;
 }
@@ -144,9 +144,9 @@ it('GET lists properties in position order across all 11 types including POST-ad
   const initial = await getProps(u, ws, ds);
   expect(initial.map((p) => p.type)).toContain('select');
   expect(initial).toEqual([
-    { name: 'Name', type: 'title', position: 0 },
-    { name: 'Score', type: 'number', position: 1 },
-    { name: 'Stage', type: 'select', position: 2 },
+    { name: 'Name', type: 'title', position: 0, config: {} },
+    { name: 'Score', type: 'number', position: 1, config: { format: 'plain' } },
+    { name: 'Stage', type: 'select', position: 2, config: { options: [] } },
   ]);
 
   const extra: PropInput[] = [
@@ -159,14 +159,16 @@ it('GET lists properties in position order across all 11 types including POST-ad
     { name: 'Mail', type: 'email' },
     { name: 'Tel', type: 'phone' },
   ];
+  const configs = [{}, {}, { options: [] }, { options: [] }, {}, {}, {}, {}];
   for (const [i, item] of extra.entries()) {
     const added = await api(u, 'POST', propPath(ws, ds), ALICE, item);
     expect(added.status, added.text).toBe(201);
-    expect(added.json).toEqual({ ...item, position: 3 + i });
+    expect(added.json).toEqual({ ...item, position: 3 + i, config: configs[i] });
   }
 
   const listed = await getProps(u, ws, ds);
-  const expected = [...db.properties, ...extra.map((p, i) => ({ ...p, position: 3 + i }))];
+  const added = extra.map((p, i) => ({ ...p, position: 3 + i, config: configs[i] }));
+  const expected = [...db.properties, ...added];
   expect(listed).toEqual(expected);
   expect(listed.map((p) => p.position)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   expect(new Set(listed.map((p) => p.type))).toEqual(new Set(DATABASE_PROPERTY_TYPES));
@@ -236,8 +238,8 @@ it('enforces membership before DS lookup, cross-workspace 404, UUID 400, 401, an
   }
 
   expect(await getProps(u, wsA, dsA)).toEqual([
-    { name: 'Name', type: 'title', position: 0 },
-    { name: 'SecretPropMarker', type: 'select', position: 1 },
+    { name: 'Name', type: 'title', position: 0, config: {} },
+    { name: 'SecretPropMarker', type: 'select', position: 1, config: { options: [] } },
   ]);
 });
 
@@ -276,7 +278,7 @@ it('GET never invokes the JSON body reader and handles absent optional store met
   });
   expect(statusAndBody.status, statusAndBody.text).toBe(200);
   expect(JSON.parse(statusAndBody.text)).toEqual({
-    properties: [{ name: 'Name', type: 'title', position: 0 }],
+    properties: [{ name: 'Name', type: 'title', position: 0, config: {} }],
   });
 
   const backing = createInMemoryDatabaseRowsStore();
@@ -309,15 +311,15 @@ it('in-memory listDataSourceProperties validates UUIDs, checks membership first,
 
   const first = await listFn.call(store, aliceId, wsA.toUpperCase(), db.dataSourceId.toUpperCase());
   expect(first).toEqual([
-    { name: 'Title', type: 'title', position: 0 },
-    { name: 'Stage', type: 'select', position: 1 },
+    { name: 'Title', type: 'title', position: 0, config: {} },
+    { name: 'Stage', type: 'select', position: 1, config: { options: [] } },
   ]);
   const item0 = first[0];
   if (item0 !== undefined) Object.assign(item0, { name: 'Mutated' });
   const second = await listFn.call(store, aliceId, wsA, db.dataSourceId);
   expect(second).toEqual([
-    { name: 'Title', type: 'title', position: 0 },
-    { name: 'Stage', type: 'select', position: 1 },
+    { name: 'Title', type: 'title', position: 0, config: {} },
+    { name: 'Stage', type: 'select', position: 1, config: { options: [] } },
   ]);
   expect(second[0]).not.toBe(first[0]);
 
