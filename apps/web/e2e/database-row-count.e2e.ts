@@ -129,6 +129,7 @@ test('shows the total of 205 rows, of a filter and of a view with two filters', 
   const config = { filters: RANGE, sorts: [] };
   const { id } = await seedPost<{ id: string }>(`${ui.path}/views`, { name: 'Range', config });
   await page.reload();
+  await openDatabases(page);
   await expect(total).toHaveText('Showing 200 of 205 rows');
   await control('Saved view').selectOption({ label: 'Range' });
   await button('Apply view').click();

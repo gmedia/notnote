@@ -121,11 +121,10 @@ test('exports typed blocks and unsaved text without a request', async ({ page })
   await expect(statusOf(page)).toHaveText('Saved');
   await expect(exportStatus(page)).toHaveText('');
 
-  // Saving moved the focus to its button.
   await editor.focus();
   await page.keyboard.type('new');
   await page.keyboard.press('ArrowLeft');
-  await expect(statusOf(page)).toHaveText('Unsaved changes');
+  await expect(statusOf(page)).toHaveAttribute('data-state', 'dirty');
   const sent = trackRequests(page);
   const shown = await editor.innerHTML();
   expect((await exportFile(page, 'Markdown')).text).toBe(markdownOf('a < b\n**c**new'));
@@ -136,7 +135,8 @@ test('exports typed blocks and unsaved text without a request', async ({ page })
     log.filter((line) => line.startsWith(action)).map((line) => line.slice(action.length));
   expect(urlsOf('revoke ')).toEqual(urlsOf('create '));
   expect(sent).toEqual([]);
-  await expect(statusOf(page)).toHaveText('Unsaved changes');
+  // Live sync may have stored the text by now. The export itself is never an error or a new load.
+  await expect(statusOf(page)).toHaveAttribute('data-state', /^(dirty|saving|saved)$/);
   expect(await editor.innerHTML()).toBe(shown);
 
   await expect(editor).toBeFocused();
@@ -152,7 +152,7 @@ test('exports an empty page, and names the file after an unusual title', async (
     text: htmlFile('Blocks', '<p></p>'),
   });
   await expect(editor).toHaveText('');
-  await expect(statusOf(page)).toHaveText('Ready');
+  await expect(statusOf(page)).toHaveAttribute('data-state', 'ready');
 
   const title = `Q1/Q2 "plan" 'b'`;
   const field = page.getByLabel('Page title', { exact: true });
@@ -186,7 +186,7 @@ test('waits for the content, and works for a member who may only read', async ({
     },
   );
   await openSeeded(page, { ...seed, owner: member.subject });
-  await expect(statusOf(page)).toHaveText('Loading content...');
+  await expect(statusOf(page)).toHaveAttribute('data-state', 'loading');
   for (const format of FORMATS) await expect(exportButton(page, format)).toBeDisabled();
   release();
   await expect(editorOf(page)).toHaveText('shared');

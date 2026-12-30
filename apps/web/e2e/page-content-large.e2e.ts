@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
-import { chooseWorkspace } from './shell-helpers.ts';
+import { chooseWorkspace, save } from './shell-helpers.ts';
 
 const ALICE = { authorization: 'Bearer stub:alice' };
 const UPDATES = /\/v1\/workspaces\/[^/]+\/pages\/[^/]+\/updates/;
@@ -77,8 +77,7 @@ test('a page above 1 MiB is saved step by step and opens with its whole text', a
   for (const text of steps) {
     const before = saves.length;
     await paste(page, text);
-    await page.getByRole('button', { name: 'Save content', exact: true }).click();
-    await expect(page.getByTestId('content-status')).toHaveText('Saved', { timeout: 20_000 });
+    await save(page, 20_000);
     requests.push(saves.length - before);
   }
   expect(requests.slice(0, 3)).toEqual([1, 1, 1]);

@@ -18,6 +18,7 @@ import {
 } from './editor-harness.ts';
 import type { SeededPage } from './editor-harness.ts';
 import { collabWsBaseUrl } from './stack-config.ts';
+import { choosePageOption, repeatPageOption } from './shell-helpers.ts';
 
 let seed: SeededPage;
 let contexts: BrowserContext[] = [];
@@ -133,13 +134,12 @@ test('undo and redo touch only the own changes', async ({ browser, request }) =>
   await b.keyboard.type(' second');
   await expect(lineOf(a, 1)).toHaveText('Bob: second');
 
-  const undo = a.getByRole('button', { name: 'Undo', exact: true });
-  while (await undo.isEnabled()) await undo.click();
+  await repeatPageOption(a, 'Undo');
   for (const page of [a, b]) {
     await expect(lineOf(page, 0)).toHaveText('Ann:');
     await expect(lineOf(page, 1)).toHaveText('Bob: second');
   }
-  await a.getByRole('button', { name: 'Redo', exact: true }).click();
+  await choosePageOption(a, 'Redo');
   await expect(lineOf(b, 0)).toHaveText(/^Ann: f/);
   await lineOf(b, 1).click();
   await b.keyboard.press('ControlOrMeta+z');
@@ -163,8 +163,7 @@ test('undo of a new block keeps what another person wrote in it', async ({ brows
   await b.keyboard.press('Enter');
   await b.keyboard.type('yours');
   await expect(editorOf(a)).toContainText('yours');
-  const undo = a.getByRole('button', { name: 'Undo', exact: true });
-  while (await undo.isEnabled()) await undo.click();
+  await repeatPageOption(a, 'Undo');
   for (const page of [a, b]) {
     await expect(editorOf(page)).toContainText('yours');
     await expect(editorOf(page)).not.toContainText('mine');

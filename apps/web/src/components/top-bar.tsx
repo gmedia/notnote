@@ -1,14 +1,12 @@
 import type { ReactElement, ReactNode, RefObject } from 'react';
 import { Icon } from './icons.js';
-import { Menu } from './menu.js';
+import { PageMenu } from './page-menu.js';
+import type { PageMenuProps } from './page-menu.js';
 
-export interface PageControls {
+export interface PageControls extends PageMenuProps {
   readonly shareRef: RefObject<HTMLButtonElement | null>;
   readonly isSharing: boolean;
   readonly onToggleShare: () => void;
-  readonly onRename: () => void;
-  readonly onMove: () => void;
-  readonly onDelete: () => void;
 }
 
 export interface TopBarProps {
@@ -18,26 +16,9 @@ export interface TopBarProps {
   readonly isInert: boolean;
   /** `null` unless a page is open. */
   readonly page: PageControls | null;
+  /** The editor shows the status of its edits in this element. */
+  readonly statusSlotRef: (element: HTMLDivElement | null) => void;
   readonly children: ReactNode;
-}
-
-function pageMenuItem(
-  id: string,
-  icon: 'pencil' | 'move' | 'trash',
-  label: string,
-  onSelect: () => void,
-) {
-  return {
-    id,
-    label: (
-      <>
-        <Icon name={icon} />
-        {label}
-      </>
-    ),
-    onSelect,
-    ...(icon === 'trash' ? { tone: 'danger' as const } : {}),
-  };
 }
 
 export function TopBar(props: TopBarProps): ReactElement {
@@ -56,7 +37,10 @@ export function TopBar(props: TopBarProps): ReactElement {
           <Icon name="sidebar" />
         </button>
       ) : null}
-      <div className="nn-crumbs">{props.children}</div>
+      <div className="nn-topbar-place">
+        <div className="nn-crumbs">{props.children}</div>
+        <div ref={props.statusSlotRef} className="nn-status-slot" />
+      </div>
       {page !== null ? (
         <div className="nn-page-controls">
           <button
@@ -70,16 +54,11 @@ export function TopBar(props: TopBarProps): ReactElement {
           >
             Share
           </button>
-          <Menu
-            label="Page options"
-            triggerLabel="Page options"
-            triggerClassName="nn-icon-button"
-            trigger={<Icon name="more" />}
-            items={[
-              pageMenuItem('rename', 'pencil', 'Rename', page.onRename),
-              pageMenuItem('move', 'move', 'Move to…', page.onMove),
-              pageMenuItem('delete', 'trash', 'Delete…', page.onDelete),
-            ]}
+          <PageMenu
+            editor={page.editor}
+            onRename={page.onRename}
+            onMove={page.onMove}
+            onDelete={page.onDelete}
           />
         </div>
       ) : null}

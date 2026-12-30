@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
+import { createPortal } from 'react-dom';
 import type { XmlFragment } from 'yjs';
 import type { Editor } from '@tiptap/core';
 import { isChangeOrigin } from '@tiptap/extension-collaboration';
@@ -23,17 +24,17 @@ import {
 import type { PendingContentSaveInput } from '../content-save-outbox.js';
 import { PageSaves } from '../page-saves.js';
 import { contentUnloadGuard } from '../unload-guard.js';
-import { isToolbarActionActive, runToolbarAction } from '../format-toolbar.js';
+import { Autosave } from '../autosave.js';
+import { createPageExit } from '../save-events.js';
+import { useOnline } from '../use-online.js';
 import { EDITOR_CSS } from '../editor/editor-styles.js';
 import { createPageEditor } from '../editor/page-editor.js';
 import { SchemaGuard } from '../editor/schema-guard.js';
 import type { Incompatibility } from '../editor/schema-guard.js';
-import { FormatToolbar } from './format-toolbar.js';
 import { EditorTools } from './editor/editor-tools.js';
-import { HistoryButtons } from './editor/history-buttons.js';
 import { PageReader } from './editor/page-reader.js';
 import { useEditorChanges } from './editor/use-editor.js';
-import { PageContentStatus } from './page-content-status.js';
+import { PageContentStatus, ReadOnlyNotice } from './page-content-status.js';
 import type { ContentStatus, ReadOnlyState } from './page-content-status.js';
 import { PageExport } from './page-export.js';
 
@@ -48,6 +49,11 @@ type Props = {
   readonly onReadDenied?: (pageId: string) => void;
   /** The user can no longer edit this page. It stays open, but read-only. */
   readonly onEditDenied?: () => void;
+  /** Where the status of the edits is shown. Without it, it is shown above the text. */
+  readonly statusSlot?: HTMLElement | null;
+  readonly onEditorChange?: (editor: Editor | null) => void;
+  /** The user moved up from the first line of the text. */
+  readonly onExitStart?: () => void;
 };
 /** A page that this version must not edit, because a newer one wrote it. */
 type NewerPage = { readonly reason: Incompatibility; readonly fragment: XmlFragment };
@@ -61,6 +67,9 @@ export function PageContentEditor({
   onLocalEdit,
   onReadDenied,
   onEditDenied,
+  statusSlot = null,
+  onEditorChange,
+  onExitStart,
 }: Props): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
@@ -71,6 +80,9 @@ export function PageContentEditor({
   onReadDeniedRef.current = onReadDenied;
   const onEditDeniedRef = useRef(onEditDenied);
   onEditDeniedRef.current = onEditDenied;
+  const onExitStartRef = useRef(onExitStart);
+  onExitStartRef.current = onExitStart;
+  const isOnline = useOnline();
   const [status, setStatus] = useState<ContentStatus>('loading');
   const [readOnly, setReadOnly] = useState<ReadOnlyState | null>(null);
   const [collabState, setCollabState] = useState<CollabStatus>('closed');
@@ -78,19 +90,23 @@ export function PageContentEditor({
   const collabTarget =
     rawCollabBase !== undefined && rawCollabBase.trim() !== '' ? rawCollabBase.trim() : null;
   const [loaded, setLoaded] = useState(false);
-  const [readingLog, setReadingLog] = useState(false);
   const [logRead, setLogRead] = useState(false);
   const [pageEditor, setPageEditor] = useState<Editor | null>(null);
   const [newerPage, setNewerPage] = useState<NewerPage | null>(null);
   useEditorChanges(pageEditor);
+  useEffect(() => {
+    onEditorChange?.(pageEditor);
+    return () => onEditorChange?.(null);
+  }, [pageEditor, onEditorChange]);
 
   useEffect(() => {
     let cancelled = false;
     let editor: Editor | undefined;
     let session: CollabSession | undefined;
     let allowSaveTimer: ReturnType<typeof setTimeout> | undefined;
+    /** The stored log is known, or waiting for it has ended. */
+    let maySend = false;
     setNewerPage(null);
-    setReadingLog(false);
     setLogRead(false);
     const ydoc = createDoc();
     // Declared before the stored updates are applied: items that a broken update detached would
@@ -104,7 +120,13 @@ export function PageContentEditor({
       setPageEditor(null);
       setNewerPage({ reason, fragment });
     });
-    const client = createPageUpdatesClient({ workspaceId, pageId, subject });
+    const exit = createPageExit();
+    const client = createPageUpdatesClient({
+      workspaceId,
+      pageId,
+      subject,
+      fetchImpl: exit.fetch,
+    });
     let pageDeleted = false;
     const unsubscribeDiscard = contentSaveOutbox.subscribeDiscard(
       { workspaceId, pageId, subject },
@@ -142,8 +164,11 @@ export function PageContentEditor({
         ),
       onChange: (next, saving) => {
         syncUnloadGuard();
-        if (!cancelled) setStatus(next === 'dirty' && saving ? 'saving' : next);
+        // New edits on top of a save that keeps failing are not on their way.
+        if (!cancelled && next === 'dirty' && !saving && autosave.isStuck) setStatus('error');
+        else if (!cancelled) setStatus(next === 'dirty' && saving ? 'saving' : next);
         else if (!saving) unsubscribeDiscard();
+        if (!saving) autosave.resume();
       },
     });
     const unsubscribeOutbox = contentSaveOutbox.subscribeEvents(({ type, input }) => {
@@ -155,21 +180,47 @@ export function PageContentEditor({
         tracker.markQueueSaved(revision);
       } else if (type === 'failed') tracker.markQueueFailed(revision);
       syncUnloadGuard();
+      if (type !== 'queued') autosave.resume();
     });
-    saveRef.current = () => {
+    const sendNow = (): Promise<unknown> => {
       const revision = tracker.currentRevision;
       const pending = captureSave();
-      void recoverFailedContentSave({
+      return recoverFailedContentSave({
         save: () => tracker.saveNow(pending),
         outbox: contentSaveOutbox,
         pending,
         isAlreadyQueued: () => pageDeleted || (cancelled && tracker.isQueued(revision)),
       });
     };
+    const autosave = new Autosave({
+      target,
+      tracker,
+      outbox: contentSaveOutbox,
+      canSave: () =>
+        !cancelled && !pageDeleted && maySend && access.level === 'edit' && navigator.onLine,
+      confirmLive: () => (session?.isLive === true ? session.confirmEdits() : null),
+      save: sendNow,
+      onStuck: () => {
+        if (!cancelled) setStatus('error');
+      },
+    });
+    saveRef.current = () => autosave.saveNow();
+    /** The live server has stored everything, which also ends saves that had failed before. */
+    const onConfirmed = (): void => {
+      if (cancelled) return;
+      if (contentSaveOutbox.getPending(target).length > 0) {
+        const input = captureSave();
+        saves.confirm(input);
+        contentSaveOutbox.settleReplaced(input);
+      }
+      if (tracker.hasUnsavedEdits) tracker.markQueueSaved(tracker.currentRevision);
+    };
     let editorOnlyChange = false;
     const onDocUpdate = (_update: Uint8Array, origin: unknown): void => {
       if (!editorOnlyChange && isLocalEditOrigin(origin)) {
+        exit.stay();
         tracker.markDirty();
+        autosave.edited();
         onLocalEditRef.current?.(pageId);
       }
       syncUnloadGuard();
@@ -191,14 +242,14 @@ export function PageContentEditor({
         setStatus('error');
         if (isAccessDenied(error)) access.readDenied();
       };
+      const allowSave = (): void => {
+        clearTimeout(allowSaveTimer);
+        maySend = true;
+        autosave.resume();
+      };
       if (restored) {
         // Before the log is read, a save has to send everything. That is better than no save at all,
-        // so a request that hangs does not block the button for long.
-        setReadingLog(true);
-        const allowSave = (): void => {
-          clearTimeout(allowSaveTimer);
-          if (!cancelled) setReadingLog(false);
-        };
+        // so a request that hangs does not hold back saving for long.
         allowSaveTimer = setTimeout(allowSave, APPEND_TIMEOUT_MS);
         void loading.catch(onLoadError).then(allowSave);
       } else {
@@ -208,11 +259,17 @@ export function PageContentEditor({
           onLoadError(error);
           return;
         }
+        allowSave();
       }
       if (cancelled || hostRef.current === null) return;
       if (guard.incompatibility === null) {
         const editable = access.level === 'edit';
-        editor = createPageEditor({ element: hostRef.current, doc: ydoc, editable });
+        editor = createPageEditor({
+          element: hostRef.current,
+          doc: ydoc,
+          editable,
+          onExitStart: () => onExitStartRef.current?.(),
+        });
         const instance = editor;
         instance.on('beforeTransaction', ({ transaction }) => {
           editorOnlyChange = !transaction.docChanged || isChangeOrigin(transaction);
@@ -233,6 +290,7 @@ export function PageContentEditor({
               if (!cancelled) setCollabState(next);
             },
             onAccessDenied: () => access.editDenied(),
+            onConfirmed,
           });
           session.start();
         } catch {
@@ -248,12 +306,21 @@ export function PageContentEditor({
         setStatus(tracker.state);
       }
     };
-    const onOnline = (): void => session?.retryNow();
+    const onOnline = (): void => {
+      session?.retryNow();
+      autosave.resume();
+    };
     window.addEventListener('online', onOnline);
+    const unlisten = exit.listen(
+      () => autosave.flush(),
+      () => autosave.saveNow(),
+    );
     access.start();
     void mount();
     return () => {
       cancelled = true;
+      autosave.stop();
+      unlisten();
       clearTimeout(allowSaveTimer);
       window.removeEventListener('online', onOnline);
       access.stop();
@@ -274,38 +341,26 @@ export function PageContentEditor({
       ydoc.destroy();
     };
   }, [workspaceId, pageId, subject, collabTarget]);
-  const disabled =
-    readOnly !== null ||
-    readingLog ||
-    status === 'loading' ||
-    status === 'saving' ||
-    (status === 'error' && !loaded) ||
-    // Nothing can be edited, but edits from before may still have to be saved.
-    (newerPage !== null && (status === 'ready' || status === 'saved'));
+  const contentStatus = (
+    <PageContentStatus
+      status={status}
+      collabState={collabTarget === null ? null : collabState}
+      readOnly={readOnly}
+      isOnline={isOnline}
+      isLoaded={loaded}
+      onRetry={() => saveRef.current?.()}
+    />
+  );
   return (
     <>
-      <PageContentStatus
-        status={status}
-        collabState={collabTarget === null ? null : collabState}
-        readOnly={readOnly}
-      />
+      {statusSlot === null ? contentStatus : createPortal(contentStatus, statusSlot)}
+      {readOnly !== null ? <ReadOnlyNotice readOnly={readOnly} /> : null}
       <style>{EDITOR_CSS}</style>
-      <FormatToolbar
-        disabled={!loaded || pageEditor === null || readOnly !== null}
-        isActionActive={(id) => pageEditor !== null && isToolbarActionActive(pageEditor, id)}
-        onRunAction={(id) => {
-          if (pageEditor !== null) runToolbarAction(pageEditor, id);
-        }}
-      />
-      <HistoryButtons editor={pageEditor} />
       {newerPage !== null ? <PageReader {...newerPage} /> : null}
       <div className="nn-editor-area" ref={areaRef} hidden={newerPage !== null}>
         <div data-testid="content-editor" ref={hostRef} />
         {pageEditor !== null ? <EditorTools editor={pageEditor} area={areaRef} /> : null}
       </div>
-      <button type="button" disabled={disabled} onClick={() => saveRef.current?.()}>
-        Save content
-      </button>
       <PageExport title={title} source={logRead ? (newerPage?.fragment ?? pageEditor) : null} />
     </>
   );

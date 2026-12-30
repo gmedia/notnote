@@ -1495,24 +1495,21 @@ describe('sdk request query parameters', () => {
     ];
 
     for (const { inputOf, expectExact, repeats } of fixtures) {
-      const bestOfThree = async (size: number): Promise<{ wallMs: number; cpuMs: number }> => {
+      const bestOfThree = async (size: number): Promise<{ cpuMs: number }> => {
         const query = inputOf(size);
-        const timedRun = async (): Promise<{ wallMs: number; cpuMs: number }> => {
+        const timedRun = async (): Promise<{ cpuMs: number }> => {
           let url = '';
-          const wallStarted = performance.now();
           const cpuStarted = process.threadCpuUsage();
           for (let repeat = 0; repeat < repeats; repeat += 1) {
             url = await requestedQueryUrl('/v1/pages', query);
           }
           const cpu = process.threadCpuUsage(cpuStarted);
-          const wallMs = performance.now() - wallStarted;
           expectExact(url, size);
-          return { wallMs, cpuMs: (cpu.user + cpu.system) / 1_000 };
+          return { cpuMs: (cpu.user + cpu.system) / 1_000 };
         };
         await timedRun();
         const runs = [await timedRun(), await timedRun(), await timedRun()];
         return {
-          wallMs: Math.min(...runs.map((run) => run.wallMs)),
           cpuMs: Math.min(...runs.map((run) => run.cpuMs)),
         };
       };
@@ -1520,10 +1517,11 @@ describe('sdk request query parameters', () => {
       const small = await bestOfThree(5_000);
       const large = await bestOfThree(50_000);
 
-      expect(large.wallMs).toBeLessThan(MAX_LARGE_RUN_MS);
+      expect(large.cpuMs).toBeLessThan(MAX_LARGE_RUN_MS);
       expect(large.cpuMs / small.cpuMs).toBeLessThan(MAX_SCALING_RATIO);
     }
-  }, 60_000);
+    // CPU time, because the wall clock also counts the work of other processes.
+  }, 180_000);
 
   it('guard: EX all-nullish and empty object return the original string unchanged', async () => {
     await expect(

@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import * as Y from 'yjs';
 import { pgAdminUrl, webOrigin } from './stack-config.ts';
-import { expectWorkspace, switchStubUser } from './shell-helpers.ts';
+import { expectWorkspace, save, switchStubUser } from './shell-helpers.ts';
 
 /** A page of its own workspace. Other suites expect that alice has none, so it has its own owner. */
 export interface SeededPage {
@@ -89,10 +89,7 @@ export async function openEditor(page: Page, seed: SeededPage): Promise<Locator>
   return editor;
 }
 
-export async function save(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Save content', exact: true }).click();
-  await expect(statusOf(page)).toHaveText('Saved');
-}
+export { save };
 
 /** Types `/query` and chooses the highlighted command, which must be the expected one. */
 export async function runSlash(page: Page, query: string, command: string): Promise<void> {

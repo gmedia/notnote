@@ -6,6 +6,7 @@ import { apiOrigin, pgAdminUrl, webOrigin } from './stack-config.ts';
 import {
   chooseWorkspace,
   expectWorkspace,
+  save,
   switchStubUser,
   workspaceOption,
 } from './shell-helpers.ts';
@@ -137,9 +138,7 @@ test('two users converge via collab WebSocket without reload and survive reload 
       })
       .toBe(true);
 
-    await pageA.getByRole('button', { name: 'Save content', exact: true }).click();
-    await expect(pageA.getByTestId('content-status')).toHaveAttribute('data-state', 'saved');
-    await expect(pageA.getByTestId('content-status')).toHaveText('Saved');
+    await save(pageA);
     await expect(pageA.getByTestId('pending-content-save-alert')).toHaveCount(0);
 
     const httpPageA = await contextA.newPage();
