@@ -1,7 +1,7 @@
 import { fontSizes, radii, spacing } from '@notnote/ui';
 
-/** The cells of the database table and their editors, on top of the styles of the panel. */
-const GRID = '.nn-shell .nn-grid';
+/** The cells of the database table and of an open row, and their editors. */
+const GRID = '.nn-shell :is(.nn-grid, .nn-row-properties)';
 
 export const GRID_CSS = `
 .nn-grid-scroll { max-width: 100%; overflow-x: auto; }

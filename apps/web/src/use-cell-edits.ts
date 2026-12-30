@@ -44,6 +44,8 @@ export interface CellEditsOptions {
   readonly loading: boolean;
   /** Loads the rows on screen again. The answer is dropped if `isWanted` says no by then. */
   readonly reloadRows: (isWanted: () => boolean) => Promise<RowsReload>;
+  /** Called for every value that is sent. */
+  readonly onChanged?: (row: DatabaseRowDto) => void;
 }
 
 /**
@@ -77,6 +79,10 @@ export function useCellEdits(options: CellEditsOptions) {
     setHeldRowId(rowId);
   };
   const labelOf = (row: DatabaseRowDto): string => rowLabel(row, latest.current.columns);
+  /** A row that changed is named after the next reload if it is hidden then. */
+  const noteChange = (row: DatabaseRowDto): void => {
+    changedRowsRef.current.set(row.id, labelOf(row));
+  };
   const reportLost = (open: OpenCell, reason: string): void => {
     if (isSameDraft(open.draft, open.initial)) return;
     const { rowId, rowLabel: label, column, draft } = open;
@@ -103,7 +109,8 @@ export function useCellEdits(options: CellEditsOptions) {
   };
 
   const save = (row: DatabaseRowDto, column: string, value: unknown, draft: CellDraft): void => {
-    changedRowsRef.current.set(row.id, labelOf(row));
+    noteChange(row);
+    latest.current.onChanged?.(row);
     saves.save({ dataSourceId, rowId: row.id, rowLabel: labelOf(row), column, value, draft });
   };
 
@@ -157,7 +164,7 @@ export function useCellEdits(options: CellEditsOptions) {
 
   /** Names a new row after the reload if other rows are shown by now. */
   const noteHiddenRow = (row: DatabaseRowDto): void => {
-    changedRowsRef.current.set(row.id, labelOf(row));
+    noteChange(row);
     setAddedRows((count) => count + 1);
   };
 
@@ -257,6 +264,7 @@ export function useCellEdits(options: CellEditsOptions) {
     cancel,
     startNewRow,
     noteHiddenRow,
+    noteChange,
     /** A deleted row is not named as hidden. */
     forgetRow: (rowId: string): void => void changedRowsRef.current.delete(rowId),
     moveFocusTo,

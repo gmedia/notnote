@@ -34,6 +34,7 @@ export interface DatabaseGridProps {
   readonly onToggleAll: () => void;
   readonly onToggleRow: (rowId: string) => void;
   readonly onDeleteRow: (rowId: string) => void;
+  readonly onOpenRow: ((rowId: string) => void) | null;
   readonly onMoveColumn: (name: string, direction: ColumnMoveDirection) => void;
 }
 
@@ -76,6 +77,7 @@ export function DatabaseGrid({
   onToggleAll,
   onToggleRow,
   onDeleteRow,
+  onOpenRow,
   onMoveColumn,
 }: DatabaseGridProps): ReactElement {
   const tableRef = useRef<HTMLTableElement>(null);
@@ -154,7 +156,7 @@ export function DatabaseGrid({
     const { key } = event;
     const withCtrl = event.ctrlKey || event.metaKey;
     const isCell = 'cell' in element.dataset;
-    const link = isCell ? element.querySelector<HTMLElement>('a[href]') : null;
+    const link = isCell ? element.querySelector<HTMLElement>('a[href], [data-open-row]') : null;
     if (withCtrl && key === 'Enter' && link !== null) {
       event.preventDefault();
       return link.click();
@@ -181,7 +183,7 @@ export function DatabaseGrid({
   const handleClick = (event: MouseEvent<HTMLTableElement>): void => {
     const found = stopOf(event.target);
     if (found === null || !('cell' in found.cell.dataset)) return;
-    if (event.target instanceof Element && event.target.closest('a') !== null) return;
+    if (event.target instanceof Element && event.target.closest('a, button') !== null) return;
     use(found.at);
   };
 
@@ -203,10 +205,11 @@ export function DatabaseGrid({
     edits.moveFocusTo(null);
   };
 
-  const handlers = useRef({ onToggleRow, onDeleteRow });
-  handlers.current = { onToggleRow, onDeleteRow };
+  const handlers = useRef({ onToggleRow, onDeleteRow, onOpenRow });
+  handlers.current = { onToggleRow, onDeleteRow, onOpenRow };
   const toggleRow = useCallback((rowId: string) => handlers.current.onToggleRow(rowId), []);
   const deleteRow = useCallback((rowId: string) => handlers.current.onDeleteRow(rowId), []);
+  const openRow = useCallback((rowId: string) => handlers.current.onOpenRow?.(rowId), []);
 
   return (
     <div className="nn-grid-scroll">
@@ -252,6 +255,7 @@ export function DatabaseGrid({
                 deleteDisabled={deleteDisabled}
                 onToggle={toggleRow}
                 onDelete={deleteRow}
+                onOpen={onOpenRow === null ? null : openRow}
               />
             );
           })}

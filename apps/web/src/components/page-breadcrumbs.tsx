@@ -8,6 +8,8 @@ export interface PageBreadcrumbsProps {
   readonly status: 'loading' | 'ready' | 'error';
   readonly errorMessage: string | null;
   readonly onSelectAncestor: (pageId: string) => void;
+  /** The database of a row: the way back from its page. */
+  readonly database?: { readonly title: string; readonly onOpen: () => void } | null;
 }
 
 export function PageBreadcrumbs({
@@ -16,6 +18,7 @@ export function PageBreadcrumbs({
   status,
   errorMessage,
   onSelectAncestor,
+  database = null,
 }: PageBreadcrumbsProps): ReactElement {
   return (
     <nav aria-label="Breadcrumbs" data-testid="page-breadcrumbs" data-state={status}>
@@ -27,6 +30,14 @@ export function PageBreadcrumbs({
         </span>
       ) : (
         <ol>
+          {database !== null ? (
+            <li>
+              <button type="button" data-testid="breadcrumb-database" onClick={database.onOpen}>
+                {pageDisplayTitle(database.title)}
+              </button>
+              <span aria-hidden="true"> / </span>
+            </li>
+          ) : null}
           {ancestors.map((ancestor) => (
             <li key={ancestor.id}>
               <button

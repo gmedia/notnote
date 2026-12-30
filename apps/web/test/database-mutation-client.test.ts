@@ -51,6 +51,16 @@ describe('database mutation client methods', () => {
     expect(req?.body).toEqual({ values });
   });
 
+  it('getRow GETs one row and refuses an answer that is not a row', async () => {
+    const row: DatabaseRowDto = { id: 'row-1', pageId: 'page-1', values: { Name: 'Alpha' } };
+    const { requests, fetchImpl } = makeFakeFetch([200, row], [200, { id: 'row-1' }]);
+    const client = makeClient(fetchImpl, 'ws/1');
+    expect(await client.getRow('ds/1', 'row/1')).toEqual(row);
+    expect(requests[0]?.url).toBe('/v1/workspaces/ws%2F1/data-sources/ds%2F1/rows/row%2F1');
+    expect(requests[0]?.method).toBe('GET');
+    await expectApiError(client.getRow('ds/1', 'row/1'), 200, 'invalid_response');
+  });
+
   it('deleteRow DELETEs the same URL with bearer and resolves on empty 204 without JSON parse', async () => {
     const { requests, fetchImpl } = makeFakeFetch([204, undefined]);
     const client = makeClient(fetchImpl, 'ws/1');

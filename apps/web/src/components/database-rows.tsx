@@ -1,20 +1,28 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
+import { createPortal } from 'react-dom';
 import { formatRequestError } from '../api.js';
+import { ACTIONS_STOP, columnStop } from '../cell-grid.js';
 import { toggleAllRows, toggleRow } from '../bulk-rows.js';
 import type { RowSelection } from '../bulk-rows.js';
 import type { CellFailure, CellSaves, CellSavesState } from '../cell-saves.js';
 import { emptyRowValues } from '../cell-value.js';
 import type { ColumnChange } from '../column-edit.js';
 import type { ColumnMoveDirection } from '../column-order.js';
+import { contentSaveOutbox } from '../content-save-outbox.js';
 import type { DatabaseClient, DatabasePropertyDto, DatabaseRowDto } from '../database-client.js';
+import { neighbourRows } from '../open-row-model.js';
+import type { RowHost } from '../open-row-model.js';
 import { useCellEdits } from '../use-cell-edits.js';
 import type { RowsReload } from '../use-cell-edits.js';
 import { CellSaveFailures } from './cell-save-failures.js';
 import { DatabaseGrid } from './database-grid.js';
+import { RowPanel } from './row-panel.js';
 
 export interface DatabaseRowsProps {
-  readonly client: Pick<DatabaseClient, 'addRow' | 'deleteRow'>;
+  readonly client: Pick<DatabaseClient, 'addRow' | 'deleteRow' | 'getRow'>;
+  readonly workspaceId: string;
+  readonly subject: string;
   readonly dataSourceId: string;
   readonly rows: readonly DatabaseRowDto[];
   readonly columns: readonly DatabasePropertyDto[];
@@ -38,17 +46,27 @@ export interface DatabaseRowsProps {
   readonly onAddError: (message: string) => void;
   readonly reloadAfterEdit: (isWanted: () => boolean) => Promise<RowsReload>;
   readonly reloadAfterDelete: () => Promise<void>;
+  /** Without it, rows cannot be opened as pages. */
+  readonly rowHost: RowHost | undefined;
 }
+
+const ROW_GONE = 'The open row was closed. It was deleted, or you no longer have access to it.';
+const PAGE_NOT_OPENED = 'The row could not be opened as a full page. Try again.';
 
 /** The rows of one database. Mount it with a key per database, workspace and user. */
 export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
   const { client, dataSourceId, rows, columns, saves, savesState, selection, locked } = props;
-  const { bulkRunning, onSelect, onRunningChange } = props;
+  const { bulkRunning, onSelect, onRunningChange, rowHost } = props;
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState(0);
+  const [openRow, setOpenRow] = useState<DatabaseRowDto | null>(null);
+  const [openNotice, setOpenNotice] = useState<string | null>(null);
+  const openRowRef = useRef(openRow);
+  openRowRef.current = openRow;
+  const openPlaceRef = useRef(0);
   const mountedRef = useRef(true);
   const edits = useCellEdits({
     dataSourceId,
@@ -95,12 +113,18 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
     if (rowsBusy) return;
     setDeleteError(null);
     setDeleting(true);
+    const deleted = rows.find(({ id }) => id === rowId);
     try {
       await saves.whenIdle();
       if (!mountedRef.current) return;
       await client.deleteRow(dataSourceId, rowId);
       if (!mountedRef.current) return;
       edits.forgetRow(rowId);
+      if (deleted !== undefined) {
+        const { workspaceId, subject } = props;
+        contentSaveOutbox.discardPage({ workspaceId, pageId: deleted.pageId, subject });
+      }
+      setOpenRow((prev) => (prev?.id === rowId ? null : prev));
       await props.reloadAfterDelete();
       if (!mountedRef.current) return;
       setDeleteId(null);
@@ -111,6 +135,31 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
       if (mountedRef.current) setDeleting(false);
     }
   };
+
+  const showRow = (row: DatabaseRowDto | null, notice: string | null = null): void => {
+    setOpenRow(row);
+    setOpenNotice(notice);
+  };
+  const closeRow = (rowId: string, notice: string | null = null): void => {
+    const title = columns.find(({ type }) => type === 'title');
+    edits.focusRef.current = {
+      rowId,
+      stop: title === undefined ? ACTIONS_STOP : columnStop(title.name),
+    };
+    showRow(null, notice);
+    // For a row that is no longer in the table.
+    setFocusRequest((count) => count + 1);
+  };
+  const openFullPage = async (row: DatabaseRowDto): Promise<void> => {
+    const isWanted = (): boolean => mountedRef.current && openRowRef.current?.id === row.id;
+    const isOpened = await rowHost?.onOpenPage({ dataSourceId, row }, isWanted);
+    if (isWanted())
+      showRow(isOpened === true ? null : row, isOpened === true ? null : PAGE_NOT_OPENED);
+  };
+  const openIndex = rows.findIndex(({ id }) => id === openRow?.id);
+  if (openIndex !== -1) openPlaceRef.current = openIndex;
+  const sideSlot = props.visible ? (rowHost?.sideSlot ?? null) : null;
+  const shownRow = sideSlot === null ? null : openRow;
 
   const rowOf = ({
     dataSourceId: source,
@@ -128,7 +177,7 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
   };
   const failures = (
     <CellSaveFailures
-      failures={savesState.failures}
+      failures={savesState.failures.filter(({ rowId }) => rowId !== shownRow?.id)}
       canEdit={(failure) => rowOf(failure) !== undefined}
       onEdit={editAgain}
       onDismiss={(id) => saves.dismiss(id)}
@@ -157,6 +206,11 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
               setDeleteError(null);
               setDeleteId(rowId);
             }}
+            onOpenRow={
+              rowHost === undefined
+                ? null
+                : (rowId) => showRow(rows.find(({ id }) => id === rowId) ?? null)
+            }
             onMoveColumn={props.onMoveColumn}
           />
           <button
@@ -168,7 +222,7 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
             New
           </button>
           <div role="status" data-testid="hidden-rows-notice">
-            {edits.notice}
+            {[openNotice, edits.notice].filter((text) => text !== null).join(' ')}
           </div>
           {error !== null ? (
             <div role="alert" data-testid="row-mutation-error">
@@ -200,6 +254,31 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
           ) : null}
         </>
       ) : null}
+      {sideSlot !== null && shownRow !== null && rowHost !== undefined
+        ? createPortal(
+            <RowPanel
+              client={client}
+              workspaceId={props.workspaceId}
+              subject={props.subject}
+              dataSourceId={dataSourceId}
+              opened={shownRow}
+              rows={rows}
+              columns={columns}
+              columnChange={props.columnChange}
+              saves={saves}
+              savesState={savesState}
+              locked={rowsBusy}
+              neighbours={neighbourRows(rows, shownRow.id, openPlaceRef.current)}
+              onChanged={edits.noteChange}
+              onMove={showRow}
+              onClose={() => closeRow(shownRow.id)}
+              onGone={() => closeRow(shownRow.id, ROW_GONE)}
+              onOpenPage={(row) => void openFullPage(row)}
+              onAccessEnded={rowHost.onAccessEnded}
+            />,
+            sideSlot,
+          )
+        : null}
     </>
   );
 }

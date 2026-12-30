@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import type { KeyboardEvent, ReactElement } from 'react';
+import type { KeyboardEvent, ReactElement, RefObject } from 'react';
 import { titleDrafts } from '../title-drafts.js';
 
 export interface PageTitleProps {
@@ -11,6 +11,16 @@ export interface PageTitleProps {
   readonly onType: (title: string) => void;
   readonly onRename: (title: string) => Promise<boolean>;
   readonly onEnter: () => void;
+}
+
+/** Where the browser cannot size a field to its text, the height follows here. */
+export function useFieldHeight(ref: RefObject<HTMLTextAreaElement | null>, value: string): void {
+  useLayoutEffect(() => {
+    const field = ref.current;
+    if (field === null || CSS.supports('field-sizing', 'content')) return;
+    field.style.height = 'auto';
+    field.style.height = `${field.scrollHeight}px`;
+  }, [ref, value]);
 }
 
 /** The page title as large text that is edited in place. Enter or leaving saves, Escape cancels. */
@@ -29,13 +39,7 @@ export function PageTitle(props: PageTitleProps): ReactElement {
     inputRef.current?.select();
   }, [props.focusRequest]);
 
-  // Where the browser cannot size the field to its text, the height follows here.
-  useLayoutEffect(() => {
-    const field = inputRef.current;
-    if (field === null || CSS.supports('field-sizing', 'content')) return;
-    field.style.height = 'auto';
-    field.style.height = `${field.scrollHeight}px`;
-  }, [value]);
+  useFieldHeight(inputRef, value);
 
   const save = (): void => {
     void titleDrafts.save(props.draftKey, props.onRename);
