@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { addRow } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import {
   chooseWorkspace,
@@ -186,9 +187,7 @@ test('an operator without its value shows an alert and sends no request', async 
     'The filter "Done equals" needs a value',
   );
 
-  await panel.getByLabel('Row Name').fill('New');
-  await panel.getByLabel('Row Notes').fill('red panda');
-  await panel.getByRole('button', { name: 'Add row', exact: true }).click();
+  await addRow(panel, 'New', new Map([['Notes', 'red panda']]));
   await ui.expectNames('Low', 'Top', 'New');
   await expect(alert).toHaveText('The filter "Done equals" needs a value');
   expect(requests.at(-1)).toBe('?filterProp=Notes&op=starts_with&value=red');

@@ -26,7 +26,6 @@ ${PANEL} > div:not([data-testid='database-board']) > div { display: flex; flex-w
 ${PANEL} [data-testid='db-rows-count'] { margin-left: auto; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }
 ${PANEL} [data-testid='db-rows-count']::after { content: ' rows shown'; }
 ${PANEL} [data-testid='db-rows-more'] { color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }
-${PANEL} form[aria-label='Add row'] { padding: ${spacing[2]} 0; }
 ${PANEL} table { width: 100%; margin: ${spacing[2]} 0; border-collapse: collapse; }
 ${PANEL} th, ${PANEL} td { min-width: 130px; padding: ${spacing[1]} ${spacing[2]}; border: 1px solid var(--nn-line); border-width: 1px 0; text-align: left; vertical-align: middle; }
 ${PANEL} th { color: var(--nn-text-muted); font-size: ${fontSizes.xs}; font-weight: 600; white-space: nowrap; }
@@ -48,7 +47,6 @@ ${PANEL}:has(table) > form[aria-label='Create database'] { order: 1; margin-top:
 ${PANEL} > form[aria-label='Create database']::before { content: 'New database'; flex-basis: 100%; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; font-weight: 600; }
 @media (max-width: 768px) {
   .nn-database { margin-top: ${spacing[3]}; }
-  ${PANEL} table { display: block; overflow-x: auto; }
   ${PANEL} > form[aria-label='Rename database'] { margin-left: 0; }
   .nn-shell ${PANEL} form input:not([type='checkbox']) { flex: 1 1 140px; }
   ${PANEL} > div:has(> button[aria-pressed]) { margin-left: 0; }

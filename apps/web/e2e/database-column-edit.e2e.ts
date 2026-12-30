@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { addRow, cellIn, editCell, leaveRow, openCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import {
   chooseWorkspace,
@@ -113,9 +114,9 @@ async function openTasks(page: Page, rowCount = 3) {
       for (const select of ['Filter property', 'Sort property']) {
         await expect(control(select).locator('option')).toHaveText([/^No /, ...names]);
       }
-      const inputs = panel.getByRole('form', { name: 'Add row', exact: true }).locator('input');
-      const labels = await inputs.evaluateAll((all) => all.map((el) => el.ariaLabel));
-      expect(labels).toEqual(names.map((name) => `Row ${name}`));
+      const cells = table.locator('tbody tr').first().locator('td[data-cell]');
+      const columns = await cells.evaluateAll((all) => all.map((td) => td.dataset['column']));
+      expect(columns).toEqual([...names]);
     },
     addView: (name: string, config: unknown) => seedPost(`${dsPath}/views`, { name, config }),
     reopen: async (): Promise<void> => {
@@ -164,10 +165,10 @@ test('renames a column with an active filter, drafts and a saved view, then relo
   await button('Save view').click();
   await expect(control('Saved view').locator('option:checked')).toHaveText('By notes');
   await control('Saved view name').fill('unsaved view');
-  await control('Row Name').fill('New row');
-  await control('Row Notes').fill('note draft');
-  await ui.panel.getByTestId('edit-row-button').last().click();
-  await control('Edit Notes').fill('note edited');
+  const lastRow = ui.panel.locator('tbody tr').last();
+  await editCell(ui.panel, cellIn(lastRow, 'Notes'), 'note 0 edited');
+  await expect(ui.count).toHaveText('205');
+  await (await openCell(cellIn(lastRow, 'Score'))).fill('typed text');
   const titles = await ui.cells('Name').allTextContents();
   const notes = await ui.cells('Notes').allTextContents();
 
@@ -186,16 +187,14 @@ test('renames a column with an active filter, drafts and a saved view, then relo
     'Rename column',
     'Delete column',
     'Apply filter and sort',
-    'Add row',
+    'New',
     'Save view',
     'Apply view',
     'Export CSV',
-    'Save row changes',
     'Create database',
   ]) {
     await expect(button(name)).toBeDisabled();
   }
-  await control('Row Notes').fill('note typed meanwhile');
   gates.pop()?.();
 
   await ui.expectColumns(['Name', 'Remarks', 'Score', 'a/b %']);
@@ -212,18 +211,15 @@ test('renames a column with an active filter, drafts and a saved view, then relo
   await expect(control('Filter value')).toHaveValue('note');
   await expect(control('Sort property')).toHaveValue('Remarks');
   await expect(control('Sort order')).toHaveValue('desc');
-  await expect(control('Row Name')).toHaveValue('New row');
-  await expect(control('Row Remarks')).toHaveValue('note typed meanwhile');
-  await expect(control('Edit Remarks')).toHaveValue('note edited');
+  await expect(control('Edit Score')).toHaveValue('typed text');
   await expect(control('Saved view name')).toHaveValue('unsaved view');
 
-  await button('Save row changes').click();
-  await expect(ui.panel.getByTestId('edit-row-form')).toHaveCount(0);
-  await expect(ui.cells('Remarks').filter({ hasText: 'note edited' })).toHaveCount(1);
-  await expect(control('Row Remarks')).toHaveValue('note typed meanwhile');
-  await button('Add row').click();
+  await control('Edit Score').fill('7');
+  await control('Edit Score').press('Enter');
+  await leaveRow(ui.panel);
+  await expect(ui.cells('Remarks').filter({ hasText: 'note 0 edited' })).toHaveCount(1);
+  await addRow(ui.panel, 'New row', new Map([['Remarks', 'note typed meanwhile']]));
   await expect(ui.cells('Remarks').first()).toHaveText('note typed meanwhile');
-  await expect(control('Row Remarks')).toHaveValue('');
   await control('Filter property').selectOption('');
   await control('Sort property').selectOption('');
   await button('Apply view').click();
@@ -305,8 +301,6 @@ test('deletes a column only after the confirmation and resets its filter', async
   await control('Sort order').selectOption('desc');
   await button('Apply filter and sort').click();
   await expect(ui.count).toHaveText('1');
-  await control('Row Notes').fill('lost');
-  await control('Row Score').fill('7');
 
   await ui.column.selectOption('Notes');
   await button('Delete column').click();
@@ -336,7 +330,6 @@ test('deletes a column only after the confirmation and resets its filter', async
   await expect(control('Filter value')).toHaveValue('');
   await expect(control('Sort property')).toHaveValue('Score');
   await expect(control('Sort order')).toHaveValue('desc');
-  await expect(control('Row Score')).toHaveValue('7');
 
   await ui.reopen();
   await ui.expectColumns(['Name', 'Score', 'a/b %']);
@@ -427,14 +420,14 @@ test('a late response does not touch another database, workspace or user', async
     await ui.expectColumns(columns);
     await expect(ui.alert).toHaveCount(0);
     await expect(ui.count).toHaveText('1');
-    await expect(ui.control('Row Notes')).toHaveValue('draft');
+    await expect(ui.control('Edit Score')).toHaveValue('draft');
     await expect(ui.control('Filter property')).toHaveValue('Notes');
     await expect(ui.newName).toHaveValue('');
   };
   const useOther = async (dsId: string): Promise<void> => {
     await ui.database.selectOption(dsId);
     await expect(ui.count).toHaveText('1');
-    await ui.control('Row Notes').fill('draft');
+    await (await openCell(ui.cells('Score').first())).fill('draft');
     await ui.control('Filter property').selectOption('Notes');
   };
 
@@ -459,12 +452,13 @@ test('a late response does not touch another database, workspace or user', async
   await expect(ui.count).toHaveText('1');
   await ui.database.selectOption(ui.dsId);
   await expect(ui.count).toHaveText('3');
-  await ui.control('Row Remarks').fill('typed after the return');
+  await expect(ui.button('New')).toBeDisabled();
   await expect(ui.button('Rename column')).toBeDisabled();
   await finish(false);
   await ui.expectColumns(['Name', 'Back', 'Score', 'a/b %']);
   await expect(ui.cells('Back').first()).toContainText('note');
-  await expect(ui.control('Row Back')).toHaveValue('typed after the return');
+  await editCell(ui.panel, ui.cells('Back').first(), 'typed after the return');
+  await expect(ui.cells('Back').filter({ hasText: 'typed after the return' })).toHaveCount(1);
 
   await startRename('Back', 'Notes');
   await openWorkspace(page, otherWs);

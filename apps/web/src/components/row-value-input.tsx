@@ -15,7 +15,7 @@ function editInputType(type: string): 'number' | 'date' | 'text' {
   return 'text';
 }
 
-/** The control for one value of a row, in the edit form and for several rows at once. */
+/** The control for a value that is set for several rows at once. */
 export function RowValueInput({
   column: { name, type },
   value,

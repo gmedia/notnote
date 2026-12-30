@@ -29,6 +29,8 @@ export interface BulkRowActionsProps {
   readonly busy: boolean;
   readonly onSelect: (update: (selection: RowSelection) => RowSelection) => void;
   readonly onRunningChange: (running: boolean) => void;
+  /** Resolves when no older change of a cell can overwrite this one. */
+  readonly beforeChange: () => Promise<void>;
   /** Loads the rows on screen again and returns the message of a failure. */
   readonly reloadRows: () => Promise<string | null>;
 }
@@ -51,6 +53,7 @@ export function BulkRowActions({
   busy,
   onSelect,
   onRunningChange,
+  beforeChange,
   reloadRows,
 }: BulkRowActionsProps): ReactElement {
   const [step, setStep] = useState<BulkChangeKind | null>(null);
@@ -116,7 +119,10 @@ export function BulkRowActions({
     report(0);
     // A panel that restarts stops the change too, and the app then has to tell the user.
     const outcome = await databaseChanges
-      .watch({ workspaceId, subject }, () => runBulkChange(rowIds, send, signal, report))
+      .watch({ workspaceId, subject }, async () => {
+        await beforeChange();
+        return runBulkChange(rowIds, send, signal, report);
+      })
       .catch(() => null);
     if (outcome === null || signal.aborted) return;
     const { changed, failure } = outcome;

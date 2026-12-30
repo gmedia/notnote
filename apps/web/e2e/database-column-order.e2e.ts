@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { cellIn, leaveRow, openCell, setCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import {
   chooseWorkspace,
@@ -86,9 +87,6 @@ function columnUi(page: Page) {
       await expect(cells).toHaveCount(names.length + 1);
       const columns = await cells.evaluateAll((all) => all.map((td) => td.dataset['column']));
       expect(columns).toEqual([...names, 'actions']);
-      const inputs = panel.getByRole('form', { name: 'Add row', exact: true }).locator('input');
-      const labels = await inputs.evaluateAll((all) => all.map((el) => el.ariaLabel));
-      expect(labels).toEqual(names.map((name) => `Row ${name}`));
     },
     expectSettled: async (names: readonly string[]) => {
       for (const [i, name] of names.entries()) {
@@ -141,10 +139,7 @@ test('moves a column to the right, keeps the state of the table, and survives a 
   await counted;
   await panel.getByRole('button', { name: 'Load more rows', exact: true }).click();
   await expect(count).toHaveText('205');
-  await panel.getByTestId('edit-row-button').first().click();
-  await panel.getByLabel('Edit Notes').fill('edited draft');
-  await panel.getByLabel('Row Name').fill('Unsaved row');
-  await panel.getByLabel('Row Score').fill('7');
+  await (await openCell(cellIn(panel.locator('tbody tr').first(), 'Score'))).fill('a draft');
   const titles = panel.locator('td[data-column="Name"]');
   const titlesBefore = await titles.allTextContents();
 
@@ -167,9 +162,7 @@ test('moves a column to the right, keeps the state of the table, and survives a 
   await expect(panel.getByLabel('Filter value')).toHaveValue('note');
   await expect(panel.getByLabel('Sort property')).toHaveValue('Name');
   await expect(panel.getByLabel('Sort order')).toHaveValue('desc');
-  await expect(panel.getByLabel('Edit Notes')).toHaveValue('edited draft');
-  await expect(panel.getByLabel('Row Name')).toHaveValue('Unsaved row');
-  await expect(panel.getByLabel('Row Score')).toHaveValue('7');
+  await expect(panel.getByLabel('Edit Score', { exact: true })).toHaveValue('a draft');
 
   await page.reload();
   await openWorkspace(page, ui.wsId);
@@ -202,11 +195,11 @@ test('stops at both edges, blocks a second move, and keeps the focus on the colu
   await expect(ui.move('Notes', 'left')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect.poll(() => gates.length).toBe(1);
-  await ui.panel.getByLabel('Row Score').focus();
+  await ui.panel.getByLabel('New database title').focus();
   gates.pop()?.();
   await ui.expectSettled(['Notes', 'Name', 'Score']);
   await ui.expectOrder(['Notes', 'Name', 'Score']);
-  await expect(ui.panel.getByLabel('Row Score')).toBeFocused();
+  await expect(ui.panel.getByLabel('New database title')).toBeFocused();
 });
 
 test('a failed move shows an alert and keeps the old order', async ({ page }) => {
@@ -236,9 +229,9 @@ test('loads the columns again when another user added one, and the next try work
   page,
 }) => {
   const ui = await openTasks(page);
-  await ui.panel.getByTestId('edit-row-button').first().click();
-  await ui.panel.getByLabel('Edit Notes').fill('edited');
-  await ui.panel.getByLabel('Row Notes').fill('unsaved');
+  const firstRow = ui.panel.locator('tr[data-row-id]').first();
+  await (await openCell(cellIn(firstRow, 'Score'))).fill('unsaved');
+  const draft = ui.panel.getByLabel('Edit Score', { exact: true });
   const dsPath = `/v1/workspaces/${ui.wsId}/data-sources/${ui.dsId}`;
   for (const [name, type] of [
     ['Done', 'checkbox'],
@@ -258,27 +251,24 @@ test('loads the columns again when another user added one, and the next try work
   await expect(ui.alert).toContainText('The columns were loaded again');
   await ui.expectOrder(['Name', 'Notes', 'Score', 'Done', 'Extra']);
   await expect(ui.move('Name', 'right')).toBeFocused();
-  await expect(ui.panel.getByLabel('Row Notes')).toHaveValue('unsaved');
+  await expect(draft).toHaveValue('unsaved');
 
   await ui.move('Name', 'right').click();
   await ui.expectSettled(['Notes', 'Name', 'Score', 'Done', 'Extra']);
   await ui.expectOrder(['Notes', 'Name', 'Score', 'Done', 'Extra']);
   await expect(ui.alert).toHaveCount(0);
-  await expect(ui.panel.getByLabel('Row Notes')).toHaveValue('unsaved');
-  await expect(ui.panel.getByLabel('Edit Notes')).toHaveValue('edited');
-  await ui.panel.getByLabel('Edit Extra').fill('added later');
+  await expect(draft).toHaveValue('unsaved');
+  await draft.press('Escape');
 
-  const patch = page.waitForRequest((request) => request.method() === 'PATCH');
-  await ui.panel.getByTestId('save-row-edit-button').click();
-  const { values } = (await patch).postDataJSON() as { values: Record<string, unknown> };
-  expect(values).toEqual({
-    Name: expect.any(String),
-    Notes: 'edited',
-    Score: expect.any(Number),
-    Extra: 'added later',
-  });
-  await expect(ui.panel.getByTestId('edit-row-form')).toHaveCount(0);
   const saved = ui.panel.locator(`tr[data-row-id="${rowId}"]`);
+  const patches: unknown[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'PATCH') patches.push(request.postDataJSON());
+  });
+  await setCell(cellIn(saved, 'Notes'), 'edited');
+  await setCell(cellIn(saved, 'Extra'), 'added later');
+  await leaveRow(ui.panel);
+  expect(patches).toEqual([{ values: { Notes: 'edited' } }, { values: { Extra: 'added later' } }]);
   await expect(saved.locator('td[data-column="Notes"]')).toHaveText('edited');
   await expect(saved.locator('td[data-column="Extra"]')).toHaveText('added later');
   await expect(saved.locator('td[data-column="Done"]')).toHaveText('true');

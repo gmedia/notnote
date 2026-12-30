@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { ReactElement } from 'react';
+import { ACTIONS_STOP, columnStop } from '../cell-grid.js';
 import { moveColumnName } from '../column-order.js';
 import type { ColumnMoveDirection } from '../column-order.js';
 
@@ -8,6 +9,8 @@ export interface ColumnHeadsProps {
   readonly leading?: ReactElement;
   readonly names: readonly string[];
   readonly busy: boolean;
+  /** Without rows, Tab stops at the first button here instead of at a cell. */
+  readonly hasTabStop: boolean;
   readonly onMove: (name: string, direction: ColumnMoveDirection) => void;
 }
 
@@ -16,7 +19,13 @@ const DIRECTIONS = [
   ['right', '→'],
 ] as const;
 
-export function ColumnHeads({ leading, names, busy, onMove }: ColumnHeadsProps): ReactElement {
+export function ColumnHeads({
+  leading,
+  names,
+  busy,
+  hasTabStop,
+  onMove,
+}: ColumnHeadsProps): ReactElement {
   const headRef = useRef<HTMLTableSectionElement>(null);
   const usedRef = useRef<{ name: string; direction: ColumnMoveDirection } | null>(null);
 
@@ -34,12 +43,15 @@ export function ColumnHeads({ leading, names, busy, onMove }: ColumnHeadsProps):
     (same ?? buttons[0])?.focus();
   }, [busy]);
 
+  const isTabStop = (name: string, direction: ColumnMoveDirection): boolean =>
+    hasTabStop && name === names[0] && direction === 'right';
+
   return (
     <thead ref={headRef}>
       <tr>
         {leading}
         {names.map((name) => (
-          <th key={name} aria-label={name}>
+          <th key={name} aria-label={name} data-stop={columnStop(name)} tabIndex={-1}>
             <span>{name}</span>
             {DIRECTIONS.map(([direction, arrow]) => (
               <button
@@ -48,6 +60,7 @@ export function ColumnHeads({ leading, names, busy, onMove }: ColumnHeadsProps):
                 aria-label={`Move column ${name} ${direction}`}
                 data-move-column={name}
                 data-direction={direction}
+                tabIndex={isTabStop(name, direction) ? 0 : -1}
                 disabled={busy || moveColumnName(names, name, direction) === null}
                 onClick={() => {
                   usedRef.current = { name, direction };
@@ -59,7 +72,9 @@ export function ColumnHeads({ leading, names, busy, onMove }: ColumnHeadsProps):
             ))}
           </th>
         ))}
-        <th>Actions</th>
+        <th data-stop={ACTIONS_STOP} tabIndex={-1}>
+          Actions
+        </th>
       </tr>
     </thead>
   );

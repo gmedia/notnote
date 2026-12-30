@@ -31,10 +31,13 @@ function readPanel(root: HTMLElement): DatabaseNav {
   return { status, choices, selectedId: select.value };
 }
 
-/** Fields of the panel have only an accessible name; a hint makes them readable for everyone. */
+/**
+ * Fields of the panel have only an accessible name; a hint makes them readable for everyone. A cell of
+ * the table needs none, because its column has a heading.
+ */
 function addHints(root: HTMLElement): void {
   for (const input of root.querySelectorAll<HTMLInputElement>(
-    'input[aria-label]:not([placeholder])',
+    'input[aria-label]:not([placeholder], .nn-cell-input)',
   )) {
     input.placeholder = fieldPlaceholder(input.getAttribute('aria-label') ?? '');
   }

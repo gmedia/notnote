@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
+import { cellIn, gridOf } from './database-cells.ts';
 import {
   chooseWorkspace,
   createPageInShell,
@@ -175,13 +176,15 @@ test('opens a database from the sidebar in the main area', async ({ page, reques
   await expect(panel).toBeVisible();
   await expect(entry).toHaveAttribute('aria-current', 'page');
   await expect(panel.locator('#database-select')).toHaveValue(dataSourceId);
-  await panel.getByLabel('Row Name').fill('A half typed row');
+  await panel.getByRole('button', { name: 'New', exact: true }).click();
+  await expect(panel.getByLabel('Edit Name', { exact: true })).toBeFocused();
+  await page.keyboard.type('A half typed row');
 
-  // The draft of a row stays while a page is shown.
+  // The text of a cell is kept when a page is opened during the edit.
   const pageId = await createPageInShell(page, 'Between');
   await expect(panel).toBeHidden();
   await entry.click();
-  await expect(panel.getByLabel('Row Name')).toHaveValue('A half typed row');
+  await expect(cellIn(gridOf(panel), 'Name')).toHaveText(['A half typed row']);
 
   await page.getByRole('button', { name: 'New database', exact: true }).click();
   await expect(panel.getByLabel('New database title')).toBeFocused();

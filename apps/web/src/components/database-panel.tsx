@@ -1,25 +1,25 @@
-import { createElement as h, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createElement as h,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { filterRequestFor, isViewRefused, planView, rowsErrorMessage } from '../active-view.js';
 import type { FilterRequest } from '../active-view.js';
 import { ADD_COLUMN_TYPES, validateNewColumnDraft } from '../add-column-model.js';
 import { formatRequestError } from '../api.js';
-import {
-  changeDrafts,
-  changeFilter,
-  changeLines,
-  changeRows,
-  changeRowsSource,
-} from '../column-edit.js';
+import { CellSaves, showNewerValues } from '../cell-saves.js';
+import { changeFilter, changeLines, changeRows, changeRowsSource } from '../column-edit.js';
 import type { ColumnChange } from '../column-edit.js';
 import { moveColumnName, requestColumnOrder } from '../column-order.js';
 import type { ColumnMoveDirection } from '../column-order.js';
-import { NO_SELECTION, keepLoadedRows, rowLabel, toggleAllRows, toggleRow } from '../bulk-rows.js';
-import {
-  buildCreateDatabaseInput,
-  createDatabaseClient,
-  renderCellValue,
-} from '../database-client.js';
+import { NO_SELECTION, keepLoadedRows } from '../bulk-rows.js';
+import { databaseChanges } from '../database-changes.js';
+import { buildCreateDatabaseInput, createDatabaseClient } from '../database-client.js';
 import type {
   DatabaseItemDto,
   DatabaseRowDto,
@@ -36,8 +36,7 @@ import {
 } from '../filter-operators.js';
 import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
 import type { BoardRowLike } from '../board-model.js';
-import { buildUpdateValues, findClearError, initialEditDrafts } from '../row-edit-model.js';
-import type { RowEditDraft } from '../row-edit-model.js';
+import { hasSort, keepRowOrder } from '../row-order.js';
 import {
   ROWS_PAGE_SIZE,
   appendNewRows,
@@ -55,19 +54,19 @@ import {
   loadRowsUpTo,
 } from '../rows-source.js';
 import type { RowsSource } from '../rows-source.js';
+import type { RowsReload } from '../use-cell-edits.js';
 import { useColumnChange } from '../use-column-change.js';
 import { NO_LINES, linesStatus, sortLineColumns, viewConfigToLines } from '../view-lines.js';
 import { ActiveViewStatus } from './active-view-status.js';
 import { BulkRowActions } from './bulk-row-actions.js';
 import { ChangeColumnForm } from './change-column-form.js';
-import { ColumnHeads } from './column-heads.js';
+import { CellSaveFailures } from './cell-save-failures.js';
+import { DatabaseRows } from './database-rows.js';
 import { ExportCsvButton } from './export-csv-button.js';
 import { FilterValueInput } from './filter-value-input.js';
 import { MoreFiltersAndSorts } from './more-filters-and-sorts.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
 import { RowCountStatus } from './row-count-status.js';
-import { SelectAllRowsHead, SelectRowHead } from './row-selection-cells.js';
-import { RowValueInput } from './row-value-input.js';
 import { SavedViews } from './saved-views.js';
 
 type Props = {
@@ -88,31 +87,22 @@ type BoardData = {
   readonly status: BoardStatus;
   readonly error: string | null;
 };
-type ScopedRowState = { readonly key: string; readonly rowId: string };
 type ScopedErrorState = {
   readonly key: string;
   readonly message: string;
-  readonly reloadFailed?: boolean;
 };
 type RowsLoadResult =
-  | { readonly status: 'loaded' | 'superseded' }
+  | { readonly status: 'loaded'; readonly rows: readonly DatabaseRowDto[] }
+  | { readonly status: 'superseded' }
   | { readonly status: 'failed'; readonly message: string };
-type ScopedBusyState = { readonly key: string; readonly busy: boolean };
+type RowsLoadOptions = {
+  readonly keepRowsOnError?: boolean;
+  readonly rowCount?: number;
+  /** For a reload that the user did not ask for: other errors stay, and the answer may be dropped. */
+  readonly isWanted?: () => boolean;
+};
 const INIT_FILTER = { filterProp: '', op: 'eq', value: '', sortProp: '', order: 'asc' as const };
 const INIT_COLUMN = { key: '', name: '', type: 'text', error: null as string | null };
-const INPUT_TYPE = {
-  title: 'text',
-  text: 'text',
-  number: 'number',
-  checkbox: 'checkbox',
-  select: 'text',
-  multi_select: 'text',
-  status: 'text',
-  date: 'date',
-  url: 'text',
-  email: 'text',
-  phone: 'text',
-} as const;
 const BOARD_CANDIDATE_TYPES: ReadonlySet<string> = new Set(['select', 'status', 'text', 'title']);
 const pairOf = (vals: readonly string[]): OptionPair[] => vals.map((v) => [v, v] as const);
 const ORDER_OPTIONS = pairOf(['asc', 'desc']);
@@ -134,9 +124,6 @@ function selectElement(
     </select>
   );
 }
-
-const cell = (name: string, v: unknown): ReactElement =>
-  h('td', { key: name, 'data-column': name }, renderCellValue(v));
 
 export function boardCandidatesFor(
   props: readonly { readonly name: string; readonly type: string }[],
@@ -201,7 +188,16 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
   const setSelectedDs = (dsId: string): void => {
     setSelectedDsState({ scope: identity, dsId });
   };
-  const [rows, setRows] = useState<readonly DatabaseRowDto[]>([]);
+  const saves = useMemo(
+    () => new CellSaves((dsId, rowId, values) => api.updateRow(dsId, rowId, values)),
+    [api],
+  );
+  const savesState = useSyncExternalStore(saves.subscribe, saves.getState, saves.getState);
+  const [loadedRows, setRows] = useState<readonly DatabaseRowDto[]>([]);
+  const rows = useMemo(
+    () => showNewerValues(loadedRows, savesState.values),
+    [loadedRows, savesState.values],
+  );
   const [paging, setPaging] = useState(() => firstRowsPaging(0));
   const [selection, setSelection] = useState(NO_SELECTION);
   const [bulkRunning, setBulkRunning] = useState(false);
@@ -214,8 +210,6 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
   const [textPropName, setTextPropName] = useState('');
   const [numberPropName, setNumberPropName] = useState('');
   const [checkboxPropName, setCheckboxPropName] = useState('');
-  const [textDrafts, setTextDrafts] = useState<ReadonlyMap<string, string>>(new Map());
-  const [cbDrafts, setCbDrafts] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [filter, setFilter] = useState<FilterState>(INIT_FILTER);
   const [lines, setLines] = useState(NO_LINES);
   const [viewMode, setViewMode] = useState<ViewMode>('table');
@@ -227,11 +221,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
     error: null,
   });
   const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
-  const [editState, setEditState] = useState<ScopedRowState | null>(null);
-  const [deleteState, setDeleteState] = useState<ScopedRowState | null>(null);
-  const [mutationErrorState, setMutationErrorState] = useState<ScopedErrorState | null>(null);
-  const [mutationBusyState, setMutationBusyState] = useState<ScopedBusyState | null>(null);
-  const [editDrafts, setEditDrafts] = useState<ReadonlyMap<string, RowEditDraft>>(new Map());
+  const [reloadError, setReloadError] = useState<string | null>(null);
   const [columnDraft, setColumnDraft] = useState(INIT_COLUMN);
   const [pendingColumnScopes, setPendingColumnScopes] = useState<ReadonlySet<string>>(new Set());
   const [movingScopes, setMovingScopes] = useState<ReadonlySet<string>>(new Set());
@@ -240,6 +230,8 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
   const rowsSourceRef = useRef<RowsSource>({});
   const rowsSeqRef = useRef(0);
   const errorSeqRef = useRef(0);
+  const loadErrorRef = useRef<string | null>(null);
+  const addErrorRef = useRef<string | null>(null);
   const viewRef = useRef({
     dsId: '',
     request: { ok: true, params: INIT_FILTER } as FilterRequest,
@@ -254,13 +246,12 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
   }
   scopeRef.current = scopeKey;
   useEffect(() => {
-    setEditState(null);
-    setDeleteState(null);
-    setMutationErrorState(null);
-    setMutationBusyState(null);
     setMoveErrorState(null);
-    setEditDrafts(new Map());
   }, [scopeKey]);
+  useLayoutEffect(() => {
+    const lost = (): void => databaseChanges.lose({ workspaceId, subject });
+    return () => saves.close(lost);
+  }, [saves, workspaceId, subject]);
   const activeView = paging.view;
   const showFirstRows = (page: DatabaseRowsPage, source: RowsSource = {}): void => {
     rowsSourceRef.current = source;
@@ -268,12 +259,12 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
     setSelection((prev) => keepLoadedRows(prev, page.rows));
     setPaging(firstPagePaging(page, source));
     setCountedSource(page === NO_ROWS ? null : { ...source });
-    setMutationErrorState((prev) => (prev?.reloadFailed === true ? null : prev));
+    setReloadError(null);
   };
   const runListRows = async (
     dataSourceId: string,
     source: RowsSource = {},
-    options?: { readonly keepRowsOnError?: boolean; readonly rowCount?: number },
+    options?: RowsLoadOptions,
   ): Promise<RowsLoadResult> => {
     const seq = ++rowsSeqRef.current;
     const errSeq = ++errorSeqRef.current;
@@ -282,13 +273,25 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
     rowsSourceRef.current = source;
     if (viewChanged) showFirstRows(NO_ROWS, source);
     setPaging(startRowsRequest);
-    setError(null);
+    const isWanted = options?.isWanted;
+    if (isWanted === undefined) setError(null);
+    const finishLoad = saves.startLoad(dataSourceId);
     try {
       const loaded = await loadRowsUpTo(api, dataSourceId, source, options?.rowCount ?? 0);
       if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
-      showFirstRows(loaded, rowsSourceRef.current);
-      if (errSeq === errorSeqRef.current) setError(null);
-      return { status: 'loaded' };
+      if (isWanted?.() === false) {
+        setPaging((prev) => failRowsRequest(prev, null));
+        return { status: 'superseded' };
+      }
+      finishLoad();
+      const keepsOrder = isWanted !== undefined && !hasSort(rowsSourceRef.current);
+      const shownRows = keepsOrder ? keepRowOrder(loaded.rows, loadedRows) : loaded.rows;
+      showFirstRows({ ...loaded, rows: shownRows }, rowsSourceRef.current);
+      if (errSeq === errorSeqRef.current) {
+        const shown = loadErrorRef.current;
+        setError((prev) => (isWanted === undefined || prev === shown ? null : prev));
+      }
+      return { status: 'loaded', rows: loaded.rows };
     } catch (err) {
       if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
       const current = rowsSourceRef.current;
@@ -297,6 +300,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
         setCountedSource(null);
       } else showFirstRows(NO_ROWS, current);
       const message = rowsErrorMessage(current, err);
+      loadErrorRef.current = message;
       if (errSeq === errorSeqRef.current) setError(message);
       return { status: 'failed', message };
     }
@@ -310,9 +314,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
       prev === null || change.to === null ? null : changeRowsSource(prev, change),
     );
     setRows((prev) => changeRows(prev, change));
-    setTextDrafts((prev) => changeDrafts(prev, change));
-    setCbDrafts((prev) => changeDrafts(prev, change));
-    setEditDrafts((prev) => changeDrafts(prev, change));
+    saves.changeColumn(selectedDs, change);
     setFilter((prev) => changeFilter(prev, change));
     setLines((prev) => changeLines(prev, source, change));
     setGroupProp((prev) => (prev === change.from ? (change.to ?? '') : prev));
@@ -326,6 +328,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
     scopeRef,
     scopeEpochRef,
     updateDatabase,
+    beforeChange: () => saves.whenIdle(),
     onApply: applyColumnChange,
     reloadRows: async (dsId) => {
       const result = await runListRows(dsId, rowsSourceRef.current, { keepRowsOnError: true });
@@ -415,15 +418,8 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
     };
   }, [viewMode, selectedDs, scopeKey, boardRefreshSeq, api]);
   const resetViewControls = (): void => {
-    setTextDrafts(new Map());
-    setCbDrafts(new Map());
     setFilter(INIT_FILTER);
     setLines(NO_LINES);
-    setEditState(null);
-    setDeleteState(null);
-    setMutationErrorState(null);
-    setMutationBusyState(null);
-    setEditDrafts(new Map());
     setColumnDraft(INIT_COLUMN);
   };
   const selDb = databases.find((d) => d.dataSourceId === selectedDs);
@@ -431,27 +427,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
     () => [...(selDb?.properties ?? [])].sort((a, b) => a.position - b.position),
     [selDb],
   );
-  const editingRowId = editState !== null && editState.key === scopeKey ? editState.rowId : null;
-  const editingRow = editingRowId === null ? undefined : rows.find((r) => r.id === editingRowId);
-  const deleteTargetId =
-    deleteState !== null && deleteState.key === scopeKey ? deleteState.rowId : null;
-  const deleteTargetRow =
-    deleteTargetId === null ? undefined : rows.find((r) => r.id === deleteTargetId);
-  const mutationError =
-    mutationErrorState !== null && mutationErrorState.key === scopeKey
-      ? mutationErrorState.message
-      : null;
-  const mutationBusy =
-    locked || bulkRunning || (mutationBusyState?.key === scopeKey && mutationBusyState.busy);
-  useEffect(() => {
-    if (editingRowId !== null && !rows.some((r) => r.id === editingRowId)) {
-      setEditState((prev) => (prev !== null && prev.rowId === editingRowId ? null : prev));
-      setEditDrafts(new Map());
-    }
-    if (deleteTargetId !== null && !rows.some((r) => r.id === deleteTargetId)) {
-      setDeleteState((prev) => (prev !== null && prev.rowId === deleteTargetId ? null : prev));
-    }
-  }, [editingRowId, deleteTargetId, rows]);
+  const mutationBusy = locked || bulkRunning;
   const filterType = orderedProps.find((p) => p.name === filter.filterProp)?.type ?? 'text';
   const filterOpOptions = filterOperatorsFor(filterType).map(
     (op) => [op, filterOperatorLabel(op)] as const,
@@ -516,197 +492,37 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
       if (mountedRef.current) setCreatePending(false);
     }
   };
-  const handleAddRow = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    if (selDb === undefined || rowPending || locked) return;
-    setError(null);
-    const errSeq = ++errorSeqRef.current;
-    const values: Record<string, string | number | boolean | readonly string[]> =
-      Object.create(null);
-    for (const p of orderedProps) {
-      const s = textDrafts.get(p.name) ?? '';
-      const num = Number(s);
-      if (p.type === 'title' && s === '') return setError(`Row ${p.name} must not be empty`);
-      if (p.type === 'number' && s !== '' && !Number.isFinite(num))
-        return setError(`Row ${p.name} must be a finite number`);
-      if (p.type === 'checkbox') values[p.name] = cbDrafts.get(p.name) ?? false;
-      else if (p.type === 'multi_select') {
-        const labels = new Set(s.split(',').map((label) => label.trim()));
-        labels.delete('');
-        if (labels.size > 0) values[p.name] = [...labels];
-      } else if (s !== '' || p.type === 'title') values[p.name] = p.type === 'number' ? num : s;
+  const startAddingRow = (): ((row: DatabaseRowDto) => boolean) => {
+    const source = rowsSourceRef.current;
+    const loadSeq = rowsSeqRef.current;
+    const oldError = addErrorRef.current;
+    setError((prev) => (prev === oldError ? null : prev));
+    return (row) => {
+      if (rowsSourceRef.current !== source || rowsSeqRef.current !== loadSeq) return false;
+      setRows((prev) => appendNewRows(prev, [row]));
+      return true;
+    };
+  };
+  const showAddError = (message: string): void => {
+    addErrorRef.current = message;
+    showTableError(message);
+  };
+  const reloadAfterEdit = async (isWanted: () => boolean): Promise<RowsReload> => {
+    setBoardRefreshSeq((n) => n + 1);
+    const result = await runListRows(selectedDs, rowsSourceRef.current, {
+      keepRowsOnError: true,
+      rowCount: paging.nextOffset ?? rows.length,
+      isWanted,
+    });
+    if (result.status === 'failed') {
+      setReloadError(`Row saved, but the table could not be reloaded: ${result.message}`);
     }
-    const dsId = selDb.dataSourceId;
-    setRowPending(true);
-    try {
-      await api.addRow(dsId, values);
-      if (!mountedRef.current || viewRef.current.dsId !== dsId) return;
-      setTextDrafts(new Map());
-      setCbDrafts(new Map());
-      const { request } = viewRef.current;
-      const current = rowsSourceRef.current;
-      const useControls = request.ok && current.view === undefined && current.query === undefined;
-      const { status } = await runListRows(
-        dsId,
-        useControls ? { params: request.params } : current,
-      );
-      if (!request.ok && status === 'loaded') setError(request.message);
-    } catch (err) {
-      if (mountedRef.current && errSeq === errorSeqRef.current) setError(formatRequestError(err));
-    } finally {
-      if (mountedRef.current) setRowPending(false);
-    }
+    return result;
   };
-  const setEditDraft = (name: string, value: RowEditDraft): void => {
-    setEditDrafts((prev) => new Map(prev).set(name, value));
-  };
-  const startEdit = (row: DatabaseRowDto): void => {
-    setDeleteState(null);
-    setMutationErrorState(null);
-    setEditState({ key: scopeKey, rowId: row.id });
-    setEditDrafts(initialEditDrafts(row, orderedProps));
-  };
-  const cancelEdit = (): void => {
-    setEditState(null);
-    setEditDrafts(new Map());
-    setMutationErrorState(null);
-  };
-  const handleSaveEdit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    if (mutationBusy || editingRow === undefined || selectedDs === '') return;
-    const rowId = editingRow.id;
-    const dsId = selectedDs;
-    const capturedScope = scopeKey;
-    const capturedEpoch = scopeEpochRef.current;
-    const draftedProps = orderedProps.filter((p) => editDrafts.has(p.name));
-    const result = buildUpdateValues(draftedProps, editDrafts);
-    if (!result.ok) {
-      setMutationErrorState({ key: capturedScope, message: result.message });
-      return;
-    }
-    const clearError = findClearError(editingRow, draftedProps, editDrafts);
-    if (clearError !== null) {
-      setMutationErrorState({ key: capturedScope, message: clearError });
-      return;
-    }
-    setMutationErrorState(null);
-    setMutationBusyState({ key: capturedScope, busy: true });
-    try {
-      await api.updateRow(dsId, rowId, result.values);
-      if (
-        !mountedRef.current ||
-        scopeEpochRef.current !== capturedEpoch ||
-        scopeRef.current !== capturedScope
-      )
-        return;
-      const refreshed = await runListRows(dsId, rowsSourceRef.current, { keepRowsOnError: true });
-      if (
-        !mountedRef.current ||
-        scopeEpochRef.current !== capturedEpoch ||
-        scopeRef.current !== capturedScope
-      )
-        return;
-      if (refreshed.status === 'failed') {
-        setMutationErrorState({
-          key: capturedScope,
-          message: `Row saved, but the table could not be reloaded: ${refreshed.message}`,
-          reloadFailed: true,
-        });
-      } else {
-        setEditState((prev) =>
-          prev !== null && prev.key === capturedScope && prev.rowId === rowId ? null : prev,
-        );
-        setEditDrafts(new Map());
-        setMutationErrorState((prev) =>
-          prev !== null && prev.key === capturedScope ? null : prev,
-        );
-      }
-    } catch (err) {
-      if (
-        !mountedRef.current ||
-        scopeEpochRef.current !== capturedEpoch ||
-        scopeRef.current !== capturedScope
-      )
-        return;
-      setMutationErrorState({
-        key: capturedScope,
-        message: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      if (
-        mountedRef.current &&
-        scopeEpochRef.current === capturedEpoch &&
-        scopeRef.current === capturedScope
-      ) {
-        setMutationBusyState((prev) =>
-          prev !== null && prev.key === capturedScope ? { key: capturedScope, busy: false } : prev,
-        );
-      }
-    }
-  };
-  const startDelete = (row: DatabaseRowDto): void => {
-    setDeleteState({ key: scopeKey, rowId: row.id });
-    setMutationErrorState(null);
-  };
-  const cancelDelete = (): void => {
-    setDeleteState(null);
-    setMutationErrorState(null);
-  };
-  const handleConfirmDelete = async (): Promise<void> => {
-    if (mutationBusy || deleteTargetId === null || selectedDs === '') return;
-    const rowId = deleteTargetId;
-    const dsId = selectedDs;
-    const capturedScope = scopeKey;
-    const capturedEpoch = scopeEpochRef.current;
-    setMutationErrorState(null);
-    setMutationBusyState({ key: capturedScope, busy: true });
-    try {
-      await api.deleteRow(dsId, rowId);
-      if (
-        !mountedRef.current ||
-        scopeEpochRef.current !== capturedEpoch ||
-        scopeRef.current !== capturedScope
-      )
-        return;
-      const refreshed = await runListRows(dsId, rowsSourceRef.current, { keepRowsOnError: true });
-      if (
-        !mountedRef.current ||
-        scopeEpochRef.current !== capturedEpoch ||
-        scopeRef.current !== capturedScope
-      )
-        return;
-      setDeleteState((prev) =>
-        prev !== null && prev.key === capturedScope && prev.rowId === rowId ? null : prev,
-      );
-      if (refreshed.status === 'failed') {
-        setMutationErrorState({
-          key: capturedScope,
-          message: `Row deleted, but the table could not be reloaded: ${refreshed.message}`,
-          reloadFailed: true,
-        });
-      }
-    } catch (err) {
-      if (
-        !mountedRef.current ||
-        scopeEpochRef.current !== capturedEpoch ||
-        scopeRef.current !== capturedScope
-      )
-        return;
-      setMutationErrorState({
-        key: capturedScope,
-        message: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      if (
-        mountedRef.current &&
-        scopeEpochRef.current === capturedEpoch &&
-        scopeRef.current === capturedScope
-      ) {
-        setMutationBusyState((prev) =>
-          prev !== null && prev.key === capturedScope ? { key: capturedScope, busy: false } : prev,
-        );
-      }
-    }
+  const reloadAfterDelete = async (): Promise<void> => {
+    const result = await runListRows(selectedDs, rowsSourceRef.current, { keepRowsOnError: true });
+    if (result.status !== 'failed') return;
+    setReloadError(`Row deleted, but the table could not be reloaded: ${result.message}`);
   };
   const reloadChangedRows = async (): Promise<string | null> => {
     setBoardRefreshSeq((n) => n + 1);
@@ -1032,26 +848,6 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
       ) : null}
       {viewMode === 'table' && selDb !== undefined ? (
         <div>
-          <form aria-label="Add row" onSubmit={(e) => void handleAddRow(e)}>
-            {orderedProps.map((p) =>
-              h('input', {
-                key: p.name,
-                'aria-label': `Row ${p.name}`,
-                type: INPUT_TYPE[p.type],
-                step: p.type === 'number' ? 'any' : undefined,
-                ...(p.type === 'checkbox'
-                  ? { checked: cbDrafts.get(p.name) ?? false }
-                  : { value: textDrafts.get(p.name) ?? '' }),
-                onChange: (e) => {
-                  const el = e.currentTarget;
-                  if (p.type === 'checkbox')
-                    setCbDrafts((st) => new Map(st).set(p.name, el.checked));
-                  else setTextDrafts((st) => new Map(st).set(p.name, el.value));
-                },
-              }),
-            )}
-            {h('button', { type: 'submit', disabled: rowPending || locked }, 'Add row')}
-          </form>
           {activeView !== undefined ? (
             <ActiveViewStatus
               key={'active:' + scopeKey}
@@ -1131,57 +927,43 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
               {moveError}
             </div>
           ) : null}
-          <table aria-label="Database rows">
-            <ColumnHeads
-              key={scopeKey}
-              leading={
-                <SelectAllRowsHead
-                  rows={rows}
-                  selection={selection}
-                  disabled={bulkRunning}
-                  onToggle={() => setSelection((prev) => toggleAllRows(rows, prev))}
-                />
-              }
-              names={orderedProps.map((p) => p.name)}
-              busy={columnBusy}
-              onMove={(name, direction) => void moveColumn(name, direction)}
-            />
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.id} data-row-id={r.id}>
-                  <SelectRowHead
-                    label={rowLabel(r, orderedProps)}
-                    selected={selection.has(r.id)}
-                    disabled={bulkRunning}
-                    onToggle={() => setSelection((prev) => toggleRow(prev, r.id))}
-                  />
-                  {orderedProps.map((p) => cell(p.name, r.values[p.name]))}
-                  <td data-column="actions">
-                    <button
-                      type="button"
-                      data-testid="edit-row-button"
-                      data-row-id={r.id}
-                      aria-label={'Edit row ' + r.id}
-                      disabled={mutationBusy}
-                      onClick={() => startEdit(r)}
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="delete-row-button"
-                      data-row-id={r.id}
-                      aria-label={'Delete row ' + r.id}
-                      disabled={mutationBusy}
-                      onClick={() => startDelete(r)}
-                    >
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        </div>
+      ) : null}
+      {selDb !== undefined ? (
+        <DatabaseRows
+          key={'rows:' + scopeKey}
+          client={api}
+          dataSourceId={selDb.dataSourceId}
+          rows={rows}
+          columns={orderedProps}
+          columnChange={columnEdit.lastChange}
+          saves={saves}
+          savesState={savesState}
+          selection={selection}
+          visible={viewMode === 'table'}
+          locked={locked}
+          bulkRunning={bulkRunning}
+          loading={paging.busy}
+          headsBusy={columnBusy}
+          reloadError={reloadError}
+          onSelect={setSelection}
+          onMoveColumn={(name, direction) => void moveColumn(name, direction)}
+          onRunningChange={setRowPending}
+          startAddingRow={startAddingRow}
+          onAddError={showAddError}
+          reloadAfterEdit={reloadAfterEdit}
+          reloadAfterDelete={reloadAfterDelete}
+        />
+      ) : (
+        <CellSaveFailures
+          failures={savesState.failures}
+          canEdit={() => false}
+          onEdit={() => {}}
+          onDismiss={(id) => saves.dismiss(id)}
+        />
+      )}
+      {viewMode === 'table' && selDb !== undefined ? (
+        <div>
           <RowCountStatus
             key={'count:' + scopeKey}
             client={api}
@@ -1203,53 +985,6 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
               Load more rows
             </button>
           ) : null}
-          {mutationError !== null ? (
-            <div role="alert" data-testid="row-mutation-error">
-              {mutationError}
-            </div>
-          ) : null}
-          {deleteTargetRow !== undefined ? (
-            <div role="region" aria-label="Confirm delete row" data-testid="delete-confirm-bar">
-              <span>Delete row {deleteTargetRow.id}?</span>
-              <button
-                type="button"
-                data-testid="confirm-delete-row"
-                disabled={mutationBusy}
-                onClick={() => void handleConfirmDelete()}
-              >
-                Confirm delete row
-              </button>
-              <button type="button" data-testid="cancel-delete-row" onClick={cancelDelete}>
-                Cancel
-              </button>
-            </div>
-          ) : null}
-          {editingRow !== undefined ? (
-            <form
-              aria-label="Edit row"
-              data-testid="edit-row-form"
-              onSubmit={(e) => void handleSaveEdit(e)}
-            >
-              {orderedProps.map((p) => (
-                <label key={p.name}>
-                  {p.name}
-                  <RowValueInput
-                    column={p}
-                    value={editDrafts.get(p.name)}
-                    label={'Edit ' + p.name}
-                    testId="edit-row-field"
-                    onChange={(value) => setEditDraft(p.name, value)}
-                  />
-                </label>
-              ))}
-              <button type="submit" data-testid="save-row-edit-button" disabled={mutationBusy}>
-                Save row changes
-              </button>
-              <button type="button" data-testid="cancel-row-edit-button" onClick={cancelEdit}>
-                Cancel
-              </button>
-            </form>
-          ) : null}
         </div>
       ) : null}
       {selDb !== undefined ? (
@@ -1266,6 +1001,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
           busy={rowsBusy}
           onSelect={setSelection}
           onRunningChange={setBulkRunning}
+          beforeChange={() => saves.whenIdle()}
           reloadRows={reloadChangedRows}
         />
       ) : null}

@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { addRow } from './database-cells.ts';
 import { pgAdminUrl } from './stack-config.ts';
 import {
   chooseWorkspace,
@@ -57,12 +58,6 @@ async function createDatabase(panel: Locator, title: string): Promise<string> {
   await expect(create).toBeEnabled();
   await expect(panel.getByLabel('New database title')).toHaveValue('');
   return select.inputValue();
-}
-
-async function addRow(panel: Locator, name: string): Promise<void> {
-  await panel.getByLabel('Row Name').fill(name);
-  await panel.getByRole('button', { name: 'Add row', exact: true }).click();
-  await expect(panel.getByRole('cell', { name, exact: true })).toBeVisible();
 }
 
 function renameUi(page: Page) {
@@ -125,7 +120,7 @@ test('renames the open database and keeps rows, controls and the title after rel
   await expect(submit).toBeEnabled();
   await expect(error).toHaveCount(0);
   await expect(select).toHaveValue(ds);
-  await expect(panel.getByRole('cell', { name: 'Keep me', exact: true })).toBeVisible();
+  await expect(panel.getByRole('gridcell', { name: 'Keep me', exact: true })).toBeVisible();
   await expect(panel.getByTestId('db-rows-count')).toHaveText('1');
   await expect(panel.getByLabel('Filter property')).toHaveValue('Name');
   await expect(panel.getByLabel('Filter value')).toHaveValue('Keep me');
@@ -148,7 +143,7 @@ test('renames the open database and keeps rows, controls and the title after rel
   await expect(select).toHaveValue(ds);
   await expect(option(ds)).toHaveText('Plan');
   await expect(title).toHaveValue('Plan');
-  await expect(panel.getByRole('cell', { name: 'Keep me', exact: true })).toBeVisible();
+  await expect(panel.getByRole('gridcell', { name: 'Keep me', exact: true })).toBeVisible();
 });
 
 test('a failed rename keeps the old title and the draft', async ({ page }) => {
@@ -168,7 +163,7 @@ test('a failed rename keeps the old title and the draft', async ({ page }) => {
   await expect(title).toHaveValue('Roadmap');
   await expect(submit).toBeEnabled();
   await expect(option(ds)).toHaveText('Tasks');
-  await expect(panel.getByRole('cell', { name: 'Still here', exact: true })).toBeVisible();
+  await expect(panel.getByRole('gridcell', { name: 'Still here', exact: true })).toBeVisible();
 
   await page.unroute('**/databases/*');
   await submit.click();

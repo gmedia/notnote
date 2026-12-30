@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { addRow, cellIn, gridOf } from './database-cells.ts';
 import { pgAdminUrl } from './stack-config.ts';
 import {
   chooseWorkspace,
@@ -100,20 +101,20 @@ test('database table create, add rows, filter, sort, reload flow', async ({ page
   const dsId = await panel.locator('#database-select').inputValue();
   expect(dsId).not.toBe('');
   expect(new URL(page.url()).searchParams.get('db')).toBe(dsId);
-  await panel.getByRole('button', { name: 'Add row', exact: true }).click();
-  await expect(panel.getByTestId('db-error')).toBeVisible();
   await expect(panel.getByTestId('db-rows-count')).toHaveText('0');
-  await panel.getByLabel('Row Name').fill(`Alpha ${runId}`);
-  await panel.getByLabel('Row Notes').fill('%_ literal note');
-  await panel.getByLabel('Row Score').fill('2');
-  await panel.getByRole('button', { name: 'Add row', exact: true }).click();
+  const alpha = new Map([
+    ['Notes', '%_ literal note'],
+    ['Score', '2'],
+  ]);
+  await addRow(panel, `Alpha ${runId}`, alpha);
   await expect(panel.getByTestId('db-rows-count')).toHaveText('1');
   await expect(panel.locator('[data-testid="db-error"]')).toHaveCount(0);
-  await panel.getByLabel('Row Name').fill(`Beta ${runId}`);
-  await panel.getByLabel('Row Notes').fill('plain note');
-  await panel.getByLabel('Row Score').fill('10');
-  await panel.getByLabel('Row Done').check();
-  await panel.getByRole('button', { name: 'Add row', exact: true }).click();
+  const beta = new Map<string, string | boolean>([
+    ['Notes', 'plain note'],
+    ['Score', '10'],
+    ['Done', true],
+  ]);
+  await addRow(panel, `Beta ${runId}`, beta);
   await expect(panel.getByTestId('db-rows-count')).toHaveText('2');
   await panel.getByLabel('Filter property').selectOption('Score');
   await panel.getByLabel('Filter operator').selectOption('gt');
@@ -172,25 +173,26 @@ test('database panel special property keys and in-flight mutation races', async 
   const count = panel.getByTestId('db-rows-count');
   const errBox = panel.locator('[data-testid="db-error"]');
   const sel = panel.locator('#database-select');
-  const addBtn = panel.getByRole('button', { name: 'Add row', exact: true });
+  const addBtn = panel.getByRole('button', { name: 'New', exact: true });
   await createDbUi(panel, `P ${runId}`, '__proto__', 'constructor');
   const dsA = await sel.inputValue();
-  await panel.getByLabel('Row Name').fill(`PRow ${runId}`);
-  await panel.getByLabel('Row __proto__').fill(`pv-${runId}`);
-  await panel.getByLabel('Row constructor').fill('7');
-  await addBtn.click();
+  const special = new Map([
+    ['__proto__', `pv-${runId}`],
+    ['constructor', '7'],
+  ]);
+  await addRow(panel, `PRow ${runId}`, special);
   await expect(count).toHaveText('1');
   await expect(table.locator('td[data-column="__proto__"]')).toHaveText(`pv-${runId}`);
   await expect(table.locator('td[data-column="constructor"]')).toHaveText('7');
-  await panel.getByLabel('Row Name').fill(`PEmpty ${runId}`);
-  await addBtn.click();
+  await addRow(panel, `PEmpty ${runId}`);
   await expect(count).toHaveText('2');
   const emptyRow = table.locator('tbody tr', { hasText: `PEmpty ${runId}` });
   await expect(emptyRow.locator('td[data-column="__proto__"]')).toHaveText('');
   await expect(emptyRow.locator('td[data-column="constructor"]')).toHaveText('');
   await expect(errBox).toHaveCount(0);
-  await createDbUi(panel, `B ${runId}`);
+  await createDbUi(panel, `B ${runId}`, '', 'Score');
   const dsB = await sel.inputValue();
+  await addRow(panel, `In B ${runId}`);
   await sel.selectOption(dsA);
   await expect(count).toHaveText('2');
   const postGate = deferred();
@@ -203,21 +205,26 @@ test('database panel special property keys and in-flight mutation races', async 
     await postGate.promise;
     return route.continue();
   });
-  await panel.getByLabel('Row Name').fill(`Slow ${runId}`);
   await addBtn.click();
   await postSeen.promise;
   await expect(addBtn).toBeDisabled();
   await sel.selectOption(dsB);
   await expect(sel).toHaveValue(dsB);
-  await panel.getByLabel('Row Name').fill(`DraftB ${runId}`);
+  await expect(count).toHaveText('1');
+  // The text is not a number, so the cell stays open.
+  await cellIn(gridOf(panel), 'Score').click();
+  const draftB = panel.getByLabel('Edit Score', { exact: true });
+  await draftB.fill(`draft ${runId}`);
+  await draftB.press('Enter');
   const slowResp = page.waitForResponse((r) => r.url().endsWith(pathA));
   postGate.resolve();
   expect((await slowResp).ok()).toBe(true);
   await expect(addBtn).toBeEnabled();
   await expect(sel).toHaveValue(dsB);
-  await expect(panel.getByLabel('Row Name')).toHaveValue(`DraftB ${runId}`);
-  await expect(count).toHaveText('0');
-  await expect(table).not.toContainText(`Slow ${runId}`);
+  await expect(draftB).toHaveValue(`draft ${runId}`);
+  await expect(count).toHaveText('1');
+  await expect(table.locator('tbody tr')).toHaveText([new RegExp(`In B ${runId}`)]);
+  await draftB.press('Escape');
   await page.unroute(`**${pathA}`);
   const getGate = deferred();
   const getSeen = deferred();
@@ -232,7 +239,11 @@ test('database panel special property keys and in-flight mutation races', async 
   );
   await panel.getByRole('button', { name: 'Apply filter and sort', exact: true }).click();
   await getSeen.promise;
-  await panel.getByLabel('Row Name').fill('x'.repeat(501));
+  await page.route(`**${pathB}`, (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({ status: 500, json: { error: { code: 'internal', message: 'Down' } } })
+      : route.fallback(),
+  );
   await addBtn.click();
   await expect(errBox).toBeVisible();
   const errText = await errBox.textContent();

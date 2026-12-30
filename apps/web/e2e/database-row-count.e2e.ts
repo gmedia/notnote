@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { addRow, cellIn, editCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import { chooseWorkspace, openDatabases, switchStubUser } from './shell-helpers.ts';
 
@@ -145,9 +146,7 @@ test('shows the total of 205 rows, of a filter and of a view with two filters', 
 test('counts again after a row or a column was changed', async ({ page }) => {
   const ui = await openTable(page);
   const { button, control, counts, panel, rows, total } = ui;
-  await control('Row Name').fill('Added');
-  await control('Row Score').fill('500');
-  await button('Add row').click();
+  await addRow(panel, 'Added', new Map([['Score', '500']]));
   await expect(total).toHaveText('Showing 200 of 206 rows');
   await rows.first().getByTestId('delete-row-button').click();
   await button('Confirm delete row').click();
@@ -163,15 +162,13 @@ test('counts again after a row or a column was changed', async ({ page }) => {
   await expect.poll(() => counts.length).toBe(4);
   expect(counts.at(-1)).toEqual(filterBy('Score'));
 
-  await rows.first().getByTestId('edit-row-button').click();
-  await control('Edit Name').fill('Edited');
-  await button('Save row changes').click();
+  await editCell(panel, cellIn(rows.first(), 'Name'), 'Edited');
   await expect(rows.first()).toContainText('Edited');
   await expect.poll(() => counts.length).toBe(5);
 
   await panel.getByTestId('add-existing-column-name').fill('Notes');
   await panel.getByTestId('add-existing-column-submit').click();
-  await expect(control('Row Notes')).toBeVisible();
+  await expect(panel.getByRole('columnheader', { name: 'Notes', exact: true })).toBeVisible();
   await expect.poll(() => counts.length).toBe(6);
   await button('Move column Notes left').click();
   await expect.poll(() => counts.length).toBe(7);
