@@ -35,11 +35,13 @@ import { PageReader } from './editor/page-reader.js';
 import { useEditorChanges } from './editor/use-editor.js';
 import { PageContentStatus } from './page-content-status.js';
 import type { ContentStatus, ReadOnlyState } from './page-content-status.js';
+import { PageExport } from './page-export.js';
 
 type Props = {
   readonly workspaceId: string;
   readonly pageId: string;
   readonly subject: string;
+  readonly title: string;
   readonly collabUrl?: string;
   readonly onLocalEdit?: (pageId: string) => void;
   /** The user can no longer read this page, so its owner must remove it from the screen. */
@@ -54,6 +56,7 @@ export function PageContentEditor({
   workspaceId,
   pageId,
   subject,
+  title,
   collabUrl,
   onLocalEdit,
   onReadDenied,
@@ -76,6 +79,7 @@ export function PageContentEditor({
     rawCollabBase !== undefined && rawCollabBase.trim() !== '' ? rawCollabBase.trim() : null;
   const [loaded, setLoaded] = useState(false);
   const [readingLog, setReadingLog] = useState(false);
+  const [logRead, setLogRead] = useState(false);
   const [pageEditor, setPageEditor] = useState<Editor | null>(null);
   const [newerPage, setNewerPage] = useState<NewerPage | null>(null);
   useEditorChanges(pageEditor);
@@ -87,6 +91,7 @@ export function PageContentEditor({
     let allowSaveTimer: ReturnType<typeof setTimeout> | undefined;
     setNewerPage(null);
     setReadingLog(false);
+    setLogRead(false);
     const ydoc = createDoc();
     // Declared before the stored updates are applied: items that a broken update detached would
     // otherwise keep the untyped root as parent, and every later save would fail.
@@ -178,7 +183,9 @@ export function PageContentEditor({
         if (cancelled) throw new Error('The page was closed while it loaded');
         return client.replay(after, limit);
       };
-      const loading = saves.load(fetchPage);
+      const loading = saves.load(fetchPage).then(() => {
+        if (!cancelled) setLogRead(true);
+      });
       const onLoadError = (error: unknown): void => {
         if (cancelled) return;
         setStatus('error');
@@ -299,6 +306,7 @@ export function PageContentEditor({
       <button type="button" disabled={disabled} onClick={() => saveRef.current?.()}>
         Save content
       </button>
+      <PageExport title={title} source={logRead ? (newerPage?.fragment ?? pageEditor) : null} />
     </>
   );
 }

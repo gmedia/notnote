@@ -219,6 +219,7 @@ export function App({ store }: { readonly store: ShellStore }) {
               workspaceId={state.selectedWorkspaceId}
               pageId={state.selectedId}
               subject={state.subject}
+              title={selectedPage?.title ?? ''}
               onLocalEdit={(pageId) => store.send({ type: 'page/edited', pageId })}
               onReadDenied={closePage}
               onEditDenied={() => setEditDenials((count) => count + 1)}
