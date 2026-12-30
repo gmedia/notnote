@@ -24,7 +24,8 @@ import {
   parseRowPatchBody,
   parseViewBody,
   parseViewOrderBody,
-  readStoredViewConfig,
+  readViewConfig,
+  readViewLayout,
   requireNoCopyOptions,
   validateAddPropertyInput,
   validateBulkRowItems,
@@ -52,6 +53,7 @@ import type {
   DatabaseRowsStore,
   DatabaseViewConfigDto,
   DatabaseViewDto,
+  DatabaseViewLayoutDto,
 } from './database-rows.js';
 import type {
   ListRowsPage,
@@ -116,13 +118,21 @@ function cutPage(matched: readonly RowRec[], page: ListRowsPage | undefined): Li
   const count = page === undefined ? MAX_LIST_ROWS_LIMIT : page.limit + 1;
   return toListRowsResult(matched.slice(start, start + count).map(toRowDto), page);
 }
-const toViewDto = (v: ViewRec): DatabaseViewDto => ({
-  id: v.id,
-  dataSourceId: v.dataSourceId,
-  name: v.name,
-  config: readStoredViewConfig(v.config),
-  position: v.position,
-});
+
+function renameInLayout(
+  { groupBy, hidden, widths, ...layout }: DatabaseViewLayoutDto,
+  newName: (name: string) => string,
+): DatabaseViewLayoutDto {
+  const sizes = Object.entries(widths ?? {}).map(
+    ([name, width]) => [newName(name), width] as const,
+  );
+  return {
+    ...layout,
+    ...(groupBy === undefined ? {} : { groupBy: newName(groupBy) }),
+    ...(hidden === undefined ? {} : { hidden: hidden.map(newName) }),
+    ...(widths === undefined ? {} : { widths: Object.fromEntries(sizes) }),
+  };
+}
 
 /** The value a row is sorted by, or `null` when the stored value cannot be used for this type. */
 function sortValue(values: RowValues, sort: ListRowsSort): string | number | null {
@@ -254,6 +264,16 @@ export function createInMemoryDatabaseRowsStore(
 
   function typeMap(wsId: string, dsId: string): Map<string, string> {
     return new Map((propsByDs.get(key(wsId, dsId)) ?? []).map((p) => [p.name, p.type]));
+  }
+
+  function toViewDto(v: ViewRec): DatabaseViewDto {
+    return {
+      id: v.id,
+      dataSourceId: v.dataSourceId,
+      name: v.name,
+      config: readViewConfig(typeMap(v.workspaceId, v.dataSourceId), v.config),
+      position: v.position,
+    };
   }
 
   /** The complete column. `config` is what was stored; without options, they are read from the rows. */
@@ -731,9 +751,13 @@ export function createInMemoryDatabaseRowsStore(
       if (existing === undefined || existing.workspaceId !== ws || existing.dataSourceId !== ds)
         throw new NotNoteError('view_not_found', 'View not found');
       const parsed = parseViewBody(body);
+      const { layout } = existing.config;
       const config = parsed.hasConfig
-        ? validateViewConfigForTypes(typeMap(ws, ds), parsed.config)
-        : readStoredViewConfig(existing.config);
+        ? {
+            ...(layout === undefined ? {} : { layout }),
+            ...validateViewConfigForTypes(typeMap(ws, ds), parsed.config),
+          }
+        : existing.config;
       for (const v of views.values()) {
         if (v.workspaceId !== ws || v.dataSourceId !== ds || v.id === vid) continue;
         if (v.name === parsed.name)
@@ -836,7 +860,9 @@ export function createInMemoryDatabaseRowsStore(
       }
       for (const [viewKey, view] of views) {
         if (view.workspaceId !== ws || view.dataSourceId !== ds) continue;
+        const { layout } = view.config;
         const config: DatabaseViewConfigDto = {
+          ...(layout === undefined ? {} : { layout: renameInLayout(layout, newName) }),
           filters: view.config.filters.map((f) => ({ ...f, prop: newName(f.prop) })),
           sorts: view.config.sorts.map((s) => ({ ...s, prop: newName(s.prop) })),
         };
@@ -900,10 +926,13 @@ export function createInMemoryDatabaseRowsStore(
         throw new NotNoteError('title_property_required', 'The title property cannot be deleted');
       for (const { workspaceId, dataSourceId, config } of views.values()) {
         if (workspaceId !== ws || dataSourceId !== ds) continue;
-        if ([...config.filters, ...config.sorts].some((item) => item.prop === propertyName))
+        if (
+          [...config.filters, ...config.sorts].some((item) => item.prop === propertyName) ||
+          config.layout?.groupBy === propertyName
+        )
           throw new NotNoteError(
             'property_in_use',
-            'Property is used by a filter or sort of a view of this data source',
+            'Property is used by a filter, sort, or board of a view of this data source',
           );
       }
       propsByDs.set(
@@ -917,6 +946,12 @@ export function createInMemoryDatabaseRowsStore(
         if (row.workspaceId !== ws || row.dataSourceId !== ds) continue;
         const values = Object.entries(row.values).filter(([prop]) => prop !== propertyName);
         rows.set(rowKey, { ...row, values: Object.fromEntries(values) });
+      }
+      for (const [viewKey, view] of views) {
+        const { layout } = view.config;
+        if (view.workspaceId !== ws || view.dataSourceId !== ds || layout === undefined) continue;
+        const left = readViewLayout(typeMap(ws, ds), layout);
+        views.set(viewKey, { ...view, config: { ...view.config, layout: left } });
       }
     },
 

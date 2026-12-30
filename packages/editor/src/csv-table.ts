@@ -48,12 +48,19 @@ export interface CsvTableRow {
   readonly values: Readonly<Record<string, CsvValue>>;
 }
 
-/** A value that does not fit the type of its column and is therefore missing in its row. */
+/** A value that is not in its row as it is in the file. */
 export interface CsvProblem {
+  /**
+   * `left_out`: the value does not fit the type of its column and is missing in its row.
+   * `apostrophe_removed`: the row has the value without the apostrophe that the export puts in front
+   * of a text that a spreadsheet would run. Written to a spreadsheet as it is, it could run again.
+   */
+  readonly kind: 'left_out' | 'apostrophe_removed';
   /** The line where the row starts. */
   readonly line: number;
   /** The name of the column in the plan. */
   readonly column: string;
+  /** The value as it is in the file. */
   readonly value: string;
 }
 
@@ -293,19 +300,21 @@ function significantDigits(number: string): string {
 }
 
 /**
- * `1,234` can be a thousand or a decimal number. A comma is a decimal separator only if at least one
- * number cannot be read in another way and no number of the column has a point.
+ * `1,234` can be a thousand or a decimal number. A comma is a decimal separator only if the whole
+ * column shows it: no number with a comma can be a thousand, and no number has a point.
  */
 function hasDecimalComma(texts: readonly string[]): boolean {
-  let isClear = false;
+  let hasComma = false;
   for (const text of texts) {
     const number = text.trim();
     if (!NUMBER.test(number)) continue;
-    if (number.includes('.')) return false;
-    if (number.includes(',') && !MAYBE_THOUSANDS.test(number)) isClear = true;
+    if (number.includes('.') || MAYBE_THOUSANDS.test(number)) return false;
+    if (number.includes(',')) hasComma = true;
   }
-  return isClear;
+  return hasComma;
 }
+
+const DECIMAL_COMMA = ' with a decimal comma, and none of the commas can separate thousands';
 
 function numberReader(texts: readonly string[]): Reader {
   const hasComma = lazy(() => hasDecimalComma(texts));
@@ -319,7 +328,7 @@ function numberReader(texts: readonly string[]): Reader {
       significantDigits(trimmed) === significantDigits(String(value));
     return Number.isFinite(value) && isExact ? value : undefined;
   };
-  return { read, format: () => (hasComma() ? ' with a decimal comma' : '') };
+  return { read, format: () => (hasComma() ? DECIMAL_COMMA : '') };
 }
 
 const CHECKBOX_VALUES: ReadonlyMap<string, boolean> = new Map([
@@ -505,7 +514,13 @@ function guessType(texts: readonly string[], isText: boolean): Guess {
   const count = labels && countOptions(labels, MAX_SELECT_OPTIONS);
   if (count !== undefined)
     return { type: 'select', reason: `The column repeats ${count} different short values` };
-  return { type: 'text', reason: 'The values fit no other type' };
+  const isUnclear =
+    texts.some((text) => MAYBE_THOUSANDS.test(text.trim())) &&
+    texts.every((text) => NUMBER.test(text.trim()));
+  const reason = isUnclear
+    ? 'The values are numbers, but a comma as in 1,234 can separate thousands or decimals'
+    : 'The values fit no other type';
+  return { type: 'text', reason };
 }
 
 function chosenTypes(
@@ -530,7 +545,8 @@ function chosenTypes(
  *
  * The first row has the names. A row with more cells adds columns, and blank lines are left out
  * unless the table has only one column. A value that does not fit its type is in `problems` and not
- * in its row. Spaces around a value count only in text, options and titles.
+ * in its row. A value that lost the apostrophe of the export is in both. Spaces around a value count
+ * only in text, options and titles.
  *
  * Throws a `NotNoteError` for no rows (`csv_empty`), for the limits of `parseCsv`, and for types of
  * columns that do not exist (`csv_unknown_column`) or that leave no or several titles
@@ -584,8 +600,12 @@ export function planCsvTable(rows: readonly CsvRow[], options: CsvPlanOptions = 
       if (cell === '') return;
       const value = values === undefined ? read(texts[next] ?? '') : values[next];
       next += 1;
-      if (value === undefined) problems.push({ line, column, value: cell });
-      else entries[row]?.push([column, value]);
+      if (value === undefined) {
+        problems.push({ kind: 'left_out', line, column, value: cell });
+        return;
+      }
+      entries[row]?.push([column, value]);
+      if (isGuarded(cell)) problems.push({ kind: 'apostrophe_removed', line, column, value: cell });
     });
   });
   problems.sort((left, right) => left.line - right.line);

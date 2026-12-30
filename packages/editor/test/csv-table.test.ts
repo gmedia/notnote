@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { NotNoteError } from '@notnote/shared';
 import { CSV_COLUMN_TYPES, parseCsv, planCsvTable } from '../src/index';
-import type { CsvColumnType, CsvSeparator, CsvTablePlan, CsvValue } from '../src/index';
+import type { CsvColumnType, CsvProblem, CsvSeparator, CsvTablePlan, CsvValue } from '../src/index';
 
 const MAX_CPU_MS = 3_000;
 const TIMEOUT_MS = 60_000;
@@ -20,6 +20,17 @@ function planColumn(values: readonly string[], type?: CsvColumnType): CsvTablePl
 const typeOf = (plan: CsvTablePlan): CsvColumnType | undefined => plan.columns[1]?.type;
 const valuesOf = (plan: CsvTablePlan): (CsvValue | undefined)[] =>
   plan.rows.map(({ values }) => values['Value']);
+
+/** What `planColumn` must list for values of which the undefined ones did not fit. */
+const problemsOf = (
+  texts: readonly string[],
+  values: readonly (CsvValue | undefined)[],
+): CsvProblem[] =>
+  texts.flatMap((value, index): CsvProblem[] => {
+    const place = { line: index + 2, column: 'Value', value };
+    if (value !== '' && values[index] === undefined) return [{ kind: 'left_out', ...place }];
+    return /^'[=+\-@]/.test(value) ? [{ kind: 'apostrophe_removed', ...place }] : [];
+  });
 
 function errorOf(run: () => unknown): NotNoteError {
   try {
@@ -179,9 +190,11 @@ describe('planCsvTable', () => {
   it.each<[CsvColumnType, string, string[], (CsvValue | undefined)[]]>([
     ['number', 'a number', ['1', '-2.50', '', '.5', '1e+21'], [1, -2.5, undefined, 0.5, 1e21]],
     ['number', 'a number', ['0.30000000000000004', ' 7 '], [0.30000000000000004, 7]],
-    ['number', 'a decimal comma', ['1,5', '1,234', '2'], [1.5, 1.234, 2]],
-    ['number', 'a decimal comma', ['0,125'], [0.125]],
-    ['text', 'no other type', ['1,234', '5,678'], ['1,234', '5,678']],
+    ['number', 'a decimal comma', ['1,5', '1234,567', '2'], [1.5, 1234.567, 2]],
+    ['number', 'none of the commas can separate thousands', ['0,125'], [0.125]],
+    ['text', 'thousands or decimals', ['1,5', '1,234', '2'], ['1,5', '1,234', '2']],
+    ['text', 'thousands or decimals', ['1,234', '5,678'], ['1,234', '5,678']],
+    ['text', 'no other type', ['1,234', 'x'], ['1,234', 'x']],
     ['text', 'no other type', ['1,5', '1.5'], ['1,5', '1.5']],
     ['text', 'no other type', ['1', 'x'], ['1', 'x']],
     ['text', 'no other type', ['08123', '+62812', '12E4'], ['08123', '+62812', '12E4']],
@@ -218,7 +231,7 @@ describe('planCsvTable', () => {
     expect(typeOf(plan)).toBe(type);
     expect(plan.columns[1]?.reason).toContain(reason);
     expect(valuesOf(plan)).toEqual(values);
-    expect(plan.problems).toEqual([]);
+    expect(plan.problems).toEqual(problemsOf(texts, values));
   });
 
   it('guesses select for at most 20 different values', () => {
@@ -226,6 +239,14 @@ describe('planCsvTable', () => {
       Array.from({ length: count * 2 }, (_, index) => `v${index % count}`);
     expect(typeOf(planColumn(twice(20)))).toBe('select');
     expect(typeOf(planColumn(twice(21)))).toBe('text');
+    expect(typeOf(planColumn(twice(200)))).toBe('text');
+  });
+
+  it('guesses multi_select for at most 200 options, the limit of the API', () => {
+    const lists = (count: number): string[] =>
+      Array.from({ length: count }, (_, index) => `v${index}, v${(index + 1) % count}`);
+    expect(typeOf(planColumn(lists(200)))).toBe('multi_select');
+    expect(typeOf(planColumn(lists(201)))).toBe('text');
   });
 
   it.each<[CsvColumnType, string[], (CsvValue | undefined)[]]>([
@@ -233,6 +254,8 @@ describe('planCsvTable', () => {
     ['title', ['1', 'x'.repeat(500), 'x'.repeat(501)], ['1', 'x'.repeat(500), undefined]],
     ['number', ['007', '1,234', "'-5", 'x', '1e400'], [7, undefined, -5, undefined, undefined]],
     ['number', ['1,5', 'x'], [1.5, undefined]],
+    ['number', ['1,5', '1,234', '2'], [undefined, undefined, 2]],
+    ['text', ["'=1+1", "'a", "'@x\0"], ['=1+1', "'a", undefined]],
     ['checkbox', ['yes', '1'], [true, undefined]],
     ['date', ['2026-01-02', '01/02/2026', '31/02/2026'], ['2026-01-02', undefined, undefined]],
     ['date', ['31/01/2026', '01/31/2026'], [undefined, undefined]],
@@ -251,12 +274,9 @@ describe('planCsvTable', () => {
     const plan = planColumn(texts, type);
     expect(plan.columns[1]).toMatchObject({ type, reason: 'The type was chosen' });
     expect(valuesOf(plan)).toEqual(values);
-    const missing = texts.flatMap((value, index) =>
-      values[index] === undefined ? [{ line: index + 2, column: 'Value', value }] : [],
-    );
-    expect(plan.problems).toEqual(missing);
+    expect(plan.problems).toEqual(problemsOf(texts, values));
     expect(plan.rows.filter((row) => 'Value' in row.values)).toHaveLength(
-      texts.length - missing.length,
+      values.filter((value) => value !== undefined).length,
     );
   });
 
@@ -332,7 +352,7 @@ describe('the export of the web app', () => {
     Notes: 'text',
   };
 
-  it('gives the same names and values again', () => {
+  it('gives the same names and values again, and lists each apostrophe that it removed', () => {
     const { columns, rows, problems } = planCsvTable(parseCsv(exported));
     expect(Object.fromEntries(columns.map(({ name, type }) => [name, type]))).toEqual(types);
     expect(columns.map(({ name }) => name)).toEqual(Object.keys(types));
@@ -368,7 +388,12 @@ describe('the export of the web app', () => {
         Notes: ' a;b ',
       },
     ]);
-    expect(problems).toEqual([]);
+    const kind = 'apostrophe_removed';
+    expect(problems).toEqual([
+      { kind, line: 2, column: 'Notes', value: "'=1+1" },
+      { kind, line: 7, column: 'Name', value: "'-5" },
+      { kind, line: 7, column: 'Tags', value: "'-new, big" },
+    ]);
   });
 });
 
@@ -479,7 +504,8 @@ describe('any text', () => {
           const [, ...body] = rows.filter(({ cells }) => columns.length === 1 || !isBlank(cells));
           const filled = body.flatMap(({ cells }) => cells.filter((cell) => cell !== ''));
           const kept = chosen.rows.flatMap(({ values }) => Object.keys(values));
-          expect(kept.length + chosen.problems.length, label).toBe(filled.length);
+          const leftOut = chosen.problems.filter(({ kind }) => kind === 'left_out');
+          expect(kept.length + leftOut.length, label).toBe(filled.length);
           expect(
             problems.every(({ value }) => value !== ''),
             label,
