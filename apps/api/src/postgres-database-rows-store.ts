@@ -3,6 +3,8 @@ import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
+import { FORMULA_IN_USE_MESSAGE, requireFormulas } from './formulas.js';
+import { isUsedByFormula, renameInFormulas } from './postgres-formulas.js';
 import {
   addColumnConfigs,
   addConfigs,
@@ -23,7 +25,7 @@ import type { CopiedLink, LinkChange } from './postgres-relations.js';
 import {
   RENAME_ROLLUP_PROPERTY_SQL,
   ROLLUP_USING_PROPERTY_SQL,
-  withLinkedValues,
+  withComputedValues,
 } from './postgres-rollups.js';
 import {
   DATABASE_PROPERTY_TYPES,
@@ -33,6 +35,7 @@ import {
   buildRowCountSql,
   buildViewRowsSql,
   copyRowValues,
+  hasFormulaColumns,
   hasRelationColumns,
   hasTimeColumns,
   isDatabaseGrantLevel,
@@ -360,6 +363,9 @@ function isDatabasePropertyType(value: unknown): value is DatabasePropertyType {
   return typeof value === 'string' && PROPERTY_TYPE_SET.has(value);
 }
 
+const typesOf = (columns: readonly DbRow[]): Map<string, string> =>
+  new Map(columns.map(({ name, type }) => [String(name), String(type)]));
+
 function toPropertyDtos(rows: readonly DbRow[]): DatabasePropertyDto[] {
   const out: DatabasePropertyDto[] = [];
   for (const { name, type, position } of rows) {
@@ -444,7 +450,7 @@ export function createPostgresDatabaseRowsStore(
       throw new NotNoteError('data_source_not_found', 'Not found');
     requireDatabaseLevel(level, required);
     const props = await c.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
-    return new Map(props.rows.map((r) => [String(r.name), String(r.type)]));
+    return typesOf(props.rows);
   }
 
   /** Reads the config of a saved view and checks it against the current columns. */
@@ -483,7 +489,7 @@ export function createPostgresDatabaseRowsStore(
       found.map((row) => toRowDto(row, types)),
       page,
     );
-    return { ...result, rows: await withLinkedValues(client, reader, types, result.rows) };
+    return { ...result, rows: await withComputedValues(client, reader, types, result.rows) };
   }
 
   /**
@@ -612,7 +618,7 @@ export function createPostgresDatabaseRowsStore(
       rowId: id,
     }));
     await storeLinks(client, ws, linked);
-    return withLinkedValues(client, [ws, ds, userId], types, created);
+    return withComputedValues(client, [ws, ds, userId], types, created);
   }
 
   /** Writes a new row together with its page. `shareColumns` and the checks must run before it. */
@@ -683,7 +689,7 @@ export function createPostgresDatabaseRowsStore(
     ds: string,
   ): Promise<Map<string, string>> {
     const props = await client.query<DbRow>(DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
-    return new Map(props.rows.map((r) => [String(r.name), String(r.type)]));
+    return typesOf(props.rows);
   }
 
   async function databaseDto(
@@ -714,6 +720,7 @@ export function createPostgresDatabaseRowsStore(
           await client.query(RENAME_LOCK_WORKSPACE_SQL, [ws]);
         await requireRelationTargets(client, [ws, userId], input.properties);
         await requireRollups(client, [ws, userId], input.properties, input.properties);
+        requireFormulas(input.properties, typesOf(input.properties));
         const dbRes = await client.query<DbRow>(INSERT_DATABASE_SQL, [ws, input.title]);
         const databaseId = oneId(dbRes.rows);
         const dsRes = await client.query<DbRow>(INSERT_DATA_SOURCE_SQL, [
@@ -769,7 +776,7 @@ export function createPostgresDatabaseRowsStore(
         const created = await insertRow(client, [ws, ds], types, copy);
         const added = links.filter((link) => left.has(link.targetId));
         await storeLinks(client, ws, [{ rowId: created.id, removed: [], added }]);
-        const [answer] = await withLinkedValues(client, [ws, ds, userId], types, [created]);
+        const [answer] = await withComputedValues(client, [ws, ds, userId], types, [created]);
         return answer ?? created;
       });
     },
@@ -808,7 +815,7 @@ export function createPostgresDatabaseRowsStore(
         }
         await storeNewOptions(client, [ws, ds, userId], types, [patch]);
         const updated = await storeRowChange(client, [ws, ds, rid], types, change);
-        const [answer] = await withLinkedValues(client, [ws, ds, userId], types, [updated]);
+        const [answer] = await withComputedValues(client, [ws, ds, userId], types, [updated]);
         return answer ?? updated;
       });
     },
@@ -848,7 +855,7 @@ export function createPostgresDatabaseRowsStore(
           links === undefined ? [] : [{ ...links, rowId }],
         );
         await storeLinks(client, ws, linked);
-        return withLinkedValues(client, [ws, ds, userId], types, updated);
+        return withComputedValues(client, [ws, ds, userId], types, updated);
       });
     },
 
@@ -908,7 +915,7 @@ export function createPostgresDatabaseRowsStore(
         const types = await dsProps(client, [ws, ds, userId], 'read');
         const sql = hasTimeColumns(types) ? SELECT_ROW_WITH_TIMES_SQL : SELECT_ROW_SQL;
         const row = toRowDto(await visibleRow(client, [ws, ds, rid, userId], sql), types);
-        const [answer] = await withLinkedValues(client, [ws, ds, userId], types, [row]);
+        const [answer] = await withComputedValues(client, [ws, ds, userId], types, [row]);
         return answer ?? row;
       });
     },
@@ -1192,6 +1199,7 @@ export function createPostgresDatabaseRowsStore(
           throw new NotNoteError('invalid_body', 'Data source already has a title property');
         await requireRelationTargets(client, [ws, userId], [input]);
         await requireRollup(client, [ws, ds, userId], input);
+        requireFormulas([input], lockedTypes);
         const nextPos = await client.query<DbRow>(NEXT_PROPERTY_POSITION_SQL, [ws, ds]);
         const position = Number(nextPos.rows[0]?.position);
         if (!Number.isInteger(position) || position < 0) throw new Error('Bad property position');
@@ -1254,6 +1262,8 @@ export function createPostgresDatabaseRowsStore(
             'Property name already exists in data source',
           );
         const params = [ws, ds, propertyName, name];
+        if (hasFormulaColumns(typesOf(columns)))
+          await renameInFormulas(client, [ws, ds], propertyName, name);
         await client.query(RENAME_ROLLUP_PROPERTY_SQL, params);
         await client.query(RENAME_PROPERTY_SQL, params);
         await client.query(RENAME_ROW_VALUES_KEY_SQL, params);
@@ -1267,11 +1277,15 @@ export function createPostgresDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
-        const { current } = await lockProperty(client, [ws, ds, userId], propertyName);
+        const { current, columns } = await lockProperty(client, [ws, ds, userId], propertyName);
         await addColumnConfigs(client, [ws, ds, userId], [current]);
         if (current.type === 'rollup') {
           const { config } = parsePropertyConfigBody(current.type, body);
           await requireRollup(client, [ws, ds, userId], { type: current.type, config });
+        }
+        if (current.type === 'formula') {
+          const { config } = parsePropertyConfigBody(current.type, body);
+          requireFormulas([{ ...current, config }], typesOf(columns));
         }
         return changePropertyConfig(client, [ws, ds], current, body);
       });
@@ -1281,7 +1295,7 @@ export function createPostgresDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
-        const { current } = await lockProperty(client, [ws, ds, userId], propertyName);
+        const { current, columns } = await lockProperty(client, [ws, ds, userId], propertyName);
         if (current.type === 'title')
           throw new NotNoteError('title_property_required', 'The title property cannot be deleted');
         const params = [ws, ds, propertyName];
@@ -1294,6 +1308,9 @@ export function createPostgresDatabaseRowsStore(
         const rollups = await client.query(ROLLUP_USING_PROPERTY_SQL, params);
         if (rollups.rows.length > 0)
           throw new NotNoteError('property_in_use', ROLLUP_IN_USE_MESSAGE);
+        const hasFormulas = hasFormulaColumns(typesOf(columns));
+        if (hasFormulas && (await isUsedByFormula(client, [ws, ds], propertyName)))
+          throw new NotNoteError('property_in_use', FORMULA_IN_USE_MESSAGE);
         await client.query(DELETE_PROPERTY_SQL, params);
         await client.query(DELETE_ROW_VALUES_KEY_SQL, params);
         await client.query(REMOVE_VIEW_LAYOUT_PROP_SQL, params);

@@ -467,7 +467,7 @@ it('Postgres getDatabase and renameDatabase share listDatabases mapping and run 
     ],
     props: [
       { data_source_id: dsA, name: 'Notes', type: 'text', position: 1 },
-      { data_source_id: dsA, name: 'Legacy', type: 'formula', position: 2 },
+      { data_source_id: dsA, name: 'Legacy', type: 'people', position: 2 },
       { data_source_id: dsA, name: 'Name', type: 'title', position: 0 },
       { data_source_id: dsB, name: 'Other', type: 'text', position: 0 },
     ],

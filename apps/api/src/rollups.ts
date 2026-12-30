@@ -18,9 +18,9 @@ type Decimal = { readonly units: bigint; readonly scale: number };
 
 export const ROLLUP_IN_USE_MESSAGE = 'Property is used by a rollup';
 
-/** Both have values that are computed from links, so a rollup over them could lead in a circle. */
+/** Values that are computed for an answer. A rollup over links or rollups could lead in a circle. */
 const TARGET_TYPES: readonly string[] = DATABASE_PROPERTY_TYPES.filter(
-  (type) => type !== 'relation' && type !== 'rollup',
+  (type) => type !== 'relation' && type !== 'rollup' && type !== 'formula',
 );
 const COMPARABLE_TYPES = ['number', 'date', 'created_time', 'last_edited_time'];
 /** The types of the functions that do not take every type. */

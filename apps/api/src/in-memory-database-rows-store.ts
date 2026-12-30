@@ -3,6 +3,13 @@ import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
+  FORMULA_IN_USE_MESSAGE,
+  formulaUses,
+  renameInFormula,
+  requireFormulas,
+  withFormulaValues,
+} from './formulas.js';
+import {
   addOptions,
   hasAllOptions,
   optionsInRows,
@@ -15,6 +22,7 @@ import {
 import {
   atBulkItem,
   copyRowValues,
+  hasFormulaColumns,
   isDatabaseGrantLevel,
   isPlainObject,
   mergeRowPatch,
@@ -24,6 +32,7 @@ import {
   parseRowPatchBody,
   parseViewBody,
   parseViewOrderBody,
+  readFormulaConfig,
   readRelationConfig,
   readRollupConfig,
   readViewConfig,
@@ -335,7 +344,25 @@ export function createInMemoryDatabaseRowsStore(
     return computeRollup(rollup, types.get(rollup.property), links);
   }
 
-  /** The row as it is answered. Its stored values have neither times, links, nor rollups. */
+  /** Adds the formulas to the rows of one answer. `time` is that of the change, if there was one. */
+  function computed(
+    [ws, ds]: readonly [ws: string, ds: string],
+    found: readonly DatabaseRowDto[],
+    time?: string,
+  ): DatabaseRowDto[] {
+    const types = typeMap(ws, ds);
+    if (found.length === 0 || !hasFormulaColumns(types)) return [...found];
+    const columns = propsByDs.get(key(ws, ds)) ?? [];
+    const configs = new Map(columns.map(({ name, config }) => [name, config]));
+    return withFormulaValues(found, types, configs, time ?? now());
+  }
+
+  function computedRow(row: RowRec, time?: string): DatabaseRowDto {
+    const dto = toRowDto(row);
+    return computed([row.workspaceId, row.dataSourceId], [dto], time)[0] ?? dto;
+  }
+
+  /** The row as it is answered, but without formulas. Its stored values have nothing computed. */
   function answered(
     userId: string,
     row: RowRec,
@@ -483,7 +510,7 @@ export function createInMemoryDatabaseRowsStore(
       links,
     };
     rows.set(key(ws, id), row);
-    return toRowDto(answered(userId, row));
+    return computedRow(answered(userId, row), time);
   }
 
   /** `row` has its new links already, because they are checked before anything is stored. */
@@ -533,7 +560,9 @@ export function createInMemoryDatabaseRowsStore(
     target: readonly [userId: string, ws: string, ds: string],
     query: ValidatedViewRowsQuery,
   ): ListRowsResult {
-    return cutPage(selectRows(target, query.filters, query.sorts), query.page);
+    const [, ws, ds] = target;
+    const result = cutPage(selectRows(target, query.filters, query.sorts), query.page);
+    return { ...result, rows: computed([ws, ds], result.rows) };
   }
 
   function storedQuery(
@@ -568,6 +597,7 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       requireRelationTargets(userId, ws, input.properties);
       requireRollups(userId, ws, input.properties, input.properties);
+      requireFormulas(input.properties, new Map(input.properties.map((p) => [p.name, p.type])));
       const id = nextId((x) => databases.has(key(ws, x)));
       const dsId = nextId((x) => x === id || dataSources.has(key(ws, x)));
       const properties = input.properties.map((p, position): PropRec => {
@@ -648,7 +678,7 @@ export function createInMemoryDatabaseRowsStore(
         rows.set(key(ws, row.id), row);
         created.push(toRowDto(answered(userId, row)));
       }
-      return created;
+      return computed([ws, ds], created, time);
     },
 
     async updateRow(userId, wsId, dsId, rowId, body: unknown) {
@@ -662,7 +692,9 @@ export function createInMemoryDatabaseRowsStore(
       const change = mergeRowPatch(existing.values, patch, typeMap(ws, ds));
       const links = changedLinks(userId, existing, change.links);
       storeNewOptions(ws, ds, [patch]);
-      return toRowDto(answered(userId, storeRowChange({ ...existing, links }, change, now())));
+      const time = now();
+      const updated = storeRowChange({ ...existing, links }, change, time);
+      return computedRow(answered(userId, updated), time);
     },
 
     async bulkUpdateRows(userId, wsId, dsId, body: unknown) {
@@ -684,7 +716,8 @@ export function createInMemoryDatabaseRowsStore(
       const time = now();
       const updated = changes.map(({ row, change }) => storeRowChange(row, change, time));
       // Only now, because a row can show values of another row of the same request.
-      return updated.map((row) => toRowDto(answered(userId, row)));
+      const answers = updated.map((row) => toRowDto(answered(userId, row)));
+      return computed([ws, ds], answers, time);
     },
 
     async deleteRow(userId, wsId, dsId, rowId) {
@@ -721,7 +754,7 @@ export function createInMemoryDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
-      return toRowDto(answered(userId, requireRow(ws, ds, rid)));
+      return computedRow(answered(userId, requireRow(ws, ds, rid)));
     },
 
     async listRows(userId, wsId, dsId, query: ListRowsQuery) {
@@ -730,10 +763,8 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
       const { filter, sort, page } = validateListRowsQuery(typeMap(ws, ds), query);
-      return cutPage(
-        selectRows([userId, ws, ds], filter ? [filter] : [], sort ? [sort] : []),
-        page,
-      );
+      const wanted = { filters: filter ? [filter] : [], sorts: sort ? [sort] : [] };
+      return readRows([userId, ws, ds], { ...wanted, ...(page === undefined ? {} : { page }) });
     },
 
     async listDatabases(userId, wsId) {
@@ -974,6 +1005,7 @@ export function createInMemoryDatabaseRowsStore(
         throw new NotNoteError('invalid_body', 'Data source already has a title property');
       requireRelationTargets(userId, ws, [input]);
       requireRollups(userId, ws, [input], list);
+      requireFormulas([input], typeMap(ws, ds));
       let maxPosition = -1;
       for (const p of list) {
         if (p.position > maxPosition) maxPosition = p.position;
@@ -1034,11 +1066,18 @@ export function createInMemoryDatabaseRowsStore(
         const next = columns.map((p): PropRec => {
           const used = rollupKeyOf(p, [ws, ds, propertyName]);
           const rollup = readRollupConfig(p.config);
-          const config = used && rollup ? { ...rollup, [used]: name } : p.config;
+          const isLocal = dsKey === key(ws, ds);
+          const formula = isLocal && p.type === 'formula' ? readFormulaConfig(p.config) : undefined;
+          const config =
+            formula !== undefined
+              ? { expression: renameInFormula(formula.expression, propertyName, name) }
+              : used && rollup
+                ? { ...rollup, [used]: name }
+                : p.config;
           return {
             ...p,
             ...(config === undefined ? {} : { config }),
-            name: dsKey === key(ws, ds) ? newName(p.name) : p.name,
+            name: isLocal ? newName(p.name) : p.name,
           };
         });
         return [dsKey, next] as const;
@@ -1076,6 +1115,7 @@ export function createInMemoryDatabaseRowsStore(
       if (current === undefined) throw new NotNoteError('property_not_found', 'Property not found');
       const { config, renames, removeFromRows } = parsePropertyConfigBody(current.type, body);
       requireRollups(userId, ws, [{ ...current, config }], list);
+      requireFormulas([{ ...current, config }], typeMap(ws, ds));
       const removed = new Set<unknown>(
         removedOptions(propertyDto(current).config, config, renames),
       );
@@ -1137,6 +1177,9 @@ export function createInMemoryDatabaseRowsStore(
       }
       if ([...propsByDs.values()].flat().some((p) => rollupKeyOf(p, [ws, ds, propertyName])))
         throw new NotNoteError('property_in_use', ROLLUP_IN_USE_MESSAGE);
+      const formulas = list.filter((p) => p !== current && p.type === 'formula');
+      if (formulas.some(({ config }) => formulaUses(config, propertyName)))
+        throw new NotNoteError('property_in_use', FORMULA_IN_USE_MESSAGE);
       propsByDs.set(
         key(ws, ds),
         list

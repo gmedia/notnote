@@ -15,6 +15,7 @@ import {
   validateCreateDatabaseInput,
 } from './database-rows.js';
 import { isPlainObject, type DatabaseRowsStore } from './database-rows.js';
+import { InvalidFormulaError } from './formulas.js';
 import { health } from './health.js';
 import { createInMemoryDatabaseRowsStore } from './in-memory-database-rows-store.js';
 import { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.js';
@@ -967,6 +968,11 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
       if (status !== undefined && error instanceof BulkItemError) {
         const { code, message, index } = error;
         sendJson(response, status, { error: { code, message, index } });
+        return;
+      }
+      if (status !== undefined && error instanceof InvalidFormulaError) {
+        const { code, message, issues } = error;
+        sendJson(response, status, { error: { code, message, issues } });
         return;
       }
       if (status !== undefined) {
