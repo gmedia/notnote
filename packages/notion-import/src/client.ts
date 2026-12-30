@@ -44,6 +44,16 @@ export interface NotionListOptions {
   readonly maxPages?: number;
 }
 
+/** Has the code `http_error`. */
+export class NotionHttpError extends NotNoteError {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super('http_error', message);
+  }
+}
+
 export interface NotionClient {
   readonly listBlockChildren: (
     blockId: string,
@@ -187,7 +197,7 @@ export function createNotionClient(options: NotionClientOptions): NotionClient {
     if (safeMessage !== '') {
       message += ': ' + safeMessage;
     }
-    return new NotNoteError('http_error', redact(message));
+    return new NotionHttpError(status, redact(message));
   };
 
   const request = async (
