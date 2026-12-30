@@ -8513,7 +8513,7 @@ test('formula columns over Postgres RLS', { timeout: 180_000 }, async (t) => {
       const ds = String(made['dataSourceId']);
       return { id: String(made['id']), ds, src: `/v1/workspaces/${ws}/data-sources/${ds}` };
     };
-    const { id: db, ds, src } = await database('Orders', FORMULA_PROPS);
+    const { ds, src } = await database('Orders', FORMULA_PROPS);
     const columns = src + '/properties';
     const columnPath = (name: string) => `${columns}/${encodeURIComponent(name)}`;
     const add = async (values: object) => (await ok('POST', src + '/rows', { values })) as RowDto;
