@@ -469,10 +469,9 @@ function problemOf({ type, text, attrs = {}, marks = [], content = [] }: EditorN
 }
 
 /** Returns the first problem, or nothing if the schema allows the document. */
-function schemaProblem(root: EditorNode, visit?: (value: EditorNode) => void): string {
+function schemaProblem(root: EditorNode): string {
   const stack = [root];
   for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
-    visit?.(next);
     const problem = problemOf(next);
     if (problem !== '') return `${next.type}: ${problem}`;
     for (const child of next.content ?? []) stack.push(child);
@@ -790,31 +789,67 @@ describe('the schema of the web app', () => {
     );
   }
 
-  it('has every node, mark and attribute that is written', () => {
-    const nodes = new Set<string>();
-    const marks = new Set<string>();
-    const missing = new Set<string>();
-    const check = (type: string, attrs: Record<string, unknown> = {}): void => {
-      for (const name of Object.keys(attrs)) {
-        if (!hasAttribute(type, name)) missing.add(`${type}.${name}`);
-      }
-    };
-    for (const { blocks } of [...CASES, ...EXCEPTIONS]) {
-      schemaProblem(blocksToDocument(blocks).document, (value) => {
-        nodes.add(value.type);
-        check(value.type, value.attrs);
-        for (const mark of value.marks ?? []) {
-          marks.add(mark.type);
-          check(mark.type, mark.attrs);
+  /** Adds the name of everything in the document, also of what `schemaProblem` does not know. */
+  function addNames(root: EditorNode, names: Set<string>): void {
+    const stack = [root];
+    for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+      const { type, attrs = {}, marks = [], content = [] } = next;
+      names.add(`node ${type}`);
+      for (const name of Object.keys(attrs)) names.add(`attribute ${type}.${name}`);
+      for (const mark of marks) {
+        names.add(`mark ${mark.type}`);
+        for (const name of Object.keys(mark.attrs ?? {})) {
+          names.add(`attribute ${mark.type}.${name}`);
         }
-      });
+      }
+      for (const child of content) stack.push(child);
     }
-    // Everything that the checker knows was written, so nothing is left out here.
-    expect([...nodes].sort()).toEqual([...CONTENT.keys()].sort());
-    expect([...marks].sort()).toEqual([...MARKS].sort());
-    expect([...nodes].filter((name) => !isListed('NODE_NAMES', name))).toEqual([]);
-    expect([...marks].filter((name) => !isListed('MARK_NAMES', name))).toEqual([]);
-    expect([...missing]).toEqual([]);
+  }
+
+  /** The names that the files of the web app do not have. */
+  function missingNames(names: ReadonlySet<string>): string[] {
+    return [...names].filter((entry) => {
+      const [kind = '', name = ''] = entry.split(' ');
+      if (kind === 'node') return !isListed('NODE_NAMES', name);
+      if (kind === 'mark') return !isListed('MARK_NAMES', name);
+      const [type = '', attribute = ''] = name.split('.');
+      return !hasAttribute(type, attribute);
+    });
+  }
+
+  it(
+    'has every node, mark and attribute that is written',
+    () => {
+      const names = new Set<string>();
+      for (const { blocks } of [...CASES, ...EXCEPTIONS]) {
+        addNames(blocksToDocument(blocks).document, names);
+      }
+      for (let seed = 1; seed <= 500; seed += 1) {
+        const generator = new Generator(randomOf(seed));
+        addNames(blocksToDocument(generator.blocks(4, 1)).document, names);
+        addNames(blocksToDocument([generator.anyBlock(4)]).document, names);
+      }
+      expect(missingNames(names)).toEqual([]);
+      // The documents above are not too small to notice a name.
+      const known = [
+        ...[...CONTENT.keys()].map((name) => `node ${name}`),
+        ...MARKS.map((name) => `mark ${name}`),
+      ];
+      expect(known.filter((name) => !names.has(name))).toEqual([]);
+    },
+    TIMEOUT_MS,
+  );
+
+  it.each<readonly [string, EditorNode]>([
+    ['node widget', node('widget', p('a'))],
+    ['mark highlight', p(t('a', 'highlight'))],
+    ['attribute image.width', withAttrs(node('image'), { src: null, alt: null, width: 1 })],
+    ['attribute paragraph.align', withAttrs(p('a'), { align: 'left' })],
+    ['attribute link.title', p(t('a', { type: 'link', attrs: { href: ADDRESS, title: 'b' } }))],
+  ])('notices "%s" inside a document', (name, value) => {
+    const names = new Set<string>();
+    addNames(node('doc', node('blockquote', value)), names);
+    expect(missingNames(names)).toEqual([name]);
   });
 
   it('does not have other names', () => {
