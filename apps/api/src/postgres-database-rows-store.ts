@@ -26,8 +26,10 @@ import {
   parsePropertyOrderBody,
   parseRowPatchBody,
   readStoredViewConfig,
+  readViewConfig,
   requireNoCopyOptions,
   toListRowsResult,
+  withLayoutJson,
 } from './database-rows.js';
 import {
   parseViewBody,
@@ -125,26 +127,26 @@ export const DATABASE_DATA_SOURCES_SQL =
   'SELECT id, database_id FROM data_sources WHERE workspace_id = $1 AND database_id = $2 ORDER BY created_at ASC, id ASC';
 export const DATABASE_PROPERTIES_SQL =
   'SELECT data_source_id, name, type, position FROM properties WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC';
-export const LIST_VIEWS_SQL =
-  'SELECT id, data_source_id, name, config, config::text AS config_text, position FROM views WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC, id ASC';
+// The columns come from the same snapshot as the view, so a rename at the same time cannot make a
+// valid layout look invalid. The layout has its own text, because the answer replaces it.
+const VIEW_FIELDS_SQL =
+  "id, data_source_id, name, config, (config - 'layout')::text AS config_text, (config -> 'layout')::text AS layout_text, (SELECT jsonb_object_agg(p.name, p.type) FROM properties p WHERE p.workspace_id = views.workspace_id AND p.data_source_id = views.data_source_id) AS column_types, position";
+export const LIST_VIEWS_SQL = `SELECT ${VIEW_FIELDS_SQL} FROM views WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC, id ASC`;
 export const LIST_VIEW_IDS_SQL =
   'SELECT id FROM views WHERE workspace_id = $1 AND data_source_id = $2';
 export const UPDATE_VIEW_POSITION_SQL =
   'UPDATE views SET position = $3, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $4';
-export const SELECT_VIEW_SQL =
-  'SELECT id, data_source_id, name, config, config::text AS config_text, position FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3';
+export const SELECT_VIEW_SQL = `SELECT ${VIEW_FIELDS_SQL} FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3`;
 export const VIEW_NAME_CONFLICT_SQL =
   'SELECT id FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND name = $3';
 export const UPDATE_VIEW_NAME_CONFLICT_SQL =
   'SELECT id FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND name = $3 AND id <> $4';
 export const NEXT_VIEW_POSITION_SQL =
   'SELECT COALESCE((SELECT max(position) + 1 FROM views WHERE workspace_id = $1 AND data_source_id = $2), 0)::int AS position';
-export const INSERT_VIEW_SQL =
-  'INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id, data_source_id, name, config, config::text AS config_text, position';
-export const UPDATE_VIEW_SQL =
-  'UPDATE views SET name = $4, config = $5::jsonb WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, config::text AS config_text, position';
-export const UPDATE_VIEW_NAME_SQL =
-  'UPDATE views SET name = $4 WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, data_source_id, name, config, config::text AS config_text, position';
+export const INSERT_VIEW_SQL = `INSERT INTO views (workspace_id, data_source_id, name, config, position) VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING ${VIEW_FIELDS_SQL}`;
+// A config without a layout keeps the stored one, so clients that do not know layouts never remove it.
+export const UPDATE_VIEW_SQL = `UPDATE views SET name = $4, config = CASE WHEN config ? 'layout' THEN jsonb_build_object('layout', config -> 'layout') ELSE '{}'::jsonb END || $5::jsonb WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING ${VIEW_FIELDS_SQL}`;
+export const UPDATE_VIEW_NAME_SQL = `UPDATE views SET name = $4 WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING ${VIEW_FIELDS_SQL}`;
 export const DELETE_VIEW_SQL =
   'DELETE FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id';
 export const NEXT_PROPERTY_POSITION_SQL =
@@ -160,8 +162,16 @@ export const RENAME_ROW_VALUES_KEY_SQL =
   'UPDATE rows SET values = (values - $3::text) || jsonb_build_object($4::text, values -> $3::text), updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND values ? $3::text';
 export const RENAME_VIEW_CONFIG_PROP_SQL =
   "UPDATE views SET config = config || CASE WHEN jsonb_typeof(config -> 'filters') = 'array' THEN jsonb_build_object('filters', (SELECT COALESCE(jsonb_agg(CASE WHEN item -> 'prop' = to_jsonb($3::text) THEN jsonb_set(item, '{prop}', to_jsonb($4::text)) ELSE item END ORDER BY n), '[]'::jsonb) FROM jsonb_array_elements(config -> 'filters') WITH ORDINALITY AS items (item, n))) ELSE '{}'::jsonb END || CASE WHEN jsonb_typeof(config -> 'sorts') = 'array' THEN jsonb_build_object('sorts', (SELECT COALESCE(jsonb_agg(CASE WHEN item -> 'prop' = to_jsonb($3::text) THEN jsonb_set(item, '{prop}', to_jsonb($4::text)) ELSE item END ORDER BY n), '[]'::jsonb) FROM jsonb_array_elements(config -> 'sorts') WITH ORDINALITY AS items (item, n))) ELSE '{}'::jsonb END, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND (config -> 'filters' @> jsonb_build_array(jsonb_build_object('prop', $3::text)) OR config -> 'sorts' @> jsonb_build_array(jsonb_build_object('prop', $3::text)))";
+const LAYOUT_SQL = "(config -> 'layout')";
+const HIDDEN_SQL = `(${LAYOUT_SQL} -> 'hidden')`;
+const WIDTHS_SQL = `(${LAYOUT_SQL} -> 'widths')`;
+const VIEW_WITH_LAYOUT_SQL = `workspace_id = $1 AND data_source_id = $2 AND jsonb_typeof(${LAYOUT_SQL}) = 'object'`;
+const layoutPartSql = (condition: string, key: string, value: string): string =>
+  `CASE WHEN ${condition} THEN jsonb_build_object('${key}', ${value}) ELSE '{}'::jsonb END`;
+export const RENAME_VIEW_LAYOUT_PROP_SQL = `UPDATE views SET config = jsonb_set(config, '{layout}', ${LAYOUT_SQL} || ${layoutPartSql(`${LAYOUT_SQL} -> 'groupBy' = to_jsonb($3::text)`, 'groupBy', '$4::text')} || ${layoutPartSql(`jsonb_typeof(${HIDDEN_SQL}) = 'array'`, 'hidden', `(SELECT COALESCE(jsonb_agg(CASE WHEN item = to_jsonb($3::text) THEN to_jsonb($4::text) ELSE item END ORDER BY n), '[]'::jsonb) FROM jsonb_array_elements(${HIDDEN_SQL}) WITH ORDINALITY AS items (item, n))`)} || ${layoutPartSql(`jsonb_typeof(${WIDTHS_SQL}) = 'object' AND ${WIDTHS_SQL} ? $3::text`, 'widths', `(${WIDTHS_SQL} - $3::text) || jsonb_build_object($4::text, ${WIDTHS_SQL} -> $3::text)`)}), updated_at = now() WHERE ${VIEW_WITH_LAYOUT_SQL} AND (${LAYOUT_SQL} -> 'groupBy' = to_jsonb($3::text) OR ${HIDDEN_SQL} ? $3::text OR ${WIDTHS_SQL} ? $3::text)`;
+export const REMOVE_VIEW_LAYOUT_PROP_SQL = `UPDATE views SET config = jsonb_set(config, '{layout}', ${LAYOUT_SQL} || ${layoutPartSql(`jsonb_typeof(${HIDDEN_SQL}) = 'array'`, 'hidden', `${HIDDEN_SQL} - $3::text`)} || ${layoutPartSql(`jsonb_typeof(${WIDTHS_SQL}) = 'object'`, 'widths', `${WIDTHS_SQL} - $3::text`)}), updated_at = now() WHERE ${VIEW_WITH_LAYOUT_SQL} AND (${HIDDEN_SQL} ? $3::text OR ${WIDTHS_SQL} ? $3::text)`;
 export const VIEW_USING_PROPERTY_SQL =
-  "SELECT id FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND (config -> 'filters' @> jsonb_build_array(jsonb_build_object('prop', $3::text)) OR config -> 'sorts' @> jsonb_build_array(jsonb_build_object('prop', $3::text))) LIMIT 1";
+  "SELECT id FROM views WHERE workspace_id = $1 AND data_source_id = $2 AND (config -> 'filters' @> jsonb_build_array(jsonb_build_object('prop', $3::text)) OR config -> 'sorts' @> jsonb_build_array(jsonb_build_object('prop', $3::text)) OR config -> 'layout' @> jsonb_build_object('type', 'board', 'groupBy', $3::text)) LIMIT 1";
 export const DELETE_PROPERTY_SQL =
   'DELETE FROM properties WHERE workspace_id = $1 AND data_source_id = $2 AND name = $3';
 export const DELETE_ROW_VALUES_KEY_SQL =
@@ -204,6 +214,8 @@ type DbRow = {
   position?: unknown;
   config?: unknown;
   config_text?: unknown;
+  layout_text?: unknown;
+  column_types?: unknown;
   user_id?: unknown;
   level?: unknown;
   access_level?: unknown;
@@ -277,14 +289,21 @@ function toViewDto(row: DbRow | undefined): DatabaseViewDto {
   if (row === undefined || !isPlainObject(row.config)) throw new Error('Bad view row');
   const position = Number(row.position);
   if (!Number.isInteger(position) || position < 0) throw new Error('Bad view position');
+  const columns = isPlainObject(row.column_types) ? Object.entries(row.column_types) : [];
+  const types = new Map(columns.map(([name, type]) => [name, String(type)]));
+  const config = readViewConfig(types, row.config);
   const dto: DatabaseViewDto = {
     id: String(row.id).toLowerCase(),
     dataSourceId: String(row.data_source_id).toLowerCase(),
     name: String(row.name),
-    config: readStoredViewConfig(row.config),
+    config,
     position,
   };
-  return typeof row.config_text === 'string' ? attachRawViewConfigJson(dto, row.config_text) : dto;
+  if (typeof row.config_text !== 'string') return dto;
+  return attachRawViewConfigJson(
+    dto,
+    withLayoutJson(row.config_text, JSON.stringify(config.layout)),
+  );
 }
 
 // Allowlist is all 11 DATABASE_PROPERTY_TYPES, not only the four filterable row-value types.
@@ -912,10 +931,10 @@ export function createPostgresDatabaseRowsStore(
         const srcRow = src.rows[0];
         if (srcRow === undefined) throw new NotNoteError('view_not_found', 'View not found');
         readStoredViewConfig(srcRow.config);
+        const { config_text: configText, layout_text: layoutText } = srcRow;
+        if (typeof configText !== 'string') throw new Error('Bad view config text');
         const rawConfigText =
-          typeof srcRow.config_text === 'string'
-            ? srcRow.config_text
-            : (JSON.stringify(srcRow.config) ?? '{}');
+          typeof layoutText === 'string' ? withLayoutJson(configText, layoutText) : configText;
         const dup = await client.query(VIEW_NAME_CONFLICT_SQL, [ws, ds, parsed.name]);
         if (dup.rows.length > 0)
           throw new NotNoteError('view_name_conflict', 'View name already exists in data source');
@@ -1064,6 +1083,7 @@ export function createPostgresDatabaseRowsStore(
         await client.query(RENAME_PROPERTY_SQL, params);
         await client.query(RENAME_ROW_VALUES_KEY_SQL, params);
         await client.query(RENAME_VIEW_CONFIG_PROP_SQL, params);
+        await client.query(RENAME_VIEW_LAYOUT_PROP_SQL, params);
         return { ...current, name };
       });
     },
@@ -1090,10 +1110,11 @@ export function createPostgresDatabaseRowsStore(
         if (used.rows.length > 0)
           throw new NotNoteError(
             'property_in_use',
-            'Property is used by a filter or sort of a view of this data source',
+            'Property is used by a filter, sort, or board of a view of this data source',
           );
         await client.query(DELETE_PROPERTY_SQL, params);
         await client.query(DELETE_ROW_VALUES_KEY_SQL, params);
+        await client.query(REMOVE_VIEW_LAYOUT_PROP_SQL, params);
         await client.query(CLOSE_PROPERTY_POSITIONS_SQL, [ws, ds]);
       });
     },

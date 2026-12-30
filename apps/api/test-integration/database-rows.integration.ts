@@ -32,7 +32,16 @@ import { SORT_CASES } from '../test/database-sort-cases.ts';
 import { COPY_INVALID, COPY_PROPS, COPY_TITLES, COPY_VALUES } from '../test/row-duplicate-cases.ts';
 import { QUERY_CASES, QUERY_PROPS, QUERY_ROWS } from '../test/row-query-cases.ts';
 import { FILTER_CASES } from '../test/row-filter-cases.ts';
+import {
+  FULL_BOARD,
+  INVALID_LAYOUTS,
+  LAYOUT_PROPS,
+  RENAMED_BOARD,
+  VALID_LAYOUTS,
+} from '../test/view-layout-cases.ts';
 
+/** What the answer of a view without a stored layout adds to its config. */
+const TABLE = { layout: { type: 'table' } };
 type RowDto = { id: string; pageId: string; values: Record<string, unknown> };
 const rowsOf = (j: unknown): RowDto[] => (j as { rows: RowDto[] }).rows;
 const dbP = (ws: string) => '/v1/workspaces/' + ws + '/databases';
@@ -878,12 +887,12 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
     assert.equal(v1.position, 0);
     assert.equal(v1.name, 'Active');
     assert.equal(v1.dataSourceId, dsA);
-    assert.deepEqual(v1.config, cfg1);
+    assert.deepEqual(v1.config, { ...cfg1, ...TABLE });
     const p2 = await call('POST', vp(dsA), 'vw-alice', { name: 'Second' });
     assert.equal(p2.status, 201, p2.text);
     const v2 = p2.json as ViewShape;
     assert.equal(v2.position, 1);
-    assert.deepEqual(v2.config, { filters: [], sorts: [] });
+    assert.deepEqual(v2.config, { filters: [], sorts: [], ...TABLE });
 
     const list1 = await call('GET', vp(dsA), 'vw-alice');
     assert.equal(list1.status, 200, list1.text);
@@ -901,7 +910,7 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
     assert.equal(uKeep.status, 200, uKeep.text);
     const vuKeep = uKeep.json as ViewShape;
     assert.equal(vuKeep.name, 'Renamed active');
-    assert.deepEqual(vuKeep.config, cfg1);
+    assert.deepEqual(vuKeep.config, { ...cfg1, ...TABLE });
     assert.equal(vuKeep.position, 0);
     assert.deepEqual(
       (await aq('SELECT config FROM views WHERE id = $1', [v1.id])).rows[0]?.config,
@@ -917,7 +926,7 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
       config: cfg2,
     });
     assert.equal(uRepl.status, 200, uRepl.text);
-    assert.deepEqual((uRepl.json as ViewShape).config, cfg2);
+    assert.deepEqual((uRepl.json as ViewShape).config, { ...cfg2, ...TABLE });
     const savedCfg = (await aq('SELECT config FROM views WHERE id = $1', [v1.id])).rows[0]
       ?.config as ViewShape['config'];
     assert.deepEqual(savedCfg, cfg2);
@@ -1079,7 +1088,7 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
       name: 'Legacy one renamed',
     });
     assert.equal(uLeg1.status, 200, uLeg1.text);
-    assert.deepEqual((uLeg1.json as { config: unknown }).config, legacyConfig1);
+    assert.deepEqual((uLeg1.json as { config: unknown }).config, { ...legacyConfig1, ...TABLE });
     assert.deepEqual(
       (await aq('SELECT config FROM views WHERE id = $1', [legacyId1])).rows[0]?.config,
       legacyConfig1,
@@ -1089,7 +1098,7 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
       name: 'Legacy two renamed',
     });
     assert.equal(uLeg2.status, 200, uLeg2.text);
-    assert.deepEqual((uLeg2.json as { config: unknown }).config, legacyConfig2);
+    assert.deepEqual((uLeg2.json as { config: unknown }).config, { ...legacyConfig2, ...TABLE });
     assert.deepEqual(
       (await aq('SELECT config FROM views WHERE id = $1', [legacyId2])).rows[0]?.config,
       legacyConfig2,
@@ -1098,8 +1107,14 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
     assert.equal(listWithLegacy.status, 200, listWithLegacy.text);
     const listedLegacy = (listWithLegacy.json as { views: Array<{ id: string; config: unknown }> })
       .views;
-    assert.deepEqual(listedLegacy.find((v) => v.id === legacyId1)?.config, legacyConfig1);
-    assert.deepEqual(listedLegacy.find((v) => v.id === legacyId2)?.config, legacyConfig2);
+    assert.deepEqual(listedLegacy.find((v) => v.id === legacyId1)?.config, {
+      ...legacyConfig1,
+      ...TABLE,
+    });
+    assert.deepEqual(listedLegacy.find((v) => v.id === legacyId2)?.config, {
+      ...legacyConfig2,
+      ...TABLE,
+    });
 
     const rawLargeNumberConfig =
       '{"filters":[{"prop":"Score","op":"gt","value":123456789012345678901234567890}],"sorts":[],"huge":1e400}';
@@ -1131,7 +1146,7 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
     assert.equal(uLarge.text.includes('1.2345678901234568e+29'), false, uLarge.text);
     const afterLarge = (
       await aq(
-        "SELECT config::text AS raw, config = $2::jsonb AS unchanged, ($3::jsonb -> 'config')::text AS http_raw, ($3::jsonb -> 'config') = config AS http_unchanged FROM views WHERE id = $1",
+        "SELECT config::text AS raw, config = $2::jsonb AS unchanged, (($3::jsonb -> 'config') - 'layout')::text AS http_raw, (($3::jsonb -> 'config') - 'layout') = config AS http_unchanged FROM views WHERE id = $1",
         [largeId, rawLargeNumberConfig, uLarge.text],
       )
     ).rows[0];
@@ -1140,10 +1155,10 @@ test('database views CRUD over Postgres RLS', { timeout: 180_000 }, async () => 
     assert.notEqual(afterLarge?.raw, buggyReserializedRaw);
     assert.equal(afterLarge?.http_unchanged, true, uLarge.text);
     assert.equal(afterLarge?.http_raw, beforeLargeRaw, uLarge.text);
-    assert.deepEqual(
-      (uLarge.json as { config: unknown }).config,
-      JSON.parse(beforeLargeRaw) as unknown,
-    );
+    assert.deepEqual((uLarge.json as { config: unknown }).config, {
+      ...(JSON.parse(beforeLargeRaw) as object),
+      ...TABLE,
+    });
     const listLarge = await call('GET', vp(dsA), 'vw-alice');
     assert.equal(listLarge.status, 200, listLarge.text);
     assert.ok(listLarge.text.includes('123456789012345678901234567890'), listLarge.text);
@@ -3103,7 +3118,7 @@ test('get single database view over Postgres RLS', { timeout: 120_000 }, async (
       'position',
     ]);
     assert.deepEqual(got.json, createdBody);
-    assert.deepEqual((got.json as ViewShape).config, cfg);
+    assert.deepEqual((got.json as ViewShape).config, { ...cfg, ...TABLE });
     assert.equal((got.json as ViewShape).dataSourceId, dsA);
     assert.equal((got.json as ViewShape).position, 0);
     const savedCfg = (await aq('SELECT config FROM views WHERE id = $1', [created.id])).rows[0]
@@ -3585,7 +3600,7 @@ test('duplicate database view over Postgres RLS', { timeout: 120_000 }, async ()
     assert.equal(copy1.dataSourceId, dsA);
     assert.equal(copy1.name, 'Copy one');
     assert.equal(copy1.position, 1);
-    assert.deepEqual(copy1.config, cfg);
+    assert.deepEqual(copy1.config, { ...cfg, ...TABLE });
 
     const c2Res = await call('POST', dupUrl(wsA, dsA, source.id), 'vdup-alice', {
       name: 'Copy two',
@@ -3596,7 +3611,7 @@ test('duplicate database view over Postgres RLS', { timeout: 120_000 }, async ()
     assert.notEqual(copy2.id, copy1.id);
     assert.equal(copy2.name, 'Copy two');
     assert.equal(copy2.position, 2);
-    assert.deepEqual(copy2.config, cfg);
+    assert.deepEqual(copy2.config, { ...cfg, ...TABLE });
 
     const listRes = await call('GET', vp(wsA, dsA), 'vdup-alice');
     assert.equal(listRes.status, 200, listRes.text);
@@ -3943,7 +3958,7 @@ test('database view reorder over Postgres RLS', { timeout: 120_000 }, async () =
       [0, 1, 2, 3],
     );
     assert.equal(reversedViews[3]?.id, a.id);
-    assert.deepEqual(reversedViews[3]?.config, cfg);
+    assert.deepEqual(reversedViews[3]?.config, { ...cfg, ...TABLE });
     const listAfter = await call('GET', vp(ds1), 'vorder-alice');
     assert.equal(listAfter.status, 200, listAfter.text);
     assert.deepEqual(listAfter.json, reversed.json);
@@ -7348,7 +7363,7 @@ test('text and option filters over Postgres RLS', { timeout: 120_000 }, async ()
         const label = [type, op, value].join(' ');
         const filters = [{ prop: 'V', op, value }];
         const view = await made(src + '/views', { name: 'v' + String(i), config: { filters } });
-        assert.deepEqual(view['config'], { filters, sorts: [] }, label);
+        assert.deepEqual(view['config'], { filters, sorts: [], ...TABLE }, label);
         const viewPath = src + '/views/' + String(view['id']) + '/rows';
         const params = new URLSearchParams({ filterProp: 'V', op, value }).toString();
         for (const r of [
@@ -7367,5 +7382,185 @@ test('text and option filters over Postgres RLS', { timeout: 120_000 }, async ()
           assert.deepEqual([r.status, r.json], [200, { count: matches.length }], label);
       }
     }
+  });
+});
+
+test('view layouts over Postgres RLS', { timeout: 120_000 }, async (t) => {
+  await withAccessServer(async ({ ws, uid, adminPool, call, duringLock }) => {
+    const ok = async (method: string, path: string, body?: unknown, status = 200) => {
+      const r = await call('owner', method, path, body);
+      assert.equal(r.status, status, r.text);
+      return r.json;
+    };
+    const get = (path: string) => ok('GET', path);
+    const remove = (path: string) => ok('DELETE', path, undefined, 204);
+    const made = async (path: string, body: unknown) =>
+      (await ok('POST', path, body, 201)) as Record<string, unknown>;
+    const created = await made(dbP(ws), { title: 'Layouts', properties: LAYOUT_PROPS });
+    const src = '/v1/workspaces/' + ws + '/data-sources/' + String(created['dataSourceId']);
+    const views = src + '/views';
+    const configOf = (view: unknown) => (view as { config: Record<string, unknown> }).config;
+    const create = async (name: string, config?: unknown) => {
+      const view = await made(views, { name, config });
+      return { path: views + '/' + String(view['id']), id: String(view['id']), view };
+    };
+    const layoutOf = async (path: string) => configOf(await get(path))['layout'];
+    const put = async (path: string, body: unknown) => configOf(await ok('PUT', path, body));
+    const stored = async (id: string) =>
+      (await adminPool.query('SELECT config FROM views WHERE id = $1', [id])).rows[0]?.config;
+    const store = (id: string, layout: string) =>
+      adminPool.query(
+        "UPDATE views SET config = jsonb_set(config, '{layout}', $2::jsonb) WHERE id = $1",
+        [id, layout],
+      );
+    const column = (name: string) => src + '/properties/' + name;
+    const rename = (from: string, name: string) => ok('PATCH', column(from), { name });
+    const refused = async (method: string, path: string, body?: unknown) => {
+      const r = await call('owner', method, path, body);
+      return [r.status, r.code];
+    };
+    const plain = await create('Plain');
+    const board = await create('Board', { layout: FULL_BOARD });
+
+    await t.test('creates views with every valid layout and no other', async () => {
+      assert.deepEqual(configOf(plain.view), { filters: [], sorts: [], ...TABLE });
+      assert.deepEqual(await stored(plain.id), { filters: [], sorts: [] });
+      for (const [i, layout] of VALID_LAYOUTS.entries()) {
+        const view = await create('valid ' + String(i), { layout });
+        assert.deepEqual(configOf(view.view), { filters: [], sorts: [], layout });
+        assert.deepEqual(await get(view.path), view.view);
+        await remove(view.path);
+      }
+      const before = await get(views);
+      for (const [layout] of INVALID_LAYOUTS) {
+        const body = { name: 'Bad', config: { layout } };
+        const label = JSON.stringify(layout);
+        assert.deepEqual(await refused('POST', views, body), [400, 'invalid_body'], label);
+        assert.deepEqual(await refused('PUT', board.path, body), [400, 'invalid_body'], label);
+      }
+      assert.deepEqual(await get(views), before);
+    });
+
+    await t.test('keeps the layout in an update without one, and in a duplicate', async () => {
+      const filters = [{ prop: 'Notes', op: 'eq', value: 'x' }];
+      assert.deepEqual((await put(board.path, { name: 'Named' }))['layout'], FULL_BOARD);
+      const config = { filters, sorts: [], layout: FULL_BOARD };
+      assert.deepEqual(await put(board.path, { name: 'Board', config: { filters } }), config);
+      const copy = await made(board.path + '/duplicate', { name: 'Copy' });
+      assert.deepEqual([configOf(copy), await stored(String(copy['id']))], [config, config]);
+      assert.deepEqual(await put(board.path, { name: 'Board', config: {} }), {
+        ...config,
+        filters: [],
+      });
+      const copyPath = views + '/' + String(copy['id']);
+      const list = { layout: { type: 'list' } };
+      assert.deepEqual((await put(copyPath, { name: 'Copy', config: list }))['layout'], {
+        type: 'list',
+      });
+      assert.deepEqual(await layoutOf(board.path), FULL_BOARD);
+      await remove(copyPath);
+    });
+
+    await t.test('returns the same rows for every layout', async () => {
+      for (const Stage of ['a', 'b'])
+        await made(src + '/rows', { values: { T: Stage, Stage, Notes: 'n' } });
+      const expected = await get(plain.path + '/rows');
+      assert.equal(rowsOf(expected).length, 2);
+      assert.deepEqual(await get(board.path + '/rows'), expected);
+      assert.deepEqual(await get(board.path + '/rows/count'), { count: 2 });
+    });
+
+    await t.test('leaves invalid stored parts out of every answer', async () => {
+      const view = await create('Stored');
+      for (const [layout, answer] of INVALID_LAYOUTS) {
+        const label = JSON.stringify(layout);
+        await store(view.id, label);
+        assert.deepEqual(await layoutOf(view.path), answer, label);
+        const { views: all } = (await get(views)) as { views: Array<{ id: string }> };
+        assert.deepEqual(configOf(all.find((v) => v.id === view.id))['layout'], answer, label);
+        assert.deepEqual((await put(view.path, { name: 'Stored' }))['layout'], answer, label);
+        const copy = await made(view.path + '/duplicate', { name: 'Stored copy' });
+        assert.deepEqual(configOf(copy)['layout'], answer, label);
+        assert.deepEqual((await stored(String(copy['id']))).layout, layout, label);
+        await remove(views + '/' + copy['id']);
+        assert.equal(rowsOf(await get(view.path + '/rows')).length, 2, label);
+        await rename('Notes', 'Memo');
+        await rename('Memo', 'Notes');
+        assert.deepEqual(await layoutOf(view.path), answer, label);
+      }
+      // A deletion must also cope with parts of the wrong type.
+      for (const [i, layout] of [
+        '{"type":"table","hidden":"Extra","widths":["Extra"]}',
+        '{"type":"table","hidden":["Extra",7],"widths":"Extra"}',
+        '["Extra"]',
+      ].entries()) {
+        await made(src + '/properties', { name: 'Extra', type: 'text' });
+        await store(view.id, layout);
+        const label = String(i);
+        await remove(column('Extra'));
+        assert.equal(((await layoutOf(view.path)) as { type: string }).type, 'table', label);
+      }
+      await remove(view.path);
+    });
+
+    await t.test('a rename changes groupBy, hidden and widths, or nothing', async () => {
+      await adminPool.query(
+        "CREATE FUNCTION fail_view() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$",
+      );
+      await adminPool.query(
+        'CREATE TRIGGER fail_view BEFORE UPDATE ON views FOR EACH ROW EXECUTE FUNCTION fail_view()',
+      );
+      const before = await get(src + '/properties');
+      const failed = await refused('PATCH', column('Stage'), { name: 'Phase' });
+      assert.deepEqual(failed, [500, 'internal_error']);
+      await adminPool.query('DROP TRIGGER fail_view ON views');
+      assert.deepEqual(await get(src + '/properties'), before);
+      assert.deepEqual(await layoutOf(board.path), FULL_BOARD);
+
+      // A board that is saved during the rename waits and then may not use the old name.
+      const late = { name: 'Late', config: { layout: { type: 'board', groupBy: 'Stage' } } };
+      const [saved] = await duringLock(
+        ['SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [ws]],
+        () => [call('owner', 'POST', views, late)],
+        async (holder) => {
+          await holder.query("UPDATE properties SET name = 'Phase' WHERE name = 'Stage'");
+        },
+      );
+      assert.deepEqual([saved?.status, saved?.code], [400, 'invalid_body']);
+      await adminPool.query("UPDATE properties SET name = 'Stage' WHERE name = 'Phase'");
+
+      await rename('Stage', 'Phase');
+      assert.deepEqual(await layoutOf(board.path), RENAMED_BOARD);
+      assert.deepEqual((await stored(board.id)).layout, RENAMED_BOARD);
+      assert.deepEqual(await stored(plain.id), { filters: [], sorts: [] });
+    });
+
+    await t.test('a deletion is refused for a board and silent for other columns', async () => {
+      assert.deepEqual(await refused('DELETE', column('Phase')), [409, 'property_in_use']);
+      await remove(column('Notes'));
+      const widths = { T: 1000, Phase: 60 };
+      const left = { ...RENAMED_BOARD, hidden: ['Phase'], widths };
+      assert.deepEqual((await stored(board.id)).layout, left);
+      assert.deepEqual(await layoutOf(board.path), left);
+
+      const layout = { type: 'table', hidden: ['Phase'], widths };
+      await put(board.path, { name: 'Board', config: { layout } });
+      await remove(column('Phase'));
+      const last = { type: 'table', hidden: [], widths: { T: 1000 } };
+      assert.deepEqual((await stored(board.id)).layout, last);
+    });
+
+    await t.test('needs edit on the database, like every change of a view', async () => {
+      const grant = dbP(ws) + '/' + String(created['id']) + '/grants/' + uid.guest;
+      const body = { name: 'Guest', config: { layout: { type: 'list' } } };
+      for (const [level, read, write] of [
+        ['read', 200, 403],
+        ['none', 404, 404],
+      ] as const) {
+        await ok('PUT', grant, { level });
+        assert.equal((await call('guest', 'GET', board.path)).status, read);
+        assert.equal((await call('guest', 'PUT', board.path, body)).status, write);
+      }
+    });
   });
 });

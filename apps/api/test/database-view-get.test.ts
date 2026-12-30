@@ -163,7 +163,7 @@ it('GET item returns exact DatabaseViewDto matching PUT and detached config copy
     expect(Object.keys(afterPut.json as object).sort()).toEqual(VIEW_KEYS);
     const renamed = afterPut.json as DatabaseViewDto;
     expect(renamed.name).toBe('Renamed first');
-    expect(renamed.config).toEqual(config);
+    expect(renamed.config).toEqual({ ...config, layout: { type: 'table' } });
     expect(created2.position).toBe(1);
 
     const getView = store.getView;
