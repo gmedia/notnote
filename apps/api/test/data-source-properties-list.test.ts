@@ -131,7 +131,7 @@ async function getProps(
   return list;
 }
 
-it('GET lists properties in position order across all 11 types including POST-added select', async () => {
+it('GET lists properties in position order across all 13 types including POST-added select', async () => {
   const u = await start();
   const ws = await makeWs(u, ALICE, 'PropsListWS');
   const db = await makeDb(u, ws, 'AllTypes', [
@@ -158,8 +158,10 @@ it('GET lists properties in position order across all 11 types including POST-ad
     { name: 'Link', type: 'url' },
     { name: 'Mail', type: 'email' },
     { name: 'Tel', type: 'phone' },
+    { name: 'Created', type: 'created_time' },
+    { name: 'Edited', type: 'last_edited_time' },
   ];
-  const configs = [{}, {}, { options: [] }, { options: [] }, {}, {}, {}, {}];
+  const configs = [{}, {}, { options: [] }, { options: [] }, {}, {}, {}, {}, {}, {}];
   for (const [i, item] of extra.entries()) {
     const added = await api(u, 'POST', propPath(ws, ds), ALICE, item);
     expect(added.status, added.text).toBe(201);
@@ -170,7 +172,7 @@ it('GET lists properties in position order across all 11 types including POST-ad
   const added = extra.map((p, i) => ({ ...p, position: 3 + i, config: configs[i] }));
   const expected = [...db.properties, ...added];
   expect(listed).toEqual(expected);
-  expect(listed.map((p) => p.position)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  expect(listed.map((p) => p.position)).toEqual([...Array(13).keys()]);
   expect(new Set(listed.map((p) => p.type))).toEqual(new Set(DATABASE_PROPERTY_TYPES));
   expect(listed.map((p) => p.type)).toContain('select');
 });

@@ -74,8 +74,10 @@ async function seed(values: RowValues = { ...COPY_VALUES }) {
 }
 
 describe('row duplicate over HTTP (in-memory)', () => {
-  it('copies all 11 types into a new row with a new page, without a body and with {}', async () => {
-    expect(COPY_PROPS.map(({ type }) => type).sort()).toEqual([...DATABASE_PROPERTY_TYPES].sort());
+  it('copies all 11 types with stored values into a new row with a new page, without a body and with {}', async () => {
+    expect(COPY_PROPS.map(({ type }) => type).sort()).toEqual(
+      DATABASE_PROPERTY_TYPES.filter((type) => !type.endsWith('_time')).sort(),
+    );
     const { ws, made, store, row, path, call } = await seed();
     const copies: DatabaseRowDto[] = [];
     for (const body of [undefined, '{}', ' {} ']) {

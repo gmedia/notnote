@@ -16,6 +16,8 @@ export const DATABASE_PROPERTY_TYPES = [
   'url',
   'email',
   'phone',
+  'created_time',
+  'last_edited_time',
 ] as const;
 export type DatabasePropertyType = (typeof DATABASE_PROPERTY_TYPES)[number];
 export const ROW_FILTER_OPS = [
@@ -62,6 +64,10 @@ export type ViewLayoutType = (typeof VIEW_LAYOUT_TYPES)[number];
 export const NUMBER_QUERY_PATTERN = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
 
 export type RowValues = Record<string, unknown>;
+/** Read-only columns. Their values come from the row itself and are never part of its stored values. */
+export type TimePropertyType = Extract<DatabasePropertyType, 'created_time' | 'last_edited_time'>;
+/** Both times of a row, in ISO 8601 in UTC with milliseconds. */
+export type RowTimes = Readonly<Record<TimePropertyType, string>>;
 export type PropertyOptionDto = { readonly name: string; readonly color: OptionColor };
 /** `options` for `select`, `status` and `multi_select`, `format` for `number`, otherwise no key. */
 export type DatabasePropertyConfigDto =
@@ -304,13 +310,24 @@ type Kind =
   | 'date_gte'
   | 'date_lt'
   | 'date_lte'
+  | 'time_eq'
+  | 'time_gt'
+  | 'time_gte'
+  | 'time_lt'
+  | 'time_lte'
   | 'is_empty'
   | 'is_not_empty'
   | 'multi_select_is_empty'
   | 'multi_select_is_not_empty'
   | 'multi_select_contains'
   | 'multi_select_not_contains';
-export type ValidatedListRowsFilter = { prop: string; kind: Kind; value: string | number };
+export type ValidatedListRowsFilter = {
+  prop: string;
+  kind: Kind;
+  value: string | number;
+  /** Set for the `time_` kinds only. */
+  type?: TimePropertyType;
+};
 export type ListRowsSort = {
   prop: string;
   order: RowSortOrder;
@@ -320,11 +337,14 @@ export type ValidatedListRowsQuery = {
   filter?: ValidatedListRowsFilter;
   sort?: ListRowsSort;
   page?: ListRowsPage;
+  /** Whether the rows need their times, because the data source has a column for one. */
+  times?: true;
 };
 export type ValidatedViewRowsQuery = {
   readonly filters: readonly ValidatedListRowsFilter[];
   readonly sorts: readonly ListRowsSort[];
   readonly page?: ListRowsPage;
+  readonly times?: true;
 };
 export type CompiledListRowsSql = { sql: string; params: readonly unknown[] };
 export type ValidatedRowValues = { values: RowValues; pageTitle: string };
@@ -342,6 +362,8 @@ const SORTABLE_TYPES: ReadonlySet<DatabasePropertyType> = new Set<DatabaseProper
   'url',
   'email',
   'phone',
+  'created_time',
+  'last_edited_time',
 ]);
 /** Shared by both stores, so they agree on which stored dates can be sorted. */
 export const SORTABLE_DATE_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
@@ -354,6 +376,26 @@ function bad(code: string, message: string): never {
 
 export function isDatabasePropertyType(value: unknown): value is DatabasePropertyType {
   return typeof value === 'string' && TYPE_SET.has(value);
+}
+
+function isTimePropertyType(type: unknown): type is TimePropertyType {
+  return type === 'created_time' || type === 'last_edited_time';
+}
+
+export function hasTimeColumns(types: ReadonlyMap<string, string>): boolean {
+  return [...types.values()].some(isTimePropertyType);
+}
+
+/** The values of a row as they are answered: the stored ones and those of the time columns. */
+export function withRowTimes(
+  values: RowValues,
+  types: ReadonlyMap<string, string>,
+  times: RowTimes,
+): RowValues {
+  const computed = [...types].flatMap(([name, type]) =>
+    isTimePropertyType(type) ? [[name, times[type]] as const] : [],
+  );
+  return computed.length === 0 ? values : { ...values, ...Object.fromEntries(computed) };
 }
 
 export function isRowFilterOp(value: unknown): value is RowFilterOp {
@@ -751,10 +793,12 @@ export function mergeRowPatch(
   patch: RowValues,
   types: ReadonlyMap<string, string>,
 ): RowChange {
-  // `null` removes a value. A title and a checkbox always have one, so it stays invalid for them.
+  // `null` removes a value. A title and a checkbox always have one, and a time cannot be written, so
+  // it stays invalid for them.
   const isRemoved = ([name, value]: [string, unknown]): boolean => {
     const type = types.get(name);
-    return value === null && type !== undefined && type !== 'title' && type !== 'checkbox';
+    if (type === undefined || isTimePropertyType(type)) return false;
+    return value === null && type !== 'title' && type !== 'checkbox';
   };
   const entries = Object.entries({ ...(isPlainObject(stored) ? stored : {}), ...patch });
   const merged: RowValues = Object.fromEntries(
@@ -923,6 +967,14 @@ function validateFilter(
 ): ValidatedListRowsFilter {
   if (propType === undefined) return bad('invalid_query', 'Unknown filterProp');
   if (!isRowFilterOp(op)) return bad('invalid_query', 'Bad op');
+  if (isTimePropertyType(propType)) {
+    if (op !== 'eq' && op !== 'gt' && op !== 'gte' && op !== 'lt' && op !== 'lte')
+      return bad('invalid_query', 'Bad time op');
+    // Postgres has no year 0.
+    if (!isIsoCalendarDate(value) || value.startsWith('0000'))
+      return bad('invalid_query', 'Bad day value');
+    return { prop, kind: `time_${op}`, value, type: propType };
+  }
   if (op === 'is_empty' || op === 'is_not_empty') {
     if (value !== undefined && value !== null && typeof value !== 'string')
       return bad('invalid_query', 'Bad value');
@@ -1073,6 +1125,7 @@ export function validateListRowsQuery(
     ...(filter === undefined ? {} : { filter }),
     ...(sort === undefined ? {} : { sort }),
     ...(query.page === undefined ? {} : { page: validateListRowsPage(query.page) }),
+    ...(hasTimeColumns(types) ? { times: true } : {}),
   };
 }
 
@@ -1363,6 +1416,7 @@ export function validateStoredViewRowsQuery(
         : bad('invalid_query', 'Stored view sort has an invalid prop or order'),
     ),
     ...(page === undefined ? {} : { page: validateListRowsPage(page) }),
+    ...(hasTimeColumns(types) ? { times: true } : {}),
   };
 }
 
@@ -1514,6 +1568,43 @@ function dateSqlOp(kind: Kind): string | null {
   }
 }
 
+const TIME_COLUMN_SQL: Readonly<Record<TimePropertyType, string>> = {
+  created_time: 'created_at',
+  last_edited_time: 'updated_at',
+};
+
+const isoTimeSql = (type: TimePropertyType): string =>
+  `to_char(${TIME_COLUMN_SQL[type]} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ${type}`;
+
+/** Selects or returns the `RowTimes` of a row. */
+export const ROW_TIMES_SQL = `${isoTimeSql('created_time')}, ${isoTimeSql('last_edited_time')}`;
+
+/** Compares with the start of the day in UTC or of the next one, so a filter means the whole day. */
+function timeFilterSql(
+  { kind, value }: ValidatedListRowsFilter,
+  type: TimePropertyType,
+  bind: (v: unknown) => string,
+): string {
+  const time = 'r.' + TIME_COLUMN_SQL[type];
+  const day = bind(value);
+  const start = `(${day}::date::timestamp AT TIME ZONE 'UTC')`;
+  const end = `((${day}::date + 1)::timestamp AT TIME ZONE 'UTC')`;
+  switch (kind) {
+    case 'time_eq':
+      return `(${time} >= ${start} AND ${time} < ${end})`;
+    case 'time_gt':
+      return `${time} >= ${end}`;
+    case 'time_gte':
+      return `${time} >= ${start}`;
+    case 'time_lt':
+      return `${time} < ${start}`;
+    case 'time_lte':
+      return `${time} < ${end}`;
+    default:
+      return bad('invalid_query', 'Unsupported filter kind');
+  }
+}
+
 /**
  * True only for an array of strings that has the option `v`. The type check is needed because `?` also
  * finds a plain string, and `strict` because the path would otherwise look inside nested arrays.
@@ -1534,6 +1625,7 @@ function hasOptionSql(k: string, v: string): string {
 }
 
 function filterFragment(filter: ValidatedListRowsFilter, bind: (v: unknown) => string): string {
+  if (filter.type !== undefined) return timeFilterSql(filter, filter.type, bind);
   if (filter.kind === 'is_empty' || filter.kind === 'is_not_empty') {
     const k = bind(filter.prop);
     return filter.kind === 'is_empty'
@@ -1658,6 +1750,7 @@ function hasOption(stored: unknown, option: string): boolean {
   );
 }
 
+/** `values` are those of an answer, so they include the time columns. */
 export function matchesValidatedFilter(
   values: RowValues,
   filter: ValidatedListRowsFilter,
@@ -1665,7 +1758,19 @@ export function matchesValidatedFilter(
   const has = Object.hasOwn(values, filter.prop);
   const v: unknown = has ? values[filter.prop] : undefined;
   const target = String(filter.value);
+  // The day in UTC of a time. Without one, no comparison is true.
+  const day = typeof v === 'string' ? v.slice(0, 10) : NaN;
   switch (filter.kind) {
+    case 'time_eq':
+      return day === target;
+    case 'time_gt':
+      return day > target;
+    case 'time_gte':
+      return day >= target;
+    case 'time_lt':
+      return day < target;
+    case 'time_lte':
+      return day <= target;
     case 'text_eq':
       return typeof v === 'string' && v === target;
     case 'text_neq':
@@ -1726,9 +1831,12 @@ export function matchesValidatedFilter(
  * type, so a stored value that cannot be used is `NULL`, never fails a cast, and always comes last.
  */
 function sortFragment(sort: ListRowsSort, bind: (v: unknown) => string): string {
+  const direction = sort.order === 'desc' ? ' DESC' : ' ASC';
+  // Rows with the same answered time are tied, although Postgres stores microseconds.
+  if (isTimePropertyType(sort.type))
+    return `date_trunc('milliseconds', r.${TIME_COLUMN_SQL[sort.type]})${direction}`;
   const k = bind(sort.prop);
   const text = '(r.values ->> ' + k + ')';
-  const direction = sort.order === 'desc' ? ' DESC' : ' ASC';
   const guarded = (jsonType: 'number' | 'boolean' | 'string', value: string): string =>
     'CASE WHEN jsonb_typeof(r.values -> ' +
     k +
@@ -1817,7 +1925,8 @@ function selectRowsSql(
  * their order, and `r.id ASC` once as the last tie-break. Placeholders are `$1` = `wsId`, `$2` =
  * `dsId`, then the filter key/value parameters (key only for `is_empty`/`is_not_empty`), then one key
  * parameter per sort, then the page parameters of `limitSql`, then `readerId`. Key placeholders are
- * bound once and reused, so the highest `$n` always equals `params.length`.
+ * bound once and reused, so the highest `$n` always equals `params.length`. The time columns have no
+ * key: their filters bind only the day, and their sorts bind nothing.
  *
  * The query leaves out rows whose page the reader may not read. This happens before sorting and
  * paging, so a page is always full and hidden rows leave no gap. `null` shows every row; stores must
@@ -1830,7 +1939,8 @@ export function buildViewRowsSql(
   readerId: string | null,
 ): CompiledListRowsSql {
   const target = [wsId, dsId, readerId] as const;
-  return selectRowsSql('r.id, r.page_id, r.values', target, query.filters, (bind) => {
+  const columns = 'r.id, r.page_id, r.values' + (query.times ? ', ' + ROW_TIMES_SQL : '');
+  return selectRowsSql(columns, target, query.filters, (bind) => {
     const order = [...query.sorts.map((sort) => sortFragment(sort, bind)), 'r.id ASC'].join(', ');
     return ' ORDER BY ' + order + limitSql(query.page, bind);
   });
@@ -1850,13 +1960,14 @@ export function buildRowCountSql(
 export function buildListRowsSql(
   wsId: string,
   dsId: string,
-  { filter, sort, page }: ValidatedListRowsQuery,
+  { filter, sort, page, times }: ValidatedListRowsQuery,
   readerId: string | null,
 ): CompiledListRowsSql {
   const query: ValidatedViewRowsQuery = {
     filters: filter === undefined ? [] : [filter],
     sorts: sort === undefined ? [] : [sort],
     ...(page === undefined ? {} : { page }),
+    ...(times === undefined ? {} : { times }),
   };
   return buildViewRowsSql(wsId, dsId, query, readerId);
 }

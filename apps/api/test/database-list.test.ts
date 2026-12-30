@@ -415,8 +415,8 @@ it('rejects Postgres non-members before list SELECTs with rollback and bad UUID 
   expect(f2.queries).toEqual([]);
 });
 
-it('returns all 11 supported property types via runServer in-memory HTTP in position order', async () => {
-  expect(DATABASE_PROPERTY_TYPES).toHaveLength(11);
+it('returns all 13 supported property types via runServer in-memory HTTP in position order', async () => {
+  expect(DATABASE_PROPERTY_TYPES).toHaveLength(13);
   const shuffled: DatabasePropertyType[] = [
     'status',
     'phone',
@@ -429,8 +429,10 @@ it('returns all 11 supported property types via runServer in-memory HTTP in posi
     'text',
     'select',
     'number',
+    'last_edited_time',
+    'created_time',
   ];
-  expect(shuffled).toHaveLength(11);
+  expect(shuffled).toHaveLength(13);
   expect([...shuffled].sort()).toEqual([...DATABASE_PROPERTY_TYPES].sort());
   const props = shuffled.map((type, i) => p('Col' + i + '_' + type, type));
   const signals = new EventEmitter();
@@ -466,7 +468,7 @@ it('returns all 11 supported property types via runServer in-memory HTTP in posi
     expect(wsList.status).toBe(201);
     const ws = (wsList.json as { id: string }).id;
     const createdInWs = await makeDb(base, ws, 'All types', props);
-    expect(createdInWs.properties).toHaveLength(11);
+    expect(createdInWs.properties).toHaveLength(13);
     const listed = await get(base, dbPath(ws), ALICE);
     expect(listed.status).toBe(200);
     const dbs = listOf(listed.json);
@@ -478,12 +480,26 @@ it('returns all 11 supported property types via runServer in-memory HTTP in posi
     expect(got.id).toBe(createdInWs.id);
     expect(got.dataSourceId).toBe(createdInWs.dataSourceId);
     expect(got.title).toBe('All types');
-    expect(got.properties).toHaveLength(11);
+    expect(got.properties).toHaveLength(13);
     expect(got.properties.map((pr) => pr.type)).toEqual(shuffled);
-    expect(got.properties.map((pr) => pr.position)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(got.properties.map((pr) => pr.position)).toEqual([...Array(13).keys()]);
     expect(got.properties.map((pr) => pr.name)).toEqual(props.map((pr) => pr.name));
     const [none, options, format] = [{}, { options: [] }, { format: 'plain' }];
-    const configs = [options, none, options, none, none, none, none, none, none, options, format];
+    const configs = [
+      options,
+      none,
+      options,
+      none,
+      none,
+      none,
+      none,
+      none,
+      none,
+      options,
+      format,
+      none,
+      none,
+    ];
     expect(got.properties.map((pr) => pr.config)).toEqual(configs);
     expect(errText).toBe('');
   } finally {
@@ -494,10 +510,10 @@ it('returns all 11 supported property types via runServer in-memory HTTP in posi
   }
 });
 
-it('Postgres listDatabases returns all 11 types, numeric position sort, and drops legacy types', async () => {
-  expect(DATABASE_PROPERTY_TYPES).toHaveLength(11);
+it('Postgres listDatabases returns all 13 types, numeric position sort, and drops legacy types', async () => {
+  expect(DATABASE_PROPERTY_TYPES).toHaveLength(13);
   const [ws, dbId, dsId, dsOther] = [uuid(), uuid(), uuid(), uuid()];
-  const positionOrder = [10, 2, 7, 0, 9, 1, 8, 4, 6, 3, 5];
+  const positionOrder = [10, 2, 7, 12, 0, 9, 1, 8, 4, 6, 11, 3, 5];
   const legacyTypes = ['relation', 'formula', 'people', 'not_a_type'];
   const props: RawRow[] = [];
   for (const position of positionOrder) {
@@ -523,8 +539,8 @@ it('Postgres listDatabases returns all 11 types, numeric position sort, and drop
   expect(got.id).toBe(dbId);
   expect(got.dataSourceId).toBe(dsId);
   expect(got.title).toBe('Schema DB');
-  expect(got.properties).toHaveLength(11);
-  expect(got.properties.map((pr) => pr.position)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  expect(got.properties).toHaveLength(13);
+  expect(got.properties.map((pr) => pr.position)).toEqual([...Array(13).keys()]);
   expect(got.properties.map((pr) => pr.type)).toEqual([...DATABASE_PROPERTY_TYPES]);
   expect(got.properties.map((pr) => pr.name)).toEqual(
     DATABASE_PROPERTY_TYPES.map((_type, position) => 'Prop' + position),
