@@ -286,7 +286,8 @@ test('removes the values of every type, but not for a number that is only half t
   await ui.control('Value to set').pressSequentially('1e');
   await expect(ui.control('Value to set')).toHaveValue('');
   await ui.button('Set value for 2 rows').click();
-  await page.waitForTimeout(300);
+  await expect(ui.control('Value to set')).toBeFocused();
+  await expect(ui.status).toHaveText('2 rows selected');
   expect(ui.sizes).toEqual([]);
   await expect(ui.cell('Item 001', 'Score')).toHaveText('1');
   await ui.button('Cancel').click();

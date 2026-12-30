@@ -280,4 +280,21 @@ describe('reload of the rows on screen', () => {
     expect(isSameSource({ query: config }, { query: { ...config, filters: [] } })).toBe(false);
     expect(isSameSource({ query: config }, {})).toBe(false);
   });
+
+  it('ignores the order of the keys in a config, but not the order of its lines', () => {
+    const first = { prop: 'Score', op: 'gt', value: '1' };
+    const second = { prop: 'Notes', op: 'is_empty' };
+    const config = { filters: [first, second], sorts: [{ prop: 'Score', order: 'asc' }] } as const;
+    const reordered = {
+      sorts: [{ order: 'asc', prop: 'Score' }],
+      filters: [{ value: '1', op: 'gt', prop: 'Score' }, second],
+    } as const;
+    const view: DatabaseViewDto = { id: 'v', dataSourceId: 'ds', name: 'A', config, position: 0 };
+    expect(isSameSource({ query: config }, { query: reordered })).toBe(true);
+    expect(isSameSource({ view }, { view: { ...view, config: reordered } })).toBe(true);
+    const swapped = { ...config, filters: [second, first] };
+    expect(isSameSource({ query: config }, { query: swapped })).toBe(false);
+    const descending = { ...config, sorts: [{ prop: 'Score', order: 'desc' }] } as const;
+    expect(isSameSource({ query: config }, { query: descending })).toBe(false);
+  });
 });

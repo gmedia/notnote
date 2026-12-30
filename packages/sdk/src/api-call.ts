@@ -10,7 +10,21 @@ export interface SdkReadOptions extends SdkWriteOptions {
   readonly maxRetries?: number | undefined;
 }
 
-export type SendRequest = (path: string, init: SdkRequestInit) => Promise<unknown>;
+/** Key for what a typed method knows about its request. It is not an option of `request`. */
+export const CALL_RULES = Symbol('call rules');
+
+export interface CallRules {
+  /** The request only reads, so it can be repeated although it has a body. */
+  readonly onlyReads?: true;
+  /** An error response can tell the index of the item that failed. */
+  readonly itemErrors?: true;
+}
+
+export interface CallInit extends SdkRequestInit {
+  readonly [CALL_RULES]?: CallRules;
+}
+
+export type SendRequest = (path: string, init: CallInit) => Promise<unknown>;
 
 export interface Exchange<T> {
   readonly status: number;
@@ -18,7 +32,7 @@ export interface Exchange<T> {
 }
 
 /** Like `SendRequest`, but also tells the status of the successful response. */
-export type ExchangeRequest = (path: string, init: SdkRequestInit) => Promise<Exchange<unknown>>;
+export type ExchangeRequest = (path: string, init: CallInit) => Promise<Exchange<unknown>>;
 
 /** Checks a parsed response body and returns it with its type. */
 export type ResponseGuard<T> = (value: unknown) => value is T;
@@ -27,6 +41,8 @@ interface ApiRead<T> {
   readonly name: string;
   readonly path: string;
   readonly query?: Readonly<Record<string, string>>;
+  /** Sent with `POST`, for a query that does not fit in the URL. */
+  readonly json?: Readonly<Record<string, unknown>>;
   readonly accepts: ResponseGuard<T>;
 }
 
@@ -35,27 +51,40 @@ interface ApiWrite<T> {
   readonly method: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   readonly path: string;
   readonly json?: Readonly<Record<string, unknown>>;
+  readonly itemErrors?: true;
   readonly accepts: ResponseGuard<T>;
 }
 
 export async function read<T>(
   send: SendRequest,
-  { name, path, query, accepts }: ApiRead<T>,
+  { name, path, query, json, accepts }: ApiRead<T>,
   options: SdkReadOptions = {},
 ): Promise<T> {
   const { signal = null, timeoutMs, maxRetries } = options;
-  const init = { signal, timeoutMs, maxRetries, query };
+  const init: CallInit = {
+    signal,
+    timeoutMs,
+    maxRetries,
+    query,
+    ...(json !== undefined && { method: 'POST', json, [CALL_RULES]: { onlyReads: true } }),
+  };
   return checked(name, accepts, signal, () => send(path, init));
 }
 
 /** Passes on only `signal` and `timeoutMs`, so that no option can make a change repeat. */
 export async function write<T>(
   send: SendRequest,
-  { name, method, path, json, accepts }: ApiWrite<T>,
+  { name, method, path, json, itemErrors, accepts }: ApiWrite<T>,
   options: SdkWriteOptions = {},
 ): Promise<T> {
   const { signal = null, timeoutMs } = options;
-  const init = { method, signal, timeoutMs, json };
+  const init: CallInit = {
+    method,
+    signal,
+    timeoutMs,
+    json,
+    ...(itemErrors && { [CALL_RULES]: { itemErrors } }),
+  };
   return checked(name, accepts, signal, () => send(path, init));
 }
 

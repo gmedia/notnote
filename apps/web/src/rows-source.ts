@@ -70,9 +70,16 @@ export async function loadRowsUpTo(
   return { rows, nextOffset };
 }
 
+function configParts({ filters, sorts }: DatabaseViewConfigDto): readonly unknown[] {
+  return [
+    filters.map(({ prop, op, value }) => [prop, op, value]),
+    sorts.map(({ prop, order }) => [prop, order]),
+  ];
+}
+
 function sourceKey({ params, view, query }: RowsSource): string {
-  if (view !== undefined) return JSON.stringify(['view', view.id, view.config]);
-  if (query !== undefined) return JSON.stringify(['query', query]);
+  if (view !== undefined) return JSON.stringify(['view', view.id, configParts(view.config)]);
+  if (query !== undefined) return JSON.stringify(['query', configParts(query)]);
   return JSON.stringify(['controls', buildRowsQuery(params)]);
 }
 
