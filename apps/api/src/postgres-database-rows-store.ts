@@ -11,6 +11,16 @@ import {
   writeConfig,
 } from './postgres-property-config.js';
 import {
+  COPIED_LINKS_SQL,
+  LOCK_LINKED_ROWS_SQL,
+  SHARE_LINKED_ROWS_SQL,
+  linkChecker,
+  lockLinkedRows,
+  storeLinks,
+  withLinks,
+} from './postgres-relations.js';
+import type { CopiedLink, LinkChange } from './postgres-relations.js';
+import {
   DATABASE_PROPERTY_TYPES,
   atBulkItem,
   attachRawViewConfigJson,
@@ -18,6 +28,7 @@ import {
   buildRowCountSql,
   buildViewRowsSql,
   copyRowValues,
+  hasRelationColumns,
   hasTimeColumns,
   isDatabaseGrantLevel,
   isPlainObject,
@@ -26,9 +37,11 @@ import {
   parseBulkRowPatches,
   parsePropertyOrderBody,
   parseRowPatchBody,
+  readRelationConfig,
   readStoredViewConfig,
   readViewConfig,
   requireNoCopyOptions,
+  rowIdsToLink,
   rowTimesSql,
   toListRowsResult,
   withLayoutJson,
@@ -50,6 +63,7 @@ import {
   validateViewConfigForTypes,
 } from './database-rows.js';
 import type {
+  CreateDatabasePropertyInput,
   CreatedDatabaseDto,
   DatabaseGrantDto,
   DatabasePropertyDto,
@@ -96,10 +110,11 @@ export const INSERT_ROW_PAGE_SQL =
 export const INSERT_DATABASE_ROW_SQL =
   'INSERT INTO rows (workspace_id, data_source_id, page_id, values) VALUES ($1, $2, $3, $4::jsonb) RETURNING id, page_id, values';
 // One statement, so the row and the access to its page come from the same snapshot.
-const selectRowSql = (times: string): string =>
-  `SELECT r.id, r.page_id, r.values${times}, (SELECT COALESCE(json_agg(chain), '[]'::json) FROM (${chainGrantsSql('r.page_id', '$4')}) chain) AS page_chain FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2 AND r.id = $3`;
+const selectRowSql = (more: string): string =>
+  `SELECT r.id, r.page_id, r.values${more}, (SELECT COALESCE(json_agg(chain), '[]'::json) FROM (${chainGrantsSql('r.page_id', '$4')}) chain) AS page_chain FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2 AND r.id = $3`;
 export const SELECT_ROW_SQL = selectRowSql('');
 export const SELECT_ROW_WITH_TIMES_SQL = selectRowSql(', ' + rowTimesSql('r'));
+export const SELECT_ROW_WITH_LINKS_SQL = selectRowSql(COPIED_LINKS_SQL);
 export const SELECT_ROW_FOR_UPDATE_SQL =
   'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 FOR UPDATE';
 export const SELECT_ROW_PAGE_FOR_UPDATE_SQL =
@@ -192,6 +207,9 @@ export const CLOSE_PROPERTY_POSITIONS_SQL =
 export const RENAME_LOCK_WORKSPACE_SQL =
   'SELECT id FROM workspaces WHERE id = $1 FOR NO KEY UPDATE';
 export const SHARE_WORKSPACE_SQL = 'SELECT id FROM workspaces WHERE id = $1 FOR KEY SHARE';
+// For changed links. They lock rows of other data sources, whose column changes write rows in any order,
+// so unlike new rows they must exclude every column change in the workspace.
+export const SHARE_WORKSPACE_FOR_LINKS_SQL = 'SELECT id FROM workspaces WHERE id = $1 FOR SHARE';
 export const SHARE_DATA_SOURCE_SQL =
   'SELECT id FROM data_sources WHERE workspace_id = $1 AND id = $2 FOR KEY SHARE';
 export const LOCK_DATA_SOURCE_SQL =
@@ -228,7 +246,10 @@ type DbRow = {
   created_time?: unknown;
   last_edited_time?: unknown;
 };
-type RowWithChain = DbRow & { page_chain: readonly ChainGrantRow[] };
+type RowWithChain = DbRow & {
+  page_chain: readonly ChainGrantRow[];
+  links?: readonly CopiedLink[];
+};
 type LockedRow = {
   readonly pageId: string;
   readonly values: unknown;
@@ -439,10 +460,22 @@ export function createPostgresDatabaseRowsStore(
   ): Promise<ListRowsResult> {
     const compiled = buildViewRowsSql(ws, ds, query, userId);
     const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
-    return toListRowsResult(
-      res.rows.map((row) => toRowDto(row, types)),
-      query.page,
+    return answerRows(client, [ws, ds, userId], types, res.rows, query.page);
+  }
+
+  /** Cuts the page first, so that no links are read for the row that only tells that more exist. */
+  async function answerRows(
+    client: PoolClient,
+    reader: readonly [ws: string, ds: string, userId: string],
+    types: ReadonlyMap<string, string>,
+    found: readonly DbRow[],
+    page: ListRowsPage | undefined,
+  ): Promise<ListRowsResult> {
+    const result = toListRowsResult(
+      found.map((row) => toRowDto(row, types)),
+      page,
     );
+    return { ...result, rows: await withLinks(client, reader, types, result.rows) };
   }
 
   /**
@@ -493,12 +526,53 @@ export function createPostgresDatabaseRowsStore(
     client: PoolClient,
     [ws, ds, rowId, userId]: readonly [ws: string, ds: string, rowId: string, userId: string],
     sql: string = SELECT_ROW_SQL,
-  ): Promise<DbRow> {
+  ): Promise<RowWithChain> {
     const found = await client.query<RowWithChain>(sql, [ws, ds, rowId, userId]);
     const row = found.rows[0];
     if (row === undefined || pageLevelOf(row.page_chain, userId) === 'none')
       throw new NotNoteError('row_not_found', 'Row not found');
     return row;
+  }
+
+  /** The relation columns of a request may lead only to data sources that the caller may read. */
+  async function requireRelationTargets(
+    client: PoolClient,
+    [ws, userId]: readonly [ws: string, userId: string],
+    properties: readonly CreateDatabasePropertyInput[],
+  ): Promise<void> {
+    for (const { type, config } of properties) {
+      const target = type === 'relation' ? readRelationConfig(config) : undefined;
+      if (target !== undefined) await dsProps(client, [ws, target.dataSourceId, userId], 'read');
+    }
+  }
+
+  /** Writes new rows with their pages and links, after `shareColumns`. Checks everything first. */
+  async function insertRows(
+    client: PoolClient,
+    [ws, ds, userId]: readonly [ws: string, ds: string, userId: string],
+    types: ReadonlyMap<string, string>,
+    items: readonly ValidatedRowValues[],
+  ): Promise<DatabaseRowDto[]> {
+    const changes: LinkChange[] = [];
+    if (items.some(({ links }) => links !== undefined)) {
+      const all = items.flatMap(({ links }) => [...(links?.values() ?? [])].flat());
+      const targets = [...new Set(all)];
+      await lockLinkedRows(client, ws, targets, SHARE_LINKED_ROWS_SQL);
+      const check = await linkChecker(client, [ws, ds, userId], [], targets);
+      for (const { links } of items) changes.push(check(links));
+    }
+    const newValues = items.map((item) => item.values);
+    await storeNewOptions(client, [ws, ds, userId], types, newValues);
+    const created: DatabaseRowDto[] = [];
+    for (const item of items) created.push(await insertRow(client, [ws, ds], types, item));
+    const linked = created.map(({ id }, i) => ({
+      removed: [],
+      added: [],
+      ...changes[i],
+      rowId: id,
+    }));
+    await storeLinks(client, ws, linked);
+    return withLinks(client, [ws, ds, userId], types, created);
   }
 
   /** Writes a new row together with its page. `shareColumns` and the checks must run before it. */
@@ -532,14 +606,17 @@ export function createPostgresDatabaseRowsStore(
    * Keeps the columns as they are until the transaction ends, so it must run before `dsProps`. The
    * foreign keys of a new row lock the workspace anyway, and a rename or deletion of a column does not
    * block that lock. Taking it only after the data source can still deadlock with one of them, when
-   * another column change is queued for the workspace between the two.
+   * another column change is queued for the workspace between the two. New links have such a foreign
+   * key too, so a change of rows locks the workspace if its `body` may have some.
    */
   async function shareColumns(
     client: PoolClient,
     [ws, ds]: readonly [ws: string, ds: string],
-    write: 'insert' | 'update',
+    write: 'insert' | { readonly body: unknown },
   ): Promise<void> {
     if (write === 'insert') await client.query(SHARE_WORKSPACE_SQL, [ws]);
+    else if (rowIdsToLink(write.body).length > 0)
+      await client.query(SHARE_WORKSPACE_FOR_LINKS_SQL, [ws]);
     await client.query(SHARE_DATA_SOURCE_SQL, [ws, ds]);
   }
 
@@ -593,6 +670,7 @@ export function createPostgresDatabaseRowsStore(
       const input = validateCreateDatabaseInput(body);
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
+        await requireRelationTargets(client, [ws, userId], input.properties);
         const dbRes = await client.query<DbRow>(INSERT_DATABASE_SQL, [ws, input.title]);
         const databaseId = oneId(dbRes.rows);
         const dsRes = await client.query<DbRow>(INSERT_DATA_SOURCE_SQL, [
@@ -623,8 +701,9 @@ export function createPostgresDatabaseRowsStore(
         await shareColumns(client, [ws, ds], 'insert');
         const types = await dsProps(client, [ws, ds, userId], 'edit');
         const valid = validateRowValues(values, types);
-        await storeNewOptions(client, [ws, ds, userId], types, [valid.values]);
-        return insertRow(client, [ws, ds], types, valid);
+        const [created] = await insertRows(client, [ws, ds, userId], types, [valid]);
+        if (created === undefined) throw new Error('Expected a new row');
+        return created;
       });
     },
 
@@ -636,11 +715,19 @@ export function createPostgresDatabaseRowsStore(
         await member(client, ws, userId);
         await shareColumns(client, [ws, ds], 'insert');
         const types = await dsProps(client, [ws, ds, userId], 'edit');
-        const original = await visibleRow(client, [ws, ds, rid, userId]);
+        const sql = hasRelationColumns(types) ? SELECT_ROW_WITH_LINKS_SQL : SELECT_ROW_SQL;
+        const { values, links = [] } = await visibleRow(client, [ws, ds, rid, userId], sql);
         requireNoCopyOptions(body);
-        const copy = copyRowValues(original.values, types);
+        const copy = copyRowValues(values, types);
+        // A target that was deleted since then has taken its links along.
+        const targets = links.map((link) => link.targetId);
+        const left = await lockLinkedRows(client, ws, targets, SHARE_LINKED_ROWS_SQL);
         await storeNewOptions(client, [ws, ds, userId], types, [copy.values]);
-        return insertRow(client, [ws, ds], types, copy);
+        const created = await insertRow(client, [ws, ds], types, copy);
+        const added = links.filter((link) => left.has(link.targetId));
+        await storeLinks(client, ws, [{ rowId: created.id, removed: [], added }]);
+        const [answer] = await withLinks(client, [ws, ds, userId], types, [created]);
+        return answer ?? created;
       });
     },
 
@@ -651,13 +738,7 @@ export function createPostgresDatabaseRowsStore(
         await member(client, ws, userId);
         await shareColumns(client, [ws, ds], 'insert');
         const types = await dsProps(client, [ws, ds, userId], 'edit');
-        const validatedItems = validateBulkRowItems(body, types);
-        const newValues = validatedItems.map((item) => item.values);
-        await storeNewOptions(client, [ws, ds, userId], types, newValues);
-        const created: DatabaseRowDto[] = [];
-        for (const valid of validatedItems)
-          created.push(await insertRow(client, [ws, ds], types, valid));
-        return created;
+        return insertRows(client, [ws, ds, userId], types, validateBulkRowItems(body, types));
       });
     },
 
@@ -667,16 +748,25 @@ export function createPostgresDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await shareColumns(client, [ws, ds], 'update');
+        await shareColumns(client, [ws, ds], { body });
         const types = await dsProps(client, [ws, ds, userId], 'edit');
+        const targets = rowIdsToLink(body, types);
+        if (targets.length > 0)
+          await lockLinkedRows(client, ws, [rid, ...targets], LOCK_LINKED_ROWS_SQL);
         const locked = await client.query<DbRow>(SELECT_ROW_FOR_UPDATE_SQL, [ws, ds, rid]);
         const currentRow = locked.rows[0];
         if (currentRow === undefined) throw new NotNoteError('row_not_found', 'Row not found');
         await requireRowEdit(client, [ws, String(currentRow.page_id).toLowerCase(), userId]);
         const patch = parseRowPatchBody(body);
         const change = mergeRowPatch(currentRow.values, patch, types);
+        if (change.links !== undefined) {
+          const check = await linkChecker(client, [ws, ds, userId], [rid], targets);
+          await storeLinks(client, ws, [{ ...check(change.links, rid), rowId: rid }]);
+        }
         await storeNewOptions(client, [ws, ds, userId], types, [patch]);
-        return storeRowChange(client, [ws, ds, rid], types, change);
+        const updated = await storeRowChange(client, [ws, ds, rid], types, change);
+        const [answer] = await withLinks(client, [ws, ds, userId], types, [updated]);
+        return answer ?? updated;
       });
     },
 
@@ -685,15 +775,25 @@ export function createPostgresDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await shareColumns(client, [ws, ds], 'update');
+        await shareColumns(client, [ws, ds], { body });
         const types = await dsProps(client, [ws, ds, userId], 'edit');
         const items = parseBulkRowPatches(body);
         const rowIds = items.map((item) => item.rowId);
+        const targets = rowIdsToLink(body, types);
+        if (targets.length > 0)
+          await lockLinkedRows(client, ws, [...rowIds, ...targets], LOCK_LINKED_ROWS_SQL);
         const locked = await lockRows(client, [ws, ds, userId], rowIds);
+        const linking = items.some(({ patch }) =>
+          Object.keys(patch).some((name) => types.get(name) === 'relation'),
+        );
+        const check = linking
+          ? await linkChecker(client, [ws, ds, userId], rowIds, targets)
+          : undefined;
         const changes = items.map(({ rowId, patch }, index) =>
           atBulkItem(index, () => {
             const row = requireLockedRow(locked.get(rowId), userId);
-            return { rowId, change: mergeRowPatch(row.values, patch, types) };
+            const change = mergeRowPatch(row.values, patch, types);
+            return { rowId, change, links: check?.(change.links, rowId) };
           }),
         );
         const patches = items.map((item) => item.patch);
@@ -701,7 +801,11 @@ export function createPostgresDatabaseRowsStore(
         const updated: DatabaseRowDto[] = [];
         for (const { rowId, change } of changes)
           updated.push(await storeRowChange(client, [ws, ds, rowId], types, change));
-        return updated;
+        const linked = changes.flatMap(({ rowId, links }) =>
+          links === undefined ? [] : [{ ...links, rowId }],
+        );
+        await storeLinks(client, ws, linked);
+        return withLinks(client, [ws, ds, userId], types, updated);
       });
     },
 
@@ -760,7 +864,9 @@ export function createPostgresDatabaseRowsStore(
         await member(client, ws, userId);
         const types = await dsProps(client, [ws, ds, userId], 'read');
         const sql = hasTimeColumns(types) ? SELECT_ROW_WITH_TIMES_SQL : SELECT_ROW_SQL;
-        return toRowDto(await visibleRow(client, [ws, ds, rid, userId], sql), types);
+        const row = toRowDto(await visibleRow(client, [ws, ds, rid, userId], sql), types);
+        const [answer] = await withLinks(client, [ws, ds, userId], types, [row]);
+        return answer ?? row;
       });
     },
 
@@ -773,10 +879,7 @@ export function createPostgresDatabaseRowsStore(
         const validated = validateListRowsQuery(types, query);
         const compiled = buildListRowsSql(ws, ds, validated, userId);
         const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
-        return toListRowsResult(
-          res.rows.map((row) => toRowDto(row, types)),
-          validated.page,
-        );
+        return answerRows(client, [ws, ds, userId], types, res.rows, validated.page);
       });
     },
 
@@ -1044,6 +1147,7 @@ export function createPostgresDatabaseRowsStore(
           );
         if (input.type === 'title' && Array.from(lockedTypes.values()).includes('title'))
           throw new NotNoteError('invalid_body', 'Data source already has a title property');
+        await requireRelationTargets(client, [ws, userId], [input]);
         const nextPos = await client.query<DbRow>(NEXT_PROPERTY_POSITION_SQL, [ws, ds]);
         const position = Number(nextPos.rows[0]?.position);
         if (!Number.isInteger(position) || position < 0) throw new Error('Bad property position');

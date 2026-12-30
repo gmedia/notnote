@@ -18,6 +18,7 @@ export const DATABASE_PROPERTY_TYPES = [
   'phone',
   'created_time',
   'last_edited_time',
+  'relation',
 ] as const;
 export type DatabasePropertyType = (typeof DATABASE_PROPERTY_TYPES)[number];
 export const ROW_FILTER_OPS = [
@@ -69,10 +70,31 @@ export type TimePropertyType = Extract<DatabasePropertyType, 'created_time' | 'l
 /** Both times of a row, in ISO 8601 in UTC with milliseconds. */
 export type RowTimes = Readonly<Record<TimePropertyType, string>>;
 export type PropertyOptionDto = { readonly name: string; readonly color: OptionColor };
-/** `options` for `select`, `status` and `multi_select`, `format` for `number`, otherwise no key. */
+export const RELATION_LIMITS = ['one', 'many'] as const;
+/** The data source that the links of a column lead to. Without a limit, a row has many. */
+export type RelationConfigDto = {
+  readonly dataSourceId: string;
+  readonly limit?: (typeof RELATION_LIMITS)[number];
+};
+/**
+ * The value of a relation column in an answer. `hiddenCount` is the real number of links to rows that
+ * the reader may not see. It says nothing about those rows, only that the links exist, and an editor
+ * has to know it: hidden links stay when the others change, and they count for the limit.
+ */
+export type RelationValueDto = {
+  readonly items: readonly { readonly rowId: string; readonly title: string }[];
+  readonly hiddenCount: number;
+};
+/** The row IDs to link, in order, by the name of the column. */
+export type RowLinks = ReadonlyMap<string, readonly string[]>;
+/**
+ * `options` for `select`, `status` and `multi_select`, `format` for `number`, `dataSourceId` for
+ * `relation`, otherwise no key.
+ */
 export type DatabasePropertyConfigDto =
   | { readonly options: readonly PropertyOptionDto[] }
   | { readonly format: NumberFormat }
+  | RelationConfigDto
   | Readonly<Record<string, never>>;
 export type CreateDatabasePropertyInput = {
   name: string;
@@ -320,7 +342,10 @@ type Kind =
   | 'multi_select_is_empty'
   | 'multi_select_is_not_empty'
   | 'multi_select_contains'
-  | 'multi_select_not_contains';
+  | 'multi_select_not_contains'
+  | 'relation_is_empty'
+  | 'relation_is_not_empty'
+  | 'relation_contains';
 export type ValidatedListRowsFilter = {
   prop: string;
   kind: Kind;
@@ -347,10 +372,11 @@ export type ValidatedViewRowsQuery = {
   readonly times?: true;
 };
 export type CompiledListRowsSql = { sql: string; params: readonly unknown[] };
-export type ValidatedRowValues = { values: RowValues; pageTitle: string };
+/** `links` is set only when a relation column is written. It is never part of the stored values. */
+export type ValidatedRowValues = { values: RowValues; pageTitle: string; links?: RowLinks };
 
 const TYPE_SET: ReadonlySet<string> = new Set<string>(DATABASE_PROPERTY_TYPES);
-/** Every type with one comparable value, so all of them except `multi_select`. */
+/** Every type with one comparable value, so all except `multi_select` and `relation`. */
 const SORTABLE_TYPES: ReadonlySet<DatabasePropertyType> = new Set<DatabasePropertyType>([
   'title',
   'text',
@@ -398,6 +424,10 @@ export function withRowTimes(
     isTimePropertyType(type) ? [[name, times[type]] as const] : [],
   );
   return computed.length === 0 ? values : { ...values, ...Object.fromEntries(computed) };
+}
+
+export function hasRelationColumns(types: ReadonlyMap<string, string>): boolean {
+  return [...types.values()].includes('relation');
 }
 
 export function isRowFilterOp(value: unknown): value is RowFilterOp {
@@ -462,7 +492,7 @@ function optionalConfig(
   type: DatabasePropertyType,
   input: Record<string, unknown>,
 ): { config?: DatabasePropertyConfigDto } {
-  return Object.hasOwn(input, 'config')
+  return Object.hasOwn(input, 'config') || type === 'relation'
     ? { config: validatePropertyConfig(type, input['config']) }
     : {};
 }
@@ -489,6 +519,16 @@ function limitedList(value: unknown, label: string): readonly unknown[] {
   return value;
 }
 
+/** Reads the config of a relation column, or `undefined` if it is not valid. */
+export function readRelationConfig(value: unknown): RelationConfigDto | undefined {
+  if (!isPlainObject(value) || !hasOnlyKeys(value, ['dataSourceId', 'limit'])) return undefined;
+  const { dataSourceId } = value;
+  const limit = RELATION_LIMITS.find((known) => known === value['limit']);
+  if (!isUuid(dataSourceId) || (Object.hasOwn(value, 'limit') && limit === undefined))
+    return undefined;
+  return { dataSourceId: dataSourceId.toLowerCase(), ...(limit === undefined ? {} : { limit }) };
+}
+
 /** Checks a complete config, as a client sends it, against the type of its column. */
 export function validatePropertyConfig(
   type: DatabasePropertyType,
@@ -502,6 +542,14 @@ export function validatePropertyConfig(
       return bad('invalid_body', 'The config of a number column must have only a known format');
     return { format };
   }
+  if (type === 'relation')
+    return (
+      readRelationConfig(input) ??
+      bad(
+        'invalid_body',
+        'The config of a relation must have a dataSourceId and optionally a limit',
+      )
+    );
   if (!hasOptions(type)) {
     if (!hasExactKeys(input, []))
       return bad('invalid_body', 'The config of this column type must be an empty object');
@@ -536,6 +584,8 @@ export function parsePropertyConfigBody(
   type: DatabasePropertyType,
   body: unknown,
 ): PropertyConfigChange {
+  // Another target or a lower limit could make stored links invalid.
+  if (type === 'relation') return bad('invalid_body', 'The config of a relation cannot be changed');
   const none = { renames: new Map<string, string>(), removeFromRows: false };
   if (!isPlainObject(body) || !hasOptions(type))
     return { config: validatePropertyConfig(type, body), ...none };
@@ -604,6 +654,7 @@ export function readPropertyConfig(
 ): DatabasePropertyConfigDto {
   if (readsOptionsFromRows(type, stored)) return addOptions({ options: [] }, [...used].sort());
   if (hasOptions(type) && hasStoredOptions(stored)) return structuredClone(stored);
+  if (type === 'relation') return readRelationConfig(stored) ?? {};
   if (type !== 'number') return {};
   const format = isPlainObject(stored) ? stored['format'] : undefined;
   return { format: NUMBER_FORMATS.find((known) => known === format) ?? 'plain' };
@@ -788,7 +839,7 @@ export function parseRowPatchBody(body: unknown): RowValues {
 }
 
 /** What a change of one row stores. `pageTitle` is set only when its page needs a new title. */
-export type RowChange = { values: RowValues; pageTitle?: string };
+export type RowChange = { values: RowValues; pageTitle?: string; links?: RowLinks };
 
 export function mergeRowPatch(
   stored: unknown,
@@ -802,15 +853,19 @@ export function mergeRowPatch(
     if (type === undefined || isTimePropertyType(type)) return false;
     return value === null && type !== 'title' && type !== 'checkbox';
   };
-  const entries = Object.entries({ ...(isPlainObject(stored) ? stored : {}), ...patch });
+  const all = Object.entries({ ...(isPlainObject(stored) ? stored : {}), ...patch });
+  // Links are not among the stored values, so removing them is a change to an empty list.
+  const entries = all.map(([name, value]): [string, unknown] => {
+    return [name, value === null && types.get(name) === 'relation' ? [] : value];
+  });
   const merged: RowValues = Object.fromEntries(
     entries.filter((entry) => !(Object.hasOwn(patch, entry[0]) && isRemoved(entry))),
   );
-  const { values, pageTitle } = validateRowValues(merged, types);
+  const { pageTitle, ...change } = validateRowValues(merged, types);
   const titleProp = firstTitleProperty(types);
   return titleProp !== undefined && Object.hasOwn(patch, titleProp)
-    ? { values, pageTitle }
-    : { values };
+    ? { ...change, pageTitle }
+    : change;
 }
 
 /** A copy takes no options, so the body is missing or has no keys. */
@@ -932,6 +987,58 @@ export function validateBulkRowItems(
   return validated;
 }
 
+/** The most links that one row can have in one column. */
+export const MAX_ROW_LINKS = 100;
+
+function parseRowLinks(name: string, value: unknown): readonly string[] {
+  if (!Array.isArray(value) || value.length > MAX_ROW_LINKS || !value.every(isUuid))
+    return bad(
+      'invalid_body',
+      `Bad value: ${name} takes a list of at most ${MAX_ROW_LINKS} row IDs`,
+    );
+  const rowIds = value.map((rowId: string) => rowId.toLowerCase());
+  if (new Set(rowIds).size !== rowIds.length)
+    return bad('invalid_body', `Bad value: ${name} has a repeated row ID`);
+  return rowIds;
+}
+
+/**
+ * The row IDs that a body wants to link, before anything about it is checked, because the locks come
+ * first. A list that is refused later may be missing. Without `types`, every list counts.
+ */
+export function rowIdsToLink(body: unknown, types?: ReadonlyMap<string, string>): string[] {
+  if (!isPlainObject(body)) return [];
+  const { items } = body;
+  const rows: readonly unknown[] = Array.isArray(items) ? items : [body];
+  const found = rows.flatMap((row) => {
+    const values = isPlainObject(row) ? row['values'] : undefined;
+    return Object.entries(isPlainObject(values) ? values : {}).flatMap(([name, list]) => {
+      if (types !== undefined && types.get(name) !== 'relation') return [];
+      return Array.isArray(list) && list.length <= MAX_ROW_LINKS ? list.filter(isUuid) : [];
+    });
+  });
+  return [...new Set(found.map((rowId) => rowId.toLowerCase()))];
+}
+
+/**
+ * Checks new links of one row. `dataSourceOf` knows only rows that the caller may see, so a hidden row
+ * is refused like one that does not exist. `hiddenCount` links stay and need their place too.
+ */
+export function requireLinkTargets(
+  name: string,
+  config: RelationConfigDto | undefined,
+  rowIds: readonly string[],
+  hiddenCount: number,
+  dataSourceOf: (rowId: string) => string | undefined,
+): void {
+  if (rowIds.length === 0) return;
+  if (rowIds.some((id) => config === undefined || dataSourceOf(id) !== config.dataSourceId))
+    bad('invalid_body', `Bad value: ${name} has a row ID that is not in the linked data source`);
+  const max = config?.limit === 'one' ? 1 : MAX_ROW_LINKS;
+  if (rowIds.length + hiddenCount > max)
+    bad('invalid_body', `Bad value: ${name} takes at most ${max} links, with the hidden ones`);
+}
+
 export function firstTitleProperty(types: ReadonlyMap<string, string>): string | undefined {
   for (const [name, type] of types) {
     if (type === 'title') return name;
@@ -945,8 +1052,13 @@ export function validateRowValues(
 ): ValidatedRowValues {
   if (!isPlainObject(values)) return bad('invalid_body', 'values must be object');
   const entries: [string, unknown][] = [];
+  const links = new Map<string, readonly string[]>();
   for (const [key, v] of Object.entries(values)) {
     const type = types.get(key);
+    if (type === 'relation') {
+      links.set(key, parseRowLinks(key, v));
+      continue;
+    }
     if (type !== undefined && READ_ONLY_TYPES.has(type))
       return bad('invalid_body', 'Read-only column: ' + key);
     if (type === undefined || !isValidRowValue(type, v))
@@ -960,7 +1072,11 @@ export function validateRowValues(
     if (typeof found === 'string') pageTitle = found;
     break;
   }
-  return { values: Object.fromEntries(entries), pageTitle };
+  return {
+    values: Object.fromEntries(entries),
+    pageTitle,
+    ...(links.size === 0 ? {} : { links }),
+  };
 }
 
 function validateFilter(
@@ -984,6 +1100,7 @@ function validateFilter(
       return bad('invalid_query', 'Bad value');
     if (typeof value === 'string' && (value.includes(NUL) || value.length > 2000))
       return bad('invalid_query', 'Bad value length');
+    if (propType === 'relation') return { prop, kind: `relation_${op}`, value: '' };
     if (propType === 'multi_select')
       return {
         prop,
@@ -1019,6 +1136,11 @@ function validateFilter(
     if (op === 'contains') return { prop, kind: 'multi_select_contains', value };
     if (op === 'not_contains') return { prop, kind: 'multi_select_not_contains', value };
     return bad('invalid_query', 'Bad multi_select op');
+  }
+  if (propType === 'relation') {
+    if (op !== 'contains') return bad('invalid_query', 'Bad relation op');
+    if (!isUuid(value)) return bad('invalid_query', 'value must be a row ID');
+    return { prop, kind: 'relation_contains', value: value.toLowerCase() };
   }
   if (propType === 'number') {
     if (op !== 'eq' && op !== 'neq' && op !== 'gt' && op !== 'gte' && op !== 'lt' && op !== 'lte')
@@ -1629,8 +1751,37 @@ function hasOptionSql(k: string, v: string): string {
   );
 }
 
-function filterFragment(filter: ValidatedListRowsFilter, bind: (v: unknown) => string): string {
+/** The links of the column with the name `k`. `relations` has an index for both of its rows. */
+const columnLinksSql = (k: string): string =>
+  `relations l JOIN properties p ON p.workspace_id = $1 AND p.id = l.property_id AND p.data_source_id = $2 AND p.name = ${k}`;
+
+/**
+ * `contains` finds only links to a row that the reader may see. It would otherwise tell which rows are
+ * linked to a hidden one, and `hiddenCount` tells only how many hidden links there are.
+ */
+function relationFilterSql(
+  { kind, prop, value }: ValidatedListRowsFilter,
+  bind: (v: unknown) => string,
+  readerId: string | null,
+): string {
+  const links = columnLinksSql(bind(prop));
+  if (kind !== 'relation_contains') {
+    const exists = `EXISTS (SELECT 1 FROM ${links} WHERE l.workspace_id = $1 AND l.source_row_id = r.id)`;
+    return kind === 'relation_is_empty' ? 'NOT ' + exists : exists;
+  }
+  const target = `l.workspace_id = $1 AND l.target_row_id = ${bind(value)}::uuid`;
+  const visible = readerId === null ? '' : visibleTargetSql(bind(readerId));
+  // `r` is the linked row inside of the parentheses.
+  return `r.id IN (SELECT l.source_row_id FROM ${links} JOIN rows r ON r.workspace_id = $1 AND r.id = l.target_row_id WHERE ${target}${visible})`;
+}
+
+function filterFragment(
+  filter: ValidatedListRowsFilter,
+  bind: (v: unknown) => string,
+  readerId: string | null,
+): string {
   if (filter.type !== undefined) return timeFilterSql(filter, filter.type, bind);
+  if (filter.kind.startsWith('relation_')) return relationFilterSql(filter, bind, readerId);
   if (filter.kind === 'is_empty' || filter.kind === 'is_not_empty') {
     const k = bind(filter.prop);
     return filter.kind === 'is_empty'
@@ -1755,7 +1906,15 @@ function hasOption(stored: unknown, option: string): boolean {
   );
 }
 
-/** `values` are those of an answer, so they include the time columns. */
+function linksIn(value: unknown): RelationValueDto {
+  const { items, hiddenCount } = isPlainObject(value) ? value : {};
+  return {
+    items: Array.isArray(items) ? items : [],
+    hiddenCount: typeof hiddenCount === 'number' ? hiddenCount : 0,
+  };
+}
+
+/** `values` are those of an answer, so they include the time columns and the links. */
 export function matchesValidatedFilter(
   values: RowValues,
   filter: ValidatedListRowsFilter,
@@ -1828,6 +1987,12 @@ export function matchesValidatedFilter(
       return hasOption(v, target);
     case 'multi_select_not_contains':
       return !hasOption(v, target);
+    case 'relation_is_empty':
+      return linksIn(v).items.length + linksIn(v).hiddenCount === 0;
+    case 'relation_is_not_empty':
+      return linksIn(v).items.length + linksIn(v).hiddenCount > 0;
+    case 'relation_contains':
+      return linksIn(v).items.some((item) => item.rowId === target);
   }
 }
 
@@ -1894,6 +2059,14 @@ function visibleRowSql(reader: string): string {
   return ` AND r.page_id NOT IN (SELECT unnest(ARRAY(WITH RECURSIVE denied (id) AS (SELECT unnest(ARRAY(${deniedPages} UNION ALL ${deniedDatabases})) UNION SELECT c.id FROM denied d CROSS JOIN LATERAL (${children}) c) SELECT id FROM denied UNION ALL SELECT t.id FROM pages t WHERE t.workspace_id = $1 AND t.kind = 'database_row' AND NOT (${livePageSql('t')}))))`;
 }
 
+/**
+ * Keeps out every linked row `r` that the reader may not see. The routes for rows check the level on
+ * the database first, but a link can lead to another one, so its level is part of this condition.
+ */
+export function visibleTargetSql(reader: string): string {
+  return ` AND NOT EXISTS (SELECT 1 FROM data_sources ds JOIN grants g ON g.workspace_id = $1 AND g.database_id = ds.database_id WHERE ds.workspace_id = $1 AND ds.id = r.data_source_id AND g.user_id = ${reader} AND g.level = 'none')${visibleRowSql(reader)}`;
+}
+
 /** Binds `limit + 1` (the extra row only tells that more exist) and `offset`. */
 function limitSql(page: ListRowsPage | undefined, bind: (v: unknown) => string): string {
   if (page === undefined) return ' LIMIT 200';
@@ -1919,7 +2092,7 @@ function selectRowsSql(
     return '$' + String(params.length);
   };
   const from = ' FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2';
-  const where = filters.map((filter) => ' AND ' + filterFragment(filter, bind)).join('');
+  const where = filters.map((filter) => ' AND ' + filterFragment(filter, bind, readerId)).join('');
   const rest = tail(bind);
   const visible = readerId === null ? '' : visibleRowSql(bind(readerId));
   return { sql: 'SELECT ' + columns + from + where + visible + rest, params };
@@ -1931,7 +2104,8 @@ function selectRowsSql(
  * `dsId`, then the filter key/value parameters (key only for `is_empty`/`is_not_empty`), then one key
  * parameter per sort, then the page parameters of `limitSql`, then `readerId`. Key placeholders are
  * bound once and reused, so the highest `$n` always equals `params.length`. The time columns have no
- * key: their filters bind only the day, and their sorts bind nothing.
+ * key: their filters bind only the day, and their sorts bind nothing. `contains` of a relation also
+ * binds the reader.
  *
  * The query leaves out rows whose page the reader may not read. This happens before sorting and
  * paging, so a page is always full and hidden rows leave no gap. `null` shows every row; stores must

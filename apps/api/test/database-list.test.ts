@@ -415,8 +415,8 @@ it('rejects Postgres non-members before list SELECTs with rollback and bad UUID 
   expect(f2.queries).toEqual([]);
 });
 
-it('returns all 13 supported property types via runServer in-memory HTTP in position order', async () => {
-  expect(DATABASE_PROPERTY_TYPES).toHaveLength(13);
+it('returns all 13 property types without a target via runServer in-memory HTTP in position order', async () => {
+  const types = DATABASE_PROPERTY_TYPES.filter((type) => type !== 'relation');
   const shuffled: DatabasePropertyType[] = [
     'status',
     'phone',
@@ -433,7 +433,7 @@ it('returns all 13 supported property types via runServer in-memory HTTP in posi
     'created_time',
   ];
   expect(shuffled).toHaveLength(13);
-  expect([...shuffled].sort()).toEqual([...DATABASE_PROPERTY_TYPES].sort());
+  expect([...shuffled].sort()).toEqual([...types].sort());
   const props = shuffled.map((type, i) => p('Col' + i + '_' + type, type));
   const signals = new EventEmitter();
   let out = '';
@@ -510,11 +510,11 @@ it('returns all 13 supported property types via runServer in-memory HTTP in posi
   }
 });
 
-it('Postgres listDatabases returns all 13 types, numeric position sort, and drops legacy types', async () => {
-  expect(DATABASE_PROPERTY_TYPES).toHaveLength(13);
+it('Postgres listDatabases returns all 14 types, numeric position sort, and drops legacy types', async () => {
+  expect(DATABASE_PROPERTY_TYPES).toHaveLength(14);
   const [ws, dbId, dsId, dsOther] = [uuid(), uuid(), uuid(), uuid()];
-  const positionOrder = [10, 2, 7, 12, 0, 9, 1, 8, 4, 6, 11, 3, 5];
-  const legacyTypes = ['relation', 'formula', 'people', 'not_a_type'];
+  const positionOrder = [10, 2, 7, 12, 0, 9, 13, 1, 8, 4, 6, 11, 3, 5];
+  const legacyTypes = ['rollup', 'formula', 'people', 'not_a_type'];
   const props: RawRow[] = [];
   for (const position of positionOrder) {
     const type = DATABASE_PROPERTY_TYPES[position];
@@ -539,8 +539,8 @@ it('Postgres listDatabases returns all 13 types, numeric position sort, and drop
   expect(got.id).toBe(dbId);
   expect(got.dataSourceId).toBe(dsId);
   expect(got.title).toBe('Schema DB');
-  expect(got.properties).toHaveLength(13);
-  expect(got.properties.map((pr) => pr.position)).toEqual([...Array(13).keys()]);
+  expect(got.properties).toHaveLength(14);
+  expect(got.properties.map((pr) => pr.position)).toEqual([...Array(14).keys()]);
   expect(got.properties.map((pr) => pr.type)).toEqual([...DATABASE_PROPERTY_TYPES]);
   expect(got.properties.map((pr) => pr.name)).toEqual(
     DATABASE_PROPERTY_TYPES.map((_type, position) => 'Prop' + position),
