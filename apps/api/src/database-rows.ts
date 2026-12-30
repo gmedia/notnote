@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { COMPUTED_PROPERTY_TYPES, livePageSql } from '@notnote/db-engine';
+import type { FormulaErrorCode } from '@notnote/db-engine';
 import { ACCESS_LEVELS, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import { MAX_PAGE_TITLE_LENGTH, isUuid } from './repository.js';
@@ -20,6 +21,7 @@ export const DATABASE_PROPERTY_TYPES = [
   'last_edited_time',
   'relation',
   'rollup',
+  'formula',
 ] as const;
 export type DatabasePropertyType = (typeof DATABASE_PROPERTY_TYPES)[number];
 export const ROW_FILTER_OPS = [
@@ -110,17 +112,31 @@ export type RollupValueDto =
   | { readonly type: 'date'; readonly value: string }
   | { readonly type: 'list'; readonly value: readonly (string | number | boolean)[] }
   | null;
+/** The syntax is that of `packages/db-engine/src/formula/README.md`. */
+export type FormulaConfigDto = { readonly expression: string };
+/**
+ * The value of a formula column in an answer. An empty number or date is `null`. The `code` is one of
+ * the engine, or `invalid_formula` when the stored expression is not valid any more.
+ */
+export type FormulaValueDto =
+  | {
+      readonly type: 'number' | 'text' | 'checkbox' | 'date' | 'list';
+      readonly value: number | string | boolean | readonly string[] | null;
+    }
+  | { readonly type: 'error'; readonly code: FormulaErrorCode | 'invalid_formula' };
 /** The row IDs to link, in order, by the name of the column. */
 export type RowLinks = ReadonlyMap<string, readonly string[]>;
 /**
  * `options` for `select`, `status` and `multi_select`, `format` for `number`, `dataSourceId` for
- * `relation`, `relation`, `property` and `function` for `rollup`, otherwise no key.
+ * `relation`, `relation`, `property` and `function` for `rollup`, `expression` for `formula`, otherwise
+ * no key.
  */
 export type DatabasePropertyConfigDto =
   | { readonly options: readonly PropertyOptionDto[] }
   | { readonly format: NumberFormat }
   | RelationConfigDto
   | RollupConfigDto
+  | FormulaConfigDto
   | Readonly<Record<string, never>>;
 export type CreateDatabasePropertyInput = {
   name: string;
@@ -402,7 +418,7 @@ export type CompiledListRowsSql = { sql: string; params: readonly unknown[] };
 export type ValidatedRowValues = { values: RowValues; pageTitle: string; links?: RowLinks };
 
 const TYPE_SET: ReadonlySet<string> = new Set<string>(DATABASE_PROPERTY_TYPES);
-/** Every type with one comparable value, so all except `multi_select`, `relation`, and `rollup`. */
+/** Every type with one comparable value, so none of a list or of a computed result. */
 const SORTABLE_TYPES: ReadonlySet<DatabasePropertyType> = new Set<DatabasePropertyType>([
   'title',
   'text',
@@ -417,6 +433,8 @@ const SORTABLE_TYPES: ReadonlySet<DatabasePropertyType> = new Set<DatabaseProper
   'created_time',
   'last_edited_time',
 ]);
+/** Computed after the rows were selected, so no query can use them. */
+const UNQUERYABLE_TYPES: ReadonlySet<string> = new Set(['rollup', 'formula']);
 /** Shared by both stores, so they agree on which stored dates can be sorted. */
 export const SORTABLE_DATE_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const OP_SET: ReadonlySet<string> = new Set<string>(ROW_FILTER_OPS);
@@ -458,6 +476,10 @@ export function hasRelationColumns(types: ReadonlyMap<string, string>): boolean 
 
 export function hasRollupColumns(types: ReadonlyMap<string, string>): boolean {
   return [...types.values()].includes('rollup');
+}
+
+export function hasFormulaColumns(types: ReadonlyMap<string, string>): boolean {
+  return [...types.values()].includes('formula');
 }
 
 export function isRowFilterOp(value: unknown): value is RowFilterOp {
@@ -518,11 +540,13 @@ export function validateAddPropertyInput(input: unknown): CreateDatabaseProperty
   return { name: name.trim(), type, ...optionalConfig(type, input) };
 }
 
+const REQUIRED_CONFIG_TYPES: ReadonlySet<string> = new Set(['relation', 'rollup', 'formula']);
+
 function optionalConfig(
   type: DatabasePropertyType,
   input: Record<string, unknown>,
 ): { config?: DatabasePropertyConfigDto } {
-  return Object.hasOwn(input, 'config') || type === 'relation' || type === 'rollup'
+  return Object.hasOwn(input, 'config') || REQUIRED_CONFIG_TYPES.has(type)
     ? { config: validatePropertyConfig(type, input['config']) }
     : {};
 }
@@ -569,6 +593,13 @@ export function readRollupConfig(value: unknown): RollupConfigDto | undefined {
   return { relation, property, function: known };
 }
 
+/** Reads the config of a formula column, or `undefined` if it is not valid. Checks no expression. */
+export function readFormulaConfig(value: unknown): FormulaConfigDto | undefined {
+  if (!hasExactKeys(value, ['expression'])) return undefined;
+  const { expression } = value;
+  return isCleanLength(expression, 0, Infinity) ? { expression } : undefined;
+}
+
 /** Checks a complete config, as a client sends it, against the type of its column. */
 export function validatePropertyConfig(
   type: DatabasePropertyType,
@@ -596,6 +627,14 @@ export function validatePropertyConfig(
       bad(
         'invalid_body',
         'The config of a rollup must have a relation, a property, and a known function',
+      )
+    );
+  if (type === 'formula')
+    return (
+      readFormulaConfig(input) ??
+      bad(
+        'invalid_body',
+        'The config of a formula must have only an expression, which is text without NUL or lone surrogates',
       )
     );
   if (!hasOptions(type)) {
@@ -704,6 +743,7 @@ export function readPropertyConfig(
   if (hasOptions(type) && hasStoredOptions(stored)) return structuredClone(stored);
   if (type === 'relation') return readRelationConfig(stored) ?? {};
   if (type === 'rollup') return readRollupConfig(stored) ?? {};
+  if (type === 'formula') return readFormulaConfig(stored) ?? {};
   if (type !== 'number') return {};
   const format = isPlainObject(stored) ? stored['format'] : undefined;
   return { format: NUMBER_FORMATS.find((known) => known === format) ?? 'plain' };
@@ -1136,7 +1176,8 @@ function validateFilter(
 ): ValidatedListRowsFilter {
   if (propType === undefined) return bad('invalid_query', 'Unknown filterProp');
   if (!isRowFilterOp(op)) return bad('invalid_query', 'Bad op');
-  if (propType === 'rollup') return bad('invalid_query', 'A rollup cannot be filtered by');
+  if (UNQUERYABLE_TYPES.has(propType))
+    return bad('invalid_query', `A ${propType} cannot be filtered by`);
   if (isTimePropertyType(propType)) {
     if (op !== 'eq' && op !== 'gt' && op !== 'gte' && op !== 'lt' && op !== 'lte')
       return bad('invalid_query', 'Bad time op');
@@ -1432,8 +1473,11 @@ export function validateViewConfigForTypes(
   if (!isPlainObject(input)) return bad('invalid_body', 'View config must be an object');
   const { layout, ...rest } = input;
   const config = parseViewConfig(rest);
-  if ([...config.filters, ...config.sorts].some(({ prop }) => types.get(prop) === 'rollup'))
-    return bad('invalid_query', 'A rollup cannot be filtered or sorted by');
+  for (const { prop } of [...config.filters, ...config.sorts]) {
+    const type = types.get(prop) ?? '';
+    if (UNQUERYABLE_TYPES.has(type))
+      return bad('invalid_query', `A ${type} cannot be filtered or sorted by`);
+  }
   for (const { prop, op, value = '' } of config.filters) {
     try {
       validateFilter(prop, op, value, types.get(prop));

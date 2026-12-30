@@ -416,7 +416,9 @@ it('rejects Postgres non-members before list SELECTs with rollback and bad UUID 
 });
 
 it('returns all 13 property types without a target via runServer in-memory HTTP in position order', async () => {
-  const types = DATABASE_PROPERTY_TYPES.filter((type) => type !== 'relation' && type !== 'rollup');
+  const types = DATABASE_PROPERTY_TYPES.filter(
+    (type) => !['relation', 'rollup', 'formula'].includes(type),
+  );
   const shuffled: DatabasePropertyType[] = [
     'status',
     'phone',
@@ -510,11 +512,11 @@ it('returns all 13 property types without a target via runServer in-memory HTTP 
   }
 });
 
-it('Postgres listDatabases returns all 15 types, numeric position sort, and drops legacy types', async () => {
-  expect(DATABASE_PROPERTY_TYPES).toHaveLength(15);
+it('Postgres listDatabases returns all 16 types, numeric position sort, and drops legacy types', async () => {
+  expect(DATABASE_PROPERTY_TYPES).toHaveLength(16);
   const [ws, dbId, dsId, dsOther] = [uuid(), uuid(), uuid(), uuid()];
-  const positionOrder = [10, 2, 7, 12, 0, 9, 13, 1, 14, 8, 4, 6, 11, 3, 5];
-  const legacyTypes = ['formula', 'people', 'not_a_type'];
+  const positionOrder = [10, 2, 15, 7, 12, 0, 9, 13, 1, 14, 8, 4, 6, 11, 3, 5];
+  const legacyTypes = ['people', 'files', 'not_a_type'];
   const props: RawRow[] = [];
   for (const position of positionOrder) {
     const type = DATABASE_PROPERTY_TYPES[position];
@@ -539,8 +541,8 @@ it('Postgres listDatabases returns all 15 types, numeric position sort, and drop
   expect(got.id).toBe(dbId);
   expect(got.dataSourceId).toBe(dsId);
   expect(got.title).toBe('Schema DB');
-  expect(got.properties).toHaveLength(15);
-  expect(got.properties.map((pr) => pr.position)).toEqual([...Array(15).keys()]);
+  expect(got.properties).toHaveLength(16);
+  expect(got.properties.map((pr) => pr.position)).toEqual([...Array(16).keys()]);
   expect(got.properties.map((pr) => pr.type)).toEqual([...DATABASE_PROPERTY_TYPES]);
   expect(got.properties.map((pr) => pr.name)).toEqual(
     DATABASE_PROPERTY_TYPES.map((_type, position) => 'Prop' + position),

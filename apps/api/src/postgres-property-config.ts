@@ -60,6 +60,7 @@ export async function addConfigs<T extends readonly Columns[]>(
           type === 'number' ||
           type === 'relation' ||
           type === 'rollup' ||
+          type === 'formula' ||
           readsOptionsFromRows(type, {}),
       ),
     )

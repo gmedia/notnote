@@ -61,6 +61,8 @@ export type { DatabasePropertyType, DatabaseRowDto, DatabaseRowsStore } from './
 export type { ListRowsPage, ListRowsQuery, ListRowsResult } from './database-rows.js';
 export type { RelationConfigDto, RelationValueDto } from './database-rows.js';
 export type { RollupConfigDto, RollupFunction, RollupValueDto } from './database-rows.js';
+export type { FormulaConfigDto, FormulaValueDto } from './database-rows.js';
+export { InvalidFormulaError } from './formulas.js';
 export { BulkItemError, validateViewConfigForTypes } from './database-rows.js';
 export type {
   DatabaseViewConfigDto,

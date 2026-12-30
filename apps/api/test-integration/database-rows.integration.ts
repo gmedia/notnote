@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { applyMigrations, withWorkspaceTransaction } from '@notnote/db-engine';
 import { buildListRowsSql } from '../dist/database-rows.js';
 import { DATA_SOURCE_ID_SQL } from '../dist/postgres-database-rows-store.js';
+import { FORMULAS_SQL } from '../dist/postgres-formulas.js';
 import { ROLLUPS_SQL } from '../dist/postgres-rollups.js';
 const WS_SQL = 'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)';
 const MEM_SQL = 'INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)';
@@ -36,6 +38,16 @@ import {
   RELATION_ROWS,
   badLinks,
 } from '../test/relation-cases.ts';
+import {
+  FORMULA_BAD_EXPRESSIONS,
+  FORMULA_BAD_SHAPES,
+  FORMULA_CASES,
+  FORMULA_PROPS,
+  FORMULA_RENAMES,
+  FORMULA_RENAME_START,
+  FORMULA_ROW,
+  FORMULA_STALE_CONFIGS,
+} from '../test/formula-cases.ts';
 import {
   ROLLUP_BAD_CONFIGS,
   ROLLUP_CASES,
@@ -1635,7 +1647,7 @@ test(
         p('Edited', 'last_edited_time'),
       ];
       assert.deepEqual(
-        [...allProps.map((x) => x.type), 'relation', 'rollup'].sort(),
+        [...allProps.map((x) => x.type), 'relation', 'rollup', 'formula'].sort(),
         [...DATABASE_PROPERTY_TYPES].sort(),
       );
       const cd = await call('POST', dbP(ws), 'types-alice', {
@@ -8476,4 +8488,293 @@ test('rollups over Postgres RLS', { timeout: 180_000 }, async (t) => {
       assert.equal(queries.filter((sql) => sql === ROLLUPS_SQL).length, 1);
     });
   });
+});
+
+test('formula columns over Postgres RLS', { timeout: 180_000 }, async (t) => {
+  // The time zone of the session must not change any date.
+  await withAccessServer(async ({ ws, uid, adminPool, serverQueries, call, duringLock }) => {
+    const ok = async (method: string, path: string, body?: unknown, who: AccessUser = 'owner') => {
+      const r = await call(who, method, path, body);
+      assert.ok(r.status < 300, `${method} ${path} ${r.text}`);
+      return r.json;
+    };
+    const refused = async (method: string, path: string, body?: unknown) => {
+      const r = await call('owner', method, path, body);
+      return [r.status, r.code];
+    };
+    const invalid = [400, 'invalid_body'];
+    const formula = (name: string, expression: string) => ({
+      name,
+      type: 'formula',
+      config: { expression },
+    });
+    const database = async (title: string, properties: readonly object[]) => {
+      const made = (await ok('POST', dbP(ws), { title, properties })) as Record<string, string>;
+      const ds = String(made['dataSourceId']);
+      return { id: String(made['id']), ds, src: `/v1/workspaces/${ws}/data-sources/${ds}` };
+    };
+    const { ds, src } = await database('Orders', FORMULA_PROPS);
+    const columns = src + '/properties';
+    const columnPath = (name: string) => `${columns}/${encodeURIComponent(name)}`;
+    const add = async (values: object) => (await ok('POST', src + '/rows', { values })) as RowDto;
+    const valuesOf = async ({ id }: RowDto) =>
+      ((await ok('GET', `${src}/rows/${id}`)) as RowDto).values;
+    const configOf = async (name: string) =>
+      (
+        (await ok('GET', columns)) as { properties: { name: string; config: object }[] }
+      ).properties.find((prop) => prop.name === name)?.config;
+    const setConfig = (name: string, config: unknown) =>
+      adminPool.query(
+        'UPDATE properties SET config = $3::jsonb WHERE data_source_id = $1 AND name = $2',
+        [ds, name, JSON.stringify(config)],
+      );
+
+    await t.test('computes every type of column and stores no value', async () => {
+      for (const [index, [expression]] of FORMULA_CASES.entries()) {
+        const body = formula('F' + String(index), expression);
+        const added = (await ok('POST', columns, body)) as { config: object };
+        assert.deepEqual(added.config, body.config);
+      }
+      const [full, empty] = [await add(FORMULA_ROW), await add({})];
+      for (const [index, [expression, ofFull, ofEmpty]] of FORMULA_CASES.entries()) {
+        const name = 'F' + String(index);
+        assert.deepEqual(full.values[name], ofFull, expression);
+        assert.deepEqual(empty.values[name], ofEmpty, expression);
+        await ok('DELETE', columnPath(name));
+      }
+      const stored = await adminPool.query<{ values: object }>(
+        'SELECT values FROM rows WHERE id = $1',
+        [full.id],
+      );
+      assert.deepEqual(stored.rows[0]?.values, FORMULA_ROW);
+    });
+
+    await t.test('has the same value in every route with rows, with one more query', async () => {
+      const plain = await database('Plain', [p('Name', 'title'), p('Price', 'number')]);
+      const rows = plain.src + '/rows';
+      const create = { values: { Price: 2 } };
+      const first = (await ok('POST', rows, create)) as RowDto;
+      const count = async () => {
+        const before = serverQueries.length;
+        await ok('GET', rows);
+        return serverQueries.slice(before);
+      };
+      const without = await count();
+      const Double = { type: 'number', value: 4 };
+      await ok('POST', plain.src + '/properties', formula('Double', 'prop("Price") * 2'));
+      await ok('POST', plain.src + '/properties', formula('Now', 'now()'));
+      const queries = await count();
+      assert.ok(!without.includes(FORMULAS_SQL));
+      assert.equal(queries.length, without.length + 1);
+      assert.equal(queries.filter((sql) => sql === FORMULAS_SQL).length, 1);
+
+      const row = `${rows}/${first.id}`;
+      const view = (await ok('POST', plain.src + '/views', { name: 'V' })) as RowDto;
+      const items = [create, create];
+      const bulk = plain.src + '/bulk-rows';
+      const patch = { rowId: first.id, ...create };
+      const single = [
+        await ok('POST', rows, create),
+        await ok('GET', row),
+        await ok('PATCH', row, create),
+        await ok('POST', row + '/duplicate'),
+      ] as RowDto[];
+      for (const { values } of single) assert.deepEqual(values['Double'], Double);
+      for (const json of [
+        await ok('POST', bulk, { items }),
+        await ok('POST', bulk + '/update', { items: [patch] }),
+        await ok('GET', rows),
+        await ok('GET', rows + '?limit=2'),
+        await ok('POST', rows + '/query', {}),
+        await ok('GET', `${plain.src}/views/${view.id}/rows`),
+        await ok('GET', `${plain.src}/views/${view.id}/rows?limit=2`),
+      ]) {
+        const found = rowsOf(json);
+        assert.ok(found.length > 0);
+        for (const { values } of found) assert.deepEqual(values['Double'], Double);
+        assert.equal(new Set(found.map(({ values }) => JSON.stringify(values['Now']))).size, 1);
+      }
+
+      // Hidden rows stay hidden, and a reader sees the values.
+      const grant = `${dbP(ws)}/${plain.id}/grants/${uid.guest}`;
+      await ok('PUT', grant, { level: 'read' });
+      const hide = `/v1/workspaces/${ws}/pages/${String(first.pageId)}/grants/${uid.guest}`;
+      await ok('PUT', hide, { level: 'none' });
+      const seen = rowsOf(await ok('GET', rows, undefined, 'guest'));
+      assert.ok(seen.length > 0 && seen.every(({ id }) => id !== first.id));
+      assert.deepEqual(seen[0]?.values['Double'], Double);
+      const body = formula('G', '1');
+      assert.equal((await call('guest', 'POST', plain.src + '/properties', body)).status, 403);
+      await ok('PUT', grant, { level: 'none' });
+      assert.equal((await call('guest', 'GET', rows)).code, 'data_source_not_found');
+    });
+
+    await t.test('refuses other configs, values, filters, and sorts', async () => {
+      const link = { name: 'Links', type: 'relation', config: { dataSourceId: ds } };
+      await ok('POST', columns, link);
+      const rollup = { relation: 'Links', property: 'Price', function: 'sum' };
+      await ok('POST', columns, { name: 'Sum', type: 'rollup', config: rollup });
+      await ok('POST', columns, formula('Good', '1'));
+      for (const config of FORMULA_BAD_SHAPES) {
+        const label = JSON.stringify(config);
+        const body = { name: 'R', type: 'formula', config };
+        assert.deepEqual(await refused('POST', columns, body), invalid, label);
+        // Without an object as the body, the request is refused before the store.
+        if (!Object.hasOwn(Object(config), 'expression')) continue;
+        const change = await refused('PUT', columnPath('Good') + '/config', config);
+        assert.deepEqual(change, invalid, label);
+      }
+      for (const [expression, expected] of FORMULA_BAD_EXPRESSIONS) {
+        const label = expression.slice(0, 40);
+        for (const r of [
+          await call('owner', 'POST', columns, formula('R', expression)),
+          await call('owner', 'PUT', columnPath('Good') + '/config', { expression }),
+        ]) {
+          assert.deepEqual([r.status, r.code], invalid, label);
+          const { error } = r.json as {
+            error: { message: string; issues: { position: number; message: string }[] };
+          };
+          assert.deepEqual(
+            error.issues.map((issue) => issue.position),
+            expected.map(([position]) => position),
+            label,
+          );
+          for (const [index, [, message]] of expected.entries())
+            assert.ok(error.issues[index]?.message.includes(message), r.text);
+          assert.ok(error.message.includes(`position ${String(expected[0][0])}: `), r.text);
+        }
+        const properties = [p('Name', 'title'), formula('R', expression)];
+        const created = await refused('POST', dbP(ws), { title: 'N', properties });
+        assert.deepEqual(created, invalid, label);
+      }
+      assert.deepEqual(await configOf('Good'), { expression: '1' });
+
+      const row = await add({});
+      for (const Good of [null, 1, { type: 'number', value: 1 }]) {
+        const values = { Name: 'new', Good };
+        for (const [method, path, body] of [
+          ['POST', '/rows', { values }],
+          ['POST', '/bulk-rows', { items: [{ values }] }],
+          ['PATCH', '/rows/' + row.id, { values }],
+          ['POST', '/bulk-rows/update', { items: [{ rowId: row.id, values }] }],
+        ] as const)
+          assert.deepEqual(await refused(method, src + path, body), invalid);
+      }
+      assert.deepEqual(await valuesOf(row), row.values);
+      const filters = [{ prop: 'Good', op: 'eq', value: '1' }];
+      const sorts = [{ prop: 'Good', order: 'asc' }];
+      for (const [method, path, body] of [
+        ['GET', '/rows?filterProp=Good&op=eq&value=1', undefined],
+        ['GET', '/rows?filterProp=Good&op=is_empty', undefined],
+        ['GET', '/rows?sortProp=Good', undefined],
+        ['POST', '/rows/query', { filters }],
+        ['POST', '/rows/query', { sorts }],
+        ['POST', '/rows/count', { filters }],
+        ['POST', '/views', { name: 'F', config: { filters } }],
+        ['POST', '/views', { name: 'S', config: { sorts } }],
+      ] as const)
+        assert.deepEqual(await refused(method, src + path, body), [400, 'invalid_query'], path);
+      const count = { relation: 'Links', property: 'Good', function: 'count' };
+      const over = { name: 'Over', type: 'rollup', config: count };
+      assert.deepEqual(await refused('POST', columns, over), invalid);
+      for (const name of ['Good', 'Sum', 'Links']) await ok('DELETE', columnPath(name));
+    });
+
+    await t.test('follows renames in one transaction and refuses deletions', async () => {
+      const other = await database('Other', [...FORMULA_PROPS, formula('F', 'prop("Price")')]);
+      await ok('POST', columns, formula('F', FORMULA_RENAME_START));
+      await ok('POST', columns, formula('Same', 'prop("Name")'));
+      const row = await add(FORMULA_ROW);
+
+      await adminPool.query(
+        "CREATE FUNCTION fail_rename() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$",
+      );
+      await adminPool.query(
+        "CREATE TRIGGER fail_rename BEFORE UPDATE ON properties FOR EACH ROW WHEN (NEW.name = 'Total') EXECUTE FUNCTION fail_rename()",
+      );
+      const failed = await refused('PATCH', columnPath('Price'), { name: 'Total' });
+      assert.deepEqual(failed, [500, 'internal_error']);
+      await adminPool.query('DROP TRIGGER fail_rename ON properties');
+      assert.deepEqual(await configOf('F'), { expression: FORMULA_RENAME_START });
+
+      let name = 'Price';
+      for (const [next, expression] of FORMULA_RENAMES) {
+        await ok('PATCH', columnPath(name), { name: next });
+        assert.deepEqual(await configOf('F'), { expression });
+        assert.deepEqual((await valuesOf(row))['F'], row.values['F']);
+        const deleted = await refused('DELETE', columnPath(next));
+        assert.deepEqual(deleted, [409, 'property_in_use']);
+        name = next;
+      }
+      assert.deepEqual(await configOf('Same'), { expression: 'prop("Name")' });
+      const left = (await ok('GET', other.src + '/properties')) as {
+        properties: { name: string; config: object }[];
+      };
+      const same = left.properties.find((prop) => prop.name === 'F');
+      assert.deepEqual(same?.config, { expression: 'prop("Price")' });
+
+      const long = 'prop("Price") + '.repeat(600) + '1';
+      await ok('POST', columns, formula('Long', long));
+      const tooLong = await refused('PATCH', columnPath('Price'), { name: 'x'.repeat(100) });
+      assert.deepEqual(tooLong, invalid);
+      assert.deepEqual(await configOf('F'), { expression: FORMULA_RENAME_START });
+      await ok('DELETE', columnPath('Long'));
+
+      // A new formula waits for a rename that is not finished, and then does not find the old name.
+      const replies = await duringLock(
+        ['SELECT id FROM workspaces WHERE id = $1 FOR NO KEY UPDATE', [ws]],
+        () => [
+          call('owner', 'POST', columns, formula('Late', 'prop("Mail")')),
+          call('owner', 'PUT', columnPath('Same') + '/config', { expression: 'prop("Mail")' }),
+        ],
+        (holder) =>
+          holder.query(
+            "UPDATE properties SET name = 'Post' WHERE data_source_id = $1 AND name = 'Mail'",
+            [ds],
+          ),
+      );
+      for (const r of replies) assert.deepEqual([r.status, r.code], invalid);
+
+      const options = [{ name: 'new', color: 'blue' }];
+      const renames = [{ from: 'k', to: 'new' }];
+      await ok('PUT', columnPath('Same') + '/config', { expression: 'prop("Kind") == "new"' });
+      await ok('PUT', columnPath('Kind') + '/config', { options, renames });
+      assert.deepEqual((await valuesOf(row))['Same'], { type: 'checkbox', value: true });
+      await ok('DELETE', columnPath('Same'));
+      await ok('DELETE', columnPath('Kind'));
+      await ok('DELETE', columnPath('F'));
+    });
+
+    await t.test('has error values and never fails for what is stored', async () => {
+      await ok('POST', columns, formula('F', '1'));
+      const row = await add({ Price: 1 });
+      const rows = src + '/rows';
+      for (const config of FORMULA_STALE_CONFIGS) {
+        await setConfig('F', config);
+        const label = JSON.stringify(config);
+        const F = { type: 'error', code: 'invalid_formula' };
+        assert.deepEqual((await valuesOf(row))['F'], F, label);
+        const found = rowsOf(await ok('GET', rows));
+        assert.ok(
+          found.length > 0 && found.every(({ values }) => isDeepStrictEqual(values['F'], F)),
+        );
+        await ok('GET', columns);
+        await ok('PATCH', `${rows}/${row.id}`, { values: { Price: 1 } });
+        await ok('PATCH', columnPath('Price'), { name: 'Cost' });
+        await ok('PATCH', columnPath('Cost'), { name: 'Price' });
+      }
+      const set = 'UPDATE rows SET values = $2::jsonb WHERE id = $1';
+      await setConfig('F', { expression: 'prop("Price") * 2' });
+      for (const [price, code] of [
+        ['"five"', 'invalid_value'],
+        ['1e400', 'number_out_of_range'],
+      ] as const) {
+        await adminPool.query(set, [row.id, `{"Price": ${price}}`]);
+        assert.deepEqual((await valuesOf(row))['F'], { type: 'error', code });
+      }
+      // A formula that only names itself can still be deleted.
+      await setConfig('F', { expression: 'prop("F")' });
+      await ok('DELETE', columnPath('F'));
+    });
+  }, 'Asia/Jakarta');
 });

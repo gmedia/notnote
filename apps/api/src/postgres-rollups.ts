@@ -7,6 +7,7 @@ import {
   visibleTargetSql,
 } from './database-rows.js';
 import type { DatabaseRowDto } from './database-rows.js';
+import { withFormulas } from './postgres-formulas.js';
 import { withLinks } from './postgres-relations.js';
 import { computeRollup } from './rollups.js';
 import type { RollupLink } from './rollups.js';
@@ -67,12 +68,14 @@ async function withRollups(
   });
 }
 
-/** Adds everything that comes from links. It must run after all rows of a request are written. */
-export async function withLinkedValues(
+/** Adds links, rollups, and formulas. It must run after all rows of a request are written. */
+export async function withComputedValues(
   client: PoolClient,
   reader: readonly [ws: string, ds: string, userId: string],
   types: ReadonlyMap<string, string>,
   rows: readonly DatabaseRowDto[],
 ): Promise<DatabaseRowDto[]> {
-  return withRollups(client, reader, types, await withLinks(client, reader, types, rows));
+  const linked = await withLinks(client, reader, types, rows);
+  const rolledUp = await withRollups(client, reader, types, linked);
+  return withFormulas(client, [reader[0], reader[1]], types, rolledUp);
 }
