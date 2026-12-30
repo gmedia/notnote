@@ -53,17 +53,17 @@ export function rowCountLabel(count: number): string {
   return count === 1 ? '1 row' : `${count} rows`;
 }
 
-/**
- * An empty draft removes the value of a text or multi_select column. The API has no way to remove
- * the value of the other types, so an empty draft is refused for them, like in the edit form.
- */
+/** An empty draft removes the value. The API does that for `null`, but not for a title or a checkbox. */
 export function bulkValuesFor(
   column: RowEditProperty,
   draft: RowEditDraft,
 ): BuildUpdateValuesResult {
   const built = buildUpdateValues([column], new Map([[column.name, draft]]));
-  if (!built.ok || Object.hasOwn(built.values, column.name)) return built;
-  return { ok: false, message: `Row ${column.name} cannot be cleared; enter a value or cancel` };
+  if (!built.ok) return built;
+  const value = built.values[column.name];
+  const isEmpty =
+    value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
+  return isEmpty ? { ok: true, values: { [column.name]: null } } : built;
 }
 
 export function splitRowIds(rowIds: readonly string[]): readonly (readonly string[])[] {

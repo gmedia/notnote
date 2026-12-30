@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { SLASH_COMMANDS, filterSlashCommands, parseSlashTrigger } from '../src/slash-menu.js';
+import {
+  SLASH_COMMANDS,
+  SLASH_GROUPS,
+  filterSlashCommands,
+  parseSlashTrigger,
+} from '../src/slash-menu.js';
 import type { SlashCommandId } from '../src/slash-menu.js';
 
 const EXPECTED_ORDER: ReadonlyArray<{ id: SlashCommandId; label: string }> = [
@@ -7,19 +12,24 @@ const EXPECTED_ORDER: ReadonlyArray<{ id: SlashCommandId; label: string }> = [
   { id: 'heading1', label: 'Heading 1' },
   { id: 'heading2', label: 'Heading 2' },
   { id: 'heading3', label: 'Heading 3' },
-  { id: 'bulletList', label: 'Bullet list' },
-  { id: 'orderedList', label: 'Ordered list' },
   { id: 'blockquote', label: 'Quote' },
   { id: 'codeBlock', label: 'Code block' },
   { id: 'horizontalRule', label: 'Divider' },
+  { id: 'bulletList', label: 'Bullet list' },
+  { id: 'orderedList', label: 'Ordered list' },
+  { id: 'taskList', label: 'Task list' },
+  { id: 'toggle', label: 'Toggle' },
+  { id: 'callout', label: 'Callout' },
+  { id: 'image', label: 'Image' },
+  { id: 'table', label: 'Table' },
 ];
 
 const labelsOf = (items: ReadonlyArray<{ label: string }>): string[] =>
   items.map((item) => item.label);
 
 describe('SLASH_COMMANDS and filterSlashCommands', () => {
-  it('defines the 9 commands in exact id and label order', () => {
-    expect(SLASH_COMMANDS).toHaveLength(9);
+  it('defines the 14 commands in exact id and label order', () => {
+    expect(SLASH_COMMANDS).toHaveLength(14);
     expect(SLASH_COMMANDS.map((c) => ({ id: c.id, label: c.label }))).toEqual(EXPECTED_ORDER);
     for (const item of SLASH_COMMANDS) {
       expect(item.keywords.length).toBeGreaterThan(0);
@@ -27,11 +37,29 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
     }
   });
 
-  it('returns all 9 commands in order as a fresh array for an empty query', () => {
+  it('returns all 14 commands in order as a fresh array for an empty query', () => {
     const all = filterSlashCommands('');
     expect(all).not.toBe(SLASH_COMMANDS);
     expect(labelsOf(all)).toEqual(EXPECTED_ORDER.map((c) => c.label));
     expect(labelsOf(filterSlashCommands('   '))).toEqual(labelsOf(SLASH_COMMANDS));
+  });
+
+  it('keeps the commands of a group next to each other', () => {
+    const groups = SLASH_COMMANDS.map((command) => command.group);
+    const starts = groups.filter((group, index) => group !== groups[index - 1]);
+    expect(starts).toEqual([...SLASH_GROUPS]);
+  });
+
+  it('offers no planned block', () => {
+    const ids = SLASH_COMMANDS.map(({ id }) => String(id));
+    for (const planned of ['bookmark', 'file', 'mention', 'columns', 'syncedBlock', 'childPage']) {
+      expect(ids).not.toContain(planned);
+    }
+  });
+
+  it('offers no table in a table', () => {
+    expect(filterSlashCommands('tab').map(({ id }) => id)).toEqual(['table']);
+    expect(filterSlashCommands('tab', true)).toEqual([]);
   });
 
   it('matches headings for hea and code block for cod', () => {

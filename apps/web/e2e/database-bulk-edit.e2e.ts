@@ -11,6 +11,15 @@ const PROPERTIES = [
   { name: 'Score', type: 'number' },
   { name: 'Done', type: 'checkbox' },
 ];
+const MORE_COLUMNS = [
+  { name: 'Tags', type: 'multi_select', value: ['a', 'b'] },
+  { name: 'Choice', type: 'select', value: 'one' },
+  { name: 'State', type: 'status', value: 'open' },
+  { name: 'Due', type: 'date', value: '2026-01-31' },
+  { name: 'Link', type: 'url', value: 'https://example.com' },
+  { name: 'Mail', type: 'email', value: 'a@example.com' },
+  { name: 'Phone', type: 'phone', value: '+62 812 3456' },
+];
 const workspacesToClean: string[] = [];
 
 interface ApiRow {
@@ -58,21 +67,28 @@ async function createWorkspace(subject?: string): Promise<string> {
   return id;
 }
 
-async function createDatabase(wsId: string, title: string, subject?: string): Promise<string> {
-  const body = { title, properties: PROPERTIES };
+async function createDatabase(
+  wsId: string,
+  title: string,
+  subject?: string,
+  more: typeof MORE_COLUMNS = [],
+): Promise<string> {
+  const properties = [...PROPERTIES, ...more.map(({ name, type }) => ({ name, type }))];
+  const body = { title, properties };
   const path = `/v1/workspaces/${wsId}/databases`;
   return (await send<{ dataSourceId: string }>('POST', path, body, subject)).dataSourceId;
 }
 
-async function openTable(page: Page, rowCount: number) {
+async function openTable(page: Page, rowCount: number, more: typeof MORE_COLUMNS = []) {
   const wsId = await createWorkspace();
-  const dataSourceId = await createDatabase(wsId, 'Items');
+  const dataSourceId = await createDatabase(wsId, 'Items', 'alice', more);
   const otherDataSourceId = await createDatabase(wsId, 'Other');
   const path = `/v1/workspaces/${wsId}/data-sources/${dataSourceId}`;
   const values = Array.from({ length: rowCount }, (_, i) => ({
     Name: `Item ${String(i + 1).padStart(3, '0')}`,
     Notes: i % 2 === 0 ? 'even' : 'odd',
     Score: i + 1,
+    ...Object.fromEntries(more.map(({ name, value }) => [name, value])),
   }));
   for (let start = 0; start < rowCount; start += BULK_LIMIT) {
     const items = values.slice(start, start + BULK_LIMIT).map((item) => ({ values: item }));
@@ -201,9 +217,7 @@ test('selects all rows with the keyboard, cancels a deletion and then deletes in
   expect(await ui.rows()).toEqual([]);
 });
 
-test('sets a value for three rows, removes a value and refuses what the API cannot remove', async ({
-  page,
-}) => {
+test('sets a value for three rows and removes a value', async ({ page }) => {
   const ui = await openTable(page, 5);
   const names = ['Item 001', 'Item 003', 'Item 004'];
   const valuesOf = async (column: string) =>
@@ -247,19 +261,56 @@ test('sets a value for three rows, removes a value and refuses what the API cann
   await expect(ui.cell('Item 002', 'Notes')).toHaveText('odd');
   expect(ui.sizes).toEqual([3, 3, 3]);
 
-  await ui.button('Set value for selected rows').click();
-  await ui.control('Column to set').selectOption('Score');
-  await ui.button('Set value for 3 rows').click();
-  await expect(ui.error).toHaveAttribute('role', 'alert');
-  await expect(ui.error).toHaveText('Row Score cannot be cleared; enter a value or cancel');
-  expect(ui.sizes).toEqual([3, 3, 3]);
-
   await ui.button('Clear selection').click();
   await expect(ui.status).toHaveText('');
   await expect(ui.checked).toHaveCount(0);
   await expect(ui.error).toHaveCount(0);
   const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
   expect(stored).not.toContain('Item');
+});
+
+test('removes the values of every type, but not for a number that is only half typed', async ({
+  page,
+}) => {
+  const ui = await openTable(page, 3, MORE_COLUMNS);
+  const removed = ['Notes', 'Score', ...MORE_COLUMNS.map(({ name }) => name)];
+  const before = new Map((await ui.rows()).map(({ values }) => [values['Name'], values]));
+  await ui.select('Item 001').check();
+  await ui.select('Item 003').check();
+
+  await ui.button('Set value for selected rows').click();
+  await ui.control('Column to set').selectOption('Done');
+  await expect(ui.panel.getByText('An empty value removes the value.')).toHaveCount(0);
+  await ui.control('Column to set').selectOption('Score');
+  await expect(ui.panel.getByText('An empty value removes the value.')).toBeVisible();
+  await ui.control('Value to set').pressSequentially('1e');
+  await expect(ui.control('Value to set')).toHaveValue('');
+  await ui.button('Set value for 2 rows').click();
+  await page.waitForTimeout(300);
+  expect(ui.sizes).toEqual([]);
+  await expect(ui.cell('Item 001', 'Score')).toHaveText('1');
+  await ui.button('Cancel').click();
+
+  for (const name of removed) {
+    await expect(ui.cell('Item 001', name)).not.toHaveText('');
+    await ui.button('Set value for selected rows').click();
+    await ui.control('Column to set').selectOption(name);
+    await expect(ui.control('Value to set')).toHaveValue('');
+    await ui.button('Set value for 2 rows').click();
+    await expect(ui.cell('Item 001', name)).toHaveText('');
+    await expect(ui.cell('Item 003', name)).toHaveText('');
+    await expect(ui.cell('Item 002', name)).not.toHaveText('');
+    await expect(ui.error).toHaveCount(0);
+  }
+  expect(ui.sizes).toEqual(removed.map(() => 2));
+  const after = new Map((await ui.rows()).map(({ values }) => [values['Name'], values]));
+  expect(after).toEqual(
+    new Map([
+      ['Item 001', { Name: 'Item 001' }],
+      ['Item 002', before.get('Item 002')],
+      ['Item 003', { Name: 'Item 003' }],
+    ]),
+  );
 });
 
 test('stops at a failing row, names it and keeps the unchanged rows selected', async ({ page }) => {
@@ -272,6 +323,7 @@ test('stops at a failing row, names it and keeps the unchanged rows selected', a
   await ui.all.check();
   await ui.button('Delete selected rows').click();
   await ui.button('Confirm delete 120 rows').click();
+  await expect(ui.error).toHaveAttribute('role', 'alert');
   await expect(ui.error).toHaveText(
     `50 of 120 rows deleted. The row "${failing}" failed: Page has child pages.`,
   );

@@ -114,7 +114,7 @@ test('slash menu supports arrow cycling, Enter selection, highlight, and 0-match
   await editor.click();
   await page.keyboard.type('/');
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('menuitem')).toHaveCount(9);
+  await expect(menu.getByRole('menuitem')).toHaveCount(14);
   await expect(menu.locator('[data-command="paragraph"]')).toHaveAttribute(
     'data-highlighted',
     'true',

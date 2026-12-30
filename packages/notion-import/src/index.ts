@@ -124,7 +124,7 @@ export function placeholderRate(blocksTotal: number, placeholders: number): numb
   return placeholders / blocksTotal;
 }
 
-export { createNotionClient, DEFAULT_MAX_PAGES } from './client.js';
+export { createNotionClient, DEFAULT_MAX_PAGES, NotionHttpError } from './client.js';
 export type {
   NotionBlock,
   NotionClient,
@@ -230,3 +230,20 @@ export type {
   InventoryProblem,
   InventoryProblemReason,
 } from './inventory.js';
+export { IMPORT_ISSUE_STEPS, runImport } from './run-import.js';
+export type {
+  CreatedImportObject,
+  CreatedRow,
+  ImportCheckpointStore,
+  ImportIssue,
+  ImportIssueKind,
+  ImportIssueStep,
+  ImportProgress,
+  ImportRecord,
+  ImportResult,
+  ImportRowValues,
+  ImportSource,
+  ImportTarget,
+  PageContentsSummary,
+  RunImportOptions,
+} from './run-import.js';

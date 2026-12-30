@@ -197,7 +197,7 @@ export function BulkRowActions({
           onChange={setDraft}
         />
       ) : null}
-      {column?.type === 'text' || column?.type === 'multi_select' ? (
+      {column !== undefined && column.type !== 'checkbox' ? (
         <span>An empty value removes the value.</span>
       ) : null}
       <button type="submit" disabled={disabled || column === undefined}>

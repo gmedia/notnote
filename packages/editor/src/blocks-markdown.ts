@@ -9,6 +9,8 @@ export interface MarkdownBlock {
   readonly checked?: boolean;
   /** `code` */
   readonly language?: string;
+  /** `callout`: an emoji. It is written in front of the text. */
+  readonly icon?: string;
   /** `equation` */
   readonly expression?: string;
   /** Media, `bookmark`, `embed` and `link_preview` */
@@ -174,7 +176,7 @@ function writeListItem(out: string[], frame: Frame, block: MarkdownBlock): Conta
 
 /** Returns the container for the children. */
 function writeQuote(out: string[], container: Container, block: MarkdownBlock): Container {
-  const lines = textLines(block.text);
+  const lines = textLines(calloutText(block));
   const isEmpty = lines.length === 0;
   writeBlock(out, container, isEmpty ? ['>'] : lines.map((line) => `> ${line}`));
   return {
@@ -221,6 +223,12 @@ function plainSpan(text: string, link: string | null = null): RichTextSpan {
 
 export function plainText(spans: readonly RichTextSpan[] = []): string {
   return spans.map((span) => span.text).join('');
+}
+
+/** The text of a callout or quote with the icon in front, as Notion exports it. */
+export function calloutText({ icon = '', text = [] }: MarkdownBlock): readonly RichTextSpan[] {
+  if (icon === '') return text;
+  return [plainSpan(text.length === 0 ? icon : `${icon} `), ...text];
 }
 
 function toLines(text: string): string[] {

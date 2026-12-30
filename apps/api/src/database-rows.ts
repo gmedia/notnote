@@ -22,6 +22,7 @@ export const ROW_FILTER_OPS = [
   'contains',
   'not_contains',
   'starts_with',
+  'ends_with',
   'gt',
   'gte',
   'lt',
@@ -225,6 +226,7 @@ type Kind =
   | 'text_contains'
   | 'text_not_contains'
   | 'text_starts_with'
+  | 'text_ends_with'
   | 'number_eq'
   | 'number_neq'
   | 'number_gt'
@@ -242,7 +244,9 @@ type Kind =
   | 'is_empty'
   | 'is_not_empty'
   | 'multi_select_is_empty'
-  | 'multi_select_is_not_empty';
+  | 'multi_select_is_not_empty'
+  | 'multi_select_contains'
+  | 'multi_select_not_contains';
 export type ValidatedListRowsFilter = { prop: string; kind: Kind; value: string | number };
 export type ListRowsSort = {
   prop: string;
@@ -493,7 +497,15 @@ export function mergeRowPatch(
   patch: RowValues,
   types: ReadonlyMap<string, string>,
 ): RowChange {
-  const merged: RowValues = { ...(isPlainObject(stored) ? stored : {}), ...patch };
+  // `null` removes a value. A title and a checkbox always have one, so it stays invalid for them.
+  const isRemoved = ([name, value]: [string, unknown]): boolean => {
+    const type = types.get(name);
+    return value === null && type !== undefined && type !== 'title' && type !== 'checkbox';
+  };
+  const entries = Object.entries({ ...(isPlainObject(stored) ? stored : {}), ...patch });
+  const merged: RowValues = Object.fromEntries(
+    entries.filter((entry) => !(Object.hasOwn(patch, entry[0]) && isRemoved(entry))),
+  );
   const { values, pageTitle } = validateRowValues(merged, types);
   const titleProp = firstTitleProperty(types);
   return titleProp !== undefined && Object.hasOwn(patch, titleProp)
@@ -685,12 +697,18 @@ function validateFilter(
     if (op === 'contains') return { prop, kind: 'text_contains', value };
     if (op === 'not_contains') return { prop, kind: 'text_not_contains', value };
     if (op === 'starts_with' && value.length >= 1) return { prop, kind: 'text_starts_with', value };
+    if (op === 'ends_with' && value.length >= 1) return { prop, kind: 'text_ends_with', value };
     return bad('invalid_query', 'Bad text op');
   }
   if (propType === 'select' || propType === 'status') {
     if (op === 'eq') return { prop, kind: 'text_eq', value };
     if (op === 'neq') return { prop, kind: 'text_neq', value };
     return bad('invalid_query', 'Bad select/status op');
+  }
+  if (propType === 'multi_select') {
+    if (op === 'contains') return { prop, kind: 'multi_select_contains', value };
+    if (op === 'not_contains') return { prop, kind: 'multi_select_not_contains', value };
+    return bad('invalid_query', 'Bad multi_select op');
   }
   if (propType === 'number') {
     if (op !== 'eq' && op !== 'neq' && op !== 'gt' && op !== 'gte' && op !== 'lt' && op !== 'lte')
@@ -1162,6 +1180,25 @@ function dateSqlOp(kind: Kind): string | null {
   }
 }
 
+/**
+ * True only for an array of strings that has the option `v`. The type check is needed because `?` also
+ * finds a plain string, and `strict` because the path would otherwise look inside nested arrays.
+ */
+function hasOptionSql(k: string, v: string): string {
+  const list = '(r.values -> ' + k + ')';
+  return (
+    '(jsonb_typeof' +
+    list +
+    " = 'array' AND " +
+    list +
+    ' ? ' +
+    v +
+    ' AND NOT ' +
+    list +
+    ' @? \'strict $[*] ? (@.type() <> "string")\')'
+  );
+}
+
 function filterFragment(filter: ValidatedListRowsFilter, bind: (v: unknown) => string): string {
   if (filter.kind === 'is_empty' || filter.kind === 'is_not_empty') {
     const k = bind(filter.prop);
@@ -1200,6 +1237,22 @@ function filterFragment(filter: ValidatedListRowsFilter, bind: (v: unknown) => s
       return '(position(lower(' + v + ') in lower(coalesce(r.values ->> ' + k + ", ''))) = 0)";
     case 'text_starts_with':
       return '(position(lower(' + v + ') in lower(coalesce(r.values ->> ' + k + ", ''))) = 1)";
+    case 'text_ends_with':
+      return (
+        '(jsonb_typeof(r.values -> ' +
+        k +
+        ") = 'string' AND right(lower(r.values ->> " +
+        k +
+        '), length(lower(' +
+        v +
+        '))) = lower(' +
+        v +
+        '))'
+      );
+    case 'multi_select_contains':
+      return hasOptionSql(k, v);
+    case 'multi_select_not_contains':
+      return '(' + hasOptionSql(k, v) + ' IS NOT TRUE)';
     case 'boolean_eq':
       return (
         '(jsonb_typeof(r.values -> ' + k + ") = 'boolean' AND (r.values ->> " + k + ') = ' + v + ')'
@@ -1252,6 +1305,25 @@ function pgPosition(needle: string, hay: string): number {
   return needle === '' ? 1 : hay.indexOf(needle) + 1;
 }
 
+/**
+ * Lowercases each character on its own, like `lower` in Postgres. `toLowerCase` on a whole text gives a
+ * capital sigma another form at the end of a word, which is where `ends_with` looks, and adds a
+ * combining dot to the `i` of a dotted capital I.
+ */
+function lowerEach(text: string): string {
+  return Array.from(text, (character) => (character === 'İ' ? 'i' : character.toLowerCase())).join(
+    '',
+  );
+}
+
+function hasOption(stored: unknown, option: string): boolean {
+  return (
+    Array.isArray(stored) &&
+    stored.every((item) => typeof item === 'string') &&
+    stored.includes(option)
+  );
+}
+
 export function matchesValidatedFilter(
   values: RowValues,
   filter: ValidatedListRowsFilter,
@@ -1270,6 +1342,8 @@ export function matchesValidatedFilter(
       return pgPosition(target.toLowerCase(), (typeof v === 'string' ? v : '').toLowerCase()) === 0;
     case 'text_starts_with':
       return pgPosition(target.toLowerCase(), (typeof v === 'string' ? v : '').toLowerCase()) === 1;
+    case 'text_ends_with':
+      return typeof v === 'string' && lowerEach(v).endsWith(lowerEach(target));
     case 'number_eq':
       return typeof v === 'number' && Number.isFinite(v) && v === Number(filter.value);
     case 'number_neq':
@@ -1306,6 +1380,10 @@ export function matchesValidatedFilter(
       return !has || v === '' || (Array.isArray(v) && v.length === 0);
     case 'multi_select_is_not_empty':
       return has && v !== '' && !(Array.isArray(v) && v.length === 0);
+    case 'multi_select_contains':
+      return hasOption(v, target);
+    case 'multi_select_not_contains':
+      return !hasOption(v, target);
   }
 }
 

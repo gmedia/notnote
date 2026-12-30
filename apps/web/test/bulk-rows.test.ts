@@ -73,8 +73,7 @@ describe('bulkValuesFor', () => {
     ['checkbox', true, true],
     ['checkbox', false, false],
     ['multi_select', 'x, y, x', ['x', 'y']],
-    ['multi_select', '', []],
-    ['text', '', ''],
+    ['text', ' a ', ' a '],
     ['date', '2026-01-31', '2026-01-31'],
   ])('converts a %s draft %j', (type, draft, value) => {
     expect(bulkValuesFor({ name: 'Field', type }, draft)).toEqual({
@@ -83,15 +82,27 @@ describe('bulkValuesFor', () => {
     });
   });
 
-  it.each(['number', 'date', 'select', 'status', 'url', 'email', 'phone'])(
-    'refuses an empty %s, which the API cannot remove',
-    (type) => {
-      expect(bulkValuesFor({ name: 'Field', type }, ' ')).toEqual({
-        ok: false,
-        message: 'Row Field cannot be cleared; enter a value or cancel',
-      });
-    },
-  );
+  it.each<[string, string]>([
+    ['text', ''],
+    ['multi_select', ''],
+    ['multi_select', ' , '],
+    ['number', ' '],
+    ['date', ''],
+    ['select', ' '],
+    ['status', ''],
+    ['url', ''],
+    ['email', ''],
+    ['phone', ''],
+  ])('removes the value of a %s column with the draft %j', (type, draft) => {
+    expect(bulkValuesFor({ name: 'Field', type }, draft)).toEqual({
+      ok: true,
+      values: { Field: null },
+    });
+  });
+
+  it('refuses an empty title', () => {
+    expect(bulkValuesFor({ name: 'Name', type: 'title' }, '').ok).toBe(false);
+  });
 
   it('refuses a number that is not finite', () => {
     expect(bulkValuesFor({ name: 'Field', type: 'number' }, 'abc').ok).toBe(false);

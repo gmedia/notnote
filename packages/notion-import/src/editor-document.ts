@@ -326,9 +326,15 @@ function addSimplified(placed: PlacedBlock, level: Level, losses: Losses): Level
     }
     case 'child_page':
     case 'child_database':
-    case 'link_to_page':
-      addNode(level, paragraph(labelled(`[${props.title || type}]`, text), losses));
+    case 'link_to_page': {
+      const title = `[${props.title || type}]`;
+      const label =
+        props.url === undefined
+          ? title
+          : { text: title, annotations: NO_ANNOTATIONS, link: props.url };
+      addNode(level, paragraph(labelled(label, text), losses));
       return level;
+    }
     default:
       addNode(level, paragraph(labelled(`[${type}]`, text), losses));
       return level;

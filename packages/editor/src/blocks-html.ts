@@ -1,8 +1,8 @@
 import type { BlockType, RichTextSpan } from '@notnote/shared';
-import { plainText, splitTable } from './blocks-markdown.js';
+import { calloutText, plainText, splitTable } from './blocks-markdown.js';
 import type { MarkdownBlock } from './blocks-markdown.js';
 import { richTextToHtml } from './index.js';
-import { escapeAttribute, escapeText, isSafeLink } from './rich-text.js';
+import { escapeAttribute, escapeText, webUrl } from './rich-text.js';
 
 export interface BlocksHtmlOptions {
   /** Makes the result a complete document with this title. */
@@ -41,8 +41,6 @@ const LIST_TAGS: ReadonlyMap<BlockType, string> = new Map<BlockType, string>([
 ]);
 
 const HEADING_TAGS = { heading1: 'h1', heading2: 'h2', heading3: 'h3', heading4: 'h4' };
-
-const URL_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:', 'mailto:']);
 
 /**
  * Writes blocks as HTML that is safe to embed, or as a complete document when there is a title.
@@ -133,7 +131,7 @@ function writeBlock(block: MarkdownBlock): BlockHtml {
       return { start: `<details><summary>${textHtml(block.text)}</summary>`, end: '</details>' };
     case 'quote':
     case 'callout': {
-      const text = textHtml(block.text);
+      const text = textHtml(calloutText(block));
       const start = text === '' ? '<blockquote>' : `<blockquote><p>${text}</p>`;
       return { start, end: '</blockquote>' };
     }
@@ -168,17 +166,9 @@ function nameHtml(type: string): string {
   return `<p>[${escapeText(type)}]</p>`;
 }
 
-/** Returns the URL as the parser reads it, so that a browser cannot read it in another way. */
-function allowedUrl(url: string): string | null {
-  const trimmed = url.trim();
-  if (!isSafeLink(trimmed) || !URL.canParse(trimmed)) return null;
-  const { protocol, href } = new URL(trimmed);
-  return URL_PROTOCOLS.has(protocol) ? href : null;
-}
-
 function textHtml(spans: readonly RichTextSpan[] = []): string {
   return richTextToHtml(
-    spans.map((span) => (span.link === null ? span : { ...span, link: allowedUrl(span.link) })),
+    spans.map((span) => (span.link === null ? span : { ...span, link: webUrl(span.link) })),
   );
 }
 
@@ -188,7 +178,7 @@ function codeHtml(code: string, language: string): string {
 }
 
 function urlHtml({ type, text = [], url = '' }: MarkdownBlock): BlockHtml {
-  const address = allowedUrl(url);
+  const address = webUrl(url);
   const unsupported = address === null;
   const plainCaption = plainText(text);
   if (type === 'image') {
