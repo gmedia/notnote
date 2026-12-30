@@ -1,5 +1,11 @@
 import { NotNoteError } from '@notnote/shared';
-import type { ExchangeRequest, SendRequest } from './api-call.js';
+import {
+  CALL_RULES,
+  isRecord,
+  type CallInit,
+  type ExchangeRequest,
+  type SendRequest,
+} from './api-call.js';
 import { createDatabasesApi, type DatabasesApi } from './databases.js';
 import { createMembersApi, type MembersApi } from './members.js';
 import { createPagesApi, type PagesApi } from './pages.js';
@@ -31,16 +37,29 @@ export type { CreatePageInput, Page, PageBreadcrumbs, PageKind, PagesApi } from 
 export { ROW_FILTER_OPS, ROW_SORT_ORDERS } from './row-query.js';
 export type {
   PageQuery,
+  RowCountQuery,
   RowFilter,
   RowFilterOp,
   RowFilterValue,
   RowSort,
   RowSortOrder,
+  RowsConfigPageQuery,
+  RowsConfigQuery,
   RowsPageQuery,
   RowsQuery,
   ViewConfig,
 } from './row-query.js';
-export type { DatabaseRow, RowList, RowsApi, RowsPage, RowValue, RowValues } from './rows.js';
+export type {
+  DatabaseRow,
+  RowChanges,
+  RowCount,
+  RowList,
+  RowsApi,
+  RowsPage,
+  RowUpdate,
+  RowValue,
+  RowValues,
+} from './rows.js';
 export type { SearchApi, SearchResult } from './search.js';
 export type { DatabaseView, DatabaseViewList, ViewInput, ViewsApi } from './views.js';
 export type { CreateWorkspaceInput, Workspace, WorkspacesApi } from './workspaces.js';
@@ -57,7 +76,10 @@ export interface SdkOptions {
   readonly token?: string;
   /** Limit for the whole request: all attempts and the waits between them. 30 seconds by default. */
   readonly timeoutMs?: number;
-  /** How often a failed GET or HEAD without a body is repeated within `timeoutMs`. 0 by default. */
+  /**
+   * How often a failed read is repeated within `timeoutMs`. 0 by default. A read is a GET or HEAD
+   * without a body, and also `rows.query`, `rows.queryAll` and `rows.count`.
+   */
   readonly maxRetries?: number;
   readonly fetchImpl?: typeof fetch;
 }
@@ -101,11 +123,19 @@ export interface NotNoteClient {
 export class NotNoteHttpError extends NotNoteError {
   declare readonly cause: Response;
   readonly status: number;
+  /** Position of the item that failed, when `rows.updateMany` or `rows.deleteMany` failed at one. */
+  declare readonly index?: number;
 
-  constructor(response: Response) {
-    super('http_error', `Request failed with status ${response.status}`, { cause: response });
+  constructor(response: Response, index?: number) {
+    const item = index === undefined ? '' : ` at the item with index ${index}`;
+    super('http_error', `Request failed with status ${response.status}${item}`, {
+      cause: response,
+    });
     this.name = 'NotNoteHttpError';
     this.status = response.status;
+    if (index !== undefined) {
+      this.index = index;
+    }
   }
 }
 
@@ -153,6 +183,7 @@ export function createClient(options: SdkOptions): NotNoteClient {
       query,
       timeoutMs: overrideTimeoutMs,
       maxRetries: overrideMaxRetries,
+      [CALL_RULES]: rules,
       ...fetchInit
     } = { ...init };
     if (json !== undefined) {
@@ -216,7 +247,7 @@ export function createClient(options: SdkOptions): NotNoteClient {
 
       for (let retry = 1; ; retry += 1) {
         try {
-          answer = await attempt(send, signal, init.method);
+          answer = await attempt(send, signal, init.method, rules?.itemErrors);
           break;
         } catch (error) {
           if (signal.aborted) {
@@ -373,9 +404,11 @@ async function attempt(
   send: () => Promise<Response>,
   signal: AbortSignal,
   method: string | undefined,
+  itemErrors = false,
 ): Promise<Answer> {
   let response: Response;
   let body: string | undefined;
+  let failedIndex: number | undefined;
   try {
     response = await send();
     signal.throwIfAborted();
@@ -384,14 +417,31 @@ async function attempt(
       body = await response.text();
       signal.throwIfAborted();
     }
+    if (!response.ok && itemErrors) {
+      failedIndex = await failedIndexOf(response);
+      signal.throwIfAborted();
+    }
   } catch (error) {
     throw failureOf(error, signal);
   }
 
   if (!response.ok) {
-    throw new NotNoteHttpError(response);
+    throw new NotNoteHttpError(response, failedIndex);
   }
   return { response, body };
+}
+
+/** Reads a copy, so that the caller can still read the body of the response. */
+async function failedIndexOf(response: Response): Promise<number | undefined> {
+  let answer: unknown;
+  try {
+    answer = await response.clone().json();
+  } catch {
+    return undefined;
+  }
+  const error = isRecord(answer) ? answer['error'] : undefined;
+  const index = isRecord(error) ? error['index'] : undefined;
+  return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 ? index : undefined;
 }
 
 function failureOf(error: unknown, signal: AbortSignal): unknown {
@@ -403,7 +453,10 @@ function failureOf(error: unknown, signal: AbortSignal): unknown {
   });
 }
 
-function isRepeatable({ method = 'GET', body, json }: SdkRequestInit): boolean {
+function isRepeatable({ method = 'GET', body, json, [CALL_RULES]: rules }: CallInit): boolean {
+  if (rules?.onlyReads) {
+    return true;
+  }
   const isRead = typeof method === 'string' && /^(get|head)$/i.test(method);
   return isRead && (body === undefined || body === null) && json === undefined;
 }
