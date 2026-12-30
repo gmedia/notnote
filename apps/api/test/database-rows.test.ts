@@ -135,6 +135,8 @@ it('create db invalid 400 zero store calls/writes; valid position order', async 
     'url',
     'email',
     'phone',
+    'created_time',
+    'last_edited_time',
   ]);
   const bad: unknown[] = [rawDb(undefined, one), body([]), body([p('x', 'number')])];
   bad.push(body(one.concat(p('T2', 'title'))), body([one[0], one[0]]));
@@ -153,6 +155,9 @@ it('create db invalid 400 zero store calls/writes; valid position order', async 
     body(one.concat(p('Multi', 'multi_select'), p('Multi', 'date'))),
     body(one.concat(rawProp('', 'select'))),
     body(one.concat(rawProp(' ', 'status'))),
+    ...['created_time', 'last_edited_time'].map((type) =>
+      body([...one, { name: 'At', type, config: { format: 'plain' } }]),
+    ),
   );
   expect(bad.length).toBeGreaterThanOrEqual(30);
   const before = e.cs.inner.snapshot();

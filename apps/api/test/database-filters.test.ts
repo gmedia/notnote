@@ -28,6 +28,8 @@ const ALL_TYPES = [
   'url',
   'email',
   'phone',
+  'created_time',
+  'last_edited_time',
 ] as const;
 const ALL_OPS = [
   'eq',
@@ -55,6 +57,8 @@ const PROPS = [
   { name: 'Site', type: 'url' },
   { name: 'Contact', type: 'email' },
   { name: 'Phone', type: 'phone' },
+  { name: 'Created', type: 'created_time' },
+  { name: 'Edited', type: 'last_edited_time' },
 ] satisfies readonly { name: string; type: DatabasePropertyType }[];
 const TYPES = new Map<string, string>(PROPS.map((p) => [p.name, p.type]));
 const PROP_OF: Record<(typeof ALL_TYPES)[number], string> = {
@@ -69,6 +73,8 @@ const PROP_OF: Record<(typeof ALL_TYPES)[number], string> = {
   url: 'Site',
   email: 'Contact',
   phone: 'Phone',
+  created_time: 'Created',
+  last_edited_time: 'Edited',
 };
 
 const ALLOWED_NON_EMPTY: Record<DatabasePropertyType, readonly string[]> = {
@@ -83,7 +89,10 @@ const ALLOWED_NON_EMPTY: Record<DatabasePropertyType, readonly string[]> = {
   date: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte'],
   checkbox: ['eq', 'neq'],
   multi_select: ['contains', 'not_contains'],
+  created_time: ['eq', 'gt', 'gte', 'lt', 'lte'],
+  last_edited_time: ['eq', 'gt', 'gte', 'lt', 'lte'],
 };
+const isTime = (type: DatabasePropertyType): boolean => type.endsWith('_time');
 
 function expectCode(fn: () => unknown, code: string): void {
   try {
@@ -99,7 +108,7 @@ function expectCode(fn: () => unknown, code: string): void {
 const goodValueForOp = (type: DatabasePropertyType, op: string): string => {
   if (op === 'is_empty' || op === 'is_not_empty') return '';
   if (type === 'number') return '2';
-  if (type === 'date') return '2026-01-15';
+  if (type === 'date' || isTime(type)) return '2026-01-15';
   if (type === 'checkbox') return 'true';
   return 'red';
 };
@@ -136,7 +145,7 @@ function expectDensePlaceholders(sql: string, params: readonly unknown[]): void 
 }
 
 describe('constants and row value validation (11 types)', () => {
-  it('exports exact 11 property types and 12 filter ops in order', () => {
+  it('exports exact 13 property types and 12 filter ops in order', () => {
     expect([...DATABASE_PROPERTY_TYPES]).toEqual([...ALL_TYPES]);
     expect([...ROW_FILTER_OPS]).toEqual([...ALL_OPS]);
   });
@@ -170,6 +179,8 @@ describe('constants and row value validation (11 types)', () => {
       date: ['2026-02-30', '2026-13-01', '2026-2-03', '2028-02-29T00:00:00Z'],
       url: ['javascript:alert(1)', 'data:text/plain,hi', 'not-a-url', 'ftp://x.io/a', ''],
       email: ['bad@@x', '@x.com', 'a@', 'a b@c.d', 'a'.repeat(65) + '@b.co', 'ab'],
+      created_time: ['2026-01-01T00:00:00.000Z', '2026-01-01', null],
+      last_edited_time: ['2026-01-01T00:00:00.000Z', '2026-01-01', null],
       phone: ['abcde', '1234', '+62 12-34x', '123456789012345678901234567890123'],
     };
     for (const type of ALL_TYPES) {
@@ -199,12 +210,13 @@ describe('constants and row value validation (11 types)', () => {
 });
 
 describe('filter/sort operator matrix and query param parsing', () => {
-  it('enforces exact 11x12 operator matrix and value rules with invalid_query', () => {
+  it('enforces exact 13x12 operator matrix and value rules with invalid_query', () => {
     for (const type of ALL_TYPES) {
       const prop = PROP_OF[type];
       for (const op of ALL_OPS) {
         const allowed =
-          op === 'is_empty' || op === 'is_not_empty' || ALLOWED_NON_EMPTY[type].includes(op);
+          (!isTime(type) && (op === 'is_empty' || op === 'is_not_empty')) ||
+          ALLOWED_NON_EMPTY[type].includes(op);
         const value = goodValueForOp(type, op);
         if (allowed) {
           const v = validateListRowsQuery(TYPES, { filter: { prop, op, value } });
@@ -332,6 +344,10 @@ describe('filter/sort operator matrix and query param parsing', () => {
 describe('buildListRowsSql dynamic parameters and literal safety', () => {
   const wsId = 'ws-uuid';
   const dsId = 'ds-uuid';
+  // Without a time column, the rows are selected exactly as before there were any.
+  const TYPES = new Map<string, string>(
+    PROPS.filter(({ type }) => !isTime(type)).map((p) => [p.name, p.type]),
+  );
 
   it('binds multi-placeholder filters and number sort densely with exact ordered params', () => {
     const qNotEmpty = validateListRowsQuery(TYPES, {

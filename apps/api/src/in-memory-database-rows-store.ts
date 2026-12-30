@@ -44,6 +44,7 @@ import {
   validateRowValues,
   validateRowsQuery,
   validateStoredViewRowsQuery,
+  withRowTimes,
 } from './database-rows.js';
 import type {
   CreatedDatabaseDto,
@@ -61,6 +62,7 @@ import type {
   ListRowsResult,
   ListRowsSort,
   RowChange,
+  RowTimes,
   RowValues,
   ValidatedListRowsFilter,
   ValidatedRowValues,
@@ -74,6 +76,8 @@ export type InMemoryDatabaseRowsStoreOptions = {
   checkMembership?: DatabaseRowsMembershipChecker;
   workspaces?: readonly { id: string; memberIds: readonly string[] }[];
   createId?: () => string;
+  /** Every request that changes rows reads it once, like the start of a transaction in Postgres. */
+  now?: () => Date;
 };
 
 type Rec = { id: string; workspaceId: string };
@@ -81,7 +85,12 @@ type DbRec = Rec & { title: string };
 type DsRec = Rec & { databaseId: string; title: string };
 type PropRec = DatabasePropertyDto & { workspaceId: string; dataSourceId: string };
 type PageRec = Rec & { title: string; parentId: string | null; kind: 'database_row' };
-type RowRec = Rec & { dataSourceId: string; pageId: string; values: RowValues };
+type RowRec = Rec & {
+  dataSourceId: string;
+  pageId: string;
+  values: RowValues;
+  times: RowTimes;
+};
 type SortableRow = Pick<RowRec, 'id' | 'values'>;
 type ViewRec = Rec & {
   dataSourceId: string;
@@ -96,7 +105,7 @@ export type InMemoryDatabaseRowsSnapshot = {
   dataSources: DsRec[];
   properties: PropRec[];
   pages: PageRec[];
-  rows: RowRec[];
+  rows: Omit<RowRec, 'times'>[];
 };
 export type InMemoryDatabaseRowsStore = DatabaseRowsStore & {
   snapshot(): InMemoryDatabaseRowsSnapshot;
@@ -149,6 +158,8 @@ function sortValue(values: RowValues, sort: ListRowsSort): string | number | nul
     case 'url':
     case 'email':
     case 'phone':
+    case 'created_time':
+    case 'last_edited_time':
       return typeof v === 'string' && v !== '' ? v : null;
     default:
       return typeof v === 'string' ? v : null;
@@ -185,6 +196,8 @@ export function createInMemoryDatabaseRowsStore(
   options: InMemoryDatabaseRowsStoreOptions = {},
 ): InMemoryDatabaseRowsStore {
   const createId = options.createId ?? randomUUID;
+  const clock = options.now ?? (() => new Date());
+  const now = (): string => clock().toISOString();
   const membersByWs = new Map<string, Set<string>>();
   for (const seed of options.workspaces ?? []) {
     membersByWs.set(seed.id.toLowerCase(), new Set(seed.memberIds));
@@ -266,6 +279,18 @@ export function createInMemoryDatabaseRowsStore(
     return new Map((propsByDs.get(key(wsId, dsId)) ?? []).map((p) => [p.name, p.type]));
   }
 
+  /** The row as it is answered. Its stored values never include those of the time columns. */
+  function answered(row: RowRec, types = typeMap(row.workspaceId, row.dataSourceId)): RowRec {
+    return { ...row, values: withRowTimes(row.values, types, row.times) };
+  }
+
+  /** Every change of a stored row goes through here, so none forgets the time. */
+  function editRow(row: RowRec, values: RowValues, last_edited_time: string): RowRec {
+    const edited = { ...row, values, times: { ...row.times, last_edited_time } };
+    rows.set(key(row.workspaceId, row.id), edited);
+    return edited;
+  }
+
   function toViewDto(v: ViewRec): DatabaseViewDto {
     return {
       id: v.id,
@@ -322,25 +347,25 @@ export function createInMemoryDatabaseRowsStore(
       kind: 'database_row',
     };
     pages.set(key(ws, pageId), page);
+    const time = now();
     const row: RowRec = {
       id,
       workspaceId: ws,
       dataSourceId: ds,
       pageId,
       values: structuredClone(values),
+      times: { created_time: time, last_edited_time: time },
     };
     rows.set(key(ws, id), row);
-    return toRowDto(row);
+    return toRowDto(answered(row));
   }
 
-  function storeRowChange(row: RowRec, change: RowChange): DatabaseRowDto {
+  function storeRowChange(row: RowRec, change: RowChange, time: string): DatabaseRowDto {
     const pageKey = key(row.workspaceId, row.pageId);
     const page = pages.get(pageKey);
     if (change.pageTitle !== undefined && page !== undefined)
       pages.set(pageKey, { ...page, title: change.pageTitle });
-    const updated: RowRec = { ...row, values: structuredClone(change.values) };
-    rows.set(key(row.workspaceId, row.id), updated);
-    return toRowDto(updated);
+    return toRowDto(answered(editRow(row, structuredClone(change.values), time)));
   }
 
   /** `gone` holds the pages that the same request deletes before this one. */
@@ -362,13 +387,11 @@ export function createInMemoryDatabaseRowsStore(
     filters: readonly ValidatedListRowsFilter[],
     sorts: readonly ListRowsSort[],
   ): RowRec[] {
+    const types = typeMap(ws, ds);
     return [...rows.values()]
-      .filter(
-        (r) =>
-          r.workspaceId === ws &&
-          r.dataSourceId === ds &&
-          filters.every((filter) => matchesValidatedFilter(r.values, filter)),
-      )
+      .filter((r) => r.workspaceId === ws && r.dataSourceId === ds)
+      .map((r) => answered(r, types))
+      .filter((r) => filters.every((filter) => matchesValidatedFilter(r.values, filter)))
       .sort((a, b) => compareRows(a, b, sorts));
   }
 
@@ -447,6 +470,7 @@ export function createInMemoryDatabaseRowsStore(
       requireDs(userId, ws, ds, 'edit');
       const validatedItems = validateBulkRowItems(body, typeMap(ws, ds));
       const staged: { row: RowRec; page: PageRec }[] = [];
+      const time = now();
       const reservedIds = new Set<string>();
       for (const vi of validatedItems) {
         const pageId = nextId((x) => pages.has(key(ws, x)) || reservedIds.has(x));
@@ -467,6 +491,7 @@ export function createInMemoryDatabaseRowsStore(
             dataSourceId: ds,
             pageId,
             values: structuredClone(vi.values),
+            times: { created_time: time, last_edited_time: time },
           },
         });
       }
@@ -476,7 +501,7 @@ export function createInMemoryDatabaseRowsStore(
       for (const { page, row } of staged) {
         pages.set(key(ws, page.id), page);
         rows.set(key(ws, row.id), row);
-        created.push(toRowDto(row));
+        created.push(toRowDto(answered(row)));
       }
       return created;
     },
@@ -491,7 +516,7 @@ export function createInMemoryDatabaseRowsStore(
       const patch = parseRowPatchBody(body);
       const change = mergeRowPatch(existing.values, patch, typeMap(ws, ds));
       storeNewOptions(ws, ds, [patch]);
-      return storeRowChange(existing, change);
+      return storeRowChange(existing, change, now());
     },
 
     async bulkUpdateRows(userId, wsId, dsId, body: unknown) {
@@ -509,7 +534,8 @@ export function createInMemoryDatabaseRowsStore(
       );
       const patches = items.map((item) => item.patch);
       storeNewOptions(ws, ds, patches);
-      return changes.map(({ row, change }) => storeRowChange(row, change));
+      const time = now();
+      return changes.map(({ row, change }) => storeRowChange(row, change, time));
     },
 
     async deleteRow(userId, wsId, dsId, rowId) {
@@ -546,7 +572,7 @@ export function createInMemoryDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
-      return toRowDto(requireRow(ws, ds, rid));
+      return toRowDto(answered(requireRow(ws, ds, rid)));
     },
 
     async listRows(userId, wsId, dsId, query: ListRowsQuery) {
@@ -853,10 +879,12 @@ export function createInMemoryDatabaseRowsStore(
         key(ws, ds),
         list.map((p) => ({ ...p, name: newName(p.name) })),
       );
-      for (const [rowKey, row] of rows) {
+      const time = now();
+      for (const row of rows.values()) {
         if (row.workspaceId !== ws || row.dataSourceId !== ds) continue;
+        if (!Object.hasOwn(row.values, propertyName)) continue;
         const values = Object.entries(row.values).map(([prop, v]) => [newName(prop), v] as const);
-        rows.set(rowKey, { ...row, values: Object.fromEntries(values) });
+        editRow(row, Object.fromEntries(values), time);
       }
       for (const [viewKey, view] of views) {
         if (view.workspaceId !== ws || view.dataSourceId !== ds) continue;
@@ -883,20 +911,24 @@ export function createInMemoryDatabaseRowsStore(
       const removed = new Set<unknown>(
         removedOptions(propertyDto(current).config, config, renames),
       );
-      const ownRows = [...rows].filter(([, r]) => r.workspaceId === ws && r.dataSourceId === ds);
-      const used = ownRows.filter(([, row]) => Object.hasOwn(row.values, propertyName));
-      const usesRemoved = ([, row]: readonly [string, RowRec]): boolean =>
-        optionsInValue(row.values[propertyName]).some((name) => removed.has(name));
-      if (!removeFromRows && used.some(usesRemoved))
+      const ownRows = [...rows.values()].filter(
+        (r) => r.workspaceId === ws && r.dataSourceId === ds,
+      );
+      const used = ownRows.filter((row) => Object.hasOwn(row.values, propertyName));
+      const uses = (row: RowRec, names: Pick<ReadonlySet<unknown>, 'has'>): boolean =>
+        optionsInValue(row.values[propertyName]).some((name) => names.has(name));
+      if (!removeFromRows && used.some((row) => uses(row, removed)))
         throw new NotNoteError('option_in_use', 'Rows still use an option that would be removed');
       const newName = (value: unknown): unknown =>
         typeof value === 'string' ? (renames.get(value) ?? value) : value;
-      for (const [rowKey, row] of used) {
+      const time = now();
+      for (const row of used) {
+        if (!uses(row, removed) && !uses(row, renames)) continue;
         const { [propertyName]: old, ...values } = row.values;
         if (Array.isArray(old))
           values[propertyName] = old.filter((item) => !removed.has(item)).map(newName);
         else if (!removed.has(old)) values[propertyName] = newName(old);
-        rows.set(rowKey, { ...row, values });
+        editRow(row, values, time);
       }
       for (const [viewKey, view] of views) {
         if (view.workspaceId !== ws || view.dataSourceId !== ds) continue;
@@ -942,10 +974,12 @@ export function createInMemoryDatabaseRowsStore(
           .sort((a, b) => a.position - b.position)
           .map((p, position) => ({ ...p, position })),
       );
-      for (const [rowKey, row] of rows) {
+      const time = now();
+      for (const row of rows.values()) {
         if (row.workspaceId !== ws || row.dataSourceId !== ds) continue;
+        if (!Object.hasOwn(row.values, propertyName)) continue;
         const values = Object.entries(row.values).filter(([prop]) => prop !== propertyName);
-        rows.set(rowKey, { ...row, values: Object.fromEntries(values) });
+        editRow(row, Object.fromEntries(values), time);
       }
       for (const [viewKey, view] of views) {
         const { layout } = view.config;
@@ -1008,7 +1042,9 @@ export function createInMemoryDatabaseRowsStore(
         dataSources: [...dataSources.values()].map((d) => ({ ...d })),
         properties: [...propsByDs.values()].flatMap((list) => list.map((p) => ({ ...p }))),
         pages: [...pages.values()].map((p) => ({ ...p })),
-        rows: [...rows.values()].map((r) => ({ ...r, values: structuredClone(r.values) })),
+        rows: [...rows.values()].map(({ id, workspaceId, dataSourceId, pageId, values }) => {
+          return { id, workspaceId, dataSourceId, pageId, values: structuredClone(values) };
+        }),
       };
     },
   };

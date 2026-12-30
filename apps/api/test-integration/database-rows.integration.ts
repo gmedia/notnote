@@ -33,6 +33,13 @@ import { COPY_INVALID, COPY_PROPS, COPY_TITLES, COPY_VALUES } from '../test/row-
 import { QUERY_CASES, QUERY_PROPS, QUERY_ROWS } from '../test/row-query-cases.ts';
 import { FILTER_CASES } from '../test/row-filter-cases.ts';
 import {
+  TIME_BAD_FILTERS,
+  TIME_FILTERS,
+  TIME_PROPS,
+  TIME_ROWS,
+  TIME_SORTS,
+} from '../test/row-time-cases.ts';
+import {
   FULL_BOARD,
   INVALID_LAYOUTS,
   LAYOUT_PROPS,
@@ -1611,6 +1618,8 @@ test(
         p('Site', 'url'),
         p('Contact', 'email'),
         p('Phone', 'phone'),
+        p('Created', 'created_time'),
+        p('Edited', 'last_edited_time'),
       ];
       assert.deepEqual(
         [...allProps.map((x) => x.type)].sort(),
@@ -1643,20 +1652,20 @@ test(
       assert.deepEqual(Object.keys(got), ['id', 'dataSourceId', 'title', 'properties']);
       assert.equal(got.dataSourceId, created.dataSourceId);
       assert.equal(got.title, 'AllEleven');
-      assert.equal(got.properties.length, 11);
+      assert.equal(got.properties.length, 13);
       assert.deepEqual(got.properties, expectedProps);
       assert.deepEqual(got.properties, created.properties);
       for (const pr of got.properties)
         assert.deepEqual(Object.keys(pr), ['name', 'type', 'position', 'config']);
       const propCountSql =
         'SELECT count(*)::int AS c FROM properties WHERE workspace_id = $1 AND data_source_id = $2';
-      assert.equal(await countSql(adminPool, propCountSql, [ws, got.dataSourceId]), 11);
+      assert.equal(await countSql(adminPool, propCountSql, [ws, got.dataSourceId]), 13);
       assert.equal(await countSql(appPool, CNT + 'properties', []), 0);
       const rlsCount = await withWorkspaceTransaction(appPool, ws, async (client) => {
         const r = await client.query(propCountSql, [ws, got.dataSourceId]);
         return Number(r.rows[0]?.c);
       });
-      assert.equal(rlsCount, 11);
+      assert.equal(rlsCount, 13);
 
       signals.emit('SIGTERM');
       assert.equal(await bounded(running, 15_000), 0);
@@ -6085,8 +6094,14 @@ type AccessContext = {
   ): Promise<AccessReply[]>;
 };
 
-/** A migrated database with one workspace, a server on it, and the members `owner` and `guest`. */
-async function withAccessServer(run: (context: AccessContext) => Promise<void>): Promise<void> {
+/**
+ * A new temporary database with one workspace, a server on it, and the members `owner` and `guest`.
+ * Every session on it has the time zone `timezone`, if there is one.
+ */
+async function withAccessServer(
+  run: (context: AccessContext) => Promise<void>,
+  timezone?: string,
+): Promise<void> {
   const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
   const appBase = process.env['DATABASE_URL'] ?? '';
   assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
@@ -6106,6 +6121,9 @@ async function withAccessServer(run: (context: AccessContext) => Promise<void>):
   let done: Promise<number> | undefined;
   try {
     await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    // Before the first connection, because a session keeps the time zone that it started with.
+    if (timezone !== undefined)
+      await maint.query(`ALTER DATABASE "${testDb}" SET timezone TO '${timezone}'`);
     await applyMigrations(adminPool);
     const uid = {
       owner: resolveStubUserId('rowacc-owner'),
@@ -7331,6 +7349,181 @@ test('row duplicate over Postgres RLS', { timeout: 120_000 }, async (t) => {
       assert.deepEqual(await state(), before);
     });
   });
+});
+
+test('row times over Postgres RLS', { timeout: 120_000 }, async (t) => {
+  await withAccessServer(async ({ ws, uid, adminPool, appPool, call }) => {
+    // A day that is not read as UTC would move every border. `appPool` connects like the server.
+    for (const pool of [adminPool, appPool])
+      assert.deepEqual((await pool.query('SHOW timezone')).rows, [{ TimeZone: 'Asia/Jakarta' }]);
+    const ok = async (method: string, path: string, body?: unknown) => {
+      const r = await call('owner', method, path, body);
+      assert.ok(r.status < 300, `${method} ${path} ${r.text}`);
+      return r.json;
+    };
+    const made = await ok('POST', dbP(ws), { title: 'Times', properties: TIME_PROPS });
+    const src =
+      '/v1/workspaces/' + ws + '/data-sources/' + (made as { dataSourceId: string }).dataSourceId;
+    const add = async (values: object) => (await ok('POST', src + '/rows', { values })) as RowDto;
+    const get = async (row: RowDto) => (await ok('GET', src + '/rows/' + row.id)) as RowDto;
+    const stored = async (id: string) =>
+      (await adminPool.query('SELECT values, created_at, updated_at FROM rows WHERE id = $1', [id]))
+        .rows[0] as { values: object; created_at: Date; updated_at: Date };
+    const setTimes = (id: string, created: string, edited: string) =>
+      adminPool.query('UPDATE rows SET created_at = $2, updated_at = $3 WHERE id = $1', [
+        id,
+        created,
+        edited,
+      ]);
+    const rows = new Map<string, RowDto>();
+    for (const { Name, Created, Edited } of TIME_ROWS) {
+      const row = await add({ Name });
+      // Postgres stores microseconds. The last one of a day still belongs to it, and is not shown.
+      const micros = (time: string) => (Name === 'b' ? time.replace('.999Z', '.999999Z') : time);
+      await setTimes(row.id, micros(Created), micros(Edited));
+      rows.set(Name, { ...row, values: { Name, Created, Edited } });
+    }
+    const namesOf = (list: RowDto[]) => list.map((row) => String(row.values['Name']));
+    const view = async (name: string, config: object) => {
+      const saved = await ok('POST', src + '/views', { name, config });
+      return `${src}/views/${(saved as { id: string }).id}/rows`;
+    };
+
+    await t.test('every endpoint answers the times and none stores them', async () => {
+      const expected = [...rows.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
+      const all = await view('all', {});
+      assert.deepEqual(rowsOf(await ok('GET', src + '/rows')), expected);
+      assert.deepEqual(rowsOf(await ok('GET', all)), expected);
+      assert.deepEqual(rowsOf(await ok('POST', src + '/rows/query', {})), expected);
+      for (const row of expected) {
+        assert.deepEqual(await get(row), row);
+        assert.deepEqual((await stored(row.id)).values, { Name: row.values['Name'] });
+      }
+    });
+
+    await t.test('filters whole days in UTC at their borders', async () => {
+      for (const { prop, op, value, matches } of TIME_FILTERS) {
+        const label = [prop, op, value].join(' ');
+        const filters = [{ prop, op, value }];
+        const path = await view(label, { filters });
+        const params = new URLSearchParams({ filterProp: prop, op, value }).toString();
+        for (const json of [
+          await ok('GET', src + '/rows?' + params),
+          await ok('POST', src + '/rows/query', { filters }),
+          await ok('GET', path),
+        ])
+          assert.equal(namesOf(rowsOf(json)).sort().join(''), matches, label);
+        for (const json of [
+          await ok('POST', src + '/rows/count', { filters }),
+          await ok('GET', path + '/count'),
+        ])
+          assert.deepEqual(json, { count: matches.length }, label);
+      }
+      for (const filter of TIME_BAD_FILTERS) {
+        const r = await call('owner', 'POST', src + '/rows/query', { filters: [filter] });
+        assert.deepEqual([r.status, r.code], [400, 'invalid_body'], JSON.stringify(filter));
+      }
+    });
+
+    await t.test('sorts with paging, and breaks ties by the row ID', async () => {
+      const id = (name: string) => rows.get(name)?.id ?? '';
+      for (const { prop, order, groups } of TIME_SORTS) {
+        const expected = groups.flatMap((g) => [...g].sort((a, b) => (id(a) < id(b) ? -1 : 1)));
+        const path = await view(prop + order, { sorts: [{ prop, order }] });
+        for (const start of [path + '?', `${src}/rows?sortProp=${prop}&order=${order}&`]) {
+          const read: string[] = [];
+          for (const offset of [0, 2, 4])
+            read.push(...namesOf(rowsOf(await ok('GET', `${start}limit=2&offset=${offset}`))));
+          assert.deepEqual(read, expected, start);
+        }
+      }
+    });
+
+    await t.test('an edit changes only the edit time, a copy gets its own', async () => {
+      const old = '2020-01-01T00:00:00.000Z';
+      const row = await add({ Name: 'edit', Kind: 'x' });
+      assert.equal(row.values['Created'], row.values['Edited']);
+      const reset = () => setTimes(row.id, old, old);
+      const edited = async (label: string) => {
+        const { created_at: created, updated_at: updated } = await stored(row.id);
+        const { values } = await get(row);
+        const shown = [created.toISOString(), updated.toISOString()];
+        assert.deepEqual([values['Created'], values['Edited']], shown, label);
+        assert.equal(values['Created'], old, label);
+        await reset();
+        return Date.now() - updated.getTime() < 60_000;
+      };
+      await reset();
+      const item = { rowId: row.id, values: { Name: 'edit' } };
+      for (const [method, path, body, changes] of [
+        ['PATCH', src + '/rows/' + row.id, { values: { Name: 'edit' } }, true],
+        ['POST', src + '/bulk-rows/update', { items: [item] }, true],
+        ['PATCH', '/v1/pages/' + row.pageId, { title: 'renamed' }, true],
+        ['PATCH', src + '/properties/Kind', { name: 'Type' }, true],
+        ['POST', src + '/properties', { name: 'Other', type: 'last_edited_time' }, false],
+        ['PATCH', src + '/properties/Other', { name: 'Again' }, false],
+        ['DELETE', src + '/properties/Again', undefined, false],
+        ['PATCH', '/v1/pages/' + row.pageId, { icon: '\u{1F600}' }, false],
+        [
+          'POST',
+          `/v1/workspaces/${ws}/pages/${row.pageId}/updates`,
+          { update: Buffer.from([0, 0]).toString('base64') },
+          false,
+        ],
+      ] as const) {
+        const label = [method, path, JSON.stringify(body)].join(' ');
+        await ok(method, path, body);
+        assert.equal(await edited(label), changes, label);
+      }
+      const copy = (await ok('POST', `${src}/rows/${row.id}/duplicate`)) as RowDto;
+      assert.ok(String(copy.values['Created']) > '2026');
+      assert.equal(copy.values['Created'], copy.values['Edited']);
+      assert.deepEqual((await stored(copy.id)).values, { Name: 'renamed (copy)', Type: 'x' });
+      assert.equal((await get(row)).values['Edited'], old);
+    });
+
+    await t.test('refuses a time in every write and hides hidden rows', async () => {
+      const row = await add({ Name: 'kept' });
+      const before = await stored(row.id);
+      const total = await countSql(adminPool, CNT + 'pages WHERE workspace_id = $1', [ws]);
+      for (const value of ['2026-03-01T00:00:00.000Z', null]) {
+        const values = { Edited: value };
+        for (const [method, path, body] of [
+          ['POST', '/rows', { values }],
+          ['POST', '/bulk-rows', { items: [{ values: {} }, { values }] }],
+          ['PATCH', '/rows/' + row.id, { values }],
+          ['POST', '/bulk-rows/update', { items: [{ rowId: row.id, values }] }],
+        ] as const) {
+          const r = await call('owner', method, src + path, body);
+          assert.deepEqual([r.status, r.code], [400, 'invalid_body'], path);
+          assert.match(r.text, /Read-only column: Edited/);
+        }
+      }
+      assert.deepEqual(await stored(row.id), before);
+      assert.equal(await countSql(adminPool, CNT + 'pages WHERE workspace_id = $1', [ws]), total);
+
+      await adminPool.query(
+        "INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, 'none')",
+        [ws, rows.get('a')?.pageId, uid.guest],
+      );
+      const filters = [{ prop: 'Created', op: 'eq', value: '2026-03-01' }];
+      const found = await call('guest', 'POST', src + '/rows/query', { filters });
+      assert.deepEqual(namesOf(rowsOf(found.json)).sort(), ['b', 'e']);
+      const count = await call('guest', 'POST', src + '/rows/count', { filters });
+      assert.deepEqual(count.json, { count: 2 });
+      const sorts = [{ prop: 'Edited', order: 'desc' }];
+      const path = await view('guest', { filters, sorts });
+      const list = '/rows?filterProp=Created&op=eq&value=2026-03-01&sortProp=Edited&order=desc';
+      for (const url of [path, src + list]) {
+        const visible = await call('guest', 'GET', url);
+        assert.deepEqual(rowsOf(visible.json), [rows.get('b'), rows.get('e')], url);
+      }
+      const shown = await call('guest', 'GET', src + '/rows/' + rows.get('b')?.id);
+      assert.deepEqual(shown.json, rows.get('b'));
+      const hidden = await call('guest', 'GET', src + '/rows/' + rows.get('a')?.id);
+      assert.deepEqual([hidden.status, hidden.code], [404, 'row_not_found']);
+    });
+  }, 'Asia/Jakarta');
 });
 
 test('text and option filters over Postgres RLS', { timeout: 120_000 }, async () => {

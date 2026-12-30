@@ -18,6 +18,7 @@ import {
   buildRowCountSql,
   buildViewRowsSql,
   copyRowValues,
+  hasTimeColumns,
   isDatabaseGrantLevel,
   isPlainObject,
   mergeRowPatch,
@@ -28,8 +29,10 @@ import {
   readStoredViewConfig,
   readViewConfig,
   requireNoCopyOptions,
+  rowTimesSql,
   toListRowsResult,
   withLayoutJson,
+  withRowTimes,
 } from './database-rows.js';
 import {
   parseViewBody,
@@ -93,7 +96,10 @@ export const INSERT_ROW_PAGE_SQL =
 export const INSERT_DATABASE_ROW_SQL =
   'INSERT INTO rows (workspace_id, data_source_id, page_id, values) VALUES ($1, $2, $3, $4::jsonb) RETURNING id, page_id, values';
 // One statement, so the row and the access to its page come from the same snapshot.
-export const SELECT_ROW_SQL = `SELECT r.id, r.page_id, r.values, (SELECT COALESCE(json_agg(chain), '[]'::json) FROM (${chainGrantsSql('r.page_id', '$4')}) chain) AS page_chain FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2 AND r.id = $3`;
+const selectRowSql = (times: string): string =>
+  `SELECT r.id, r.page_id, r.values${times}, (SELECT COALESCE(json_agg(chain), '[]'::json) FROM (${chainGrantsSql('r.page_id', '$4')}) chain) AS page_chain FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2 AND r.id = $3`;
+export const SELECT_ROW_SQL = selectRowSql('');
+export const SELECT_ROW_WITH_TIMES_SQL = selectRowSql(', ' + rowTimesSql('r'));
 export const SELECT_ROW_FOR_UPDATE_SQL =
   'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 FOR UPDATE';
 export const SELECT_ROW_PAGE_FOR_UPDATE_SQL =
@@ -219,6 +225,8 @@ type DbRow = {
   user_id?: unknown;
   level?: unknown;
   access_level?: unknown;
+  created_time?: unknown;
+  last_edited_time?: unknown;
 };
 type RowWithChain = DbRow & { page_chain: readonly ChainGrantRow[] };
 type LockedRow = {
@@ -238,11 +246,21 @@ function oneId(rows: readonly DbRow[]): string {
   return String(row.id).toLowerCase();
 }
 
-function toRowDto(row: DbRow | undefined): DatabaseRowDto {
+/** Lets a statement that ends with `RETURNING` also return the times, if a column needs them. */
+function returningTimes(sql: string, types: ReadonlyMap<string, string>): string {
+  return hasTimeColumns(types) ? `${sql}, ${rowTimesSql('rows')}` : sql;
+}
+
+function toRowDto(row: DbRow | undefined, types: ReadonlyMap<string, string>): DatabaseRowDto {
   if (row === undefined || !isPlainObject(row.values)) throw new Error('Bad row JSONB');
   const id = String(row.id).toLowerCase();
   const pageId = String(row.page_id).toLowerCase();
-  return { id, pageId, values: structuredClone(row.values) };
+  const values = structuredClone(row.values);
+  if (!hasTimeColumns(types)) return { id, pageId, values };
+  const { created_time, last_edited_time } = row;
+  if (typeof created_time !== 'string' || typeof last_edited_time !== 'string')
+    throw new Error('Expected the times of a row');
+  return { id, pageId, values: withRowTimes(values, types, { created_time, last_edited_time }) };
 }
 
 /** The database of a row, read again after the locks. A closed one must look like a missing one. */
@@ -306,7 +324,7 @@ function toViewDto(row: DbRow | undefined): DatabaseViewDto {
   );
 }
 
-// Allowlist is all 11 DATABASE_PROPERTY_TYPES, not only the four filterable row-value types.
+// Allowlist is all DATABASE_PROPERTY_TYPES, not only the four filterable row-value types.
 const PROPERTY_TYPE_SET: ReadonlySet<string> = new Set<string>(DATABASE_PROPERTY_TYPES);
 
 function isDatabasePropertyType(value: unknown): value is DatabasePropertyType {
@@ -416,12 +434,13 @@ export function createPostgresDatabaseRowsStore(
   async function readRows(
     client: PoolClient,
     [ws, ds, userId]: readonly [ws: string, ds: string, userId: string],
+    types: ReadonlyMap<string, string>,
     query: ValidatedViewRowsQuery,
   ): Promise<ListRowsResult> {
     const compiled = buildViewRowsSql(ws, ds, query, userId);
     const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
     return toListRowsResult(
-      res.rows.map((row) => toRowDto(row)),
+      res.rows.map((row) => toRowDto(row, types)),
       query.page,
     );
   }
@@ -473,8 +492,9 @@ export function createPostgresDatabaseRowsStore(
   async function visibleRow(
     client: PoolClient,
     [ws, ds, rowId, userId]: readonly [ws: string, ds: string, rowId: string, userId: string],
+    sql: string = SELECT_ROW_SQL,
   ): Promise<DbRow> {
-    const found = await client.query<RowWithChain>(SELECT_ROW_SQL, [ws, ds, rowId, userId]);
+    const found = await client.query<RowWithChain>(sql, [ws, ds, rowId, userId]);
     const row = found.rows[0];
     if (row === undefined || pageLevelOf(row.page_chain, userId) === 'none')
       throw new NotNoteError('row_not_found', 'Row not found');
@@ -485,20 +505,24 @@ export function createPostgresDatabaseRowsStore(
   async function insertRow(
     client: PoolClient,
     [ws, ds]: readonly [ws: string, ds: string],
+    types: ReadonlyMap<string, string>,
     { values, pageTitle }: ValidatedRowValues,
   ): Promise<DatabaseRowDto> {
     const page = await client.query<DbRow>(INSERT_ROW_PAGE_SQL, [ws, pageTitle]);
     const params = [ws, ds, oneId(page.rows), JSON.stringify(values)];
-    return toRowDto((await client.query<DbRow>(INSERT_DATABASE_ROW_SQL, params)).rows[0]);
+    const sql = returningTimes(INSERT_DATABASE_ROW_SQL, types);
+    return toRowDto((await client.query<DbRow>(sql, params)).rows[0], types);
   }
 
   async function storeRowChange(
     client: PoolClient,
     [ws, ds, rowId]: readonly [ws: string, ds: string, rowId: string],
+    types: ReadonlyMap<string, string>,
     { values, pageTitle }: RowChange,
   ): Promise<DatabaseRowDto> {
     const params = [ws, ds, rowId, JSON.stringify(values)];
-    const updated = toRowDto((await client.query<DbRow>(UPDATE_ROW_VALUES_SQL, params)).rows[0]);
+    const sql = returningTimes(UPDATE_ROW_VALUES_SQL, types);
+    const updated = toRowDto((await client.query<DbRow>(sql, params)).rows[0], types);
     if (pageTitle !== undefined)
       await client.query(SYNC_ROW_PAGE_TITLE_SQL, [ws, updated.pageId, pageTitle]);
     return updated;
@@ -600,7 +624,7 @@ export function createPostgresDatabaseRowsStore(
         const types = await dsProps(client, [ws, ds, userId], 'edit');
         const valid = validateRowValues(values, types);
         await storeNewOptions(client, [ws, ds, userId], types, [valid.values]);
-        return insertRow(client, [ws, ds], valid);
+        return insertRow(client, [ws, ds], types, valid);
       });
     },
 
@@ -616,7 +640,7 @@ export function createPostgresDatabaseRowsStore(
         requireNoCopyOptions(body);
         const copy = copyRowValues(original.values, types);
         await storeNewOptions(client, [ws, ds, userId], types, [copy.values]);
-        return insertRow(client, [ws, ds], copy);
+        return insertRow(client, [ws, ds], types, copy);
       });
     },
 
@@ -631,7 +655,8 @@ export function createPostgresDatabaseRowsStore(
         const newValues = validatedItems.map((item) => item.values);
         await storeNewOptions(client, [ws, ds, userId], types, newValues);
         const created: DatabaseRowDto[] = [];
-        for (const valid of validatedItems) created.push(await insertRow(client, [ws, ds], valid));
+        for (const valid of validatedItems)
+          created.push(await insertRow(client, [ws, ds], types, valid));
         return created;
       });
     },
@@ -651,7 +676,7 @@ export function createPostgresDatabaseRowsStore(
         const patch = parseRowPatchBody(body);
         const change = mergeRowPatch(currentRow.values, patch, types);
         await storeNewOptions(client, [ws, ds, userId], types, [patch]);
-        return storeRowChange(client, [ws, ds, rid], change);
+        return storeRowChange(client, [ws, ds, rid], types, change);
       });
     },
 
@@ -675,7 +700,7 @@ export function createPostgresDatabaseRowsStore(
         await storeNewOptions(client, [ws, ds, userId], types, patches);
         const updated: DatabaseRowDto[] = [];
         for (const { rowId, change } of changes)
-          updated.push(await storeRowChange(client, [ws, ds, rowId], change));
+          updated.push(await storeRowChange(client, [ws, ds, rowId], types, change));
         return updated;
       });
     },
@@ -733,8 +758,9 @@ export function createPostgresDatabaseRowsStore(
       const rid = requireUuid(rowId, 'invalid_body', 'Row ID');
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
-        await dsProps(client, [ws, ds, userId], 'read');
-        return toRowDto(await visibleRow(client, [ws, ds, rid, userId]));
+        const types = await dsProps(client, [ws, ds, userId], 'read');
+        const sql = hasTimeColumns(types) ? SELECT_ROW_WITH_TIMES_SQL : SELECT_ROW_SQL;
+        return toRowDto(await visibleRow(client, [ws, ds, rid, userId], sql), types);
       });
     },
 
@@ -748,7 +774,7 @@ export function createPostgresDatabaseRowsStore(
         const compiled = buildListRowsSql(ws, ds, validated, userId);
         const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
         return toListRowsResult(
-          res.rows.map((row) => toRowDto(row)),
+          res.rows.map((row) => toRowDto(row, types)),
           validated.page,
         );
       });
@@ -853,7 +879,7 @@ export function createPostgresDatabaseRowsStore(
         await member(client, ws, userId);
         const types = await dsProps(client, [ws, ds, userId], 'read');
         const query = await storedQuery(client, [ws, ds, vid], types, page);
-        const result = await readRows(client, [ws, ds, userId], query);
+        const result = await readRows(client, [ws, ds, userId], types, query);
         return query.page === undefined ? result.rows : result;
       });
     },
@@ -864,7 +890,7 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
         const types = await dsProps(client, [ws, ds, userId], 'read');
-        return readRows(client, [ws, ds, userId], validateRowsQuery(types, query));
+        return readRows(client, [ws, ds, userId], types, validateRowsQuery(types, query));
       });
     },
 
