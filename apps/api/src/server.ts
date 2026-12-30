@@ -36,9 +36,11 @@ import {
 import { createPostgresDatabaseRowsStore } from './postgres-database-rows-store.js';
 import { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
 import { createPostgresWorkspacePageStore } from './postgres-store.js';
+import { parsePageAppearance } from './page-features.js';
 import { assertPageUpdateAccess, isAccessLevel } from './page-grants.js';
 import {
   isUuid,
+  EMPTY_PAGE_PATCH_MESSAGE,
   INVALID_TITLE_MESSAGE,
   INVALID_WORKSPACE_MESSAGE,
   isValidTitle,
@@ -92,6 +94,8 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   title_property_required: 409,
   manager_required: 409,
   database_not_found: 404,
+  page_not_in_trash: 409,
+  row_page_not_trashable: 409,
 };
 
 type RouteShape =
@@ -102,6 +106,12 @@ type RouteShape =
   | 'search'
   | 'pageUpdates'
   | 'pageBreadcrumbs'
+  | 'pageTrash'
+  | 'pageRestore'
+  | 'workspaceTrash'
+  | 'favorites'
+  | 'favorite'
+  | 'favoritesOrder'
   | 'pageGrants'
   | 'pageGrant'
   | 'workspaceDatabases'
@@ -617,6 +627,41 @@ function matchRoute(pathname: string): MatchedRoute | null {
       methods: ['POST'],
     };
   }
+  const trashMatch = /^\/v1\/workspaces\/([^/]+)\/trash$/.exec(pathname);
+  if (trashMatch?.[1] !== undefined) {
+    return { shape: 'workspaceTrash', param: trashMatch[1], allow: 'GET', methods: ['GET'] };
+  }
+  const favoritesMatch = /^\/v1\/workspaces\/([^/]+)\/favorites$/.exec(pathname);
+  if (favoritesMatch?.[1] !== undefined) {
+    return { shape: 'favorites', param: favoritesMatch[1], allow: 'GET', methods: ['GET'] };
+  }
+  const favoritesOrderMatch = /^\/v1\/workspaces\/([^/]+)\/favorites-order$/.exec(pathname);
+  if (favoritesOrderMatch?.[1] !== undefined) {
+    return {
+      shape: 'favoritesOrder',
+      param: favoritesOrderMatch[1],
+      allow: 'PUT',
+      methods: ['PUT'],
+    };
+  }
+  const favoriteMatch = /^\/v1\/workspaces\/([^/]+)\/favorites\/([^/]+)$/.exec(pathname);
+  if (favoriteMatch?.[1] !== undefined && favoriteMatch[2] !== undefined) {
+    return {
+      shape: 'favorite',
+      param: favoriteMatch[1],
+      secondParam: favoriteMatch[2],
+      allow: 'PUT, DELETE',
+      methods: ['PUT', 'DELETE'],
+    };
+  }
+  const pageTrashMatch = /^\/v1\/pages\/([^/]+)\/trash$/.exec(pathname);
+  if (pageTrashMatch?.[1] !== undefined) {
+    return { shape: 'pageTrash', param: pageTrashMatch[1], allow: 'POST', methods: ['POST'] };
+  }
+  const pageRestoreMatch = /^\/v1\/pages\/([^/]+)\/restore$/.exec(pathname);
+  if (pageRestoreMatch?.[1] !== undefined) {
+    return { shape: 'pageRestore', param: pageRestoreMatch[1], allow: 'POST', methods: ['POST'] };
+  }
   const pageMatch = /^\/v1\/pages\/([^/]+)$/.exec(pathname);
   if (pageMatch?.[1] !== undefined) {
     return {
@@ -732,21 +777,23 @@ function parseCreatePageBody(body: Record<string, unknown>): CreatePageInput {
   if (!Object.hasOwn(body, 'title') || !isValidTitle(body['title'])) {
     throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
   }
+  const appearance = parsePageAppearance(body);
   const rawParent = body['parentId'];
   if (rawParent === undefined || rawParent === null) {
-    return { title: body['title'], parentId: null };
+    return { title: body['title'], parentId: null, ...appearance };
   }
   if (!isUuid(rawParent)) {
     throw new NotNoteError('invalid_body', 'parentId must be a UUID or null');
   }
-  return { title: body['title'], parentId: rawParent.toLowerCase() };
+  return { title: body['title'], parentId: rawParent.toLowerCase(), ...appearance };
 }
 
 function parseUpdatePageBody(body: Record<string, unknown>): UpdatePageInput {
   const hasTitle = Object.hasOwn(body, 'title');
   const hasParent = Object.hasOwn(body, 'parentId');
-  if (!hasTitle && !hasParent) {
-    throw new NotNoteError('invalid_body', 'At least one of title or parentId is required');
+  const appearance = parsePageAppearance(body);
+  if (!hasTitle && !hasParent && Object.keys(appearance).length === 0) {
+    throw new NotNoteError('invalid_body', EMPTY_PAGE_PATCH_MESSAGE);
   }
   if (hasTitle && !isValidTitle(body['title'])) {
     throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
@@ -759,7 +806,19 @@ function parseUpdatePageBody(body: Record<string, unknown>): UpdatePageInput {
     ...(hasParent
       ? { parentId: body['parentId'] === null ? null : (body['parentId'] as string).toLowerCase() }
       : {}),
+    ...appearance,
   };
+}
+
+/**
+ * Whether a DELETE is meant for a page in the trash. Without it a client with an old page list could
+ * delete a whole subtree for good that somebody else has put in the trash in the meantime.
+ */
+function parsePermanent(searchParams: URLSearchParams): boolean {
+  const raw = searchParams.get('permanent');
+  if (raw !== null && raw !== 'true')
+    throw new NotNoteError('invalid_query', "permanent must be 'true' when present");
+  return raw === 'true';
 }
 
 function parseSearchQuery(searchParams: URLSearchParams): string {
@@ -850,6 +909,12 @@ function sendJson(
   extraHeaders: Readonly<Record<string, string>> = {},
 ): void {
   sendJsonBody(response, status, JSON.stringify(value), extraHeaders);
+}
+
+function sendNoContent(response: ServerResponse): void {
+  response.statusCode = 204;
+  response.setHeader('cache-control', 'no-store');
+  response.end();
 }
 
 function sendErrorEnvelope(
@@ -1688,13 +1753,77 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         sendJson(response, 200, granted);
         return;
       }
+
+      if (route.shape === 'workspaceTrash') {
+        request.resume();
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        if (store.listTrash === undefined)
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        sendJson(response, 200, { pages: await store.listTrash(userId, workspaceId) });
+        return;
+      }
+
+      if (route.shape === 'favorites') {
+        request.resume();
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        if (store.listFavorites === undefined)
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        sendJson(response, 200, { favorites: await store.listFavorites(userId, workspaceId) });
+        return;
+      }
+
+      if (route.shape === 'favorite') {
+        // Neither method takes a body.
+        request.resume();
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const favoriteId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
+        if (store.addFavorite === undefined || store.removeFavorite === undefined)
+          throw new NotNoteError('page_not_found', 'Page not found');
+        if (method === 'PUT') await store.addFavorite(userId, workspaceId, favoriteId);
+        else await store.removeFavorite(userId, workspaceId, favoriteId);
+        sendNoContent(response);
+        return;
+      }
+
+      if (route.shape === 'favoritesOrder') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const body = await readJsonObject(request);
+        if (store.reorderFavorites === undefined)
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        const favorites = await store.reorderFavorites(userId, workspaceId, body);
+        sendJson(response, 200, { favorites });
+        return;
+      }
+
       const pageId = decodeRouteParam(route.param ?? '', 'invalid_page_id');
+      if (route.shape === 'pageTrash') {
+        request.resume();
+        if (store.trashPage === undefined)
+          throw new NotNoteError('page_not_found', 'Page not found');
+        await store.trashPage(userId, pageId);
+        sendNoContent(response);
+        return;
+      }
+
+      if (route.shape === 'pageRestore') {
+        request.resume();
+        if (store.restorePage === undefined)
+          throw new NotNoteError('page_not_found', 'Page not found');
+        sendJson(response, 200, await store.restorePage(userId, pageId));
+        return;
+      }
+
       if (method === 'DELETE') {
         request.resume();
-        await store.deletePage(userId, pageId);
-        response.statusCode = 204;
-        response.setHeader('cache-control', 'no-store');
-        response.end();
+        const searchParams = new URL(request.url ?? '/', 'http://localhost').searchParams;
+        if (parsePermanent(searchParams)) {
+          if (store.deleteTrashedPage === undefined)
+            throw new NotNoteError('page_not_found', 'Page not found');
+          await store.deleteTrashedPage(userId, pageId);
+        } else {
+          await store.deletePage(userId, pageId);
+        }
+        sendNoContent(response);
         return;
       }
       const body = await readJsonObject(request);

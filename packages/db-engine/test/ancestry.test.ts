@@ -295,7 +295,9 @@ describe('listAncestorIds', () => {
     const query = data[0];
     expect(query).toBeDefined();
     if (query === undefined) throw new Error('Expected one data SELECT query');
-    expect(query.text).toBe('SELECT id, parent_id FROM pages WHERE workspace_id = $1');
+    expect(query.text).toBe(
+      'SELECT id, parent_id FROM pages WHERE workspace_id = $1 AND pages.trash_root_id IS NULL',
+    );
     expect(query.text.trim().toUpperCase().startsWith('SELECT')).toBe(true);
     expect(query.text.toUpperCase()).not.toContain('INSERT');
     expect(query.text.toUpperCase()).not.toContain('UPDATE');

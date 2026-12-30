@@ -1,10 +1,11 @@
 import { NotNoteError } from '@notnote/shared';
 import type { Pool } from 'pg';
 import type { ClosurePageNode } from './closure-audit.js';
+import { livePageSql } from './page-trash.js';
 import { withWorkspaceTransaction } from './tenant-transaction.js';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const READ_PAGES_SQL = 'SELECT id, parent_id FROM pages WHERE workspace_id = $1';
+const READ_PAGES_SQL = `SELECT id, parent_id FROM pages WHERE workspace_id = $1 AND ${livePageSql('pages')}`;
 
 function isNonEmptyId(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
@@ -94,7 +95,7 @@ export function traceAncestorIds(
  * Validates UUID format of `workspaceId` and `pageId` before any DB call
  * (`NotNoteError('invalid_body', ...)`), then inside one `withWorkspaceTransaction`
  * runs a single bound `SELECT` on `client` (`workspace_id = $1` with `[wsLower]`).
- * If `pageId` is not among the RLS-visible rows (missing or cross-workspace), throws
+ * If `pageId` is not among the RLS-visible rows (missing, cross-workspace or in the trash), throws
  * non-disclosing `NotNoteError('page_not_found', 'Page not found')`. Returns lowercase
  * ancestor UUID strings root-first; a root page returns `[]`. Never writes.
  */

@@ -1,3 +1,4 @@
+import { livePageSql } from '@notnote/db-engine';
 import { ACCESS_LEVELS, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import { MAX_PAGE_TITLE_LENGTH, isUuid } from './repository.js';
@@ -1435,6 +1436,8 @@ function sortFragment(sort: ListRowsSort, bind: (v: unknown) => string): string 
  * Without a `none` grant there is nothing to visit, and otherwise each denied page costs one index
  * lookup. `OFFSET 0` and `unnest(ARRAY(...))` are there to keep it that way: the planner guesses far
  * too many rows for a recursive query, and would then read all pages again for every level of the tree.
+ *
+ * The row pages in the trash are left out in the same way, whatever grants they have.
  */
 function visibleRowSql(reader: string): string {
   const withoutOwnGrant = (page: string): string =>
@@ -1442,7 +1445,7 @@ function visibleRowSql(reader: string): string {
   const deniedPages = `SELECT g.page_id FROM grants g WHERE g.workspace_id = $1 AND g.user_id = ${reader} AND g.level = 'none' AND g.page_id IS NOT NULL`;
   const deniedDatabases = `SELECT dr.page_id FROM grants dg JOIN data_sources ds ON ds.workspace_id = $1 AND ds.database_id = dg.database_id JOIN rows dr ON dr.workspace_id = $1 AND dr.data_source_id = ds.id WHERE dg.workspace_id = $1 AND dg.user_id = ${reader} AND dg.level = 'none' AND EXISTS (SELECT 1 FROM pages c WHERE c.workspace_id = $1 AND c.parent_id = dr.page_id) AND ${withoutOwnGrant('dr.page_id')}`;
   const children = `SELECT p.id FROM pages p WHERE p.workspace_id = $1 AND p.parent_id = d.id AND ${withoutOwnGrant('p.id')} OFFSET 0`;
-  return ` AND r.page_id NOT IN (SELECT unnest(ARRAY(WITH RECURSIVE denied (id) AS (SELECT unnest(ARRAY(${deniedPages} UNION ALL ${deniedDatabases})) UNION SELECT c.id FROM denied d CROSS JOIN LATERAL (${children}) c) SELECT id FROM denied)))`;
+  return ` AND r.page_id NOT IN (SELECT unnest(ARRAY(WITH RECURSIVE denied (id) AS (SELECT unnest(ARRAY(${deniedPages} UNION ALL ${deniedDatabases})) UNION SELECT c.id FROM denied d CROSS JOIN LATERAL (${children}) c) SELECT id FROM denied UNION ALL SELECT t.id FROM pages t WHERE t.workspace_id = $1 AND t.kind = 'database_row' AND NOT (${livePageSql('t')}))))`;
 }
 
 /** Binds `limit + 1` (the extra row only tells that more exist) and `offset`. */

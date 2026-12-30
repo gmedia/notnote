@@ -106,7 +106,8 @@ async function listIds(ctx: Ctx, user: string, ws = W_A) {
   const r = await api(ctx, user, 'GET', `/v1/workspaces/${ws}/pages`);
   expect(r.status).toBe(200);
   const arr = r.json() as PageDto[];
-  for (const p of arr) expect(Object.keys(p).sort()).toEqual(['id', 'kind', 'parentId', 'title']);
+  for (const p of arr)
+    expect(Object.keys(p).sort()).toEqual(['cover', 'icon', 'id', 'kind', 'parentId', 'title']);
   return arr.map((p) => p.id);
 }
 const hasAll = (list: readonly string[], ids: readonly string[]) =>
@@ -261,7 +262,7 @@ describe('page grants', () => {
     const made = await postUnder(ctx, U_B);
     expect(made.status).toBe(201);
     const npDto = made.json() as PageDto;
-    expect(Object.keys(npDto).sort()).toEqual(['id', 'kind', 'parentId', 'title']);
+    expect(Object.keys(npDto).sort()).toEqual(['cover', 'icon', 'id', 'kind', 'parentId', 'title']);
     const np = npDto.id;
     await ok(postUnder(ctx, U_B2, ctx.R), 201);
     await ok(patch(ctx, U_B, np, { title: 'renamed' }), 200);

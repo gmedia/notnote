@@ -195,7 +195,7 @@ describe('page CRUD, tree moves, cycles, and deletion', () => {
     const base = `/v1/workspaces/${ws.id}/pages`;
 
     const root1 = await createPage(ctx, 'alice', ws.id, 'Root 1');
-    expectExactKeys(root1, ['id', 'title', 'parentId', 'kind']);
+    expectExactKeys(root1, ['id', 'title', 'parentId', 'kind', 'icon', 'cover']);
     expect(root1.kind).toBe('page');
     expect(root1.parentId).toBeNull();
 
@@ -224,7 +224,7 @@ describe('page CRUD, tree moves, cycles, and deletion', () => {
       (forged.json() as { id: string }).id,
     ]);
     for (const item of items) {
-      expectExactKeys(item, ['id', 'title', 'parentId', 'kind']);
+      expectExactKeys(item, ['id', 'title', 'parentId', 'kind', 'icon', 'cover']);
     }
 
     const rename = await api(ctx, 'alice', 'PATCH', `/v1/pages/${child.id}`, { title: 'Renamed' });
