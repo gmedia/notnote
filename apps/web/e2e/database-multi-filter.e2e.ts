@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
+import { chooseWorkspace, openDatabases, switchStubUser } from './shell-helpers.ts';
 
 const ROW_COUNT = 250;
 const BULK_LIMIT = 50;
@@ -182,14 +183,10 @@ async function openTable(page: Page) {
     },
   };
   await page.goto('/');
-  const switcher = page.locator('#workspace-switcher');
-  const switchUser = async (subject: string): Promise<void> => {
-    await page.getByLabel('Stub user subject').fill(subject);
-    await page.getByRole('button', { name: 'Switch user', exact: true }).click();
-  };
+  const switchUser = (subject: string): Promise<void> => switchStubUser(page, subject);
   const openWorkspace = async (id = wsId): Promise<void> => {
-    await expect(switcher.locator(`option[value="${id}"]`)).toHaveCount(1);
-    await switcher.selectOption(id);
+    await chooseWorkspace(page, id);
+    await openDatabases(page);
   };
   const openDatabase = async (id = dataSourceId): Promise<void> => {
     await expect(ui.database.locator(`option[value="${id}"]`)).toHaveCount(1);

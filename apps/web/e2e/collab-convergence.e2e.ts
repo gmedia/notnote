@@ -3,6 +3,12 @@ import type { BrowserContext, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl, webOrigin } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  expectWorkspace,
+  switchStubUser,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 const USER_A_ID = 'fb197f7b-e3bd-8f8a-a050-9efd778686b4';
 const USER_B_ID = '9e777c17-80a7-8b22-adae-a4354792f031';
@@ -42,16 +48,15 @@ async function openSharedPage(
   waitForCollabOpen = true,
 ): Promise<void> {
   await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
-  await page.getByLabel('Stub user subject').fill(subject);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, subject);
   await expect(page.getByLabel('Stub user subject')).toHaveValue(subject);
   await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
 
   const switcher = page.locator('#workspace-switcher');
   await expect(switcher).toBeVisible();
-  await expect(switcher.locator(`option[value="${workspaceId}"]`)).toHaveCount(1);
-  await switcher.selectOption(workspaceId);
-  await expect(switcher).toHaveValue(workspaceId);
+  await expect(workspaceOption(page, workspaceId)).toHaveCount(1);
+  await chooseWorkspace(page, workspaceId);
+  await expectWorkspace(page, workspaceId);
   await expect(page.locator('[data-state="pages-loading"]')).toHaveCount(0);
 
   const treeItem = page.locator(`#treeitem-${pageId}`);

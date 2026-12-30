@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
+import { chooseWorkspace } from './shell-helpers.ts';
 
 const ALICE = { authorization: 'Bearer stub:alice' };
 const UPDATES = /\/v1\/workspaces\/[^/]+\/pages\/[^/]+\/updates/;
@@ -22,7 +23,7 @@ const textOf = (page: Page): Promise<string> =>
     .evaluate((editor) => [...editor.children].map((block) => block.textContent).join('\n'));
 
 async function open(page: Page, workspaceId: string, pageId: string): Promise<void> {
-  await page.locator('#workspace-switcher').selectOption(workspaceId);
+  await chooseWorkspace(page, workspaceId);
   await page.locator(`#treeitem-${pageId}`).click();
   await expect(page.getByTestId('content-status')).toHaveAttribute('data-state', 'ready');
 }

@@ -1,6 +1,13 @@
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
+import {
+  chooseWorkspace,
+  expectWorkspace,
+  selectedWorkspaceName,
+  switchStubUser,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -24,14 +31,18 @@ async function seed(
   return body['id'];
 }
 
+async function openRenameForm(page: Page): Promise<void> {
+  await page.locator('#workspace-switcher').click();
+  await page.getByRole('menuitem', { name: 'Rename workspace', exact: true }).click();
+  await expect(page.getByRole('form', { name: 'Rename workspace', exact: true })).toBeVisible();
+}
+
 async function openWorkspace(page: Page, subject: string, workspaceId: string): Promise<void> {
   await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
-  await page.getByLabel('Stub user subject').fill(subject);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
-  const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator(`option[value="${workspaceId}"]`)).toHaveCount(1);
-  await switcher.selectOption(workspaceId);
-  await expect(switcher).toHaveValue(workspaceId);
+  await switchStubUser(page, subject);
+  await expect(workspaceOption(page, workspaceId)).toHaveCount(1);
+  await chooseWorkspace(page, workspaceId);
+  await expectWorkspace(page, workspaceId);
   await expect(page.getByRole('tree')).toBeVisible();
 }
 
@@ -73,16 +84,21 @@ test('rename the selected workspace, keep the selected page and persist after re
   await treeItem.click();
   await expect(treeItem).toHaveAttribute('aria-selected', 'true');
 
+  await openRenameForm(page);
   const form = page.getByRole('form', { name: 'Rename workspace', exact: true });
-  const input = form.getByLabel('Workspace name', { exact: true });
+  // The dialog closes after a rename; its field stays in the page.
+  const input = page.locator(
+    'form[aria-label="Rename workspace"] input[aria-label="Workspace name"]',
+  );
   await expect(input).toHaveValue(oldName);
   await input.fill(`  ${newName}  `);
   await form.getByRole('button', { name: 'Rename workspace', exact: true }).click();
 
-  const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator('option:checked')).toHaveText(newName);
-  await expect(switcher).toHaveValue(workspaceId);
-  await expect(switcher.locator(`option[value="${otherId}"]`)).toHaveText(`Other ${runId}`);
+  await expect(selectedWorkspaceName(page)).toHaveText(newName);
+  await expectWorkspace(page, workspaceId);
+  await expect(workspaceOption(page, otherId).locator('.nn-workspace-name')).toHaveText(
+    `Other ${runId}`,
+  );
   await expect(input).toHaveValue(newName);
   await expect(treeItem).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('[data-state="mutation-error"]')).toHaveCount(0);
@@ -90,7 +106,7 @@ test('rename the selected workspace, keep the selected page and persist after re
 
   await page.reload();
   await openWorkspace(page, subject, workspaceId);
-  await expect(switcher.locator('option:checked')).toHaveText(newName);
+  await expect(selectedWorkspaceName(page)).toHaveText(newName);
   await expect(input).toHaveValue(newName);
 });
 
@@ -115,6 +131,7 @@ test('blank name sends nothing, API error keeps the draft, workspace switch rese
 
   await page.goto('/');
   await openWorkspace(page, subject, firstId);
+  await openRenameForm(page);
   const form = page.getByRole('form', { name: 'Rename workspace', exact: true });
   const input = form.getByLabel('Workspace name', { exact: true });
   const submit = form.getByRole('button', { name: 'Rename workspace', exact: true });
@@ -135,10 +152,10 @@ test('blank name sends nothing, API error keeps the draft, workspace switch rese
   await expect(page.locator('[data-state="mutation-error"]')).toHaveText('Name was rejected');
   await expect(input).toHaveValue('Rejected name');
   await expect(form.getByRole('alert')).toHaveCount(0);
-  const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator('option:checked')).toHaveText(`First ${runId}`);
+  await expect(selectedWorkspaceName(page)).toHaveText(`First ${runId}`);
   expect(renames).toHaveLength(1);
 
-  await switcher.selectOption(secondId);
+  await chooseWorkspace(page, secondId);
+  await openRenameForm(page);
   await expect(input).toHaveValue(`Second ${runId}`);
 });

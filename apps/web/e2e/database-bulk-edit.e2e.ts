@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
+import { chooseWorkspace, openDatabases, switchStubUser } from './shell-helpers.ts';
 
 const BULK_LIMIT = 50;
 const PROPERTIES = [
@@ -105,7 +106,6 @@ async function openTable(page: Page, rowCount: number, more: typeof MORE_COLUMNS
   const button = (name: string) => panel.getByRole('button', { name, exact: true });
   const control = (name: string) => panel.getByLabel(name, { exact: true });
   const database = panel.locator('#database-select');
-  const switcher = page.locator('#workspace-switcher');
   const ui = {
     wsId,
     path,
@@ -134,12 +134,11 @@ async function openTable(page: Page, rowCount: number, more: typeof MORE_COLUMNS
       return found;
     },
     switchUser: async (subject: string): Promise<void> => {
-      await page.getByLabel('Stub user subject').fill(subject);
-      await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+      await switchStubUser(page, subject);
     },
     openWorkspace: async (id = wsId): Promise<void> => {
-      await expect(switcher.locator(`option[value="${id}"]`)).toHaveCount(1);
-      await switcher.selectOption(id);
+      await chooseWorkspace(page, id);
+      await openDatabases(page);
     },
     openDatabase: async (id = dataSourceId): Promise<void> => {
       await expect(database.locator(`option[value="${id}"]`)).toHaveCount(1);

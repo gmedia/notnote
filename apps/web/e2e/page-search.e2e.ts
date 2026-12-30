@@ -3,35 +3,44 @@ import type { APIRequestContext, Page, Route } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  expectOtherWorkspace,
+  expectWorkspace,
+  openSearch,
+  openWorkspaceForm,
+  selectedWorkspaceId,
+  switchStubUser,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 const auth = (subject: string) => ({ authorization: `Bearer stub:${subject}` });
 
 async function switchUser(page: Page, subject: string): Promise<void> {
-  await page.getByLabel('Stub user subject').fill(subject);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, subject);
   await expect(page.getByLabel('Stub user subject')).toHaveValue(subject);
 }
 
 async function createWorkspace(page: Page, name: string, slug: string): Promise<string> {
   const switcher = page.locator('#workspace-switcher');
   const nameInput = page.getByLabel('New workspace name');
-  await expect(nameInput).toBeVisible();
-  const prev = (await switcher.count()) === 1 ? await switcher.inputValue() : '';
+  await openWorkspaceForm(page);
+  const prev = (await switcher.count()) === 1 ? await selectedWorkspaceId(page) : '';
   await nameInput.fill(name);
   await page.getByLabel('New workspace slug').fill(slug);
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click();
   await expect(switcher).toBeVisible();
-  await expect(switcher).not.toHaveValue(prev);
+  await expectOtherWorkspace(page, prev);
   await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
   await expect(page.locator('[data-state="mutation-error"]')).toHaveCount(0);
-  return switcher.inputValue();
+  return selectedWorkspaceId(page);
 }
 
 async function selectWorkspace(page: Page, workspaceId: string): Promise<void> {
   const switcher = page.locator('#workspace-switcher');
   await expect(switcher).toBeVisible();
-  await switcher.selectOption(workspaceId);
-  await expect(switcher).toHaveValue(workspaceId);
+  await chooseWorkspace(page, workspaceId);
+  await expectWorkspace(page, workspaceId);
   await expect(page.locator('[data-state="pages-loading"]')).toHaveCount(0);
 }
 
@@ -147,9 +156,10 @@ test('workspace page search selects visible pages and hides none-granted titles 
   const input = page.getByTestId('page-search-input');
   const status = page.getByTestId('page-search-status');
   const results = page.getByTestId('page-search-results');
-  await expect(searchSection).toBeVisible();
   await expect(page.locator('section[aria-label="Page content"]')).toHaveCount(0);
 
+  await openSearch(page);
+  await expect(searchSection).toBeVisible();
   await input.fill('publicroadmap');
   await searchSection.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(results).toContainText('PublicRoadmapPage', { timeout: 15_000 });
@@ -173,6 +183,7 @@ test('workspace page search selects visible pages and hides none-granted titles 
   await expect(page.locator('section[aria-label="Page content"]')).toHaveCount(0);
   await expect(input).toHaveValue('');
 
+  await openSearch(page);
   await input.fill('SecretConfidential');
   await input.press('Enter');
   await expect(status).toHaveAttribute('data-state', 'done', { timeout: 15_000 });
@@ -226,8 +237,8 @@ test('switching workspace clears search synchronously and ignores late prior-wor
   await createPageViaApi(request, workspaceTwoId, subjectA, titleTwo);
 
   const switcher = page.locator('#workspace-switcher');
-  await expect(switcher.locator(`option[value="${workspaceOneId}"]`)).toHaveCount(1);
-  await expect(switcher.locator(`option[value="${workspaceTwoId}"]`)).toHaveCount(1);
+  await expect(workspaceOption(page, workspaceOneId)).toHaveCount(1);
+  await expect(workspaceOption(page, workspaceTwoId)).toHaveCount(1);
   await selectWorkspace(page, workspaceOneId);
   await expect(page.locator(`#treeitem-${pageOneId}`)).toBeVisible({ timeout: 15_000 });
 
@@ -236,6 +247,7 @@ test('switching workspace clears search synchronously and ignores late prior-wor
   const status = page.getByTestId('page-search-status');
   const results = page.getByTestId('page-search-results');
 
+  await openSearch(page);
   await input.fill('AlphaOnly');
   await searchSection.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(status).toHaveAttribute('data-state', 'done', { timeout: 15_000 });
@@ -247,12 +259,12 @@ test('switching workspace clears search synchronously and ignores late prior-wor
     ({ wsTwo, forbiddenTitle }) => {
       const leaks: string[] = [];
       const audit = (): void => {
-        const currentSwitcher = document.querySelector<HTMLSelectElement>('#workspace-switcher');
+        const currentSwitcher = document.querySelector('#workspace-switcher');
         const currentResults = document.querySelector('[data-testid="page-search-results"]');
         const currentInput = document.querySelector<HTMLInputElement>(
           '[data-testid="page-search-input"]',
         );
-        if (currentSwitcher === null || currentSwitcher.value !== wsTwo) return;
+        if (currentSwitcher?.getAttribute('data-workspace-id') !== wsTwo) return;
         if (
           currentResults !== null &&
           currentResults.textContent !== null &&
@@ -280,8 +292,8 @@ test('switching workspace clears search synchronously and ignores late prior-wor
     { wsTwo: workspaceTwoId, forbiddenTitle: titleOne },
   );
 
-  await switcher.selectOption(workspaceTwoId);
-  await expect(switcher).toHaveValue(workspaceTwoId);
+  await chooseWorkspace(page, workspaceTwoId);
+  await expectWorkspace(page, workspaceTwoId);
   await expect(input).toHaveValue('');
   await expect(results).toHaveText('');
   await expect(status).toHaveAttribute('data-state', 'idle');
@@ -322,13 +334,14 @@ test('switching workspace clears search synchronously and ignores late prior-wor
   await page.route((url) => url.pathname === searchPath, routeHandler);
 
   try {
+    await openSearch(page);
     await input.fill('AlphaOnly');
     await searchSection.getByRole('button', { name: 'Search', exact: true }).click();
     await arrived;
     await expect(status).toHaveAttribute('data-state', 'loading');
 
-    await switcher.selectOption(workspaceTwoId);
-    await expect(switcher).toHaveValue(workspaceTwoId);
+    await chooseWorkspace(page, workspaceTwoId);
+    await expectWorkspace(page, workspaceTwoId);
     await expect(input).toHaveValue('');
     await expect(results).toHaveText('');
     await expect(status).toHaveAttribute('data-state', 'idle');
@@ -349,6 +362,7 @@ test('switching workspace clears search synchronously and ignores late prior-wor
     await expect(input).toHaveValue('');
     await expect(searchSection).not.toContainText(titleOne);
 
+    await openSearch(page);
     await input.fill('BetaOnly');
     await input.press('Enter');
     await expect(status).toHaveAttribute('data-state', 'done', { timeout: 15_000 });

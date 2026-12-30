@@ -4,6 +4,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import { mountHarness, openBoardHarness, rerenderHarness } from './board-harness.ts';
+import {
+  chooseWorkspace,
+  expectWorkspace,
+  openDatabases,
+  switchStubUser,
+} from './shell-helpers.ts';
 
 const SUBJECT = 'alice';
 const AUTH_HEADERS = {
@@ -38,8 +44,7 @@ async function seedPost(path: string, body: unknown): Promise<unknown> {
 async function switchToAlice(page: Page): Promise<void> {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
-  await page.getByLabel('Stub user subject').fill(SUBJECT);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await switchStubUser(page, SUBJECT);
   await expect(page.locator('[data-state="workspaces-loading"]')).toHaveCount(0);
   await expect(
     page.locator('[data-state="workspaces-empty"], #workspace-switcher').first(),
@@ -49,10 +54,11 @@ async function switchToAlice(page: Page): Promise<void> {
 async function selectWorkspace(page: Page, workspaceId: string): Promise<void> {
   const switcher = page.locator('#workspace-switcher');
   await expect(switcher).toBeVisible();
-  await switcher.selectOption(workspaceId);
-  await expect(switcher).toHaveValue(workspaceId);
+  await chooseWorkspace(page, workspaceId);
+  await expectWorkspace(page, workspaceId);
   await expect(page.locator('[data-state="pages-loading"]')).toHaveCount(0);
   await expect(page.locator('[data-state="pages-empty"], [role="tree"]').first()).toBeVisible();
+  await openDatabases(page);
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {

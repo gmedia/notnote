@@ -1,0 +1,157 @@
+import { expect } from '@playwright/test';
+import type { Page } from '@playwright/test';
+
+/**
+ * Steps through the parts of the shell that tests share: the workspace menu, settings, search, the
+ * page tree and the page menu.
+ */
+
+/** Exists once there is a workspace. `data-workspace-id` names the selected one. */
+export const workspaceSwitcher = (page: Page) => page.locator('#workspace-switcher');
+export const workspaceOption = (page: Page, workspaceId: string) =>
+  page.locator(`[role="menuitemradio"][data-id="${workspaceId}"]`);
+export const selectedWorkspaceName = (page: Page) =>
+  page.locator('[role="menuitemradio"][aria-checked="true"] .nn-workspace-name');
+
+export async function selectedWorkspaceId(page: Page): Promise<string> {
+  const switcher = workspaceSwitcher(page);
+  if ((await switcher.count()) === 0) return '';
+  return (await switcher.getAttribute('data-workspace-id')) ?? '';
+}
+
+export async function expectWorkspace(page: Page, workspaceId: string): Promise<void> {
+  await expect(workspaceSwitcher(page)).toHaveAttribute('data-workspace-id', workspaceId);
+}
+
+export async function expectOtherWorkspace(page: Page, previousId: string): Promise<void> {
+  await expect(workspaceSwitcher(page)).toHaveAttribute(
+    'data-workspace-id',
+    new RegExp(`^(?!${previousId}$).+`),
+  );
+}
+
+export async function closeDialog(page: Page): Promise<void> {
+  const dialog = page.locator('dialog[open]');
+  if ((await dialog.count()) === 0) return;
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+}
+
+export async function chooseWorkspace(page: Page, workspaceId: string): Promise<void> {
+  await expect(workspaceOption(page, workspaceId)).toHaveCount(1);
+  await closeDialog(page);
+  await workspaceSwitcher(page).click();
+  await workspaceOption(page, workspaceId).click();
+  await expectWorkspace(page, workspaceId);
+}
+
+export async function chooseWorkspaceByName(page: Page, name: string): Promise<void> {
+  const option = page.locator('[role="menuitemradio"]').filter({ hasText: name });
+  await expect(option).toHaveCount(1);
+  const workspaceId = await option.getAttribute('data-id');
+  if (workspaceId === null) throw new Error(`Workspace ${name} has no ID`);
+  await chooseWorkspace(page, workspaceId);
+}
+
+export async function openWorkspaceForm(page: Page): Promise<void> {
+  const field = page.getByLabel('New workspace name');
+  if (await field.isVisible()) return;
+  await closeDialog(page);
+  await page.locator('.nn-workspace-trigger').click();
+  await page.getByRole('menuitem', { name: 'New workspace', exact: true }).click();
+  await expect(field).toBeVisible();
+}
+
+export async function openSettings(page: Page): Promise<void> {
+  if (await page.getByLabel('Stub user subject').isVisible()) return;
+  await closeDialog(page);
+  await page.getByRole('button', { name: 'Settings & import', exact: true }).click();
+  await expect(page.getByLabel('Stub user subject')).toBeVisible();
+}
+
+/** The settings dialog closes itself after the switch. */
+export async function switchStubUser(page: Page, subject: string): Promise<void> {
+  await openSettings(page);
+  await page.getByLabel('Stub user subject').fill(subject);
+  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+}
+
+export async function openSearch(page: Page): Promise<void> {
+  const input = page.getByTestId('page-search-input');
+  if (await input.isVisible()) return;
+  await closeDialog(page);
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(input).toBeVisible();
+}
+
+export async function openShare(page: Page): Promise<void> {
+  const trigger = page.getByRole('button', { name: 'Share', exact: true });
+  if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click();
+  await expect(page.locator('section[aria-label="Page sharing"]')).toBeVisible();
+}
+
+/** Shows the database view with nothing selected yet, or keeps the view that is already open. */
+export async function openDatabases(page: Page): Promise<void> {
+  const panel = page.locator('section[aria-label="Databases"]');
+  if (!(await panel.isVisible())) {
+    await page.getByRole('button', { name: 'New database', exact: true }).click();
+  }
+  await expect(panel).toBeVisible();
+}
+
+/** Creates a page from the sidebar and types its title in place. Returns its ID. */
+export async function createPageInShell(
+  page: Page,
+  title: string,
+  parentId: string | null = null,
+): Promise<string> {
+  const selected = page.locator('[role="treeitem"][aria-selected="true"]');
+  const previousId =
+    (await selected.count()) === 1 ? await selected.getAttribute('data-page-id') : null;
+  if (parentId === null) await page.getByTestId('new-page').click();
+  else {
+    const row = page.locator(`#treeitem-${parentId} > .nn-treeitem-row`);
+    await row.hover();
+    await row.getByRole('button', { name: 'New page inside', exact: true }).click();
+  }
+  const created = page.locator(
+    previousId === null
+      ? '[role="treeitem"][aria-selected="true"]'
+      : `[role="treeitem"][aria-selected="true"]:not([data-page-id="${previousId}"])`,
+  );
+  await expect(created).toHaveCount(1);
+  const field = page.getByLabel('Page title', { exact: true });
+  await expect(field).toBeFocused();
+  await page.keyboard.type(title);
+  await field.press('Enter');
+  await expect(created.locator('> .nn-treeitem-row .nn-page-label')).toHaveText(title);
+  const pageId = await created.getAttribute('data-page-id');
+  if (pageId === null || pageId === '') {
+    throw new Error('Created page treeitem is missing data-page-id');
+  }
+  return pageId;
+}
+
+async function choosePageOption(page: Page, name: string): Promise<void> {
+  await page.getByRole('button', { name: 'Page options', exact: true }).click();
+  await page.getByRole('menuitem', { name, exact: true }).click();
+}
+
+/** Moves the open page through the dialog. `null` is the top level. */
+export async function moveOpenPage(page: Page, parentId: string | null): Promise<void> {
+  await choosePageOption(page, 'Move to…');
+  await page.locator(`[role="option"][data-page-id="${parentId ?? ''}"]`).click();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+}
+
+export async function askToDeleteOpenPage(page: Page): Promise<void> {
+  await choosePageOption(page, 'Delete…');
+  await expect(page.getByRole('alertdialog')).toBeVisible();
+}
+
+export async function deleteOpenPage(page: Page): Promise<void> {
+  await askToDeleteOpenPage(page);
+  await page.getByRole('button', { name: 'Delete page', exact: true }).click();
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+}

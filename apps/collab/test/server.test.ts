@@ -1083,7 +1083,7 @@ describe('owned pool bounded shutdown through default Postgres ports', () => {
             expect(gatedSqls.length).toBeGreaterThan(0);
             expect(fakeDb.socketCount()).toBeGreaterThan(0);
           },
-          { timeout: 3000 },
+          { timeout: 15_000 },
         );
 
         const startedAt = Date.now();

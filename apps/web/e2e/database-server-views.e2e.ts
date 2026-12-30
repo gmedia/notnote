@@ -4,6 +4,13 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
+import {
+  chooseWorkspace,
+  expectWorkspace,
+  openDatabases,
+  switchStubUser,
+  workspaceOption,
+} from './shell-helpers.ts';
 
 const ROW_COUNT = 250;
 const BULK_LIMIT = 50;
@@ -115,14 +122,13 @@ async function openTable(page: Page) {
     }
   });
   await page.goto('/');
-  const switcher = page.locator('#workspace-switcher');
   const switchUser = async (subject: string): Promise<void> => {
-    await page.getByLabel('Stub user subject').fill(subject);
-    await page.getByRole('button', { name: 'Switch user', exact: true }).click();
+    await switchStubUser(page, subject);
   };
   const openWorkspace = async (id: string): Promise<void> => {
-    await expect(switcher.locator(`option[value="${id}"]`)).toHaveCount(1);
-    await switcher.selectOption(id);
+    await expect(workspaceOption(page, id)).toHaveCount(1);
+    await chooseWorkspace(page, id);
+    await openDatabases(page);
   };
   await switchUser('alice');
   await openWorkspace(wsId);
@@ -412,7 +418,7 @@ const SWITCHES: ReadonlyArray<
     'workspace',
     async (ui, page) => {
       await ui.openWorkspace(ui.otherWorkspaceId);
-      await expect(page.locator('#workspace-switcher')).toHaveValue(ui.otherWorkspaceId);
+      await expectWorkspace(page, ui.otherWorkspaceId);
     },
     (ui) => ui.openWorkspace(ui.wsId),
   ],
@@ -420,7 +426,7 @@ const SWITCHES: ReadonlyArray<
     'user',
     async (ui, page) => {
       await ui.switchUser('bob');
-      await expect(page.locator(`#workspace-switcher option[value="${ui.wsId}"]`)).toHaveCount(0);
+      await expect(workspaceOption(page, ui.wsId)).toHaveCount(0);
     },
     async (ui) => {
       await ui.switchUser('alice');

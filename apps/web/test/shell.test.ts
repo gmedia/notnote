@@ -315,7 +315,8 @@ describe('shell store mutations and markup', () => {
     const emptyPagesHtml = renderApp(emptyPagesStore);
     expect(emptyPagesHtml).toContain('data-state="pages-empty"');
     expect(emptyPagesHtml).toContain('No pages in this workspace');
-    expect(emptyPagesHtml).toContain('id="create-page-title"');
+    // The create form is gone; an empty workspace offers the button that makes a page at once.
+    expect(emptyPagesHtml).toContain('data-testid="new-page"');
     expect(emptyPagesHtml).not.toContain('role="tree"');
 
     const failingPagesStore = createShellStore({

@@ -46,13 +46,7 @@ export type { PageTreeProps } from './components/page-tree.js';
 export { WorkspaceSwitcher } from './components/workspace-switcher.js';
 export { RenameWorkspaceForm } from './components/rename-workspace-form.js';
 export type { RenameWorkspaceFormProps } from './components/rename-workspace-form.js';
-export {
-  CreatePageForm,
-  DeletePageForm,
-  MoveForm,
-  MovePageForm,
-  RenamePageForm,
-} from './components/page-actions.js';
+export { DeletePageForm } from './components/page-actions.js';
 export { ADD_COLUMN_TYPES, validateNewColumnDraft } from './add-column-model.js';
 export type { AddColumnType, NewColumnDraftResult } from './add-column-model.js';
 export { buildCreateDatabaseInput, buildRowsQuery } from './database-client.js';

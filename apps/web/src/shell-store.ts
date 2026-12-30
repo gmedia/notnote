@@ -19,8 +19,13 @@ export interface ShellStore {
   refreshPages(scope: PagesScope): Promise<void>;
   createWorkspace(input: { readonly name: string; readonly slug: string }): Promise<boolean>;
   renameWorkspace(workspaceId: string, name: string): Promise<boolean>;
-  createPage(input: { readonly title: string; readonly parentId: string | null }): Promise<void>;
-  renamePage(pageId: string, title: string): Promise<void>;
+  /** Resolves with the ID of the new page if it was opened, otherwise with `null`. */
+  createPage(input: {
+    readonly title: string;
+    readonly parentId: string | null;
+  }): Promise<string | null>;
+  /** Resolves with `false` if the change was refused or could not be sent. */
+  renamePage(pageId: string, title: string): Promise<boolean>;
   movePage(pageId: string, parentId: string | null): Promise<void>;
   deletePage(pageId: string): Promise<void>;
   /** Closes a page that this user may no longer read, and reloads the page list. */
@@ -40,7 +45,7 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
   let seq = 0;
   let subjectEpoch = 0;
   const listeners = new Set<() => void>();
-  const pageMutationTails = new Map<string, Promise<void>>();
+  const pageMutationTails = new Map<string, Promise<unknown>>();
   const workspaceRenameTails = new Map<string, Promise<boolean>>();
 
   const nextSeq = (): number => {
@@ -122,39 +127,51 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
     }
   };
 
+  /** Events of a request that an earlier user started must not reach the state of the next one. */
+  const currentSender = (): ((event: ShellEvent) => void) => {
+    const epoch = subjectEpoch;
+    return (event) => {
+      if (epoch === subjectEpoch) send(event);
+    };
+  };
+
+  /**
+   * One page change at a time per workspace. The state only takes the answer of the newest change, so
+   * a title saved just before another action would otherwise stay old on screen.
+   */
+  const enqueue = <T>(workspaceId: string, execute: () => Promise<T>): Promise<T> => {
+    const previous = pageMutationTails.get(workspaceId);
+    const queued = previous === undefined ? execute() : previous.then(execute, execute);
+    pageMutationTails.set(workspaceId, queued);
+    return queued.finally(() => {
+      if (pageMutationTails.get(workspaceId) === queued) pageMutationTails.delete(workspaceId);
+    });
+  };
+
   const runPageMutation = (
     kind: 'create' | 'rename' | 'move',
-    pageId: string | null,
     operation: (api: WorkspacePageApi, workspaceId: string) => Promise<PageDto>,
-  ): Promise<void> => {
+  ): Promise<PageDto | null> => {
     const workspaceId = getState().selectedWorkspaceId;
-    if (workspaceId === null) return Promise.resolve();
+    if (workspaceId === null) return Promise.resolve(null);
     const api = activeApi;
+    const sendIfCurrent = currentSender();
 
-    const execute = async (): Promise<void> => {
+    return enqueue(workspaceId, async () => {
       const mutationId = nextSeq();
-      send({ type: 'mutation/started', mutationId, workspaceId });
+      sendIfCurrent({ type: 'mutation/started', mutationId, workspaceId });
       try {
         const page = await operation(api, workspaceId);
-        send({ type: 'mutation/succeeded', mutationId, workspaceId, kind, page });
+        sendIfCurrent({ type: 'mutation/succeeded', mutationId, workspaceId, kind, page });
+        return page;
       } catch (error) {
-        send({
+        sendIfCurrent({
           type: 'mutation/failed',
           mutationId,
           workspaceId,
           message: formatRequestError(error),
         });
-      }
-    };
-
-    if (pageId === null) return execute();
-
-    const previous = pageMutationTails.get(pageId);
-    const queued = previous === undefined ? execute() : previous.then(execute, execute);
-    pageMutationTails.set(pageId, queued);
-    return queued.finally(() => {
-      if (pageMutationTails.get(pageId) === queued) {
-        pageMutationTails.delete(pageId);
+        return null;
       }
     });
   };
@@ -163,41 +180,30 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
     const { selectedWorkspaceId: workspaceId, subject } = getState();
     if (workspaceId === null) return Promise.resolve();
     const api = activeApi;
+    const sendIfCurrent = currentSender();
 
-    const execute = async (): Promise<void> => {
+    return enqueue(workspaceId, async () => {
       const mutationId = nextSeq();
-      send({ type: 'mutation/started', mutationId, workspaceId });
+      sendIfCurrent({ type: 'mutation/started', mutationId, workspaceId });
       try {
         if (api.deletePage === undefined) throw new Error('Delete is not supported');
         await api.deletePage(pageId);
         options.onPageDeleted?.({ workspaceId, pageId, subject });
-        send({ type: 'page/deleted', mutationId, workspaceId, pageId });
+        sendIfCurrent({ type: 'page/deleted', mutationId, workspaceId, pageId });
       } catch (error) {
-        send({
+        sendIfCurrent({
           type: 'mutation/failed',
           mutationId,
           workspaceId,
           message: formatRequestError(error),
         });
       }
-    };
-
-    const previous = pageMutationTails.get(pageId);
-    const queued = previous === undefined ? execute() : previous.then(execute, execute);
-    pageMutationTails.set(pageId, queued);
-    return queued.finally(() => {
-      if (pageMutationTails.get(pageId) === queued) {
-        pageMutationTails.delete(pageId);
-      }
     });
   };
 
   const renameWorkspace = (workspaceId: string, name: string): Promise<boolean> => {
     const api = activeApi;
-    const epoch = subjectEpoch;
-    const sendIfCurrent = (event: ShellEvent): void => {
-      if (epoch === subjectEpoch) send(event);
-    };
+    const sendIfCurrent = currentSender();
 
     const execute = async (): Promise<boolean> => {
       const mutationId = nextSeq();
@@ -259,14 +265,17 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
       }
     },
     renameWorkspace,
-    createPage: (input) =>
-      runPageMutation('create', null, (api, workspaceId) =>
+    createPage: async (input) => {
+      const page = await runPageMutation('create', (api, workspaceId) =>
         api.createPage(workspaceId, { title: input.title, parentId: input.parentId }),
-      ),
-    renamePage: (pageId, title) =>
-      runPageMutation('rename', pageId, (api) => api.renamePage(pageId, title)),
-    movePage: (pageId, parentId) =>
-      runPageMutation('move', pageId, (api) => api.movePage(pageId, parentId)),
+      );
+      return page !== null && getState().selectedId === page.id ? page.id : null;
+    },
+    renamePage: async (pageId, title) =>
+      (await runPageMutation('rename', (api) => api.renamePage(pageId, title))) !== null,
+    movePage: async (pageId, parentId) => {
+      await runPageMutation('move', (api) => api.movePage(pageId, parentId));
+    },
     deletePage,
     endPageAccess: async ({ workspaceId, pageId, subject }) => {
       send({ type: 'page/access-ended', workspaceId, pageId, subject });

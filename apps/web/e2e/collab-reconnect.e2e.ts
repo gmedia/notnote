@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page, WebSocketRoute } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import * as Y from 'yjs';
+import { expectWorkspace, switchStubUser } from './shell-helpers.ts';
 
 const COLLAB = /\/collab\?/;
 
@@ -39,9 +40,8 @@ async function seedAndOpen(page: Page, request: APIRequestContext): Promise<Seed
   const pageId = await post(pagesPath, { title: 'Synced page', parentId: null });
   const otherId = await post(pagesPath, { title: 'Other page', parentId: null });
   await page.goto('/');
-  await page.getByLabel('Stub user subject').fill(owner);
-  await page.getByRole('button', { name: 'Switch user', exact: true }).click();
-  await expect(page.locator('#workspace-switcher')).toHaveValue(workspaceId);
+  await switchStubUser(page, owner);
+  await expectWorkspace(page, workspaceId);
   await page.locator(`#treeitem-${pageId}`).click();
   await expect(editorOf(page)).toBeVisible();
   return { owner, updatesPath: `${pagesPath}/${pageId}/updates`, pageId, otherId };
