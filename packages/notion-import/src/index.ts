@@ -194,6 +194,8 @@ export type {
   PagePropertyMapping,
   PagePropertyValue,
 } from './page-properties.js';
+export { MAX_PAGE_COVER_LENGTH, MAX_PAGE_ICON_BYTES, readPageLook } from './page-look.js';
+export type { PageLook, PageLookLoss } from './page-look.js';
 export { fetchBlockTree } from './block-tree.js';
 export type {
   BlockTree,
@@ -260,6 +262,7 @@ export type {
   ImportIssue,
   ImportIssueKind,
   ImportIssueStep,
+  ImportLook,
   ImportProgress,
   ImportRecord,
   ImportResult,
