@@ -336,9 +336,9 @@ describe('runImport', () => {
       pagesImported: 81,
       // 29 pages with 3 blocks, 5 child pages, 5 extra blocks and 50 rows.
       blocksTotal: 147,
-      // Without 29 toggles, 5 child pages, the link to a page, the image and the placeholder.
-      blocksNative: 110,
-      blocksPlaceholder: 37,
+      // Without the link to a page and the placeholder.
+      blocksNative: 145,
+      blocksPlaceholder: 2,
       // 29 to the next page, 29 to the web, 5 child pages, 3 on page 6 and 5 in columns.
       linksTotal: 71,
       linksResolved: 70,
@@ -348,7 +348,7 @@ describe('runImport', () => {
         'column "My people", unsupported_type: people',
         'file_not_downloaded',
         'link_target_not_imported',
-        'no_editor_node: toggle',
+        'no_editor_node: link_to_page',
       ]),
       generatedAt: '2026-02-03T04:05:06.000Z',
     });
@@ -397,6 +397,10 @@ describe('runImport', () => {
     expect(pageSix).toContain(`https://www.notion.so/Gone-${compact(UNKNOWN)}`);
     expect(pageSix).toContain(`https://notnote.example/page/page-${compact(page(7))}`);
     expect(pageSix).toContain('[Row 7]');
+    const pageZero = JSON.stringify(to.objects.get(`page-${compact(page(0))}`)?.get('document'));
+    expect(pageZero).toContain(
+      JSON.stringify({ pageId: `page-${compact(page(20))}`, title: 'Page 20' }),
+    );
     expect(to.objects.get(`row-${compact(row(20))}`)?.get('value My url')).toBe(
       `https://notnote.example/page/page-${compact(page(2))}`,
     );
