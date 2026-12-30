@@ -1,13 +1,14 @@
 import { NotNoteError } from '@notnote/shared';
 import type { RichTextAnnotations, RichTextSpan } from '@notnote/shared';
 import type { MarkdownBlock } from './blocks-markdown.js';
-import { isSafeLink, sameAnnotations } from './rich-text.js';
+import { isInlineColor, isSafeLink, sameAnnotations } from './rich-text.js';
 
 export interface DocumentBlocks {
   readonly blocks: readonly MarkdownBlock[];
   /**
-   * How many nodes and marks of each type lost something: unknown ones, links that are not allowed,
-   * and every node in a table cell that is not a paragraph, because a cell only has text.
+   * How many nodes and marks of each type lost something: unknown ones, links and colors that are
+   * not allowed, mentions, because only their label is kept, and every node in a table cell that is
+   * not a paragraph, because a cell only has text.
    */
   readonly unsupported: ReadonlyMap<string, number>;
 }
@@ -76,8 +77,17 @@ const ANNOTATION_MARKS: ReadonlyMap<string, Partial<RichTextAnnotations>> = new 
 
 const TEXT_BLOCKS: ReadonlySet<string> = new Set(['paragraph', 'heading', 'codeBlock']);
 
+/** Blocks without content. The attributes hold what a reader sees. */
+const LEAF_BLOCKS: ReadonlySet<string> = new Set(['image', 'bookmark', 'file', 'childPage']);
+
 const KNOWN_BLOCKS: ReadonlySet<string> = new Set([
   ...TEXT_BLOCKS,
+  ...LEAF_BLOCKS,
+  'toggle',
+  'callout',
+  'columns',
+  'column',
+  'syncedBlock',
   'bulletList',
   'orderedList',
   'listItem',
@@ -162,8 +172,25 @@ export function documentToBlocks(document: unknown): DocumentBlocks {
       case 'taskList':
         open(content, format, out, type === 'orderedList');
         break;
+      case 'image':
+      case 'bookmark':
+      case 'file':
+      case 'childPage':
+        out.push(leafBlock(node));
+        open(content, format, out);
+        break;
+      case 'columns':
+      case 'column':
+      case 'syncedBlock': {
+        const children: MarkdownBlock[] = [];
+        out.push({ type: type === 'syncedBlock' ? 'synced_block' : type, children });
+        open(content, format, children);
+        break;
+      }
       case 'listItem':
       case 'taskItem':
+      case 'toggle':
+      case 'callout':
       case 'blockquote': {
         const { text, rest } = splitFirstParagraph(content, format, unsupported);
         const children: MarkdownBlock[] = [];
@@ -171,6 +198,11 @@ export function documentToBlocks(document: unknown): DocumentBlocks {
           out.push({ type: 'task', checked: attrs.checked === true, text, children });
         } else if (type === 'blockquote') {
           out.push({ type: 'quote', text, children });
+        } else if (type === 'toggle') {
+          out.push({ type, text, children });
+        } else if (type === 'callout') {
+          const icon = textOf(attrs.icon);
+          out.push({ type, ...(icon === '' ? {} : { icon }), text, children });
         } else {
           const itemType = frame.ordered ? 'numbered_list_item' : 'bulleted_list_item';
           out.push({ type: itemType, text, children });
@@ -211,7 +243,10 @@ function readNode(value: unknown): DocumentNode {
   if (!isRecord(value) || typeof value.type !== 'string') {
     throw invalidDocument('Every node must be an object with a type');
   }
-  const { type, text = '', attrs, marks = [], content = [] } = value;
+  const { type, attrs, marks = [], content = [] } = value;
+  // A mention has its label in an attribute, because the editor cannot change it.
+  const label = type === 'mention' && isRecord(attrs) ? textOf(attrs.label) : '';
+  const { text = label } = value;
   if (!Array.isArray(content)) throw invalidDocument('The content of a node must be a list');
   if (!Array.isArray(marks)) throw invalidDocument('The marks of a node must be a list');
   if (type === 'text' && typeof value.text !== 'string') {
@@ -224,6 +259,37 @@ function readNode(value: unknown): DocumentNode {
     marks,
     content,
   };
+}
+
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+/** The text and the address of a block without content. */
+function readLeaf({ type, attrs }: DocumentNode): { readonly label: string; readonly url: string } {
+  switch (type) {
+    case 'image':
+      return { label: textOf(attrs.alt), url: textOf(attrs.src) };
+    case 'file':
+      return { label: textOf(attrs.name), url: textOf(attrs.url) };
+    default:
+      return { label: textOf(attrs.title), url: textOf(attrs.url) };
+  }
+}
+
+function plainSpans(text: string): readonly RichTextSpan[] {
+  return text === '' ? [] : [{ text, ...PLAIN }];
+}
+
+function leafBlock(node: DocumentNode): MarkdownBlock {
+  const { label, url } = readLeaf(node);
+  const text = plainSpans(label);
+  if (node.type === 'childPage') return { type: 'child_page', text };
+  if (node.type === 'image' || node.type === 'file') return { type: node.type, text, url };
+  const description = plainSpans(textOf(node.attrs.description));
+  const children: MarkdownBlock[] =
+    description.length === 0 ? [] : [{ type: 'paragraph', text: description }];
+  return { type: 'bookmark', text, url, children };
 }
 
 function count(unsupported: Counts, type: string): void {
@@ -265,6 +331,8 @@ function readFormat({ marks }: DocumentNode, outer: Format, unsupported: Counts)
     const href = mark.type === 'link' && isRecord(mark.attrs) ? mark.attrs.href : undefined;
     if (annotation !== undefined) {
       annotations = { ...annotations, ...annotation };
+    } else if (mark.type === 'color' && isRecord(mark.attrs) && isInlineColor(mark.attrs.color)) {
+      annotations = { ...annotations, color: mark.attrs.color };
     } else if (typeof href === 'string' && isSafeLink(href)) {
       link = href;
     } else {
@@ -330,7 +398,13 @@ function readLines(
     const endsLine = !isInlineType(type) && (isKnownBlock(node) || !frame.inline);
     if (endsLine) endLine(lines);
     if (TEXT_BLOCKS.has(type)) startLine(lines);
-    if (!isKnownBlock(node)) appendText(lines, type === 'hardBreak' ? '\n' : node.text, nodeFormat);
+    if (LEAF_BLOCKS.has(type)) {
+      const { label, url } = readLeaf(node);
+      const link = isSafeLink(url) ? url : nodeFormat.link;
+      appendText(lines, label === '' ? url : label, { ...nodeFormat, link });
+    } else if (!isKnownBlock(node)) {
+      appendText(lines, type === 'hardBreak' ? '\n' : node.text, nodeFormat);
+    }
 
     const nestedInline = !endsLine || TEXT_BLOCKS.has(type) || hasInlineNode(content);
     stack.push({ nodes: content, next: 0, format: nodeFormat, inline: nestedInline, endsLine });

@@ -1,18 +1,16 @@
-export type SlashCommandId =
-  | 'paragraph'
-  | 'heading1'
-  | 'heading2'
-  | 'heading3'
-  | 'bulletList'
-  | 'orderedList'
-  | 'blockquote'
-  | 'codeBlock'
-  | 'horizontalRule';
+import type { BlockKind } from './editor/block-kinds.js';
+
+/** What the slash menu can insert, or turn the current block into. */
+export type SlashCommandId = BlockKind | 'horizontalRule' | 'image' | 'table';
+
+export const SLASH_GROUPS = ['Text', 'Lists', 'Containers', 'Media'] as const;
+export type SlashGroup = (typeof SLASH_GROUPS)[number];
 
 export type SlashCommand = {
   readonly id: SlashCommandId;
   readonly label: string;
   readonly keywords: readonly string[];
+  readonly group: SlashGroup;
 };
 
 export type SlashTrigger = {
@@ -21,22 +19,31 @@ export type SlashTrigger = {
   readonly triggerLength: number;
 };
 
+/** The commands of a group are next to each other. */
 export const SLASH_COMMANDS: readonly SlashCommand[] = [
-  { id: 'paragraph', label: 'Paragraph', keywords: ['p', 'text'] },
-  { id: 'heading1', label: 'Heading 1', keywords: ['h1', 'title'] },
-  { id: 'heading2', label: 'Heading 2', keywords: ['h2'] },
-  { id: 'heading3', label: 'Heading 3', keywords: ['h3'] },
-  { id: 'bulletList', label: 'Bullet list', keywords: ['ul', 'list'] },
-  { id: 'orderedList', label: 'Ordered list', keywords: ['ol', 'numbered'] },
-  { id: 'blockquote', label: 'Quote', keywords: ['quote', 'blockquote'] },
-  { id: 'codeBlock', label: 'Code block', keywords: ['code', 'pre'] },
-  { id: 'horizontalRule', label: 'Divider', keywords: ['hr', 'divider', 'line'] },
+  { id: 'paragraph', label: 'Paragraph', keywords: ['p', 'text'], group: 'Text' },
+  { id: 'heading1', label: 'Heading 1', keywords: ['h1', 'title'], group: 'Text' },
+  { id: 'heading2', label: 'Heading 2', keywords: ['h2'], group: 'Text' },
+  { id: 'heading3', label: 'Heading 3', keywords: ['h3'], group: 'Text' },
+  { id: 'blockquote', label: 'Quote', keywords: ['quote', 'blockquote'], group: 'Text' },
+  { id: 'codeBlock', label: 'Code block', keywords: ['code', 'pre'], group: 'Text' },
+  { id: 'horizontalRule', label: 'Divider', keywords: ['hr', 'divider', 'line'], group: 'Text' },
+  { id: 'bulletList', label: 'Bullet list', keywords: ['ul', 'list'], group: 'Lists' },
+  { id: 'orderedList', label: 'Ordered list', keywords: ['ol', 'numbered'], group: 'Lists' },
+  { id: 'taskList', label: 'Task list', keywords: ['todo', 'to-do', 'checkbox'], group: 'Lists' },
+  { id: 'toggle', label: 'Toggle', keywords: ['collapse', 'details'], group: 'Containers' },
+  { id: 'callout', label: 'Callout', keywords: ['note', 'info', 'emoji'], group: 'Containers' },
+  { id: 'image', label: 'Image', keywords: ['picture', 'photo'], group: 'Media' },
+  { id: 'table', label: 'Table', keywords: ['grid', 'rows'], group: 'Media' },
 ];
 
-export function filterSlashCommands(query: string): readonly SlashCommand[] {
+/** A table cannot be in a table, so it is not offered there. */
+export function filterSlashCommands(query: string, inTable = false): readonly SlashCommand[] {
   const q = query.trim().toLowerCase();
   return SLASH_COMMANDS.filter(
-    (item) => item.label.toLowerCase().includes(q) || item.keywords.some((k) => k.includes(q)),
+    (item) =>
+      (item.label.toLowerCase().includes(q) || item.keywords.some((k) => k.includes(q))) &&
+      !(inTable && item.id === 'table'),
   );
 }
 
