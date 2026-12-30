@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 /**
  * Steps through the parts of the shell that tests share: the workspace menu, settings, search, the
@@ -133,9 +133,41 @@ export async function createPageInShell(
   return pageId;
 }
 
-async function choosePageOption(page: Page, name: string): Promise<void> {
+/** Opens the page menu and returns one of its entries. */
+export async function pageOption(page: Page, name: string): Promise<Locator> {
   await page.getByRole('button', { name: 'Page options', exact: true }).click();
-  await page.getByRole('menuitem', { name, exact: true }).click();
+  return page.getByRole('menuitem', { name, exact: true });
+}
+
+export async function choosePageOption(page: Page, name: string): Promise<void> {
+  await (await pageOption(page, name)).click();
+}
+
+/** Undo or redo until there is nothing left of that kind. */
+export async function repeatPageOption(page: Page, name: string): Promise<void> {
+  for (;;) {
+    const option = await pageOption(page, name);
+    if (await option.isDisabled()) break;
+    await option.click();
+  }
+  await page.keyboard.press('Escape');
+}
+
+export async function expectPageOptionDisabled(page: Page, name: string): Promise<void> {
+  await expect(await pageOption(page, name)).toBeDisabled();
+  await page.keyboard.press('Escape');
+}
+
+/** Edits are saved without a button. This waits until every edit of the open page is stored. */
+export async function save(page: Page, timeout = 10_000): Promise<void> {
+  const status = page.getByTestId('content-status');
+  await expect(status).toHaveAttribute('data-state', 'saved', { timeout });
+  await expect(status).toHaveText('Saved');
+}
+
+/** Asks for the save without waiting for the pause after the last edit. */
+export async function pressSave(page: Page): Promise<void> {
+  await page.keyboard.press('ControlOrMeta+s');
 }
 
 /** Moves the open page through the dialog. `null` is the top level. */

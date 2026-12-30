@@ -22,6 +22,8 @@ interface BlockHandleProps {
   readonly editor: Editor;
   /** The element around the editor. The pointer is followed in it. */
   readonly area: RefObject<HTMLElement | null>;
+  /** Counts up to open the menu of the block with the cursor. */
+  readonly openRequest?: number;
 }
 
 function actionSection(editor: Editor, block: Block, onDone: () => void): PopupSection {
@@ -66,7 +68,11 @@ function actionSection(editor: Editor, block: Block, onDone: () => void): PopupS
   };
 }
 
-export function BlockHandle({ editor, area }: BlockHandleProps): ReactElement | null {
+export function BlockHandle({
+  editor,
+  area,
+  openRequest = 0,
+}: BlockHandleProps): ReactElement | null {
   const [hovered, setHovered] = useState<Block | null>(null);
   const [menuBlock, setMenuBlock] = useState<Block | null>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -116,6 +122,13 @@ export function BlockHandle({ editor, area }: BlockHandleProps): ReactElement | 
   useEffect(() => {
     if (!isEditable) setMenuBlock(null);
   }, [isEditable]);
+  const servedRequest = useRef(openRequest);
+  useEffect(() => {
+    if (openRequest === servedRequest.current) return;
+    servedRequest.current = openRequest;
+    setMenuBlock(selectedBlock(editor.state));
+  }, [openRequest, editor]);
+
   const drag = useBlockDrag(editor, {
     onStart: () => setMenuBlock(null),
     onDrop: () => setHovered(null),
@@ -182,7 +195,7 @@ export function BlockHandle({ editor, area }: BlockHandleProps): ReactElement | 
         />
       ) : null}
       {menu !== null ? (
-        <div ref={ref} className="nn-floating" style={style}>
+        <div ref={ref} className="nn-floating nn-block-sheet" style={style}>
           <PopupMenu
             label="Block actions"
             testId="block-menu"

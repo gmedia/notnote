@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page, WebSocketRoute } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import * as Y from 'yjs';
-import { expectWorkspace, switchStubUser } from './shell-helpers.ts';
+import { expectWorkspace, save, switchStubUser } from './shell-helpers.ts';
 
 const COLLAB = /\/collab\?/;
 
@@ -83,6 +83,14 @@ test('text typed after the server closed the socket is synced by the next connec
   await expect(syncOf(page)).toHaveText('Live sync');
   await typeText(page, 'before ');
   await expect.poll(() => storedText(request, seed)).toContain('before');
+  // Live sync stored it, so nothing was sent over HTTP as well.
+  await save(page);
+  expect(saves).toBe(0);
+  // Without live sync autosave turns to HTTP. That fails here, so that only the next connection
+  // can bring the text to the server. Its confirmation also ends the failed save.
+  await page.route(/\/updates$/, (route) =>
+    route.request().method() === 'POST' ? route.abort() : route.fallback(),
+  );
 
   serverIsUp = false;
   await sockets[0]?.close({ code: 1001 });
@@ -97,7 +105,8 @@ test('text typed after the server closed the socket is synced by the next connec
   await expect
     .poll(() => storedText(request, seed))
     .toContain('<paragraph>before between after</paragraph>');
-  expect(saves).toBe(0);
+  await save(page);
+  await expect(page.getByTestId('pending-content-save-alert')).toHaveCount(0);
 });
 
 test('a server that does not answer is not shown as live, and leaving the page keeps the text', async ({

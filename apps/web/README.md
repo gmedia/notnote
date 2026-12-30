@@ -1,7 +1,9 @@
 # Web shell
 
 Selecting a page opens the TipTap page content editor.
-`Save content` appends a full Yjs state update to `doc_updates`; reloading and re-selecting the page replays saved updates and restores the content.
+Edits are saved without a button. With live sync the collaboration server stores them, and nothing is sent twice. Without it, or when it does not confirm, the text is appended to `doc_updates` over HTTP 1.5 seconds after the last edit, at least every 10 seconds while typing, and before the page is hidden. `Ctrl+S` or `Cmd+S` saves at once. Only one save of a page runs at a time. After a failed save the next edit repeats it first; a refused save is only repeated when the user asks. The top bar shows `Saving...`, `Saved`, `Offline - changes are kept in this tab`, or the error with `Retry`.
+
+A wide screen has no fixed formatting toolbar: the toolbar over selected text, the slash menu, the block handle, Markdown while typing and the key combinations replace it. A narrow screen shows a compact toolbar above the keyboard while the text has the focus. Undo and redo are in the page menu. Database rows are not listed in the page tree; search and links open them.
 
 A finished import refreshes the page tree and leaves the open page alone. A created page or workspace opens only if the user did not select anything else or edit the open page while the request ran; otherwise it only appears in the tree or the workspace list.
 

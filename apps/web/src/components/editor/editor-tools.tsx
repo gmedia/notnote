@@ -3,9 +3,11 @@ import type { ReactElement, RefObject } from 'react';
 import type { Editor } from '@tiptap/core';
 import { BlockHandle } from './block-handle.js';
 import { BubbleToolbar } from './bubble-toolbar.js';
+import { CompactToolbar } from './compact-toolbar.js';
 import { ImagePanel } from './image-panel.js';
 import { SlashMenu } from './slash-menu.js';
 import { TableToolbar } from './table-toolbar.js';
+import { useCompactScreen } from './use-compact-screen.js';
 
 interface EditorToolsProps {
   readonly editor: Editor;
@@ -21,6 +23,8 @@ export function EditorTools({ editor, area }: EditorToolsProps): ReactElement | 
   const [isInsertingImage, setInsertingImage] = useState(false);
   // Before the first click the cursor is at the start, but the user did not put it there.
   const [wasFocused, setWasFocused] = useState(false);
+  const [blockMenuRequest, setBlockMenuRequest] = useState(0);
+  const isCompact = useCompactScreen();
   useEffect(() => {
     const onFocus = (): void => setWasFocused(true);
     editor.on('focus', onFocus);
@@ -31,7 +35,13 @@ export function EditorTools({ editor, area }: EditorToolsProps): ReactElement | 
   if (editor.isDestroyed || !editor.isEditable) return null;
   return (
     <>
-      <BlockHandle editor={editor} area={area} />
+      <BlockHandle editor={editor} area={area} openRequest={blockMenuRequest} />
+      {isCompact ? (
+        <CompactToolbar
+          editor={editor}
+          onBlockActions={() => setBlockMenuRequest((count) => count + 1)}
+        />
+      ) : null}
       {wasFocused ? <TableToolbar editor={editor} /> : null}
       <BubbleToolbar editor={editor} />
       <ImagePanel

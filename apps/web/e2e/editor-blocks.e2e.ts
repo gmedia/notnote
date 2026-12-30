@@ -14,6 +14,7 @@ import {
   storedDoc,
   storedXml,
 } from './editor-harness.ts';
+import { expectPageOptionDisabled } from './shell-helpers.ts';
 import type { JsonNode, SeededPage } from './editor-harness.ts';
 import * as Y from 'yjs';
 
@@ -118,7 +119,7 @@ test('toggle: create, write inside, close, save and reload', async ({ page }) =>
   await expect(again.getByText('Answer', { exact: true })).toBeHidden();
   await page.getByRole('button', { name: 'Expand toggle', exact: true }).click();
   await expect(again.getByText('Answer', { exact: true })).toBeVisible();
-  await expect(statusOf(page)).toHaveText('Ready');
+  await expect(statusOf(page)).toHaveAttribute('data-state', 'ready');
 });
 
 test('callout: create, change the icon, save and reload', async ({ page }) => {
@@ -265,7 +266,7 @@ test('every control stops when the user may only read the page', async ({ page, 
   await expect(editor.getByRole('checkbox')).toBeDisabled();
   await expect(editor.getByLabel('Code language')).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Change icon 🔥', exact: true })).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeDisabled();
+  await expectPageOptionDisabled(page, 'Undo');
   // Reading needs this one.
   await page.getByRole('button', { name: 'Expand toggle', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Collapse toggle', exact: true })).toBeVisible();
@@ -311,12 +312,11 @@ for (const [name, createDoc] of NEWER_PAGES) {
     await expect(reader).toContainText('card');
     await expect(reader.locator('.ProseMirror')).toHaveAttribute('contenteditable', 'false');
     await expect(editorOf(page)).toHaveCount(0);
-    await expect(page.getByTestId('format-btn-bold')).toBeDisabled();
+    await expectPageOptionDisabled(page, 'Undo');
     await expect(page.getByTestId('block-handle')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Save content', exact: true })).toBeDisabled();
     await reader.getByText('known').click();
     await page.keyboard.type('x');
-    await expect(statusOf(page)).toHaveText('Ready');
+    await expect(statusOf(page)).toHaveAttribute('data-state', 'ready');
     await openSeeded(page, seed);
     await expect(reader).toContainText('card');
     const after = await storedDoc(request, seed);

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { Editor } from '@tiptap/core';
 import { themeCss } from '@notnote/ui';
 import { DatabaseList } from './components/database-list.js';
 import { DatabaseView } from './components/database-view.js';
@@ -48,6 +49,8 @@ export function App({ store }: { readonly store: ShellStore }) {
   const [workspaceDialog, setWorkspaceDialog] = useState<WorkspaceDialog | null>(null);
   const [databaseRequest, setDatabaseRequest] = useState<DatabaseRequest | null>(null);
   const databaseRef = useRef<HTMLDivElement>(null);
+  const [statusSlot, setStatusSlot] = useState<HTMLDivElement | null>(null);
+  const [pageEditor, setPageEditor] = useState<Editor | null>(null);
   const shareRef = useRef<HTMLButtonElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
 
@@ -80,7 +83,7 @@ export function App({ store }: { readonly store: ShellStore }) {
     closeDrawer();
   };
 
-  const openPage = (pageId: string): void => {
+  const showKnownPage = (pageId: string): void => {
     for (const ancestor of ancestorPages(store.getState().pages, pageId)) {
       if (!store.getState().expandedIds.includes(ancestor.id)) {
         store.send({ type: 'node/toggled', pageId: ancestor.id });
@@ -88,6 +91,16 @@ export function App({ store }: { readonly store: ShellStore }) {
     }
     store.send({ type: 'node/selected', pageId });
     showPage();
+  };
+
+  const openPage = (pageId: string): void => {
+    const isListed = store.getState().pages.some((page) => page.id === pageId);
+    if (isListed || workspaceId === null) {
+      showKnownPage(pageId);
+      return;
+    }
+    // Search can find a row that was added after the page list was read.
+    void store.refreshPages({ workspaceId, subject }).then(() => showKnownPage(pageId));
   };
 
   const refreshPages = (): void => {
@@ -177,9 +190,11 @@ export function App({ store }: { readonly store: ShellStore }) {
                   onRename: () => commands.rename(selectedId),
                   onMove: () => commands.askMove(selectedId),
                   onDelete: () => commands.askDelete(selectedId),
+                  editor: pageEditor,
                 }
               : null
           }
+          statusSlotRef={setStatusSlot}
         >
           {hasPage && isPageView ? (
             <PageBreadcrumbs
@@ -215,6 +230,8 @@ export function App({ store }: { readonly store: ShellStore }) {
               subject={subject}
               title={selectedPage?.title ?? ''}
               isHidden={!isPageView}
+              statusSlot={isPageView ? statusSlot : null}
+              onEditorChange={setPageEditor}
               focusRequest={
                 commands.titleFocus?.pageId === selectedId ? commands.titleFocus.count : null
               }

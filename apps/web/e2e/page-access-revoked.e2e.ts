@@ -3,7 +3,13 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { pgAdminUrl } from './stack-config.ts';
-import { closeDialog, openDatabases, openSearch, switchStubUser } from './shell-helpers.ts';
+import {
+  closeDialog,
+  expectPageOptionDisabled,
+  openDatabases,
+  openSearch,
+  switchStubUser,
+} from './shell-helpers.ts';
 
 const LIMIT_MS = 10_000;
 const COLLAB = /\/collab\?/;
@@ -28,6 +34,22 @@ interface Seed {
 const editorOf = (page: Page) => page.locator('[data-testid="content-editor"] .ProseMirror');
 const results = (page: Page) => page.getByTestId('page-search-results');
 const grantRows = (page: Page) => page.getByTestId('page-grant-row');
+
+/**
+ * Autosave turns to HTTP when live sync does not confirm. These requests never arrive, so that the
+ * typed text stays unconfirmed. Returns how many saves the server has answered.
+ */
+async function holdHttpSaves(page: Page): Promise<() => number> {
+  let answered = 0;
+  page.on('response', (response) => {
+    const sent = response.request();
+    if (sent.method() === 'POST' && sent.url().includes('/updates')) answered += 1;
+  });
+  await page.route(/\/updates$/, (route) =>
+    route.request().method() === 'POST' ? undefined : route.fallback(),
+  );
+  return () => answered;
+}
 
 /** A workspace of another user in which bob is a member. */
 async function createWorkspace(request: APIRequestContext): Promise<Workspace> {
@@ -186,10 +208,7 @@ test('with collaboration: text that did not reach the server is held and reporte
       if (!isCut) server.send(message);
     });
   });
-  let saves = 0;
-  page.on('request', (sent) => {
-    if (sent.method() === 'POST' && sent.url().includes('/updates')) saves += 1;
-  });
+  const saves = await holdHttpSaves(page);
   const seed = await openAsBob(page, request);
   await expect(page.getByTestId('collab-status')).toHaveText('Live sync');
   isCut = true;
@@ -199,7 +218,7 @@ test('with collaboration: text that did not reach the server is held and reporte
   await expect(page.getByTestId('pending-content-save-alert')).toContainText(
     'may not have been saved',
   );
-  expect(saves).toBe(0);
+  expect(saves()).toBe(0);
 });
 
 test('a revoked database row leaves the database panel too', async ({ page, request }) => {
@@ -216,11 +235,17 @@ test('a revoked database row leaves the database panel too', async ({ page, requ
   );
   const values = { Name: 'Secret row', Note: 'Secret cell' };
   await workspace.post(`${workspace.path}/data-sources/${dataSourceId}/rows`, { values });
+  // Rows are not listed in the page tree, so the workspace needs a page of its own for one.
+  await workspace.post(`${workspace.path}/pages`, { title: 'Front page', parentId: null });
   await signInAsBob(page, workspace);
   await openDatabases(page);
   await page.locator('#database-select').selectOption(dataSourceId);
   await expect(page.locator('body')).toContainText('Secret cell');
-  await page.locator('[role="treeitem"]').filter({ hasText: 'Secret row' }).click();
+  // Rows are not in the page tree. Search opens them.
+  await openSearch(page);
+  await page.getByTestId('page-search-input').fill('Secret row');
+  await page.getByTestId('page-search-input').press('Enter');
+  await results(page).getByRole('button', { name: 'Secret row' }).click();
   await expect(editorOf(page)).toBeVisible();
 
   await workspace.setBobsLevel(`databases/${databaseId}`, 'none');
@@ -284,10 +309,7 @@ test('without collaboration: a revoked page is gone within 10 seconds, unsaved t
   request,
 }) => {
   await page.routeWebSocket(COLLAB, (ws) => ws.close());
-  let saves = 0;
-  page.on('request', (sent) => {
-    if (sent.method() === 'POST' && sent.url().includes('/updates')) saves += 1;
-  });
+  const saves = await holdHttpSaves(page);
   const seed = await openAsBob(page, request);
   await typeText(page, 'Unsaved body');
 
@@ -297,7 +319,7 @@ test('without collaboration: a revoked page is gone within 10 seconds, unsaved t
   await expect(page.getByTestId('pending-content-save-alert')).toContainText(
     'may not have been saved',
   );
-  expect(saves).toBe(0);
+  expect(saves()).toBe(0);
 });
 
 test('a user who may still read keeps the page, read-only', async ({ page, request }) => {
@@ -309,8 +331,8 @@ test('a user who may still read keeps the page, read-only', async ({ page, reque
   await expect(page.getByTestId('content-read-only')).toBeVisible();
   await expect(editorOf(page)).toHaveAttribute('contenteditable', 'false');
   await expect(editorOf(page)).toContainText('Still readable');
-  await expect(page.getByRole('button', { name: 'Save content', exact: true })).toBeDisabled();
-  await expect(page.getByTestId('format-btn-bold')).toBeDisabled();
+  await expectPageOptionDisabled(page, 'Undo');
+  await expect(page.getByTestId('block-handle')).toHaveCount(0);
   await expect(grantRows(page)).toHaveCount(0);
   await expect(page.locator('[data-state="page-access-ended"]')).toHaveCount(0);
 

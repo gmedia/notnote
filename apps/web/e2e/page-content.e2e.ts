@@ -7,6 +7,7 @@ import {
   expectOtherWorkspace,
   expectWorkspace,
   openWorkspaceForm,
+  save,
   selectedWorkspaceId,
   switchStubUser,
 } from './shell-helpers.ts';
@@ -60,7 +61,7 @@ test('page content persists and stays isolated', async ({ page, request }) => {
   const first = await openEditor(page, wsA, pageA);
   await first.editor.click();
   await page.keyboard.type(sentence);
-  await page.getByRole('button', { name: 'Save content', exact: true }).click();
+  await save(page);
   await expect(first.status).toHaveAttribute('data-state', 'saved');
   await expect(first.status).toHaveText('Saved');
   await page.reload();
@@ -69,7 +70,7 @@ test('page content persists and stays isolated', async ({ page, request }) => {
   await second.editor.click();
   await page.keyboard.press('Control+End');
   await page.keyboard.type(' plus gamma');
-  await page.getByRole('button', { name: 'Save content', exact: true }).click();
+  await save(page);
   await expect(second.status).toHaveAttribute('data-state', 'saved');
   await expect(second.status).toHaveText('Saved');
   await page.reload();

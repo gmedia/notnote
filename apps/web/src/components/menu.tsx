@@ -7,6 +7,7 @@ export interface MenuItem {
   readonly label: ReactNode;
   readonly onSelect: () => void;
   readonly tone?: 'danger';
+  readonly disabled?: boolean;
   /** Set for a choice out of several; the item is then a radio item. */
   readonly checked?: boolean;
   readonly dataId?: string;
@@ -43,7 +44,9 @@ export function Menu(props: MenuProps): ReactElement {
   const menuId = useId();
 
   const itemElements = (): HTMLElement[] =>
-    Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? []);
+    Array.from(
+      menuRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? [],
+    );
 
   const close = (): void => {
     setIsOpen(false);
@@ -149,6 +152,7 @@ export function Menu(props: MenuProps): ReactElement {
               className="nn-menu-item"
               data-tone={item.tone}
               data-id={item.dataId}
+              disabled={item.disabled}
               onClick={() => {
                 close();
                 item.onSelect();

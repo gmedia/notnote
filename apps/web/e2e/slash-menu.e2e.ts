@@ -7,6 +7,7 @@ import {
   expectOtherWorkspace,
   expectWorkspace,
   openWorkspaceForm,
+  save,
   selectedWorkspaceId,
   switchStubUser,
 } from './shell-helpers.ts';
@@ -94,7 +95,7 @@ test('slash menu inserts heading and code block, closes on Escape, and persists'
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-testid="slash-menu"]')).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Save content', exact: true }).click();
+  await save(page);
   await expect(status).toHaveAttribute('data-state', 'saved');
   await expect(status).toHaveText('Saved');
   await page.reload();

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent, ReactElement } from 'react';
+import type { Editor } from '@tiptap/core';
 import type { ShellStore } from '../shell-store.js';
 import { titleDraftKey } from '../title-drafts.js';
 import { PageContentEditor } from './page-content-editor.js';
@@ -13,27 +14,43 @@ export interface PageViewProps {
   readonly title: string;
   readonly isHidden: boolean;
   readonly focusRequest: number | null;
+  readonly statusSlot: HTMLElement | null;
+  readonly onEditorChange: (editor: Editor | null) => void;
   readonly onReadDenied: (pageId: string) => void;
   readonly onEditDenied: () => void;
 }
 
-/** The toolbar shows glyphs; the name appears as a tooltip when the pointer reaches a button. */
+/** The toolbar shows icons; the name appears as a tooltip when the pointer reaches a button. */
 function nameOnHover(event: PointerEvent<HTMLDivElement>): void {
   const button = (event.target as HTMLElement).closest('[role="toolbar"] button');
-  if (button instanceof HTMLElement) button.title = button.getAttribute('aria-label') ?? '';
+  if (button instanceof HTMLElement && button.title === '') {
+    button.title = button.getAttribute('aria-label') ?? '';
+  }
 }
 
 export function PageView(props: PageViewProps): ReactElement {
-  const { store, workspaceId, pageId, subject } = props;
-  const frameRef = useRef<HTMLDivElement>(null);
+  const { store, workspaceId, pageId, subject, onEditorChange } = props;
+  const sectionRef = useRef<HTMLElement>(null);
+  const editorRef = useRef<Editor | null>(null);
   const contentKey = `${workspaceId}:${pageId}:${subject}`;
   const [readOnlyKey, setReadOnlyKey] = useState<string | null>(null);
 
   // The next visit of the page asks the server again.
   useEffect(() => () => setReadOnlyKey(null), [contentKey]);
 
+  const keepEditor = useRef((editor: Editor | null): void => {
+    editorRef.current = editor;
+    onEditorChange(editor);
+  }).current;
+
+  const focusTitle = (): void => {
+    const field = sectionRef.current?.querySelector<HTMLTextAreaElement>('.nn-title textarea');
+    field?.focus();
+    field?.setSelectionRange(field.value.length, field.value.length);
+  };
+
   return (
-    <section aria-label="Page content" className="nn-page" hidden={props.isHidden}>
+    <section ref={sectionRef} aria-label="Page content" className="nn-page" hidden={props.isHidden}>
       <PageTitle
         key={contentKey}
         draftKey={titleDraftKey({ subject, workspaceId, pageId })}
@@ -42,15 +59,18 @@ export function PageView(props: PageViewProps): ReactElement {
         focusRequest={props.focusRequest}
         onType={(title) => store.send({ type: 'rename/draft-changed', title })}
         onRename={(title) => store.renamePage(pageId, title)}
-        onEnter={() => frameRef.current?.querySelector<HTMLElement>('.ProseMirror')?.focus()}
+        onEnter={() => editorRef.current?.commands.focus('start')}
       />
-      <div ref={frameRef} className="nn-editor-frame" onPointerOver={nameOnHover}>
+      <div className="nn-editor-frame" onPointerOver={nameOnHover}>
         <PageContentEditor
           key={contentKey}
           workspaceId={workspaceId}
           pageId={pageId}
           subject={subject}
           title={props.title}
+          statusSlot={props.statusSlot}
+          onEditorChange={keepEditor}
+          onExitStart={focusTitle}
           onLocalEdit={(edited) => store.send({ type: 'page/edited', pageId: edited })}
           onReadDenied={props.onReadDenied}
           onEditDenied={() => {

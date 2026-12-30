@@ -18,10 +18,10 @@ export const SIDEBAR_CSS = `
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
-  font-size: ${fontSizes.xs};
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 10px;
   font-weight: 700;
   line-height: 1;
 }
@@ -32,8 +32,9 @@ export const SIDEBAR_CSS = `
   align-items: center;
   gap: ${spacing[2]};
   width: 100%;
+  height: 30px;
   min-height: 30px;
-  padding: ${spacing[1]} ${spacing[2]};
+  padding: 0 ${spacing[2]};
   border: 0;
   border-radius: ${radii.sm};
   background: transparent;
@@ -52,12 +53,14 @@ export const SIDEBAR_CSS = `
 .nn-sidebar-note button { margin-top: ${spacing[2]}; }
 [role='treeitem'] { outline: none; cursor: pointer; }
 .nn-shell [role='treeitem']:focus-visible { outline: none; }
-.nn-treeitem-row { display: flex; align-items: center; gap: 6px; height: 28px; padding-right: 2px; border-radius: ${radii.sm}; color: var(--nn-text-muted); }
+.nn-treeitem-row { display: flex; align-items: center; gap: ${spacing[2]}; height: 30px; padding-right: 2px; border-radius: ${radii.sm}; color: var(--nn-text-muted); }
 .nn-treeitem-row:hover { background: var(--nn-hover); }
 [role='treeitem'][aria-selected='true'] > .nn-treeitem-row { background: var(--nn-active); color: var(--nn-text); font-weight: 600; }
 [role='treeitem']:focus-visible > .nn-treeitem-row { box-shadow: inset 0 0 0 2px var(--nn-accent); }
-.nn-row-glyph { display: inline-grid; flex: none; place-items: center; width: 20px; }
+.nn-row-glyph { display: inline-grid; flex: none; place-items: center; width: 16px; }
 .nn-shell .nn-treeitem-row .nn-row-button { width: 20px; height: 22px; }
+/* Wider than the icon column for the pointer, but the icon stays in line with the others. */
+.nn-shell .nn-treeitem-row .nn-row-toggle { width: 20px; margin: 0 -2px; }
 [role='treeitem'][aria-expanded='true'] > .nn-treeitem-row .nn-row-toggle svg { transform: rotate(90deg); }
 .nn-row-toggle svg { transition: transform 120ms ease; }
 /* Collapsed, not removed: a dialog opened from a row must be able to give the focus back to it. */
@@ -79,10 +82,10 @@ export const SIDEBAR_CSS = `
     animation: nn-drawer 160ms ease-out;
   }
   .nn-shell[data-sidebar='closed'] .nn-sidebar { width: 0; padding: 0; border: 0; box-shadow: none; animation: none; }
-  .nn-treeitem-row { height: 36px; }
-  .nn-shell .nn-treeitem-row .nn-row-button { width: 32px; height: 32px; }
-  .nn-shell .nn-treeitem-row .nn-row-toggle, .nn-row-glyph { width: 24px; }
-  .nn-shell .nn-nav-row, .nn-shell .nn-workspace-trigger { min-height: 40px; }
+  .nn-treeitem-row { height: 40px; }
+  .nn-shell .nn-treeitem-row .nn-row-button { width: 40px; height: 40px; }
+  .nn-shell .nn-treeitem-row .nn-row-toggle { margin: 0 -12px; }
+  .nn-shell .nn-nav-row, .nn-shell .nn-workspace-trigger { height: 40px; min-height: 40px; }
   .nn-tools kbd { display: none; }
 }
 @keyframes nn-drawer { from { transform: translateX(-24px); opacity: 0; } }

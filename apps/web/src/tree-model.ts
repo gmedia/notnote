@@ -15,10 +15,16 @@ interface StackFrame {
   readonly structuralParentId: string | null;
 }
 
+/** A database row is a page, but it belongs to its table: search and links open it. */
+export function treePages(pages: readonly PageDto[]): readonly PageDto[] {
+  return pages.filter((page) => page.kind !== 'database_row');
+}
+
 export function flattenVisiblePages(
-  pages: readonly PageDto[],
+  all: readonly PageDto[],
   expandedIds: readonly string[],
 ): readonly VisibleTreeNode[] {
+  const pages = treePages(all);
   const childrenByParent = new Map<string, PageDto[]>();
   const idSet = new Set<string>();
   for (const page of pages) {
