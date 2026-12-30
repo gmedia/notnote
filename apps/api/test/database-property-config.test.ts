@@ -109,8 +109,7 @@ it('accepts only a known format for number and only {} for types without setting
     expect(() => validatePropertyConfig('number', config)).toThrow(invalid);
   expect(() => validatePropertyConfig('number', { format: 'usd', options: [] })).toThrow(invalid);
   for (const type of DATABASE_PROPERTY_TYPES) {
-    if (type === 'number' || type === 'relation' || OPTION_TYPES.some((known) => known === type))
-      continue;
+    if (['number', 'relation', 'rollup', ...OPTION_TYPES].includes(type)) continue;
     expect(validatePropertyConfig(type, {})).toEqual({});
     for (const config of [null, [], { options: [] }, { format: 'plain' }, { x: 1 }])
       expect(() => validatePropertyConfig(type, config), type).toThrow(invalid);

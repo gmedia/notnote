@@ -56,7 +56,11 @@ export async function addConfigs<T extends readonly Columns[]>(
   const ids = sources
     .filter(({ properties }) =>
       properties.some(
-        ({ type }) => type === 'number' || type === 'relation' || readsOptionsFromRows(type, {}),
+        ({ type }) =>
+          type === 'number' ||
+          type === 'relation' ||
+          type === 'rollup' ||
+          readsOptionsFromRows(type, {}),
       ),
     )
     .map(({ dataSourceId }) => dataSourceId);

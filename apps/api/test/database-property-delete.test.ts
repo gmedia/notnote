@@ -17,6 +17,7 @@ import {
   VIEW_USING_PROPERTY_SQL,
   createPostgresDatabaseRowsStore,
 } from '../src/postgres-database-rows-store';
+import { ROLLUP_USING_PROPERTY_SQL } from '../src/postgres-rollups';
 import { MEMBERSHIP_SQL } from '../src/postgres-store';
 import { runServer } from '../src/server';
 import { DELETE_CASES, DELETE_PROPS, DELETE_ROWS, DELETE_VIEWS } from './database-delete-cases';
@@ -227,7 +228,7 @@ it('answers 404 property_not_found for a custom store without deleteProperty', a
   }, withoutDelete);
 });
 
-it('Postgres takes the locks of a rename, then checks the views, then writes', async () => {
+it('Postgres takes the locks of a rename, then checks the views and rollups, then writes', async () => {
   const ws = randomUUID();
   const ds = randomUUID();
   const run = async (name: string) => {
@@ -238,9 +239,11 @@ it('Postgres takes the locks of a rename, then checks the views, then writes', a
         if (sql === MEMBERSHIP_SQL || sql === DATA_SOURCE_ID_SQL) return { rows: [{ id: ds }] };
         if (sql === VIEW_USING_PROPERTY_SQL)
           return { rows: params[2] === 'Used' ? [{ id: ds }] : [] };
+        if (sql === ROLLUP_USING_PROPERTY_SQL)
+          return { rows: params[2] === 'Rolled' ? [{ id: ds }] : [] };
         // `Old` is gone by the time the locks are held, as after a deletion that ran first.
         const locked = queries.some((q) => q.sql === LOCK_DATA_SOURCE_SQL);
-        const names = locked ? ['T', 'Used', 'Free'] : ['T', 'Used', 'Free', 'Old'];
+        const names = ['T', 'Used', 'Rolled', 'Free', ...(locked ? [] : ['Old'])];
         if (sql !== LIST_DATA_SOURCE_PROPERTIES_SQL) return { rows: [] };
         return {
           rows: names.map((n, position) => ({
@@ -270,6 +273,7 @@ it('Postgres takes the locks of a rename, then checks the views, then writes', a
   expect(free.tail).toEqual([
     ...locked,
     VIEW_USING_PROPERTY_SQL,
+    ROLLUP_USING_PROPERTY_SQL,
     ...writes,
     CLOSE_PROPERTY_POSITIONS_SQL,
     'COMMIT',
@@ -282,6 +286,7 @@ it('Postgres takes the locks of a rename, then checks the views, then writes', a
     ['Old', 'property_not_found', []],
     ['T', 'title_property_required', []],
     ['Used', 'property_in_use', [VIEW_USING_PROPERTY_SQL]],
+    ['Rolled', 'property_in_use', [VIEW_USING_PROPERTY_SQL, ROLLUP_USING_PROPERTY_SQL]],
   ] as const) {
     const refused = await run(name);
     expect(refused.result).toBe(code);
