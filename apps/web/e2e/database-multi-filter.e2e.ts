@@ -31,6 +31,8 @@ const RANGE_NAMES = ['Red', 'Blue'].flatMap((team) =>
 const RANGE_TEXT =
   'Filters: Score greater than or equal to "11" and Score less than "241". ' +
   'Sorts: Team descending, then Score descending.';
+/** The API answers every view with a layout, also when none was sent. */
+const withLayout = (config: object) => ({ ...config, layout: { type: 'table' } });
 const query = (config: object, offset = 0) => ({ ...config, limit: 200, offset });
 const workspacesToClean: string[] = [];
 
@@ -334,7 +336,7 @@ test('saves lines, opens the view again after a reload and changes it', async ({
   await send('PUT', `${ui.path}/views/${created?.id}`, { name: 'Range', config: RANGE });
   await button('Update view').click();
   await expect(ui.viewError).toContainText('it was changed meanwhile');
-  expect((await ui.views())[0]?.config).toEqual(RANGE);
+  expect((await ui.views())[0]?.config).toEqual(withLayout(RANGE));
 
   await ui.openView('Range');
   await expect(control('Value of filter 2')).toHaveValue('241');
@@ -393,7 +395,9 @@ test('reloads after a change of a row or column use the active lines', async ({ 
   expect(queries).toEqual([query(left, 200), query(left), query(left, 200)]);
   await control('Saved view name').fill('Left');
   await button('Save view').click();
-  await expect.poll(async () => (await ui.views()).map((view) => view.config)).toEqual([left]);
+  await expect
+    .poll(async () => (await ui.views()).map((view) => view.config))
+    .toEqual([withLayout(left)]);
 
   await control('Column to change').selectOption('Due');
   await button('Delete column').click();
@@ -435,7 +439,7 @@ test('a view with an operator that the table does not know is shown but never ch
   await ui.applyRange();
   await button('Update view').click();
   await expect(ui.viewError).toContainText('because the table cannot show it: Filter 1');
-  expect((await ui.views()).map((view) => view.config)).toEqual([config]);
+  expect((await ui.views()).map((view) => view.config)).toEqual([withLayout(config)]);
 });
 
 test('a view that sorts by a type without a sort in the table is never changed', async ({
@@ -467,7 +471,7 @@ test('a view that sorts by a type without a sort in the table is never changed',
     'Team',
     'Score',
   ]);
-  expect((await ui.views()).map((view) => view.config)).toEqual([config]);
+  expect((await ui.views()).map((view) => view.config)).toEqual([withLayout(config)]);
 });
 
 for (const target of ['database', 'workspace', 'user'] as const) {
