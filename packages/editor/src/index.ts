@@ -869,6 +869,16 @@ export { blocksToHtml } from './blocks-html.js';
 export type { BlocksHtml, BlocksHtmlOptions } from './blocks-html.js';
 export { blocksToMarkdown } from './blocks-markdown.js';
 export type { BlocksMarkdown, MarkdownBlock } from './blocks-markdown.js';
+export { BLOCK_CHANGES, BLOCK_STATES, compareDocuments } from './compare-documents.js';
+export type {
+  BlockChange,
+  BlockPlace,
+  BlockState,
+  CompareOptions,
+  ComparedBlock,
+  DocumentComparison,
+} from './compare-documents.js';
+export type { TextPart } from './compare-texts.js';
 export { CSV_COLUMN_TYPES, CSV_SEPARATORS, parseCsv, planCsvTable } from './csv-table.js';
 export type {
   CsvColumn,

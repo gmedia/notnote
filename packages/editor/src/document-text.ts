@@ -64,7 +64,7 @@ const MAX_TABLE = 2 ** 24;
 /** How much text around a position is enough to find the borders at it. */
 const LOOK_AROUND = 1_000;
 
-const GRAPHEMES = new Intl.Segmenter('en', { granularity: 'grapheme' });
+export const GRAPHEMES = new Intl.Segmenter('en', { granularity: 'grapheme' });
 const WORDS = new Intl.Segmenter('en', { granularity: 'word' });
 
 const OTHER_SPACES = /[^\S ]|\u0085/g;
@@ -178,7 +178,7 @@ function cleanLine(line: string): string {
     .trim();
 }
 
-function wholeNumber(value: number | undefined, fallback: number, min: number, max: number) {
+export function wholeNumber(value: number | undefined, fallback: number, min: number, max: number) {
   if (value === undefined || Number.isNaN(value)) return fallback;
   return Math.min(max, Math.max(min, Math.trunc(value)));
 }
@@ -231,7 +231,7 @@ interface Piece extends HitRange {
 /** The most letters that one character can stand for. */
 const MAX_LETTERS = 4;
 
-const APOSTROPHES: ReadonlySet<string> = new Set(["'", '\u2018', '\u2019', '\u02bc']);
+export const APOSTROPHES: ReadonlySet<string> = new Set(["'", '\u2018', '\u2019', '\u02bc']);
 
 /** Characters without a width, the Arabic tatweel, and apostrophes: "Jum'at" is also "Jumat". */
 const IGNORED = /[\p{Cf}\u0640'\u2018\u2019\u02bc]/gu;
@@ -252,10 +252,10 @@ const STROKES: ReadonlyMap<string, string> = new Map([
   ['ø', 'o'],
 ]);
 
-const WORD_CHARACTER = /[\p{L}\p{N}\p{M}]/u;
+export const WORD_CHARACTER = /[\p{L}\p{N}\p{M}]/u;
 
 /** Scripts without spaces, where a word can start at every letter. */
-const UNSPACED =
+export const UNSPACED =
   /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Thai}\p{Script_Extensions=Lao}\p{Script_Extensions=Khmer}\p{Script_Extensions=Myanmar}]/u;
 
 /**
