@@ -5,6 +5,7 @@ export interface Destination {
   /** `null` is the top level of the workspace. */
   readonly id: string | null;
   readonly title: string;
+  readonly icon?: string;
   /** Titles of the ancestors, to tell pages with equal titles apart. */
   readonly path: string;
 }
@@ -39,6 +40,7 @@ export function moveDestinations(
     .map((page) => ({
       id: page.id,
       title: pageDisplayTitle(page.title),
+      ...(page.icon ? { icon: page.icon } : {}),
       path: ancestorPages(pages, page.id)
         .map((ancestor) => pageDisplayTitle(ancestor.title))
         .join(' / '),

@@ -1,4 +1,4 @@
-import type { PageDto, WorkspaceDto } from './types.js';
+import type { PageAppearance, PageDto, TrashedPageDto, WorkspaceDto } from './types.js';
 
 export interface WorkspacePageApi {
   listWorkspaces(): Promise<readonly WorkspaceDto[]>;
@@ -10,8 +10,18 @@ export interface WorkspacePageApi {
   ): Promise<PageDto>;
   renamePage(pageId: string, title: string): Promise<PageDto>;
   movePage(pageId: string, parentId: string | null): Promise<PageDto>;
-  deletePage?(pageId: string): Promise<void>;
   renameWorkspace?(workspaceId: string, name: string): Promise<WorkspaceDto>;
+  updatePageAppearance?(pageId: string, appearance: PageAppearance): Promise<PageDto>;
+  trashPage?(pageId: string): Promise<void>;
+  restorePage?(pageId: string): Promise<PageDto>;
+  /** Only for a page in the trash. Everything inside it goes too. */
+  deletePagePermanently?(pageId: string): Promise<void>;
+  listTrash?(workspaceId: string): Promise<readonly TrashedPageDto[]>;
+  listFavorites?(workspaceId: string): Promise<readonly PageDto[]>;
+  addFavorite?(workspaceId: string, pageId: string): Promise<void>;
+  removeFavorite?(workspaceId: string, pageId: string): Promise<void>;
+  /** `pageIds` must be all visible favorites, each once. */
+  orderFavorites?(workspaceId: string, pageIds: readonly string[]): Promise<readonly PageDto[]>;
 }
 
 export interface HttpApiClientOptions {
@@ -113,7 +123,7 @@ export function createHttpApiClient(options: HttpApiClientOptions): WorkspacePag
 
   const requestJson = async <T>(
     path: string,
-    method: 'GET' | 'POST' | 'PATCH',
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT',
     body?: unknown,
   ): Promise<T> => {
     const headers: Record<string, string> = {
@@ -141,7 +151,7 @@ export function createHttpApiClient(options: HttpApiClientOptions): WorkspacePag
     return data as T;
   };
 
-  const requestVoid = async (path: string, method: 'DELETE'): Promise<void> => {
+  const requestVoid = async (path: string, method: 'DELETE' | 'POST' | 'PUT'): Promise<void> => {
     const headers: Record<string, string> = {
       accept: 'application/json',
       authorization: `Bearer stub:${subject}`,
@@ -157,6 +167,12 @@ export function createHttpApiClient(options: HttpApiClientOptions): WorkspacePag
       throw new ApiClientError(failure.message, res.status, failure.code);
     }
   };
+
+  const workspacePath = (workspaceId: string): string =>
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}`;
+  const pagePath = (pageId: string): string => `/v1/pages/${encodeURIComponent(pageId)}`;
+  const favoritePath = (workspaceId: string, pageId: string): string =>
+    `${workspacePath(workspaceId)}/favorites/${encodeURIComponent(pageId)}`;
 
   return {
     listWorkspaces: () => requestJson<readonly WorkspaceDto[]>('/v1/workspaces', 'GET'),
@@ -176,10 +192,39 @@ export function createHttpApiClient(options: HttpApiClientOptions): WorkspacePag
       requestJson<PageDto>(`/v1/pages/${encodeURIComponent(pageId)}`, 'PATCH', { title }),
     movePage: (pageId, parentId) =>
       requestJson<PageDto>(`/v1/pages/${encodeURIComponent(pageId)}`, 'PATCH', { parentId }),
-    deletePage: (pageId) => requestVoid(`/v1/pages/${encodeURIComponent(pageId)}`, 'DELETE'),
     renameWorkspace: (workspaceId, name) =>
       requestJson<WorkspaceDto>(`/v1/workspaces/${encodeURIComponent(workspaceId)}`, 'PATCH', {
         name,
       }),
+    updatePageAppearance: (pageId, appearance) =>
+      requestJson<PageDto>(pagePath(pageId), 'PATCH', appearance),
+    trashPage: (pageId) => requestVoid(`${pagePath(pageId)}/trash`, 'POST'),
+    restorePage: (pageId) => requestJson<PageDto>(`${pagePath(pageId)}/restore`, 'POST'),
+    deletePagePermanently: (pageId) => requestVoid(`${pagePath(pageId)}?permanent=true`, 'DELETE'),
+    listTrash: async (workspaceId) =>
+      (
+        await requestJson<{ readonly pages: readonly TrashedPageDto[] }>(
+          `${workspacePath(workspaceId)}/trash`,
+          'GET',
+        )
+      ).pages,
+    listFavorites: async (workspaceId) =>
+      (
+        await requestJson<{ readonly favorites: readonly PageDto[] }>(
+          `${workspacePath(workspaceId)}/favorites`,
+          'GET',
+        )
+      ).favorites,
+    addFavorite: (workspaceId, pageId) => requestVoid(favoritePath(workspaceId, pageId), 'PUT'),
+    removeFavorite: (workspaceId, pageId) =>
+      requestVoid(favoritePath(workspaceId, pageId), 'DELETE'),
+    orderFavorites: async (workspaceId, pageIds) =>
+      (
+        await requestJson<{ readonly favorites: readonly PageDto[] }>(
+          `${workspacePath(workspaceId)}/favorites-order`,
+          'PUT',
+          { pageIds },
+        )
+      ).favorites,
   };
 }

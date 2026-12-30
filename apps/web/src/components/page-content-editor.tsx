@@ -39,14 +39,16 @@ import { PageReader } from './editor/page-reader.js';
 import { useEditorChanges } from './editor/use-editor.js';
 import { PageContentStatus, ReadOnlyNotice } from './page-content-status.js';
 import type { ContentStatus, ReadOnlyState } from './page-content-status.js';
-import { PageExport } from './page-export.js';
+import { registerContentFlush } from '../content-flush.js';
+import type { PageExportSource } from '../page-export.js';
 
 type Props = {
   readonly workspaceId: string;
   readonly pageId: string;
   readonly subject: string;
-  readonly title: string;
   readonly collabUrl?: string;
+  /** What can be exported: `null` until the content of the page is loaded. */
+  readonly onExportSourceChange?: (source: PageExportSource | null) => void;
   readonly onLocalEdit?: (pageId: string) => void;
   /** The user can no longer read this page, so its owner must remove it from the screen. */
   readonly onReadDenied?: (pageId: string) => void;
@@ -69,8 +71,8 @@ export function PageContentEditor({
   workspaceId,
   pageId,
   subject,
-  title,
   collabUrl,
+  onExportSourceChange,
   onLocalEdit,
   onReadDenied,
   onEditDenied,
@@ -105,6 +107,11 @@ export function PageContentEditor({
     onEditorChange?.(pageEditor);
     return () => onEditorChange?.(null);
   }, [pageEditor, onEditorChange]);
+  const exportSource = logRead ? (newerPage?.fragment ?? pageEditor) : null;
+  useEffect(() => {
+    onExportSourceChange?.(exportSource);
+    return () => onExportSourceChange?.(null);
+  }, [exportSource, onExportSourceChange]);
 
   useEffect(() => {
     let cancelled = false;
@@ -217,6 +224,16 @@ export function PageContentEditor({
       },
     });
     saveRef.current = () => autosave.saveNow();
+    const unregisterFlush = registerContentFlush(target, async () => {
+      // A save that is already running does not contain the latest edits, hence the second round.
+      for (let round = 0; round < 2 && tracker.hasUnsavedEdits; round += 1) {
+        if (cancelled || access.level !== 'edit' || !navigator.onLine) return;
+        const revision = tracker.currentRevision;
+        if (session?.isLive === true && (await session.confirmEdits())) {
+          tracker.markQueueSaved(revision);
+        } else await sendNow();
+      }
+    });
     /** The live server has stored everything, which also ends saves that had failed before. */
     const onConfirmed = (): void => {
       if (cancelled) return;
@@ -332,6 +349,7 @@ export function PageContentEditor({
     void mount();
     return () => {
       cancelled = true;
+      unregisterFlush();
       autosave.stop();
       unlisten();
       clearTimeout(allowSaveTimer);
@@ -375,7 +393,6 @@ export function PageContentEditor({
         <div data-testid="content-editor" ref={hostRef} />
         {pageEditor !== null ? <EditorTools editor={pageEditor} area={areaRef} /> : null}
       </div>
-      <PageExport title={title} source={logRead ? (newerPage?.fragment ?? pageEditor) : null} />
     </>
   );
 }

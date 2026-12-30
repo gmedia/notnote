@@ -5,8 +5,9 @@ import type { Root } from 'react-dom/client';
 import * as Y from 'yjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PageExport } from '../src/components/page-export.js';
+import type { ExportControls } from '../src/components/page-export.js';
 import type { PageExportSource } from '../src/page-export.js';
-import { buildPageFile, exportStatusText } from '../src/page-export.js';
+import { FORMAT_LABELS, buildPageFile, exportStatusText } from '../src/page-export.js';
 import { FULL_DOCUMENT, color, doc, link, other, p, text } from './editor/documents.js';
 import { bytesOf, closePages, openPage, pageOf } from './editor/yjs-pages.js';
 
@@ -171,9 +172,22 @@ describe('PageExport', () => {
     revoke.mockClear();
   });
 
+  /** The page menu shows these two entries; here they are plain buttons. */
+  const controls = ({ enabled, exportAs }: ExportControls) =>
+    (['markdown', 'html'] as const).map((format) =>
+      createElement(
+        'button',
+        { key: format, disabled: !enabled, onClick: () => exportAs(format) },
+        `Export as ${FORMAT_LABELS[format]}`,
+      ),
+    );
   const render = (source: PageExportSource | null): HTMLButtonElement[] => {
-    act(() => root.render(createElement(PageExport, { title: 'Page', source })));
-    return [...host.querySelectorAll('button')];
+    act(() =>
+      root.render(createElement(PageExport, { title: 'Page', source, children: controls })),
+    );
+    return [...host.querySelectorAll('button')].filter((button) =>
+      button.textContent?.startsWith('Export'),
+    );
   };
   const statusText = () => host.querySelector('[data-testid="page-export-status"]')?.textContent;
 

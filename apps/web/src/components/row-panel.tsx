@@ -4,11 +4,14 @@ import type { Editor } from '@tiptap/core';
 import { rowLabel } from '../bulk-rows.js';
 import type { DatabaseRowDto } from '../database-client.js';
 import type { RowNeighbours } from '../open-row-model.js';
+import { FORMAT_LABELS } from '../page-export.js';
+import type { PageExportSource } from '../page-export.js';
 import { useOpenRow } from '../use-open-row.js';
 import type { OpenRowOptions } from '../use-open-row.js';
 import { Icon } from './icons.js';
 import type { IconName } from './icons.js';
 import { PageContentEditor } from './page-content-editor.js';
+import { EXPORT_FORMATS, PageExport } from './page-export.js';
 import { RowHead } from './row-head.js';
 
 export interface RowPanelProps extends OpenRowOptions {
@@ -31,6 +34,7 @@ export function RowPanel(props: RowPanelProps): ReactElement {
   const panelRef = useRef<HTMLElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const [statusSlot, setStatusSlot] = useState<HTMLDivElement | null>(null);
+  const [exportSource, setExportSource] = useState<PageExportSource | null>(null);
   const contentKey = `${workspaceId}:${row.pageId}:${subject}`;
 
   useEffect(() => {
@@ -122,8 +126,8 @@ export function RowPanel(props: RowPanelProps): ReactElement {
             workspaceId={workspaceId}
             pageId={row.pageId}
             subject={subject}
-            title={rowLabel(row, columns)}
             statusSlot={statusSlot}
+            onExportSourceChange={setExportSource}
             onEditorChange={keepEditor.current}
             onExitStart={() => {
               panelRef.current?.querySelector<HTMLElement>('.nn-title textarea')?.focus();
@@ -132,6 +136,23 @@ export function RowPanel(props: RowPanelProps): ReactElement {
             onEditDenied={() => setReadOnlyId(row.id)}
           />
         </div>
+        <PageExport key={contentKey} title={rowLabel(row, columns)} source={exportSource}>
+          {({ enabled, exportAs }) =>
+            EXPORT_FORMATS.map((format) => (
+              <button
+                key={format}
+                type="button"
+                className="nn-quiet-button"
+                disabled={!enabled}
+                // Keeps the focus and the cursor in the text.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => exportAs(format)}
+              >
+                Export as {FORMAT_LABELS[format]}
+              </button>
+            ))
+          }
+        </PageExport>
       </section>
     </aside>
   );

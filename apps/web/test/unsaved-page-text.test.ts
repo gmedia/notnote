@@ -171,20 +171,27 @@ describe('outbox count', () => {
     }
   });
 
-  test('the shell reports a page as deleted only when the request succeeded', async () => {
+  test('the shell reports a page as deleted only when it is deleted for good', async () => {
     const onPageDeleted = vi.fn();
-    const deletePage = vi.fn().mockRejectedValueOnce(new Error('409')).mockResolvedValue(undefined);
+    const deletePagePermanently = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('409'))
+      .mockResolvedValue(undefined);
     const workspace = { id: 'ws-1', name: 'One', slug: 'one' };
     const api = {
       listWorkspaces: () => Promise.resolve([workspace]),
       listPages: () => Promise.resolve([]),
-      deletePage,
+      trashPage: () => Promise.resolve(),
+      deletePagePermanently,
     } as unknown as WorkspacePageApi;
     const store = createShellStore({ createApi: () => api, onPageDeleted });
     await store.loadWorkspaces();
-    await store.deletePage('page-1');
+    // A page in the trash can come back, so its unsent text stays.
+    await store.trashPage('page-1');
     expect(onPageDeleted).not.toHaveBeenCalled();
-    await store.deletePage('page-1');
+    await store.deletePagePermanently('page-1');
+    expect(onPageDeleted).not.toHaveBeenCalled();
+    await store.deletePagePermanently('page-1');
     expect(onPageDeleted.mock.calls).toEqual([[PAGE]]);
   });
 });

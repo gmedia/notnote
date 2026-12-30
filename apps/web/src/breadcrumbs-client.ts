@@ -6,6 +6,8 @@ export interface BreadcrumbItem {
   readonly title: string;
   readonly parentId: string | null;
   readonly kind: PageKind;
+  /** Taken from the page list, which has it; the breadcrumbs answer is not read for it. */
+  readonly icon?: string | null;
 }
 
 export interface BreadcrumbsClientOptions {

@@ -4,11 +4,12 @@ import { randomBytes } from 'node:crypto';
 import * as Y from 'yjs';
 import {
   chooseWorkspace,
-  deleteOpenPage,
+  choosePageOption,
   expectWorkspace,
   pressSave,
   save,
   switchStubUser,
+  trashOpenPage,
   workspaceOption,
 } from './shell-helpers.ts';
 
@@ -371,7 +372,13 @@ test('the status follows every queued save of a reopened page', async ({ page, r
   await expectStored(page, seed, 'first second');
 });
 
-test('deleting a page with unsaved text leaves no failed save behind', async ({
+/** Brings a page back from the trash, as `Restore` does. */
+async function restore(request: APIRequestContext, pageId: string): Promise<void> {
+  const response = await request.post(`/v1/pages/${pageId}/restore`, { headers: ALICE });
+  expect(response.status()).toBe(200);
+}
+
+test('moving a page with unsaved text to the trash stores the text first', async ({
   page,
   request,
 }) => {
@@ -379,22 +386,22 @@ test('deleting a page with unsaved text leaves no failed save behind', async ({
   const saves = countSaves(page);
   await selectWorkspace(page, seed.wsA);
   await openPage(page, seed.pageA);
-  // Stops the clock of the page, so that the automatic save cannot start before the deletion.
+  // Stops the clock of the page, so that the automatic save cannot start before the trash.
   await page.clock.install();
   await page.clock.pauseAt(Date.now() + 1_000);
   await typeText(page, 'deleted text');
-  await deleteOpenPage(page);
+  await trashOpenPage(page);
   await expect(page.locator(`#treeitem-${seed.pageA}`)).toHaveCount(0);
   await expect(editorOf(page)).toHaveCount(0);
   await expect(page.getByTestId('pending-content-save-alert')).toHaveCount(0);
+  await page.clock.resume();
   await expectNoUnloadDialog(page);
-  expect(saves()).toBe(0);
+  expect(saves()).toBe(1);
+  await restore(request, seed.pageA);
+  await expectStored(page, seed, 'deleted text');
 });
 
-test('deleting a page while its save is running leaves no failed save behind', async ({
-  page,
-  request,
-}) => {
+test('a running save is awaited before its page goes to the trash', async ({ page, request }) => {
   const seed = await seedAndOpen(page, request);
   const saves = countSaves(page);
   const release = await holdSaves(page);
@@ -403,12 +410,41 @@ test('deleting a page while its save is running leaves no failed save behind', a
   await typeText(page, 'deleted text');
   await pressSave(page);
   await expect(statusOf(page)).toHaveText('Saving...');
-  await deleteOpenPage(page);
+  const answered = nextSave(page);
+  await choosePageOption(page, 'Move to trash');
+  release();
+  expect((await answered).status()).toBe(201);
+  await expect(editorOf(page)).toHaveCount(0);
+  await expectGuardReleased(page);
+  await expectNoUnloadDialog(page);
+  expect(saves()).toBe(1);
+  await restore(request, seed.pageA);
+  await expectStored(page, seed, 'deleted text');
+});
+
+test('a save that answers after its page went to the trash is kept and can be sent again', async ({
+  page,
+  request,
+}) => {
+  const seed = await seedAndOpen(page, request);
+  const release = await holdSaves(page);
+  await selectWorkspace(page, seed.wsA);
+  await openPage(page, seed.pageA);
+  await typeText(page, 'deleted text');
+  await pressSave(page);
+  await expect(statusOf(page)).toHaveText('Saving...');
+  // The page does not wait for a hanging save for long.
+  await trashOpenPage(page);
   await expect(editorOf(page)).toHaveCount(0);
   const answered = nextSave(page);
   release();
   expect((await answered).status()).toBe(404);
+  const alert = page.getByTestId('pending-content-save-alert');
+  await expect(alert).toContainText('could not be confirmed');
+  await restore(request, seed.pageA);
+  await page.getByRole('button', { name: 'Retry content saves', exact: true }).click();
+  await expect(alert).toHaveCount(0);
   await expectGuardReleased(page);
   await expectNoUnloadDialog(page);
-  expect(saves()).toBe(1);
+  await expectStored(page, seed, 'deleted text');
 });

@@ -7,6 +7,7 @@ import { searchWithRows } from '../search-rows.js';
 import { pageDisplayTitle } from '../tree-model.js';
 import type { PageDto } from '../types.js';
 import { Icon } from './icons.js';
+import { PageGlyph } from './page-glyph.js';
 
 export interface PageSearchPanelProps {
   readonly workspaceId: string;
@@ -161,7 +162,8 @@ export function PageSearchPanel({
         {results.map((page) => (
           <li key={page.id}>
             <button type="button" data-page-id={page.id} onClick={() => onSelectPage(page.id)}>
-              {pageDisplayTitle(page.title)}
+              <PageGlyph icon={page.icon} />
+              <span className="nn-option-title">{pageDisplayTitle(page.title)}</span>
             </button>
           </li>
         ))}

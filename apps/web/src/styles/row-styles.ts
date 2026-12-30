@@ -19,12 +19,11 @@ ${TITLE_CELL} .nn-open-row:hover { background: var(--nn-surface); color: var(--n
 .nn-row-panel-bar .nn-status-slot { flex: 0 1 auto; margin-left: auto; }
 .nn-shell .nn-row-panel-bar button[aria-disabled='true'] { background: transparent; cursor: default; opacity: 0.45; }
 .nn-row-panel-content { flex: 1; min-height: 0; overflow: auto; padding: 0 48px 96px; }
-.nn-row-panel .nn-title { margin-top: ${spacing[4]}; }
+.nn-row-panel .nn-title { margin: ${spacing[4]} 0 ${spacing[3]}; }
 .nn-row-panel .nn-title textarea { font-size: ${fontSizes.xxl}; }
 
 .nn-row-head { margin-bottom: ${spacing[4]}; padding-bottom: ${spacing[3]}; border-bottom: 1px solid var(--nn-line); }
-.nn-page .nn-row-head .nn-title { margin-top: 0; }
-.nn-page:has(.nn-row-head) { padding-top: 56px; }
+.nn-page .nn-row-head .nn-title { margin: 0 0 ${spacing[3]}; }
 .nn-row-properties { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .nn-row-properties th { width: 160px; padding: 6px ${spacing[2]} 6px 0; overflow-wrap: anywhere; color: var(--nn-text-muted); font-weight: 400; text-align: left; vertical-align: top; }
 .nn-row-properties td { height: 34px; padding: 6px ${spacing[2]}; border-radius: ${radii.sm}; vertical-align: top; }
@@ -39,7 +38,6 @@ ${TITLE_CELL} .nn-open-row:hover { background: var(--nn-surface); color: var(--n
 @media (max-width: 768px) {
   .nn-row-panel { width: 100%; border: 0; }
   .nn-row-panel-content { padding: 0 ${spacing[4]} 96px; }
-  .nn-page:has(.nn-row-head) { padding-top: ${spacing[4]}; }
   .nn-row-properties th { width: 40%; }
   .nn-row-properties td { height: 40px; }
   /* The panel covers these, so the keyboard must not reach them. */

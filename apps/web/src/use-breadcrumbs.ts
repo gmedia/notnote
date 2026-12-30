@@ -47,10 +47,10 @@ export function useBreadcrumbs(state: ShellState): BreadcrumbsState {
   }, [workspaceId, pageId, subject, scopeKey]);
 
   if (scopeKey !== null && loaded !== null && loaded.key === scopeKey) {
-    // The tree may know a newer title of an ancestor than this answer.
+    // The tree may know a newer title and icon of an ancestor than this answer.
     const items = loaded.items.map((item) => {
       const page = state.pages.find((candidate) => candidate.id === item.id);
-      return page === undefined ? item : { ...item, title: page.title };
+      return page === undefined ? item : { ...item, title: page.title, icon: page.icon ?? null };
     });
     return { ...loaded, items };
   }

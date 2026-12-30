@@ -11,6 +11,7 @@ import { PageDialogs } from './components/page-dialogs.js';
 import { PageSharingPanel } from './components/page-sharing-panel.js';
 import { PageView } from './components/page-view.js';
 import { PendingContentSaveAlert } from './components/pending-content-save-alert.js';
+import { KeptTitleAlert } from './components/kept-title-alert.js';
 import { SearchDialog } from './components/search-dialog.js';
 import { SettingsDialog } from './components/settings-dialog.js';
 import { SharePopover } from './components/share-popover.js';
@@ -18,18 +19,24 @@ import { ShellAlerts } from './components/shell-alerts.js';
 import { SidebarPages } from './components/sidebar-pages.js';
 import { Sidebar } from './components/sidebar.js';
 import { TopBar } from './components/top-bar.js';
+import { TrashDialog } from './components/trash-dialog.js';
+import { TrashToast } from './components/trash-toast.js';
 import { WorkspaceSwitcher } from './components/workspace-switcher.js';
 import type { WorkspaceDialog } from './components/workspace-switcher.js';
 import { ancestorPages } from './destinations.js';
+import { watchInputModality } from './input-modality.js';
+import type { PageExportSource } from './page-export.js';
 import { SHELL_CSS } from './shell-styles.js';
 import type { ShellStore } from './shell-store.js';
 import { titleDrafts } from './title-drafts.js';
 import { useBreadcrumbs } from './use-breadcrumbs.js';
 import { useDatabaseNav } from './use-database-nav.js';
+import { useDocumentTitle } from './use-document-title.js';
 import { usePageCommands } from './use-page-commands.js';
 import { useRowPage } from './use-row-page.js';
 import { useSearchShortcut } from './use-search-shortcut.js';
 import { useSidebar } from './use-sidebar.js';
+import { useTrash } from './use-trash.js';
 import { useView } from './use-view.js';
 
 export function App({ store }: { readonly store: ShellStore }) {
@@ -52,6 +59,8 @@ export function App({ store }: { readonly store: ShellStore }) {
   const databaseRef = useRef<HTMLDivElement>(null);
   const [statusSlot, setStatusSlot] = useState<HTMLDivElement | null>(null);
   const [pageEditor, setPageEditor] = useState<Editor | null>(null);
+  const [exportSource, setExportSource] = useState<PageExportSource | null>(null);
+  const [isTrashOpen, setIsTrashOpen] = useState(false);
   const shareRef = useRef<HTMLButtonElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
 
@@ -124,6 +133,21 @@ export function App({ store }: { readonly store: ShellStore }) {
     onAccessEnded: closePage,
   });
 
+  const trash = useTrash(store, state, {
+    openPage,
+    closeDrawer,
+    openTrashDialog: () => setIsTrashOpen(true),
+  });
+
+  const isFavorite = (pageId: string): boolean => state.favoriteIds.includes(pageId);
+  const toggleFavorite = (pageId: string): void => {
+    void store.setFavorite(pageId, !store.getState().favoriteIds.includes(pageId));
+  };
+
+  useDocumentTitle(isPageView ? (selectedPage ?? null) : null);
+  useEffect(() => watchInputModality(), []);
+  useEffect(() => setIsTrashOpen(false), [workspaceId, subject]);
+
   // A page that was opened by any way, also by creating it, is what the main area shows.
   useEffect(() => {
     setIsSharing(false);
@@ -153,6 +177,7 @@ export function App({ store }: { readonly store: ShellStore }) {
         }}
         onSearch={workspaceId === null ? null : () => setIsSearching(true)}
         onSettings={() => setIsSettingsOpen(true)}
+        onTrash={workspaceId === null ? null : () => setIsTrashOpen(true)}
         switcher={
           <WorkspaceSwitcher
             state={state}
@@ -170,10 +195,13 @@ export function App({ store }: { readonly store: ShellStore }) {
             createChild: commands.create,
             rename: commands.rename,
             move: commands.askMove,
-            remove: commands.askDelete,
+            trash: trash.moveToTrash,
+            isFavorite,
+            toggleFavorite,
           }}
           isCreating={commands.isCreating}
           onOpenPage={showPage}
+          onOpenFavorite={showKnownPage}
           onNewPage={() => commands.create(null)}
           onRetry={refreshPages}
         />
@@ -200,8 +228,13 @@ export function App({ store }: { readonly store: ShellStore }) {
                   onToggleShare: () => setIsSharing((open) => !open),
                   onRename: () => commands.rename(selectedId),
                   onMove: () => commands.askMove(selectedId),
-                  onDelete: () => commands.askDelete(selectedId),
+                  onTrash: () => trash.moveToTrash(selectedId),
+                  isFavorite: isFavorite(selectedId),
+                  onToggleFavorite: () => toggleFavorite(selectedId),
                   editor: pageEditor,
+                  pageKey: `${workspaceId}:${selectedId}:${subject}`,
+                  title: selectedPage?.title ?? '',
+                  exportSource,
                 }
               : null
           }
@@ -211,6 +244,7 @@ export function App({ store }: { readonly store: ShellStore }) {
             <PageBreadcrumbs
               ancestors={breadcrumbs.items}
               currentTitle={selectedPage?.title ?? ''}
+              currentIcon={selectedPage?.icon ?? null}
               status={breadcrumbs.status}
               errorMessage={breadcrumbs.error}
               onSelectAncestor={openPage}
@@ -235,6 +269,7 @@ export function App({ store }: { readonly store: ShellStore }) {
         </TopBar>
         <div className="nn-scroll" {...(isDrawerOpen ? { inert: true } : {})}>
           <PendingContentSaveAlert subject={subject} />
+          <KeptTitleAlert subject={subject} workspaceId={workspaceId} />
           <ShellAlerts state={state} isErrorInDialog={workspaceDialog !== null} />
           <LostDatabaseChangeAlert panelKey={panelScope} />
           {hasPage && (isPageView || !rowPage.isRow) ? (
@@ -244,6 +279,9 @@ export function App({ store }: { readonly store: ShellStore }) {
               pageId={selectedId}
               subject={subject}
               title={selectedPage?.title ?? ''}
+              icon={selectedPage?.icon ?? null}
+              cover={selectedPage?.cover ?? null}
+              onExportSourceChange={setExportSource}
               isHidden={!isPageView}
               statusSlot={isPageView ? statusSlot : null}
               onEditorChange={setPageEditor}
@@ -308,7 +346,17 @@ export function App({ store }: { readonly store: ShellStore }) {
           onClose={() => setIsSettingsOpen(false)}
         />
         <PageDialogs state={state} commands={commands} />
+        <TrashDialog
+          isOpen={isTrashOpen && workspaceId !== null}
+          scopeKey={`${workspaceId}:${subject}`}
+          load={store.listTrash}
+          restore={store.restorePage}
+          remove={store.deletePagePermanently}
+          onRestored={(page) => openPage(page.id)}
+          onClose={() => setIsTrashOpen(false)}
+        />
       </main>
+      <TrashToast flow={trash} />
     </div>
   );
 }

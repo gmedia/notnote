@@ -41,6 +41,8 @@ export function Modal(props: ModalProps): ReactElement {
       aria-label={props.label}
       aria-labelledby={props.labelledBy}
       onCancel={(event) => {
+        // A dialog inside this one cancels itself.
+        if (event.target !== dialogRef.current) return;
         event.preventDefault();
         props.onClose();
       }}

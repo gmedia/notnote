@@ -2,15 +2,15 @@ import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import {
-  askToDeleteOpenPage,
   chooseWorkspace,
   createPageInShell,
-  deleteOpenPage,
   expectOtherWorkspace,
   expectWorkspace,
   openWorkspaceForm,
+  pageOption,
   selectedWorkspaceId,
   switchStubUser,
+  trashOpenPage,
 } from './shell-helpers.ts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -84,6 +84,15 @@ async function listWorkspacePages(
   return body;
 }
 
+async function listTrashedIds(request: APIRequestContext, workspaceId: string): Promise<unknown[]> {
+  const response = await request.get(`/v1/workspaces/${encodeURIComponent(workspaceId)}/trash`, {
+    headers: { authorization: 'Bearer stub:alice' },
+  });
+  expect(response.ok()).toBe(true);
+  const { pages } = (await response.json()) as { pages: { id: string }[] };
+  return pages.map((entry) => entry.id);
+}
+
 test('delete a leaf page and keep it deleted after reload', async ({ page, request }) => {
   const runId = randomBytes(4).toString('hex');
   const title = `Leaf ${runId}`;
@@ -95,13 +104,16 @@ test('delete a leaf page and keep it deleted after reload', async ({ page, reque
 
   const pageId = await createPageAtRoot(page, title);
   await expect(page.locator('section[aria-label="Page content"]')).toBeVisible();
-  await deleteOpenPage(page);
+  await trashOpenPage(page);
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
 
   await expect(page.locator(`#treeitem-${pageId}`)).toHaveCount(0);
   await expect(page.locator('section[aria-label="Page content"]')).toHaveCount(0);
   await expect(page.locator('[data-state="mutation-error"]')).toHaveCount(0);
+  await expect(page.locator('[data-state="page-access-ended"]')).toHaveCount(0);
   const beforeIds = (await listWorkspacePages(request, wsId, 'alice')).map((p) => p['id']);
   expect(beforeIds).not.toContain(pageId);
+  expect(await listTrashedIds(request, wsId)).toEqual([pageId]);
 
   await page.reload();
   await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
@@ -112,14 +124,11 @@ test('delete a leaf page and keep it deleted after reload', async ({ page, reque
   expect(afterIds).not.toContain(pageId);
 });
 
-test('non-leaf delete conflict is surfaced honestly with zero data loss', async ({
-  page,
-  request,
-}) => {
+/** A parent with a child, with the parent open. */
+async function seedFamily(page: Page, prefix: string) {
   const runId = randomBytes(4).toString('hex');
-
   await switchToAlice(page);
-  const slug = `ws-409-${runId}`;
+  const slug = `${prefix}-${runId}`;
   const wsId = await createWorkspace(page, slug, slug);
   await selectReadyWorkspace(page, wsId);
 
@@ -135,11 +144,38 @@ test('non-leaf delete conflict is surfaced honestly with zero data loss', async 
   await expect(
     page.locator(`[role="treeitem"][aria-selected="true"][data-page-id="${parentId}"]`),
   ).toBeVisible();
+  return { wsId, parentId, childId };
+}
 
-  await deleteOpenPage(page);
+test('a page with pages inside goes to the trash with them', async ({ page, request }) => {
+  const { wsId, parentId, childId } = await seedFamily(page, 'ws-tree');
+
+  await trashOpenPage(page);
+  await expect(page.locator(`#treeitem-${parentId}`)).toHaveCount(0);
+  await expect(page.locator(`#treeitem-${childId}`)).toHaveCount(0);
+  await expect(page.locator('[data-state="mutation-error"]')).toHaveCount(0);
+  const ids = (await listWorkspacePages(request, wsId, 'alice')).map((p) => p['id']);
+  expect(ids).not.toContain(parentId);
+  expect(ids).not.toContain(childId);
+  // One entry, which brings back both.
+  expect(await listTrashedIds(request, wsId)).toEqual([parentId]);
+});
+
+test('a refused delete is surfaced honestly with zero data loss', async ({ page, request }) => {
+  const { wsId, parentId, childId } = await seedFamily(page, 'ws-409');
+  // The answer of the API for the page of a database row; the tree does not show such pages.
+  await page.route(`**/v1/pages/${parentId}/trash`, (route) =>
+    route.fulfill({
+      status: 409,
+      json: { error: { code: 'row_page_not_trashable', message: 'Row page' } },
+    }),
+  );
+
+  await (await pageOption(page, 'Move to trash')).click();
   const alert = page.locator('[data-state="mutation-error"]');
   await expect(alert).toBeVisible();
-  await expect(alert).toHaveText(/\S/);
+  await expect(alert).toContainText('database row');
+  await expect(page.getByTestId('trash-toast')).toHaveCount(0);
 
   await expect(page.locator('#treeitem-' + parentId)).toBeVisible();
   await expect(page.locator(`#treeitem-${parentId}`)).toHaveCount(1);
@@ -147,7 +183,7 @@ test('non-leaf delete conflict is surfaced honestly with zero data loss', async 
   const ids = (await listWorkspacePages(request, wsId, 'alice')).map((p) => p['id']);
   expect(ids).toContain(parentId);
   expect(ids).toContain(childId);
+  expect(await listTrashedIds(request, wsId)).toEqual([]);
   // The delete can be tried again.
-  await askToDeleteOpenPage(page);
-  await expect(page.getByRole('button', { name: 'Delete page', exact: true })).toBeEnabled();
+  await expect(await pageOption(page, 'Move to trash')).toBeEnabled();
 });

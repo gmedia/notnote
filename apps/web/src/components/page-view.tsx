@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent, ReactElement } from 'react';
 import type { Editor } from '@tiptap/core';
+import type { PageExportSource } from '../page-export.js';
 import type { ShellStore } from '../shell-store.js';
 import { titleDraftKey } from '../title-drafts.js';
+import { PageAppearanceControls } from './page-appearance.js';
 import { PageContentEditor } from './page-content-editor.js';
 import { PageTitle } from './page-title.js';
 
@@ -12,6 +14,9 @@ export interface PageViewProps {
   readonly pageId: string;
   readonly subject: string;
   readonly title: string;
+  readonly icon: string | null;
+  readonly cover: string | null;
+  readonly onExportSourceChange: (source: PageExportSource | null) => void;
   readonly isHidden: boolean;
   readonly focusRequest: number | null;
   readonly statusSlot: HTMLElement | null;
@@ -58,39 +63,61 @@ export function PageView(props: PageViewProps): ReactElement {
   }, [hasHead, props.focusRequest]);
 
   return (
-    <section ref={sectionRef} aria-label="Page content" className="nn-page" hidden={props.isHidden}>
-      {props.headSlotRef !== null ? (
-        <div ref={props.headSlotRef} />
-      ) : (
-        <PageTitle
-          key={contentKey}
-          draftKey={titleDraftKey({ subject, workspaceId, pageId })}
-          title={props.title}
-          readOnly={props.isTitleLocked || readOnlyKey === contentKey}
-          focusRequest={props.focusRequest}
-          onType={(title) => store.send({ type: 'rename/draft-changed', title })}
-          onRename={(title) => store.renamePage(pageId, title)}
-          onEnter={() => editorRef.current?.commands.focus('start')}
-        />
+    <PageAppearanceControls
+      key={contentKey}
+      icon={props.icon}
+      cover={props.cover}
+      readOnly={readOnlyKey === contentKey}
+      isHidden={props.isHidden}
+      onChange={(appearance) => store.updateAppearance(pageId, appearance)}
+    >
+      {(cover, head) => (
+        <>
+          {cover}
+          <section
+            ref={sectionRef}
+            aria-label="Page content"
+            className="nn-page"
+            hidden={props.isHidden}
+            data-cover={cover === null ? undefined : ''}
+          >
+            <div className="nn-page-head">
+              {head}
+              {props.headSlotRef !== null ? (
+                <div ref={props.headSlotRef} />
+              ) : (
+                <PageTitle
+                  draftKey={titleDraftKey({ subject, workspaceId, pageId })}
+                  title={props.title}
+                  readOnly={props.isTitleLocked || readOnlyKey === contentKey}
+                  focusRequest={props.focusRequest}
+                  onType={(title) => store.send({ type: 'rename/draft-changed', title })}
+                  onRename={(title, base) => store.renamePage(pageId, title, base)}
+                  onEnter={() => editorRef.current?.commands.focus('start')}
+                />
+              )}
+            </div>
+            <div className="nn-editor-frame" onPointerOver={nameOnHover}>
+              <PageContentEditor
+                key={contentKey}
+                workspaceId={workspaceId}
+                pageId={pageId}
+                subject={subject}
+                statusSlot={props.statusSlot}
+                onExportSourceChange={props.onExportSourceChange}
+                onEditorChange={keepEditor}
+                onExitStart={focusTitle}
+                onLocalEdit={(edited) => store.send({ type: 'page/edited', pageId: edited })}
+                onReadDenied={props.onReadDenied}
+                onEditDenied={() => {
+                  setReadOnlyKey(contentKey);
+                  props.onEditDenied();
+                }}
+              />
+            </div>
+          </section>
+        </>
       )}
-      <div className="nn-editor-frame" onPointerOver={nameOnHover}>
-        <PageContentEditor
-          key={contentKey}
-          workspaceId={workspaceId}
-          pageId={pageId}
-          subject={subject}
-          title={props.title}
-          statusSlot={props.statusSlot}
-          onEditorChange={keepEditor}
-          onExitStart={focusTitle}
-          onLocalEdit={(edited) => store.send({ type: 'page/edited', pageId: edited })}
-          onReadDenied={props.onReadDenied}
-          onEditDenied={() => {
-            setReadOnlyKey(contentKey);
-            props.onEditDenied();
-          }}
-        />
-      </div>
-    </section>
+    </PageAppearanceControls>
   );
 }

@@ -11,6 +11,8 @@ export interface MenuItem {
   /** Set for a choice out of several; the item is then a radio item. */
   readonly checked?: boolean;
   readonly dataId?: string;
+  /** Draws a line above the item to start a group. */
+  readonly startsGroup?: boolean;
 }
 
 export interface MenuProps {
@@ -25,6 +27,8 @@ export interface MenuProps {
   readonly keepMounted?: boolean;
   /** Counts up to open the menu from outside, for example from a keyboard shortcut of a list. */
   readonly openRequest?: number;
+  /** Runs before the trigger takes the focus, to note where it was. */
+  readonly onTriggerPointerDown?: () => void;
 }
 
 const MENU_WIDTH = 220;
@@ -117,6 +121,7 @@ export function Menu(props: MenuProps): ReactElement {
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-controls={isOpen || props.keepMounted ? menuId : undefined}
+        onPointerDown={props.onTriggerPointerDown}
         onClick={(event) => {
           event.stopPropagation();
           setIsOpen((open) => !open);
@@ -145,6 +150,7 @@ export function Menu(props: MenuProps): ReactElement {
           {props.items.map((item) => (
             <button
               key={item.id}
+              data-group-start={item.startsGroup === true ? '' : undefined}
               type="button"
               role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
               aria-checked={item.checked}

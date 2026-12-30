@@ -1,9 +1,11 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
 import { addRow, cellIn, gridOf, setCell } from './database-cells.ts';
 import {
+  choosePageOption,
   chooseWorkspace,
   openDatabases,
   openSearch,
@@ -357,6 +359,42 @@ test('opens as a full page with the database as the way back', async ({ page }) 
   await expect(ui.main.locator('.ProseMirror')).toContainText('started in the panel');
   await page.getByTestId('breadcrumb-database').click();
   await expect(ui.panel.locator('#database-select')).toHaveValue(ui.database.dataSourceId);
+});
+
+test('exports a row from the panel and from its full page', async ({ page }) => {
+  const ui = await openTable(page);
+  await ui.open('Two');
+  await typeText(page, ui.text, 'text of the row');
+  const exported = async (start: () => Promise<void>): Promise<string> => {
+    const started = page.waitForEvent('download');
+    await start();
+    return readFile(await (await started).path(), 'utf8');
+  };
+  const expected = '# Two\n\ntext of the row\n';
+  expect(await exported(() => ui.button('Export as Markdown').click())).toBe(expected);
+  await expect(ui.text).toBeFocused();
+  await ui.button('Open as full page').click();
+  await expectFullPage(page, ui, 'Two');
+  await expect(ui.main.locator('.ProseMirror')).toContainText('text of the row');
+  expect(await exported(() => choosePageOption(page, 'Export as Markdown'))).toBe(expected);
+});
+
+test('the full page of a row takes an icon but does not go to the trash', async ({ page }) => {
+  const ui = await openTable(page);
+  await ui.open('Two');
+  await ui.button('Open as full page').click();
+  await expectFullPage(page, ui, 'Two');
+  await ui.main.getByRole('button', { name: 'Add icon', exact: true }).click();
+  await page.locator('dialog[open] .nn-emoji-choice').first().click();
+  await expect(ui.main.getByRole('button', { name: /^Change icon / })).toBeVisible();
+  await expect(page.getByTestId('breadcrumb-current')).toHaveText(/^\S+Two$/);
+
+  await choosePageOption(page, 'Move to trash');
+  await expect(page.locator('[data-state="mutation-error"]')).toContainText(
+    'Delete the row in its database instead.',
+  );
+  await expect(ui.main.getByLabel('Page title', { exact: true })).toHaveValue('Two');
+  await expect(ui.main.getByRole('grid', { name: 'Properties' })).toBeVisible();
 });
 
 test('closes when the row is deleted meanwhile, here or by somebody else', async ({ page }) => {

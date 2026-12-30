@@ -5,7 +5,7 @@ import { cellIn, gridOf } from './database-cells.ts';
 import {
   chooseWorkspace,
   createPageInShell,
-  deleteOpenPage,
+  trashOpenPage,
   moveOpenPage,
   switchStubUser,
 } from './shell-helpers.ts';
@@ -88,18 +88,17 @@ test('creates, titles, nests, moves and deletes pages in the shell', async ({ pa
   await page.keyboard.press('Shift+F10');
   await expect(page.getByRole('menuitem', { name: 'Rename', exact: true })).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
-  const confirm = page.getByRole('alertdialog');
-  await expect(confirm).toContainText('Delete “Day one”?');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Move “Day one” to');
   await page.keyboard.press('Escape');
-  await expect(confirm).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
   await expect(
     treeItem(page, childId).getByRole('button', { name: 'Page actions', exact: true }),
   ).toBeFocused();
   expect(await shell.pages()).toHaveLength(2);
 
-  await deleteOpenPage(page);
+  await trashOpenPage(page);
   await expect(treeItem(page, childId)).toHaveCount(0);
   // The menu that asked for it is gone with the page, so the focus goes to a safe place.
   await expect(page.getByTestId('new-page')).toBeFocused();

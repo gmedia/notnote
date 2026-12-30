@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import type { KeyboardEvent, ReactElement, RefObject } from 'react';
 import { titleDrafts } from '../title-drafts.js';
+import type { TitleRename } from '../title-drafts.js';
+import { pageDisplayTitle } from '../tree-model.js';
 
 export interface PageTitleProps {
   readonly draftKey: string;
@@ -9,7 +11,7 @@ export interface PageTitleProps {
   /** A new number asks to focus the field and select the title. */
   readonly focusRequest: number | null;
   readonly onType: (title: string) => void;
-  readonly onRename: (title: string) => Promise<boolean>;
+  readonly onRename: TitleRename;
   readonly onEnter: () => void;
 }
 
@@ -79,7 +81,28 @@ export function PageTitle(props: PageTitleProps): ReactElement {
           onKeyDown={handleKeyDown}
         />
       </h2>
-      {draft?.status === 'failed' ? (
+      {draft?.conflict ? (
+        <div className="nn-title-unsaved" role="alert" data-testid="title-conflict">
+          <span>
+            The title was changed elsewhere, so yours was not sent. Stored now: “
+            {pageDisplayTitle(draft.base)}”. Yours: “{pageDisplayTitle(draft.text)}”.
+          </span>
+          <button
+            type="button"
+            className="nn-button"
+            onClick={() => void titleDrafts.replace(props.draftKey, props.onRename)}
+          >
+            Use my title
+          </button>
+          <button
+            type="button"
+            className="nn-button"
+            onClick={() => titleDrafts.discard(props.draftKey)}
+          >
+            Keep stored title
+          </button>
+        </div>
+      ) : draft?.status === 'failed' ? (
         <div className="nn-title-unsaved" role="alert" data-testid="title-unsaved">
           <span>The title is not saved.</span>
           <button type="button" className="nn-button" onClick={save}>

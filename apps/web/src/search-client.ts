@@ -24,7 +24,8 @@ function parsePageDto(value: unknown): PageDto | null {
   if (typeof id !== 'string' || typeof title !== 'string') return null;
   if (parentId !== null && typeof parentId !== 'string') return null;
   if (!isPageKind(kind)) return null;
-  return { id, title, parentId, kind };
+  const icon = value['icon'];
+  return { id, title, parentId, kind, ...(typeof icon === 'string' ? { icon } : {}) };
 }
 
 function parseSearchResponse(value: unknown): readonly PageDto[] | null {

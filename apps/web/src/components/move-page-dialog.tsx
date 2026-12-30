@@ -6,6 +6,7 @@ import { pageDisplayTitle } from '../tree-model.js';
 import type { PageDto } from '../types.js';
 import { Icon } from './icons.js';
 import { Modal } from './modal.js';
+import { PageGlyph } from './page-glyph.js';
 
 export interface MovePageDialogProps {
   readonly pages: readonly PageDto[];
@@ -73,7 +74,7 @@ function DestinationList(props: MovePageDialogProps & { readonly page: PageDto }
             onMouseMove={() => setActive(index)}
             onClick={() => choose(target.id)}
           >
-            <Icon name={target.id === null ? 'sidebar' : 'page'} />
+            {target.id === null ? <Icon name="sidebar" /> : <PageGlyph icon={target.icon} />}
             <span className="nn-option-title">{target.title}</span>
             {target.path !== '' ? <span className="nn-option-path">{target.path}</span> : null}
           </li>
