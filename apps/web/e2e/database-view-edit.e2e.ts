@@ -84,6 +84,8 @@ async function addRow(panel: Locator, name: string, score: string): Promise<void
   await expect(panel.getByRole('cell', { name, exact: true })).toBeVisible();
 }
 
+/** The API answers every view with a layout, also when none was sent. */
+const withLayout = (config: object) => ({ ...config, layout: { type: 'table' } });
 const listRequest = { method: 'GET', path: '/views', body: null };
 
 function editUi(page: Page) {
@@ -284,7 +286,7 @@ test('duplicates a view and selects the new one', async ({ page, request }) => {
   await expect(ui.error).toHaveCount(0);
   const stored = await api.list();
   expect(stored.map((view) => view.name)).toEqual(['Range', 'Other', 'Range copy']);
-  expect(stored[2]?.config).toEqual(range);
+  expect(stored[2]?.config).toEqual(withLayout(range));
 });
 
 test('keeps the order of the API after views were moved', async ({ page, request }) => {
@@ -353,7 +355,10 @@ test('a view with two filters is renamed without loss and never overwritten', as
     await expect(ui.update).toBeEnabled();
     expect(sent).toEqual([listRequest]);
   }
-  expect((await api.list()).map((view) => view.config)).toEqual([range, range]);
+  expect((await api.list()).map((view) => view.config)).toEqual([
+    withLayout(range),
+    withLayout(range),
+  ]);
 });
 
 test('a view that was deleted meanwhile disappears from the list', async ({ page, request }) => {

@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
 import {
@@ -5,6 +6,8 @@ import {
   readRollupConfig,
   validateAddPropertyInput,
   validateListRowsQuery,
+  validateRowCountFilters,
+  validateRowsQuery,
   validateViewConfigForTypes,
 } from '../src/database-rows';
 import type { DatabaseRowDto } from '../src/database-rows';
@@ -17,6 +20,7 @@ import {
 import { ROLLUPS_SQL } from '../src/postgres-rollups';
 import { MEMBERSHIP_SQL } from '../src/postgres-store';
 import { computeRollup } from '../src/rollups';
+import { createApiServer } from '../src/server';
 import {
   ROLLUP_BAD_CONFIGS,
   ROLLUP_BAD_SHAPES,
@@ -100,6 +104,34 @@ describe('computing a rollup', () => {
     // JSON has no infinity, and a wrong number is never answered.
     expect(sum('1e308', '1e308')).toBeNull();
     expect(compute('average', 'number', numbers('1e308', '1e308'))).toMatchObject({ value: 1e308 });
+  });
+
+  it('answers the number that is nearest to an average', () => {
+    // As multiples of the smallest number, 2 ** -1074, every JavaScript number is an integer.
+    const bits = new DataView(new ArrayBuffer(8));
+    const multiple = (raw: bigint) => {
+      const exponent = raw >> 52n;
+      const fraction = raw & (2n ** 52n - 1n);
+      return exponent === 0n ? fraction : (fraction + 2n ** 52n) << (exponent - 1n);
+    };
+    const distance = (a: bigint, b: bigint) => (a < b ? b - a : a - b);
+    for (const size of [0, 1, 17, 30, 160, 307, 320, 330])
+      for (const units of [1n, 2n, 9_007_199_254_740_993n, 12_345_678_901_234_567_891n])
+        for (const count of [2, 3, 7, 64, 99, 100]) {
+          const digits = `${units}e-${size}`;
+          const links = [digits, ...Array<string>(count - 1).fill('0')];
+          const found = compute('average', 'number', numbers(...links))?.value;
+          if (typeof found !== 'number') throw new Error(`No number for ${digits} / ${count}`);
+          bits.setFloat64(0, found);
+          const raw = bits.getBigUint64(0);
+          const divisor = 10n ** BigInt(size) * BigInt(count);
+          const exact = units << 1074n;
+          const error = distance(multiple(raw) * divisor, exact);
+          for (const other of raw === 0n ? [1n] : [raw - 1n, raw + 1n])
+            expect(error <= distance(multiple(other) * divisor, exact), digits).toBe(true);
+          const negative = compute('average', 'number', numbers(`-${digits}`, ...links.slice(1)));
+          expect(negative?.value === -found, digits).toBe(true);
+        }
   });
 
   it('finds the smallest and the largest number, whatever their order, size, or notation', () => {
@@ -221,6 +253,40 @@ describe('rollups in memory', () => {
     expect(await get(row)).toMatchObject({ Sum: { value: 0.3 }, Max: { value: 0.2 } });
   });
 
+  it('leaves no way to hide a single linked row in memory, so both stores agree', async () => {
+    const server = createApiServer();
+    try {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (address === null || typeof address === 'string') throw new Error('No TCP address');
+      const send = async (method: string, path: string, body?: object) => {
+        const res = await fetch(`http://127.0.0.1:${address.port}/v1${path}`, {
+          method,
+          headers: { authorization: 'Bearer stub:alice', 'content-type': 'application/json' },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        return { status: res.status, json: JSON.parse(await res.text()) as unknown };
+      };
+      const made = async (path: string, body: object) => {
+        const { status, json } = await send('POST', path, body);
+        expect(status, path).toBe(201);
+        return json as { id: string; dataSourceId: string; pageId: string };
+      };
+      const ws = '/workspaces/' + (await made('/workspaces', { name: 'W', slug: 'w' })).id;
+      const properties = [{ name: 'Name', type: 'title' }];
+      const { dataSourceId } = await made(ws + '/databases', { title: 'I', properties });
+      const row = await made(`${ws}/data-sources/${dataSourceId}/rows`, { values: {} });
+      const missing = { status: 404, json: { error: { code: 'page_not_found' } } };
+      const grant = `${ws}/pages/${row.pageId}/grants/${GUEST}`;
+      expect(await send('PUT', grant, { level: 'none' })).toMatchObject(missing);
+      expect(await send('POST', `/pages/${row.pageId}/trash`)).toMatchObject(missing);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
   it('cannot be written, filtered, or sorted, and is never stored', async () => {
     const { store, src, ids, addRollup, add, get } = await setup();
     await addRollup('Sum', rollup('Amount', 'sum'));
@@ -246,11 +312,21 @@ describe('rollups in memory', () => {
     for (const op of ['eq', 'gt', 'contains', 'is_empty', 'is_not_empty']) {
       const filter = { prop: 'Sum', op, value: '1' };
       expect(() => validateListRowsQuery(types, { filter })).toThrow(bad);
-      expect(() => validateViewConfigForTypes(types, { filters: [filter] })).toThrow(invalid);
+      expect(() => validateViewConfigForTypes(types, { filters: [filter] })).toThrow(bad);
     }
-    const sort = { prop: 'Sum', order: 'asc' };
+    const sort = { prop: 'Sum', order: 'asc' } as const;
     expect(() => validateListRowsQuery(types, { sort })).toThrow(bad);
+    expect(() => validateViewConfigForTypes(types, { sorts: [sort] })).toThrow(bad);
     const query = { filters: [], sorts: [], page: PAGE };
+    const filters = [{ prop: 'Sum', op: 'eq', value: '1' } as const];
+    expect(() => validateRowsQuery(types, { ...query, filters })).toThrow(bad);
+    expect(() => validateRowsQuery(types, { ...query, sorts: [sort] })).toThrow(bad);
+    expect(() => validateRowCountFilters(types, filters)).toThrow(bad);
+    // The shape of a body and the other columns keep their code.
+    const shape = [{ prop: 'Sum', op: 'median', value: '1' }];
+    expect(() => validateViewConfigForTypes(types, { filters: shape })).toThrow(invalid);
+    const unknown = [{ prop: 'Nope', op: 'eq', value: '1' }];
+    expect(() => validateViewConfigForTypes(types, { filters: unknown })).toThrow(invalid);
     expect((await store.queryRows?.(OWNER, WS, src, query))?.rows).toContainEqual(row);
   });
 

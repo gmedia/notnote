@@ -95,12 +95,21 @@ function isLess(a: Decimal, b: Decimal): boolean {
   return a.units * 10n ** BigInt(scale - a.scale) < b.units * 10n ** BigInt(scale - b.scale);
 }
 
-/** Enough digits for the nearest JavaScript number of a quotient, whatever its size. */
-const QUOTIENT_DIGITS = 40;
+/**
+ * How many more digits a quotient gets. The middle between two JavaScript numbers has at most 1,075
+ * binary digits after the point, so with more than about 330 the rounding never crosses one.
+ */
+const QUOTIENT_DIGITS = 400;
 
+/** Rounds half to even in the last digit. */
 function divide({ units, scale }: Decimal, count: number): Decimal {
-  const digits = scale + QUOTIENT_DIGITS;
-  return { units: (units * 10n ** BigInt(QUOTIENT_DIGITS)) / BigInt(count), scale: digits };
+  const divisor = BigInt(count);
+  const scaled = (units < 0n ? -units : units) * 10n ** BigInt(QUOTIENT_DIGITS);
+  const quotient = scaled / divisor;
+  const twice = 2n * (scaled % divisor);
+  const isUp = twice > divisor || (twice === divisor && quotient % 2n === 1n);
+  const rounded = isUp ? quotient + 1n : quotient;
+  return { units: units < 0n ? -rounded : rounded, scale: scale + QUOTIENT_DIGITS };
 }
 
 const toNumber = ({ units, scale }: Decimal): number => Number(`${units}e-${scale}`);

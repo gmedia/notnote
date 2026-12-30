@@ -1432,6 +1432,8 @@ export function validateViewConfigForTypes(
   if (!isPlainObject(input)) return bad('invalid_body', 'View config must be an object');
   const { layout, ...rest } = input;
   const config = parseViewConfig(rest);
+  if ([...config.filters, ...config.sorts].some(({ prop }) => types.get(prop) === 'rollup'))
+    return bad('invalid_query', 'A rollup cannot be filtered or sorted by');
   for (const { prop, op, value = '' } of config.filters) {
     try {
       validateFilter(prop, op, value, types.get(prop));

@@ -8297,6 +8297,22 @@ test('rollups over Postgres RLS', { timeout: 180_000 }, async (t) => {
         const r = await refused('owner', 'GET', `${customers.src}/rows?${query}`);
         assert.deepEqual(r, [400, 'invalid_query'], query);
       }
+      const filters = [{ prop: 'Sum', op: 'eq', value: '1' }];
+      const sorts = [{ prop: 'Sum', order: 'asc' }];
+      const views = customers.src + '/views';
+      const view = (await ok('owner', 'POST', views, { name: 'Plain' })) as RowDto;
+      for (const [method, path, body] of [
+        ['POST', customers.src + '/rows/query', { filters }],
+        ['POST', customers.src + '/rows/query', { sorts }],
+        ['POST', customers.src + '/rows/count', { filters }],
+        ['POST', views, { name: 'F', config: { filters } }],
+        ['POST', views, { name: 'S', config: { sorts } }],
+        ['PUT', `${views}/${view.id}`, { name: 'Plain', config: { filters } }],
+      ] as const) {
+        const r = await refused('owner', method, path, body);
+        assert.deepEqual(r, [400, 'invalid_query'], `${method} ${path} ${JSON.stringify(body)}`);
+      }
+      await ok('owner', 'DELETE', `${views}/${view.id}`);
     });
 
     await t.test('counts only rows that the caller may see', async () => {
