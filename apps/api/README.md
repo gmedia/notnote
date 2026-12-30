@@ -10,6 +10,32 @@ HTTP API for workspaces and pages, built on Node's `node:http` with Postgres per
 - Postgres deployment setup order: (1) apply schema v0 migrations with `applyMigrations` from `packages/db-engine` using the migration/admin role, and (2) start the API with `DATABASE_URL` on `notnote_app` and `DATABASE_ADMIN_URL` on the bootstrap/admin role. The API and `apps/collab` read the columns of migration `0003`, so apply it before you start their new versions. It waits at most 5 seconds for each lock, so that page requests do not queue behind it. If it fails with a lock timeout, nothing has changed: apply it again. The versions before it keep working on the new schema, but they ignore the trash: stop them before anybody uses it. The runtime server never creates or alters tables or schemas.
 - `GET /v1/health` (and `HEAD /v1/health`) is public and returns `200` with `{"status":"ok","service":"notnote-api","version":"v1"}`, `content-type: application/json`, and `cache-control: no-store`. Non-GET/HEAD methods on `/v1/health` return `405` with `Allow: GET, HEAD`. `SIGINT`/`SIGTERM` close the HTTP server gracefully (connections still open after `stopLimitMs`, default 5 seconds, are destroyed) and then close both pools owned by `runServer` (RLS and admin) in parallel within `stopLimitMs` (exit code `0` on a clean close; a pool close error or timeout writes a fixed message to stderr and returns exit code `1`, and on timeout connecting and active pool client sockets are destroyed and awaited before returning exit code `1`).
 
+## Column settings
+
+Every column in every answer has the key `config`:
+
+- `select`, `status`, `multi_select`: `{ "options": [{ "name", "color" }] }`, in display order.
+- `number`: `{ "format" }`, which is `plain` as long as nothing was stored.
+- Every other type: `{}`.
+- **Values:** a color is `default`, `gray`, `brown`, `orange`, `yellow`, `green`, `blue`, `purple`, `pink`, or `red`. A format is `plain`, `integer`, `decimal2`, `percent`, `idr`, `usd`, or `eur`; it changes no number. A client can send at most 200 options. Names are unique, not blank, and have `1..200` characters without NUL and unpaired surrogates, like the row values that use them.
+- **New columns:** `POST .../databases` and `POST .../properties` take an optional `config` for each column.
+- **Change:** `PUT /v1/workspaces/:workspaceId/data-sources/:dataSourceId/properties/:propertyName/config` with the complete config returns `200` and the column. The optional `renames` and `removeFromRows` are for types with options:
+
+  ```json
+  {
+    "options": [{ "name": "Doing", "color": "blue" }],
+    "renames": [{ "from": "Busy", "to": "Doing" }]
+  }
+  ```
+
+- **`renames`** change the value in all rows and in the saved view filters on this column, in one transaction. All apply at once, so two options can swap names. `from` is a current option and `to` one of `options`, each at most once. Two options cannot be merged. An old name that is still in `options` stays as a new option.
+- **Removed options:** if a row uses one, the answer is `409 option_in_use` and nothing is written. With `"removeFromRows": true` it is taken out of all rows. **This cannot be undone.** Saved view filters keep the name and then match no row.
+- **New options from rows:** a row can get any valid value. A new name is added to the end with the color `default`, in the transaction of the row, also beyond 200 options.
+- **Columns without stored options** (databases from before this feature) show the values of the rows that the caller may see, sorted by name. The first new value or `PUT` stores them. A name that only hidden rows use is then no option: no answer shows it or depends on it, `renames` refuses it like an unknown name, and the hidden rows keep it.
+- **Hidden rows:** a change of an option applies to all rows, also to hidden ones. The `409` does not name the option.
+- **Errors:** access (`edit` on the database) and the order of the errors are those of a rename. A config that does not fit the type returns `400 invalid_body`; other methods return `405` with `Allow: PUT`.
+- Backed by optional `DatabaseRowsStore.updatePropertyConfig?`; custom stores without it get `404 property_not_found`.
+
 ## Local OIDC bearer-token stub
 
 Tokens are supplied as `Authorization: Bearer stub:<rawSubject>`.

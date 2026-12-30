@@ -88,10 +88,14 @@ function callList(
 }
 function checkShape(d: CreatedDatabaseDto): void {
   expect(Object.keys(d)).toEqual(DB_KEYS);
-  for (const pr of d.properties) expect(Object.keys(pr)).toEqual(PROP_KEYS);
+  for (const pr of d.properties) expect(Object.keys(pr)).toEqual([...PROP_KEYS, 'config']);
 }
 function dto(id: string, dataSourceId: string, title: string, ps: PT[]): CreatedDatabaseDto {
-  const properties = ps.map(([name, type, pos]) => ({ name, type, position: pos }));
+  const configOf = (type: DatabasePropertyType) =>
+    type === 'number' ? { format: 'plain' as const } : type === 'select' ? { options: [] } : {};
+  const properties = ps.map(([name, type, position]) => {
+    return { name, type, position, config: configOf(type) };
+  });
   return { id, dataSourceId, title, properties };
 }
 const t = (name: string, type: DatabasePropertyType, position: number): PT => [
@@ -161,7 +165,8 @@ it('default-wired member GET returns empty then one database in position and key
   checkShape(first);
   expect(first.properties.map((x) => x.position)).toEqual([0, 1, 2, 3]);
   expect(first.properties.map((x) => x.name)).toEqual(['Name', 'Zeta', 'Alpha', 'Done']);
-  expect(first.properties[0]).toEqual({ name: 'Name', type: 'title', position: 0 });
+  expect(first.properties[0]).toEqual({ name: 'Name', type: 'title', position: 0, config: {} });
+  expect(first.properties.map((x) => x.config)).toEqual([{}, { format: 'plain' }, {}, {}]);
   expect([first.id, first.dataSourceId]).toEqual([d1.id, d1.dataSourceId]);
 });
 
@@ -379,7 +384,8 @@ it('assembles Postgres lists in one tx with exact SQL, default DS, type filter a
   const sqls = f.queries.map((q) => q.sql);
   expect(sqls.slice(3, 6)).toEqual([Q1, Q2, Q3]);
   const HEAD = ['BEGIN', "SELECT set_config('app.workspace_id', $1, true)", MEMBERSHIP_SQL];
-  expect(sqls).toEqual([...HEAD, Q1, Q2, Q3, 'COMMIT']);
+  const configs = expect.stringContaining('type, config FROM properties') as string;
+  expect(sqls).toEqual([...HEAD, Q1, Q2, Q3, configs, 'COMMIT']);
   expect(f.queries[1]?.params).toEqual([ws]);
   expect(f.queries[2]?.params).toEqual([ws, 'user-1']);
   expect(f.queries.slice(3, 6).map((q) => q.params)).toEqual([[ws, 'user-1'], [ws], [ws]]);
@@ -476,7 +482,9 @@ it('returns all 11 supported property types via runServer in-memory HTTP in posi
     expect(got.properties.map((pr) => pr.type)).toEqual(shuffled);
     expect(got.properties.map((pr) => pr.position)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(got.properties.map((pr) => pr.name)).toEqual(props.map((pr) => pr.name));
-    for (const pr of got.properties) expect(Object.keys(pr)).toEqual(PROP_KEYS);
+    const [none, options, format] = [{}, { options: [] }, { format: 'plain' }];
+    const configs = [options, none, options, none, none, none, none, none, none, options, format];
+    expect(got.properties.map((pr) => pr.config)).toEqual(configs);
     expect(errText).toBe('');
   } finally {
     if (signals.listenerCount('SIGTERM') > 0) {
@@ -523,7 +531,7 @@ it('Postgres listDatabases returns all 11 types, numeric position sort, and drop
   );
   expect(got.properties.some((pr) => legacyTypes.includes(pr.type))).toBe(false);
   for (const pr of got.properties)
-    expect(Object.keys(pr).sort()).toEqual(['name', 'position', 'type']);
+    expect(Object.keys(pr).sort()).toEqual(['config', 'name', 'position', 'type']);
   expect(f.queries.map((q) => q.sql)).toEqual([
     'BEGIN',
     "SELECT set_config('app.workspace_id', $1, true)",
@@ -531,6 +539,7 @@ it('Postgres listDatabases returns all 11 types, numeric position sort, and drop
     LIST_DATABASES_SQL,
     LIST_DATA_SOURCES_SQL,
     LIST_PROPERTIES_SQL,
+    expect.stringContaining('type, config FROM properties'),
     'COMMIT',
   ]);
   expect(LIST_PROPERTIES_SQL).toBe(

@@ -304,6 +304,8 @@ test('database listing on Postgres RLS', { timeout: 120_000 }, async () => {
     await aq(MEM_SQL, [wsL, resolveStubUserId('dl-alice')]);
     await aq(WS_SQL, [wsV, 'VictimWS', 'itv-' + wsV.slice(0, 8)]);
     await aq(MEM_SQL, [wsV, resolveStubUserId('dl-bob')]);
+    const number = { format: 'plain' };
+    const fetch = checkingFetch({ ZetaCount: number, Zulu: number, HiddenNum: number });
     const env = {
       API_PORT: '0',
       DATABASE_URL: urlForDb(appBase, testDb),
@@ -1609,6 +1611,11 @@ test(
         name: prop.name,
         type: prop.type,
         position,
+        config: ['select', 'multi_select', 'status'].includes(prop.type)
+          ? { options: [] }
+          : prop.type === 'number'
+            ? { format: 'plain' }
+            : {},
       }));
       assert.deepEqual(created.properties, expectedProps);
       const listed = await call('GET', dbP(ws), 'types-alice');
@@ -1625,7 +1632,7 @@ test(
       assert.deepEqual(got.properties, expectedProps);
       assert.deepEqual(got.properties, created.properties);
       for (const pr of got.properties)
-        assert.deepEqual(Object.keys(pr), ['name', 'type', 'position']);
+        assert.deepEqual(Object.keys(pr), ['name', 'type', 'position', 'config']);
       const propCountSql =
         'SELECT count(*)::int AS c FROM properties WHERE workspace_id = $1 AND data_source_id = $2';
       assert.equal(await countSql(adminPool, propCountSql, [ws, got.dataSourceId]), 11);
@@ -1672,7 +1679,271 @@ test(
   },
 );
 
+import { createPostgresDatabaseRowsStore } from '../dist/index.js';
+import type { DatabaseRowsStore } from '../dist/index.js';
+import { CONFIG_CASES, CONFIG_FILTERS, CONFIG_PROPS } from '../test/property-config-cases.ts';
+import { CONFIG_ROWS, applyCase, configState } from '../test/property-config-cases.ts';
+
+/**
+ * `fetch` for an older test that compares columns in several places. It asserts the exact config of
+ * every column, `{}` unless `configs` names it, and then leaves the configs out of the answer.
+ */
+function checkingFetch(configs: Readonly<Record<string, object>>): typeof fetch {
+  const check = (answer: unknown): unknown => {
+    if (Array.isArray(answer)) return answer.map(check);
+    if (typeof answer !== 'object' || answer === null) return answer;
+    const { config, ...column } = answer as { name: string; config?: unknown };
+    if (Object.keys(column).join() !== 'name,type,position')
+      return Object.fromEntries(Object.entries(answer).map(([key, item]) => [key, check(item)]));
+    assert.deepEqual(config, configs[column.name] ?? {}, 'config of ' + column.name);
+    return column;
+  };
+  return async (...args) => {
+    const res = await fetch(...args);
+    const text = await res.text();
+    return new Response(text === '' ? null : JSON.stringify(check(JSON.parse(text))), res);
+  };
+}
+
+test('column settings over Postgres RLS', { timeout: 120_000 }, async (t) => {
+  await withAccessServer(async ({ ws, uid, adminPool, appPool, call, duringLock }) => {
+    const store = createPostgresDatabaseRowsStore({ pool: appPool }) as Required<DatabaseRowsStore>;
+    const configsOf = async (ds: string, who: AccessUser = 'owner') =>
+      Object.fromEntries(
+        (await store.listDataSourceProperties(uid[who], ws, ds)).map((c) => [c.name, c.config]),
+      ) as Record<string, unknown>;
+    const srcP = (ds: string) => '/v1/workspaces/' + ws + '/data-sources/' + ds;
+    const setConfig = (ds: string, name: string, body: unknown, who: AccessUser = 'owner') =>
+      call(who, 'PUT', srcP(ds) + '/properties/' + name + '/config', body);
+    const made = async (path: string, body: unknown): Promise<Record<string, unknown>> => {
+      const r = await call('owner', 'POST', path, body);
+      assert.equal(r.status, 201, r.text);
+      return r.json as Record<string, unknown>;
+    };
+    const plain = (...names: string[]) => ({
+      options: names.map((name) => ({ name, color: 'default' })),
+    });
+    const namesIn = (config: unknown) =>
+      (config as ReturnType<typeof plain>).options.map(({ name }) => name);
+    /** Everything that a config change may write, with the stored JSON as text. */
+    const stateOf = async (ds: string) => {
+      const part = (columns: string, table: string) =>
+        `SELECT '${table}' AS kind, id, ${columns}::text AS json FROM ${table} WHERE data_source_id = $1`;
+      const parts = [
+        part("name || ' ' || position AS label, config", 'properties'),
+        part('page_id::text AS label, values', 'rows'),
+        part('name AS label, config', 'views'),
+      ];
+      const sql = parts.join(' UNION ALL ') + ' ORDER BY kind, id';
+      return (await adminPool.query<{ id: string; json: string }>(sql, [ds])).rows;
+    };
+    const sorts = [{ prop: 'Stage', order: 'asc' }];
+    const seed = async (title: string) => {
+      const db = await made(dbP(ws), { title, properties: CONFIG_PROPS });
+      const ds = String(db['dataSourceId']);
+      const rows: string[] = [];
+      for (const values of CONFIG_ROWS)
+        rows.push(String((await made(rp(ws, ds), { values }))['id']));
+      const config = { filters: CONFIG_FILTERS, sorts };
+      const view = await made(srcP(ds) + '/views', { name: 'V', config });
+      return { id: String(db['id']), ds, rows, view: view['id'] };
+    };
+    const forget = (ds: string) =>
+      adminPool.query("UPDATE properties SET config = '{}' WHERE data_source_id = $1", [ds]);
+    const merge = (rowId: string | undefined, json: string) =>
+      adminPool.query('UPDATE rows SET values = values || $2::jsonb WHERE id = $1', [rowId, json]);
+
+    await t.test('runs the cases of the in-memory store', async () => {
+      const { id, ds, rows, view } = await seed('Cases');
+      const other = await seed('Other');
+      const otherBefore = await stateOf(other.ds);
+      const digits = '123456789012345678901234567890.5';
+      await merge(rows[1], `{"N": ${digits}}`);
+      const expected = configState();
+      Object.assign(expected.rows[1] ?? {}, { N: Number(digits) });
+      assert.deepEqual(await configsOf(ds), expected.configs);
+      for (const change of CONFIG_CASES) {
+        const { title, status, result } = change;
+        const before = await stateOf(ds);
+        const r = await setConfig(ds, change.column, change.body);
+        assert.equal(r.status, status, title + r.text);
+        const after = await stateOf(ds);
+        if (status !== 200) {
+          assert.equal(r.code, result, title);
+          assert.deepEqual(after, before, title + ' must not write');
+          continue;
+        }
+        applyCase(expected, change);
+        const stored = new Map<unknown, unknown>(after.map((s) => [s.id, JSON.parse(s.json)]));
+        const values = rows.map((rowId) => stored.get(rowId));
+        assert.deepEqual(values, expected.rows, title);
+        assert.deepEqual(stored.get(view), { filters: expected.filters, sorts }, title);
+        assert.deepEqual(await configsOf(ds), expected.configs, title);
+      }
+      // Numbers that JavaScript cannot hold survive the rewrite of their row.
+      assert.ok((await stateOf(ds)).some(({ json }) => json.includes(digits)));
+      assert.deepEqual(await stateOf(other.ds), otherBefore);
+      const listed = (await store.listDatabases(uid.owner, ws)).find((db) => db.id === id);
+      assert.deepEqual(await store.getDatabase(uid.owner, ws, id), listed);
+      const shown = listed?.properties.map((c) => [c.name, c.config] as const) ?? [];
+      assert.deepEqual(Object.fromEntries(shown), expected.configs);
+      const added = { name: 'New', type: 'status', config: plain('later', 'now') };
+      await made(srcP(ds) + '/properties', added);
+      assert.deepEqual((await configsOf(ds))['New'], added.config);
+    });
+
+    await t.test('reads the options of an old database from visible rows', async () => {
+      const { id, ds, rows } = await seed('Old');
+      await forget(ds);
+      await merge(rows[1], '{"Stage": 5, "Tags": [1, "B", ["x2"], null]}');
+      await merge(rows[3], '{"Stage": "secret", "Tags": {"x3": 1}, "config": ""}');
+      await adminPool.query(
+        "INSERT INTO grants (workspace_id, page_id, user_id, level) SELECT $1, page_id, $2, 'none' FROM rows WHERE id = $3",
+        [ws, uid.guest, rows[3]],
+      );
+      const untouched = await stateOf(ds);
+      const unstored = {
+        T: {},
+        Stage: plain('late', 'open', 'secret'),
+        Tags: plain('B', 'x', 'y', 'z'),
+        N: { format: 'plain' },
+        config: plain('open'),
+      };
+      assert.deepEqual(await configsOf(ds), unstored);
+      const shown = { ...unstored, Stage: plain('late', 'open') };
+      assert.deepEqual(await configsOf(ds, 'guest'), shown);
+      for (const who of ['owner', 'guest'] as const)
+        for (const answer of [
+          await store.listDatabases(uid[who], ws),
+          await store.getDatabase(uid[who], ws, id),
+        ])
+          assert.equal(JSON.stringify(answer).includes('secret'), who === 'owner');
+      // For the guest, the hidden name is like one that nobody uses, so no answer tells that it exists.
+      const change = (from: string) => ({
+        ...plain('late', 'new'),
+        renames: [{ from, to: 'new' }],
+      });
+      for (const [who, body, code] of [
+        ['guest', change('secret'), 'invalid_body'],
+        ['guest', change('nobody'), 'invalid_body'],
+        ['guest', plain('late'), 'option_in_use'],
+        ['owner', plain('late', 'open'), 'option_in_use'],
+      ] as const)
+        assert.equal((await setConfig(ds, 'Stage', body, who)).code, code);
+      assert.deepEqual(await stateOf(ds), untouched, 'reading and refusing must not write');
+      // The first new value also stores the old options that the writer can see, before itself.
+      const values = { Stage: 'a first', Tags: ['z', 'A'] };
+      const edited = await call('guest', 'PATCH', rp(ws, ds) + '/' + rows[0], { values });
+      assert.equal(edited.status, 200, edited.text);
+      assert.deepEqual(await configsOf(ds), {
+        ...unstored,
+        Stage: plain('late', 'open', 'a first'),
+        Tags: plain('B', 'x', 'y', 'z', 'A'),
+      });
+      // The guest's change of an unstored column succeeds, and the hidden row keeps its value.
+      await forget(ds);
+      const changed = await setConfig(ds, 'Stage', change('a first'), 'guest');
+      assert.equal(changed.status, 200, changed.text);
+      const hidden = await call('owner', 'GET', rp(ws, ds) + '/' + rows[3]);
+      assert.equal((hidden.json as RowDto).values['Stage'], 'secret');
+    });
+
+    // Two rows add the same option at the same time and one adds another. No update may be lost.
+    for (const stored of [true, false])
+      await t.test(`adds options once, stored before: ${String(stored)}`, async () => {
+        const { ds, rows } = await seed('Busy');
+        if (!stored) await forget(ds);
+        const threeWait = async (): Promise<void> => {
+          const waiting =
+            "SELECT count(*)::int AS c FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+          for (let i = 0; i < 200; i += 1) {
+            if ((await countSql(adminPool, waiting, [])) === 3) return;
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+          assert.fail('all writers must wait for the column');
+        };
+        const replies = await duringLock(
+          ['SELECT id FROM properties WHERE data_source_id = $1 FOR UPDATE', [ds]],
+          () => {
+            // A row without a new option does not wait.
+            const known = made(rp(ws, ds), { values: { T: 'no option' } });
+            const add = (method: string, path: string, body: unknown) =>
+              known.then(() => call('owner', method, path, body));
+            return [
+              add('POST', rp(ws, ds), { values: { Stage: 'both' } }),
+              add('PATCH', rp(ws, ds) + '/' + rows[3], { values: { Stage: 'both' } }),
+              add('POST', srcP(ds) + '/bulk-rows', { items: [{ values: { Stage: 'third' } }] }),
+              // The config change waits for the writers, so it finds their options in use.
+              threeWait().then(() => setConfig(ds, 'Stage', plain('open', 'done', 'late'))),
+            ];
+          },
+          async () => undefined,
+        );
+        assert.deepEqual(
+          replies.map(({ status }) => status),
+          [201, 200, 201, 409],
+        );
+        const names = namesIn((await configsOf(ds))['Stage']);
+        const first = stored ? ['open', 'done', 'late'] : ['done', 'late', 'open'];
+        assert.deepEqual(names.slice(0, 3), first);
+        assert.deepEqual(names.slice(3).sort(), ['both', 'third']);
+      });
+
+    await t.test('a failure in the last write undoes everything before it', async () => {
+      const { ds } = await seed('Failing');
+      const before = await stateOf(ds);
+      await adminPool.query(
+        "CREATE FUNCTION fail_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$",
+      );
+      const renames = [{ from: 'open', to: 'closed' }];
+      const change = { ...plain('closed', 'done'), renames, removeFromRows: true };
+      const write = () => setConfig(ds, 'Stage', change);
+      for (const [event, table, request] of [
+        ['UPDATE', 'properties', write],
+        ['UPDATE', 'views', write],
+        ['INSERT', 'rows', () => call('owner', 'POST', rp(ws, ds), { values: { Stage: 'new' } })],
+      ] as const) {
+        await adminPool.query(
+          `CREATE TRIGGER fail_write BEFORE ${event} ON ${table} FOR EACH ROW EXECUTE FUNCTION fail_write()`,
+        );
+        const { status, code } = await request();
+        assert.deepEqual([status, code], [500, 'internal_error'], table);
+        await adminPool.query(`DROP TRIGGER fail_write ON ${table}`);
+        assert.deepEqual(await stateOf(ds), before, table);
+      }
+      assert.equal((await write()).status, 200);
+    });
+
+    await t.test('all writers at once leave no value without its option', async () => {
+      const { ds, rows } = await seed('Storm');
+      const names = CONFIG_PROPS.map(({ name }) => name);
+      for (let round = 0; round < 15; round += 1) {
+        const values = (writer: string) => ({ Stage: writer + round, Tags: ['x', writer + round] });
+        const items = rows.map((rowId) => ({ rowId, values: values('all') }));
+        const results = await Promise.all([
+          call('owner', 'POST', rp(ws, ds), { values: values('add') }),
+          call('owner', 'PATCH', rp(ws, ds) + '/' + rows[0], { values: values('edit') }),
+          call('owner', 'POST', srcP(ds) + '/bulk-rows/update', { items }),
+          call('owner', 'PUT', srcP(ds) + '/properties-order', { names: names.reverse() }),
+          setConfig(ds, 'Stage', { ...plain('open'), removeFromRows: true }),
+          setConfig(ds, 'Tags', { ...plain('y', 'x'), removeFromRows: true }),
+        ]);
+        for (const r of results) assert.ok(r.status < 300, r.text);
+        const configs = await configsOf(ds);
+        const listed = rowsOf((await call('owner', 'GET', rp(ws, ds))).json);
+        for (const prop of ['Stage', 'Tags']) {
+          const options = namesIn(configs[prop]);
+          assert.equal(new Set(options).size, options.length);
+          for (const used of listed.flatMap((row) => row.values[prop] ?? []))
+            assert.ok(options.includes(String(used)), String(used));
+        }
+      }
+    });
+  });
+});
+
 test('database property column add over Postgres RLS', { timeout: 120_000 }, async () => {
+  const fetch = checkingFetch({ Score: { format: 'plain' }, Status: { options: [] } });
   type PropShape = { name: string; type: string; position: number };
   const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
   const appBase = process.env['DATABASE_URL'] ?? '';
@@ -2943,6 +3214,8 @@ test('data source properties list over Postgres RLS', { timeout: 120_000 }, asyn
         subj,
       ]);
     }
+    const options = { options: [] };
+    const fetch = checkingFetch({ Score: { format: 'plain' }, Stage: options, Workflow: options });
     const wsA = randomUUID();
     const wsB = randomUUID();
     for (const [ws, label] of [
@@ -3929,10 +4202,10 @@ test('property column reorder over Postgres RLS', { timeout: 120_000 }, async ()
     assert.equal(ok.status, 200, ok.text);
     assert.deepEqual(ok.json, {
       properties: [
-        { name: 'C', type: 'checkbox', position: 0 },
-        { name: 'N', type: 'number', position: 1 },
-        { name: 'T', type: 'title', position: 2 },
-        { name: 'B', type: 'text', position: 3 },
+        { name: 'C', type: 'checkbox', position: 0, config: {} },
+        { name: 'N', type: 'number', position: 1, config: { format: 'percent' } },
+        { name: 'T', type: 'title', position: 2, config: {} },
+        { name: 'B', type: 'text', position: 3, config: {} },
       ],
     });
     const listed = await call('GET', propsP(ds1));
@@ -5109,6 +5382,7 @@ test('database property rename over Postgres RLS', { timeout: 120_000 }, async (
       await new Promise((r) => setTimeout(r, 25));
     const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
     assert.ok(url !== '', 'server listening URL not found');
+    const fetch = checkingFetch({ N: { format: 'plain' }, Taken: { options: [] } });
     const call = async (method: string, path: string, body?: unknown, subj = 'prename-alice') => {
       const res = await fetch(url + path, {
         method,
@@ -6032,7 +6306,7 @@ test('access to single row pages over Postgres RLS', { timeout: 180_000 }, async
 
     await t.test('column changes reach hidden rows without mentioning them', async () => {
       const renamed = await call('guest', 'PATCH', src + '/properties/Extra', { name: 'More' });
-      assert.deepEqual(renamed.json, { name: 'More', type: 'text', position: 2 });
+      assert.deepEqual(renamed.json, { name: 'More', type: 'text', position: 2, config: {} });
       const hidden = await call('owner', 'GET', rowPath(1));
       assert.equal((hidden.json as RowDto).values['More'], 'e1');
       const conflict = await call('guest', 'PATCH', src + '/properties/More', { name: 'Points' });

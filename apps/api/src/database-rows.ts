@@ -32,13 +32,52 @@ export const ROW_FILTER_OPS = [
   'is_not_empty',
 ] as const;
 export type RowFilterOp = (typeof ROW_FILTER_OPS)[number];
+export const OPTION_COLORS = [
+  'default',
+  'gray',
+  'brown',
+  'orange',
+  'yellow',
+  'green',
+  'blue',
+  'purple',
+  'pink',
+  'red',
+] as const;
+export type OptionColor = (typeof OPTION_COLORS)[number];
+export const NUMBER_FORMATS = [
+  'plain',
+  'integer',
+  'decimal2',
+  'percent',
+  'idr',
+  'usd',
+  'eur',
+] as const;
+export type NumberFormat = (typeof NUMBER_FORMATS)[number];
 export type RowSortOrder = 'asc' | 'desc';
 export const NUMBER_QUERY_PATTERN = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
 
 export type RowValues = Record<string, unknown>;
-export type CreateDatabasePropertyInput = { name: string; type: DatabasePropertyType };
+export type PropertyOptionDto = { readonly name: string; readonly color: OptionColor };
+/** `options` for `select`, `status` and `multi_select`, `format` for `number`, otherwise no key. */
+export type DatabasePropertyConfigDto =
+  | { readonly options: readonly PropertyOptionDto[] }
+  | { readonly format: NumberFormat }
+  | Readonly<Record<string, never>>;
+export type CreateDatabasePropertyInput = {
+  name: string;
+  type: DatabasePropertyType;
+  config?: DatabasePropertyConfigDto;
+};
 export type CreateDatabaseInput = { title: string; properties: CreateDatabasePropertyInput[] };
-export type DatabasePropertyDto = { name: string; type: DatabasePropertyType; position: number };
+export type DatabasePropertyDto = {
+  name: string;
+  type: DatabasePropertyType;
+  position: number;
+  /** Both built-in stores always set it. Custom stores from before this feature may not. */
+  config?: DatabasePropertyConfigDto;
+};
 export type CreatedDatabaseDto = {
   id: string;
   dataSourceId: string;
@@ -87,6 +126,14 @@ export type DatabaseGrantDto = {
 export type ParsedViewBody = { name: string; hasConfig: boolean; config: unknown };
 
 export interface DatabaseRowsStore {
+  /** Replaces the config, together with the row and view values of renamed and removed options. */
+  updatePropertyConfig?(
+    userId: string,
+    ws: string,
+    ds: string,
+    propertyName: string,
+    body: unknown,
+  ): Promise<DatabasePropertyDto>;
   createDatabase(
     userId: string,
     ws: string,
@@ -338,21 +385,211 @@ function isValidPropertyName(name: unknown): name is string {
 
 export function validateAddPropertyInput(input: unknown): CreateDatabasePropertyInput {
   if (!isPlainObject(input)) return bad('invalid_body', 'Body must be an object');
-  const keys = Object.keys(input).sort();
   if (
-    keys.length !== 2 ||
-    keys[0] !== 'name' ||
-    keys[1] !== 'type' ||
+    !hasOnlyKeys(input, ['name', 'type', 'config']) ||
     !Object.hasOwn(input, 'name') ||
     !Object.hasOwn(input, 'type')
   ) {
-    return bad('invalid_body', 'Body must contain only name and type');
+    return bad('invalid_body', 'Body must contain only name, type, and optional config');
   }
   const name = input['name'];
   const type = input['type'];
   if (!isValidPropertyName(name)) return bad('invalid_body', 'Invalid name');
   if (!isDatabasePropertyType(type)) return bad('invalid_body', 'Bad type');
-  return { name: name.trim(), type };
+  return { name: name.trim(), type, ...optionalConfig(type, input) };
+}
+
+function optionalConfig(
+  type: DatabasePropertyType,
+  input: Record<string, unknown>,
+): { config?: DatabasePropertyConfigDto } {
+  return Object.hasOwn(input, 'config')
+    ? { config: validatePropertyConfig(type, input['config']) }
+    : {};
+}
+
+const MAX_PROPERTY_OPTIONS = 200;
+
+const OPTION_TYPES = ['select', 'status', 'multi_select'] as const;
+
+function hasOptions(type: string | undefined): boolean {
+  return OPTION_TYPES.some((optionType) => optionType === type);
+}
+
+function hasExactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  return (
+    isPlainObject(value) &&
+    Object.keys(value).length === keys.length &&
+    keys.every((key) => Object.hasOwn(value, key))
+  );
+}
+
+function limitedList(value: unknown, label: string): readonly unknown[] {
+  if (!Array.isArray(value) || value.length > MAX_PROPERTY_OPTIONS)
+    return bad('invalid_body', `${label} must be a list of at most ${MAX_PROPERTY_OPTIONS} items`);
+  return value;
+}
+
+/** Checks a complete config, as a client sends it, against the type of its column. */
+export function validatePropertyConfig(
+  type: DatabasePropertyType,
+  input: unknown,
+): DatabasePropertyConfigDto {
+  if (type === 'number') {
+    const format = hasExactKeys(input, ['format'])
+      ? NUMBER_FORMATS.find((known) => known === input['format'])
+      : undefined;
+    if (format === undefined)
+      return bad('invalid_body', 'The config of a number column must have only a known format');
+    return { format };
+  }
+  if (!hasOptions(type)) {
+    if (!hasExactKeys(input, []))
+      return bad('invalid_body', 'The config of this column type must be an empty object');
+    return {};
+  }
+  if (!hasExactKeys(input, ['options']))
+    return bad('invalid_body', 'The config of this column type must have options and nothing else');
+  const options = limitedList(input['options'], 'options').map((item): PropertyOptionDto => {
+    if (!hasExactKeys(item, ['name', 'color']))
+      return bad('invalid_body', 'Each option must be an object with only name and color');
+    const name = item['name'];
+    const color = OPTION_COLORS.find((known) => known === item['color']);
+    if (!isSelectLabel(name))
+      return bad('invalid_body', 'An option name must have 1..200 characters and not be blank');
+    if (color === undefined) return bad('invalid_body', 'Unknown option color');
+    return { name, color };
+  });
+  if (new Set(options.map(({ name }) => name)).size !== options.length)
+    return bad('invalid_body', 'Option names must be unique');
+  return { options };
+}
+
+export type PropertyConfigChange = {
+  readonly config: DatabasePropertyConfigDto;
+  /** From the old name of an option to its new one. */
+  readonly renames: ReadonlyMap<string, string>;
+  readonly removeFromRows: boolean;
+};
+
+/** Checks what does not depend on the current options. */
+export function parsePropertyConfigBody(
+  type: DatabasePropertyType,
+  body: unknown,
+): PropertyConfigChange {
+  const none = { renames: new Map<string, string>(), removeFromRows: false };
+  if (!isPlainObject(body) || !hasOptions(type))
+    return { config: validatePropertyConfig(type, body), ...none };
+  const { renames: rawRenames = [], removeFromRows = false, ...rest } = body;
+  const config = validatePropertyConfig(type, rest);
+  if (typeof removeFromRows !== 'boolean')
+    return bad('invalid_body', 'removeFromRows must be a boolean');
+  const names = new Set(optionNames(config));
+  const items = limitedList(rawRenames, 'renames');
+  const renames = new Map<string, string>();
+  for (const item of items) {
+    if (!hasExactKeys(item, ['from', 'to']))
+      return bad('invalid_body', 'Each rename must be an object with only from and to');
+    const { from, to } = item;
+    if (typeof from !== 'string' || typeof to !== 'string' || !names.has(to))
+      return bad('invalid_body', 'A rename needs two names, and the new one must be in options');
+    renames.set(from, to);
+  }
+  if (renames.size !== items.length || new Set(renames.values()).size !== items.length)
+    return bad('invalid_body', 'A name can be in renames only once as from and once as to');
+  return { config, renames, removeFromRows };
+}
+
+function optionNames(config: DatabasePropertyConfigDto): readonly string[] {
+  return 'options' in config ? config.options.map(({ name }) => name) : [];
+}
+
+/** Checks the renames against the current options and returns the removed options. */
+export function removedOptions(
+  current: DatabasePropertyConfigDto,
+  next: DatabasePropertyConfigDto,
+  renames: PropertyConfigChange['renames'],
+): string[] {
+  const names = new Set(optionNames(current));
+  const kept = new Set(optionNames(next));
+  for (const [from, to] of renames) {
+    if (!names.has(from)) return bad('invalid_body', 'renames has a name that is not an option');
+    if (names.has(to) && !renames.has(to))
+      return bad('invalid_body', 'An option cannot get the name of another option that keeps it');
+  }
+  return [...names].filter((name) => !renames.has(name) && !kept.has(name));
+}
+
+/** The options in a stored value. A value of a wrong type has none, so it never causes an error. */
+export function optionsInValue(value: unknown): string[] {
+  const items: readonly unknown[] = Array.isArray(value) ? value : [value];
+  return items.filter(isSelectLabel);
+}
+
+function hasStoredOptions(
+  config: unknown,
+): config is { readonly options: readonly PropertyOptionDto[] } {
+  return isPlainObject(config) && Array.isArray(config['options']);
+}
+
+/** Whether the options of a column have to be read from the values of its rows. */
+export function readsOptionsFromRows(type: unknown, config: unknown): boolean {
+  return typeof type === 'string' && hasOptions(type) && !hasStoredOptions(config);
+}
+
+/** The config of a column. `used` has the options of its rows, for `readsOptionsFromRows`. */
+export function readPropertyConfig(
+  type: string,
+  stored: unknown,
+  used: Iterable<string> = [],
+): DatabasePropertyConfigDto {
+  if (readsOptionsFromRows(type, stored)) return addOptions({ options: [] }, [...used].sort());
+  if (hasOptions(type) && hasStoredOptions(stored)) return structuredClone(stored);
+  if (type !== 'number') return {};
+  const format = isPlainObject(stored) ? stored['format'] : undefined;
+  return { format: NUMBER_FORMATS.find((known) => known === format) ?? 'plain' };
+}
+
+/** Selects the options in the rows that the reader may see. Both lists in `columns` have one length. */
+export function buildUsedOptionsSql(
+  wsId: string,
+  columns: { readonly dataSourceIds: readonly string[]; readonly names: readonly string[] },
+  readerId: string,
+): CompiledListRowsSql {
+  const value = '(r.values -> c.name)';
+  const items = `jsonb_array_elements(CASE jsonb_typeof${value} WHEN 'array' THEN ${value} WHEN 'string' THEN jsonb_build_array${value} ELSE '[]'::jsonb END)`;
+  const sql = `SELECT DISTINCT c.data_source_id, c.name, item #>> '{}' AS used FROM unnest($2::uuid[], $3::text[]) AS c (data_source_id, name) JOIN rows r ON r.workspace_id = $1 AND r.data_source_id = c.data_source_id CROSS JOIN LATERAL ${items} AS items (item) WHERE jsonb_typeof(item) = 'string'`;
+  const params = [wsId, columns.dataSourceIds, columns.names, readerId];
+  return { sql: sql + visibleRowSql('$4'), params };
+}
+
+export function addOptions(
+  config: DatabasePropertyConfigDto,
+  names: Iterable<string>,
+): DatabasePropertyConfigDto {
+  const known = new Set(optionNames(config));
+  const added = [...new Set(names)].filter((name) => !known.has(name));
+  const options = 'options' in config ? config.options : [];
+  return { options: [...options, ...added.map((name) => ({ name, color: 'default' as const }))] };
+}
+
+export function hasAllOptions(config: unknown, names: Iterable<string>): boolean {
+  if (!hasStoredOptions(config)) return false;
+  const known = new Set(optionNames(config));
+  return [...names].every((name) => known.has(name));
+}
+
+export function optionsInRows(
+  types: ReadonlyMap<string, string>,
+  rows: readonly RowValues[],
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const found = new Map<string, Set<string>>();
+  for (const [prop, value] of rows.flatMap((values) => Object.entries(values))) {
+    if (!hasOptions(types.get(prop))) continue;
+    const names = optionsInValue(value);
+    if (names.length > 0) found.set(prop, new Set([...(found.get(prop) ?? []), ...names]));
+  }
+  return found;
 }
 
 export function validateRenamePropertyName(body: unknown): string {
@@ -379,7 +616,7 @@ export function validateCreateDatabaseInput(input: unknown): CreateDatabaseInput
     if (!isDatabasePropertyType(type)) return bad('invalid_body', 'Bad type');
     if (seen.has(name)) return bad('invalid_body', 'Duplicate name');
     seen.add(name);
-    properties.push({ name, type });
+    properties.push({ name, type, ...optionalConfig(type, item) });
   }
   if (properties.filter((p) => p.type === 'title').length !== 1)
     return bad('invalid_body', 'Need 1 title prop');
@@ -454,8 +691,9 @@ function isValidPhone(v: unknown): v is string {
   return digits >= 5;
 }
 
+/** The rule for option names and for the row values that use them, so a row can use every option. */
 function isSelectLabel(v: unknown): v is string {
-  return isCleanLength(v, 1, 100) && v.trim().length >= 1;
+  return isCleanLength(v, 1, 200) && v.trim().length >= 1;
 }
 
 /** A row without a title has a page with an empty title, so the page may have one and the row not. */

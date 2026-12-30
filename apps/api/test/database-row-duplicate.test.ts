@@ -267,11 +267,14 @@ describe('row duplicate on Postgres (fake pool)', () => {
     expect(fake.writes()).toEqual(added.writes());
     const access = [MEMBERSHIP_SQL, SHARE_WORKSPACE_SQL, SHARE_DATA_SOURCE_SQL, DATA_SOURCE_ID_SQL];
     const writes = [INSERT_ROW_PAGE_SQL, INSERT_DATABASE_ROW_SQL, 'COMMIT'];
-    expect(added.sqls().slice(2)).toEqual([...access, DATA_SOURCE_PROPERTIES_SQL, ...writes]);
+    const configs = expect.stringContaining('type, config FROM properties') as string;
+    const expected = [...access, DATA_SOURCE_PROPERTIES_SQL, configs, ...writes];
+    expect(added.sqls().slice(2)).toEqual(expected);
     expect(fake.sqls().slice(2)).toEqual([
       ...access,
       DATA_SOURCE_PROPERTIES_SQL,
       SELECT_ROW_SQL,
+      configs,
       ...writes,
     ]);
   });

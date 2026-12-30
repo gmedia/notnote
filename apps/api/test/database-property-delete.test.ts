@@ -118,6 +118,8 @@ it('deletes the column and its values, closes the gap, and changes nothing else'
     await ok(call('POST', sourcePath(ws, other) + '/views', elsewhere));
     const otherBefore = await stateOf(call, ws, other);
 
+    const options = ['b', 'a'].map((name) => ({ name, color: 'default' as const }));
+    const configs = new Map([['Sorted', { options }]]);
     let expected = await stateOf(call, ws, ds);
     for (const { name, status, result } of DELETE_CASES) {
       const r = await call('DELETE', propPath(ws, ds, name));
@@ -131,6 +133,7 @@ it('deletes the column and its values, closes the gap, and changes nothing else'
             name: left,
             type: DELETE_PROPS.find((p) => p.name === left)?.type ?? 'text',
             position,
+            config: configs.get(left) ?? {},
           })),
           rows: expected.rows.map((row) => ({
             ...row,
@@ -153,7 +156,8 @@ it('starts empty when a column with the old name is added again', async () => {
       await ok(call('DELETE', propPath(ws, ds, 'First')));
       const { rows } = await stateOf(call, ws, ds);
       const added = await ok(call('POST', src + '/properties', { name: 'First', type }));
-      expect(added).toEqual({ name: 'First', type, position: 5 });
+      const config = type === 'number' ? { format: 'plain' } : {};
+      expect(added).toEqual({ name: 'First', type, position: 5, config });
       expect((await stateOf(call, ws, ds)).rows).toEqual(rows);
       expect(rows.filter((row) => Object.hasOwn(row.values, 'First'))).toEqual([]);
       const value = type === 'number' ? 7 : 'seven';

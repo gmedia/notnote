@@ -156,7 +156,7 @@ it('validateAddPropertyInput enforces exact keys, 11 types, trim and 100-char bo
     {},
     { name: 'OnlyName' },
     { type: 'text' },
-    { name: 'X', type: 'text', config: {} },
+    { name: 'X', type: 'text', config: null },
     { name: 'X', type: 'text', extra: 1 },
     { name: '', type: 'text' },
     { name: '   ', type: 'text' },
@@ -213,22 +213,28 @@ it('POST /properties adds trimmed columns with max+1 positions, keeps rows, filt
     type: 'select',
   });
   expect(p1.status, p1.text).toBe(201);
-  expect(Object.keys(p1.json as object).sort()).toEqual(PROP_KEYS);
-  expect(p1.json).toEqual({ name: 'Priority', type: 'select', position: 3 });
+  expect(Object.keys(p1.json as object).sort()).toEqual(['config', ...PROP_KEYS]);
+  expect(p1.json).toEqual({
+    name: 'Priority',
+    type: 'select',
+    position: 3,
+    config: { options: [] },
+  });
 
   const p2 = await api(u, 'POST', propPath(ws, ds), ALICE, { name: 'Due', type: 'date' });
   expect(p2.status, p2.text).toBe(201);
-  expect(Object.keys(p2.json as object).sort()).toEqual(PROP_KEYS);
-  expect(p2.json).toEqual({ name: 'Due', type: 'date', position: 4 });
+  expect(Object.keys(p2.json as object).sort()).toEqual(['config', ...PROP_KEYS]);
+  expect(p2.json).toEqual({ name: 'Due', type: 'date', position: 4, config: {} });
 
   const afterProps = await listDbProperties(u, ws, db.id);
-  expect(afterProps).toEqual([
-    { name: 'Name', type: 'title', position: 0 },
-    { name: 'Notes', type: 'text', position: 1 },
-    { name: 'Score', type: 'number', position: 2 },
-    { name: 'Priority', type: 'select', position: 3 },
-    { name: 'Due', type: 'date', position: 4 },
-  ]);
+  const propsWith = (options: object[]) => [
+    { name: 'Name', type: 'title', position: 0, config: {} },
+    { name: 'Notes', type: 'text', position: 1, config: {} },
+    { name: 'Score', type: 'number', position: 2, config: { format: 'plain' } },
+    { name: 'Priority', type: 'select', position: 3, config: { options } },
+    { name: 'Due', type: 'date', position: 4, config: {} },
+  ];
+  expect(afterProps).toEqual(propsWith([]));
 
   const listedRows = await api(u, 'GET', rowsPath(ws, ds), ALICE);
   expect(listedRows.status).toBe(200);
@@ -288,7 +294,7 @@ it('POST /properties adds trimmed columns with max+1 positions, keeps rows, filt
   );
   await errOf(api(u, 'POST', propPath(ws, ds), ALICE, { name: 'OnlyName' }), 400, 'invalid_body');
   await errOf(
-    api(u, 'POST', propPath(ws, ds), ALICE, { name: 'X', type: 'text', config: {} }),
+    api(u, 'POST', propPath(ws, ds), ALICE, { name: 'X', type: 'text', config: null }),
     400,
     'invalid_body',
   );
@@ -297,14 +303,15 @@ it('POST /properties adds trimmed columns with max+1 positions, keeps rows, filt
     400,
     'invalid_body',
   );
-  expect(await listDbProperties(u, ws, db.id)).toEqual(afterProps);
+  const options = [{ name: 'High', color: 'default' }];
+  expect(await listDbProperties(u, ws, db.id)).toEqual(propsWith(options));
 
   const maxOk = await api(u, 'POST', propPath(ws, ds), ALICE, {
     name: 'x'.repeat(100),
     type: 'text',
   });
   expect(maxOk.status, maxOk.text).toBe(201);
-  expect(maxOk.json).toEqual({ name: 'x'.repeat(100), type: 'text', position: 5 });
+  expect(maxOk.json).toEqual({ name: 'x'.repeat(100), type: 'text', position: 5, config: {} });
 });
 
 it('enforces auth, membership, UUID, missing data source, and 405 Allow GET, POST on /properties', async () => {
@@ -350,11 +357,10 @@ it('enforces auth, membership, UUID, missing data source, and 405 Allow GET, POS
 
   const getOk = await api(u, 'GET', pp, ALICE);
   expect(getOk.status).toBe(200);
-  expect(getOk.json).toEqual({ properties: [{ name: 'Name', type: 'title', position: 0 }] });
+  const properties = [{ name: 'Name', type: 'title', position: 0, config: {} }];
+  expect(getOk.json).toEqual({ properties });
 
-  expect(await listDbProperties(u, ws, db.id)).toEqual([
-    { name: 'Name', type: 'title', position: 0 },
-  ]);
+  expect(await listDbProperties(u, ws, db.id)).toEqual(properties);
 });
 
 async function makeWs(u: string, tok: string): Promise<string> {
@@ -382,7 +388,7 @@ it('scopes in-memory addProperty per workspace and rejects non-member with seede
     name: ' Tag ',
     type: 'text',
   });
-  expect(added).toEqual({ name: 'Tag', type: 'text', position: 1 });
+  expect(added).toEqual({ name: 'Tag', type: 'text', position: 1, config: {} });
   await expect(
     store.addProperty?.('stranger-user', wsA, dbA.dataSourceId, { name: 'TagB', type: 'text' }),
   ).rejects.toMatchObject({ code: 'workspace_not_found' });
@@ -454,8 +460,8 @@ it('Postgres addProperty locks workspace, re-reads locked props, and serializes 
     name: '  Priority  ',
     type: 'select',
   });
-  expect(dto).toEqual({ name: 'Priority', type: 'select', position: 2 });
-  expect(Object.keys(dto).sort()).toEqual(PROP_KEYS);
+  expect(dto).toEqual({ name: 'Priority', type: 'select', position: 2, config: { options: [] } });
+  expect(Object.keys(dto).sort()).toEqual(['config', ...PROP_KEYS]);
 
   const sqls = f.queries.map((q) => q.sql);
   expect(sqls[0]).toBe('BEGIN');

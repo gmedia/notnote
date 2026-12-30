@@ -27,10 +27,10 @@ const PROPS = [
   { name: 'Done', type: 'checkbox' as const },
 ];
 const REORDERED: DatabasePropertyDto[] = [
-  { name: 'Done', type: 'checkbox', position: 0 },
-  { name: 'Name', type: 'title', position: 1 },
-  { name: 'Score', type: 'number', position: 2 },
-  { name: 'Notes', type: 'text', position: 3 },
+  { name: 'Done', type: 'checkbox', position: 0, config: {} },
+  { name: 'Name', type: 'title', position: 1, config: {} },
+  { name: 'Score', type: 'number', position: 2, config: { format: 'plain' } },
+  { name: 'Notes', type: 'text', position: 3, config: {} },
 ];
 
 async function withServer(fn: (base: string, ws: string) => Promise<void>): Promise<void> {
@@ -145,7 +145,7 @@ it('reorders properties and shows the order in the properties and database lists
       type: 'text',
     });
     expect(added.status, added.text).toBe(201);
-    expect(added.json).toEqual({ name: 'Later', type: 'text', position: 4 });
+    expect(added.json).toEqual({ name: 'Later', type: 'text', position: 4, config: {} });
   });
 });
 
@@ -270,8 +270,8 @@ it('Postgres store validates the names it re-reads under the workspace lock befo
 
   const ok = fakePool();
   await expect(reorder(ok.pool, ['B', 'A'])).resolves.toEqual([
-    { name: 'B', type: 'text', position: 0 },
-    { name: 'A', type: 'text', position: 1 },
+    { name: 'B', type: 'text', position: 0, config: {} },
+    { name: 'A', type: 'text', position: 1, config: {} },
   ]);
   const sqls = ok.queries.map((q) => q.sql);
   const lockAt = sqls.indexOf(LOCK_WORKSPACE_SQL);

@@ -152,7 +152,7 @@ it('renames the column, the row keys and the view props, and nothing else', asyn
       const r = await call('PATCH', propPath(ws, ds, from), body);
       expect(r.status, label + r.text).toBe(status);
       if (status === 200) {
-        expect(r.json, label).toEqual({ name: result, type: 'text', position: 1 });
+        expect(r.json, label).toEqual({ name: result, type: 'text', position: 1, config: {} });
         // Only the JSON of a key or a prop changes; the filter value 'Old name' has to stay.
         expected = expected
           .replaceAll(`"name":${JSON.stringify(current)}`, `"name":${JSON.stringify(result)}`)
@@ -320,13 +320,13 @@ it('Postgres rename locks the workspace, then the data source, then reads and wr
   const writes = [RENAME_PROPERTY_SQL, RENAME_ROW_VALUES_KEY_SQL, RENAME_VIEW_CONFIG_PROP_SQL];
 
   const renamed = await run('New', 'Newer');
-  expect(renamed.result).toEqual({ name: 'Newer', type: 'text', position: 1 });
+  expect(renamed.result).toEqual({ name: 'Newer', type: 'text', position: 1, config: {} });
   expect(renamed.tail).toEqual([...locked, ...writes, 'COMMIT']);
   for (const { params } of renamed.queries.filter((q) => writes.includes(q.sql)))
     expect(params).toEqual([ws, ds, 'New', 'Newer']);
 
   const same = await run('New', ' New ');
-  expect(same.result).toEqual({ name: 'New', type: 'text', position: 1 });
+  expect(same.result).toEqual({ name: 'New', type: 'text', position: 1, config: {} });
   expect(same.tail).toEqual([...locked, 'COMMIT']);
   for (const [from, name, code] of [
     ['Old', 'Newer', 'property_not_found'],
