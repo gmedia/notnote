@@ -1,5 +1,7 @@
 import { NotNoteError } from '@notnote/shared';
 import type { NotionDatabase } from './client.js';
+import { translateNotionFormula } from './formula-translation.js';
+import type { FormulaReason } from './formula-translation.js';
 
 /** Notion property types that NotNote can create as columns, with their NotNote names. */
 export const NOTION_COLUMN_TYPE_MAP = {
@@ -26,6 +28,16 @@ export interface PlannedDatabaseColumn {
   readonly type: DatabaseColumnType;
 }
 
+/** A formula that has the same result in NotNote. */
+export interface PlannedFormulaColumn {
+  /** The exact Notion property key, before trimming. */
+  readonly sourceName: string;
+  readonly name: string;
+  readonly type: 'formula';
+  /** In the syntax of NotNote, with the names of the planned columns. */
+  readonly expression: string;
+}
+
 export type SkippedPropertyReason =
   'unsupported_type' | 'invalid_name' | 'duplicate_name' | 'column_limit';
 
@@ -36,14 +48,25 @@ export interface SkippedDatabaseProperty {
   readonly reason: SkippedPropertyReason;
 }
 
+/** A formula with a text that does not become a column. Only `formulaReasons` is not in the others. */
+export interface SkippedFormulaProperty extends SkippedDatabaseProperty {
+  readonly notionType: 'formula';
+  /** What cannot be translated, or why a translated formula has no column. Never empty. */
+  readonly formulaReasons: readonly FormulaReason[];
+}
+
 export interface DatabaseSchemaPlan {
-  readonly columns: readonly PlannedDatabaseColumn[];
-  readonly skipped: readonly SkippedDatabaseProperty[];
+  readonly columns: readonly (PlannedDatabaseColumn | PlannedFormulaColumn)[];
+  readonly skipped: readonly (SkippedDatabaseProperty | SkippedFormulaProperty)[];
 }
 
 interface SourceProperty {
   readonly sourceName: string;
   readonly notionType: string;
+  /** An empty text if Notion gave none. */
+  readonly id: string;
+  /** The text of a formula. */
+  readonly expression: string | null;
 }
 
 const MAX_COLUMNS = 30;
@@ -51,6 +74,13 @@ const MAX_NAME_LENGTH = 100;
 const FALLBACK_TITLE_NAME = 'Name';
 const NUL = '\0';
 const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
+/** For a formula that has a translation. */
+const NO_COLUMN_MESSAGES: Readonly<Record<SkippedPropertyReason, string>> = {
+  unsupported_type: 'NotNote has no column for it',
+  invalid_name: 'NotNote cannot use this name for a column',
+  duplicate_name: 'another column has this name',
+  column_limit: `a database can have at most ${MAX_COLUMNS} columns`,
+};
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -82,7 +112,14 @@ function readProperties(database: NotionDatabase): SourceProperty[] {
         `Notion database property at index ${index} must have a string type`,
       );
     }
-    return { sourceName, notionType };
+    const { id, formula } = isRecord(property) ? property : {};
+    const expression = isRecord(formula) ? formula['expression'] : undefined;
+    return {
+      sourceName,
+      notionType,
+      id: typeof id === 'string' ? id : '',
+      expression: notionType === 'formula' && typeof expression === 'string' ? expression : null,
+    };
   });
 }
 
@@ -93,6 +130,10 @@ function readProperties(database: NotionDatabase): SourceProperty[] {
  * The other columns and `skipped` follow `Object.entries` order. A property gets the first reason
  * that applies: `unsupported_type`, `invalid_name`, `duplicate_name`, then `column_limit`. Only
  * planned columns reserve a name.
+ *
+ * Formulas that can be translated come after all other columns, because they use them. So they also
+ * never take the name or the place of a column with values. Every formula that has a text and does not
+ * become a column has `formulaReasons`.
  */
 export function planDatabaseSchema(database: NotionDatabase): DatabaseSchemaPlan {
   const properties = readProperties(database);
@@ -107,31 +148,76 @@ export function planDatabaseSchema(database: NotionDatabase): DatabaseSchemaPlan
 
   const trimmedTitle = title.sourceName.trim();
   const titleName = isValidColumnName(trimmedTitle) ? trimmedTitle : FALLBACK_TITLE_NAME;
-  const columns: PlannedDatabaseColumn[] = [
+  const columns: (PlannedDatabaseColumn | PlannedFormulaColumn)[] = [
     { sourceName: title.sourceName, name: titleName, type: NOTION_COLUMN_TYPE_MAP.title },
   ];
-  const skipped: SkippedDatabaseProperty[] = [];
+  const skipped = new Map<SourceProperty, SkippedDatabaseProperty | SkippedFormulaProperty>();
   const usedNames = new Set([titleName]);
+
+  const skip = (
+    property: SourceProperty,
+    reason: SkippedPropertyReason,
+    formulaReasons: readonly FormulaReason[] = [
+      { part: `prop(${JSON.stringify(property.sourceName)})`, message: NO_COLUMN_MESSAGES[reason] },
+    ],
+  ): void => {
+    const { sourceName, notionType, expression } = property;
+    skipped.set(
+      property,
+      expression === null
+        ? { sourceName, notionType, reason }
+        : { sourceName, notionType: 'formula', reason, formulaReasons },
+    );
+  };
+  const add = (
+    property: SourceProperty,
+    content:
+      Pick<PlannedDatabaseColumn, 'type'> | Pick<PlannedFormulaColumn, 'type' | 'expression'>,
+  ): void => {
+    const { sourceName } = property;
+    const name = sourceName.trim();
+    if (!isValidColumnName(name)) {
+      skip(property, 'invalid_name');
+    } else if (usedNames.has(name)) {
+      skip(property, 'duplicate_name');
+    } else if (columns.length >= MAX_COLUMNS) {
+      skip(property, 'column_limit');
+    } else {
+      columns.push({ sourceName, name, ...content });
+      usedNames.add(name);
+    }
+  };
 
   for (const property of properties) {
     if (property === title) {
       continue;
     }
-    const { sourceName, notionType } = property;
-    const name = sourceName.trim();
-    if (!isNotionColumnType(notionType)) {
-      skipped.push({ sourceName, notionType, reason: 'unsupported_type' });
-    } else if (!isValidColumnName(name)) {
-      skipped.push({ sourceName, notionType, reason: 'invalid_name' });
-    } else if (usedNames.has(name)) {
-      skipped.push({ sourceName, notionType, reason: 'duplicate_name' });
-    } else if (columns.length >= MAX_COLUMNS) {
-      skipped.push({ sourceName, notionType, reason: 'column_limit' });
-    } else {
-      columns.push({ sourceName, name, type: NOTION_COLUMN_TYPE_MAP[notionType] });
-      usedNames.add(name);
+    const { notionType, expression } = property;
+    if (isNotionColumnType(notionType)) {
+      add(property, { type: NOTION_COLUMN_TYPE_MAP[notionType] });
+    } else if (expression === null) {
+      skip(property, 'unsupported_type');
     }
   }
 
-  return { columns, skipped };
+  const columnNames = new Map(columns.map(({ sourceName, name }) => [sourceName, name]));
+  const sources = properties.map(({ id, sourceName, notionType }) => ({
+    id,
+    name: sourceName,
+    type: notionType,
+    columnName: columnNames.get(sourceName) ?? null,
+  }));
+  for (const property of properties) {
+    if (property.expression === null) {
+      continue;
+    }
+    const translation = translateNotionFormula(property.expression, sources);
+    if (translation.ok) {
+      add(property, { type: 'formula', expression: translation.expression });
+    } else {
+      skip(property, 'unsupported_type', translation.reasons);
+    }
+  }
+
+  return { columns, skipped: properties.flatMap((property) => skipped.get(property) ?? []) };
 }

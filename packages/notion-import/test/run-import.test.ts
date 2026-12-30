@@ -438,6 +438,30 @@ describe('runImport', () => {
     ]);
   });
 
+  it('reports a formula that has a translation and does not send it to the target', async () => {
+    const { workspace, to, start } = setUp();
+    const index = workspace.objects.findIndex(({ id }) => id === database(0));
+    const properties = {
+      'My title': { type: 'title' },
+      'My formula': { type: 'formula', formula: { expression: 'length(prop("My title"))' } },
+    };
+    workspace.objects[index] = { ...workspace.objects[index], properties };
+    const result = await start();
+
+    expect(issuesOf(result, database(0))).toEqual([
+      {
+        id: database(0),
+        step: 'columns',
+        kind: 'left_out',
+        part: 'My formula',
+        reason: 'unsupported_type: formula',
+      },
+    ]);
+    expect(to.calls).not.toContain('addProperty My formula');
+    expect(to.calls.filter((call) => call.startsWith('addRow'))).toHaveLength(50);
+    expect(result.issues.filter(({ part }) => part === 'My formula')).toHaveLength(2);
+  });
+
   it('has the same result after a stop at every single call to the target', async () => {
     const expected = setUp();
     const result = await expected.start();

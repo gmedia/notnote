@@ -599,12 +599,25 @@ async function createContainers(
           reason: `${reason}: ${notionType}`,
         });
       }
-      const titleColumn = schema.columns[0]?.name ?? '';
+      for (const column of schema.columns) {
+        if (column.type !== 'formula') {
+          columns.push(column);
+          continue;
+        }
+        // The target has no way to create a formula yet.
+        run.issues.push({
+          id: entry.id,
+          step: 'columns',
+          kind: 'left_out',
+          part: column.sourceName,
+          reason: `unsupported_type: ${column.type}`,
+        });
+      }
+      const titleColumn = columns[0]?.name ?? '';
       const created = await create(entry, (input) =>
         target.createDatabase({ ...input, titleColumn }),
       );
       databaseId = created.id;
-      columns.push(...schema.columns);
     });
 
     const rows = new Set((rowsOf.get(entry.id) ?? []).map(({ id }) => comparableId(id)));
