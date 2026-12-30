@@ -6646,6 +6646,25 @@ test('bulk row changes over Postgres RLS', { timeout: 180_000 }, async (t) => {
       assert.equal((await call('owner', 'PUT', pageGrant(row), { level })).status, 200);
     const missing: RowDto = { id: randomUUID(), pageId: randomUUID(), values: {} };
 
+    await t.test('null removes a value, for one row and in bulk', async () => {
+      const rows = await add(3);
+      const cleared = await update('owner', rows, { Points: null });
+      assert.equal(cleared.status, 200, cleared.text);
+      assert.deepEqual(
+        rowsOf(cleared.json).map((row) => row.values),
+        rows.map((row) => ({ Name: row.values['Name'] })),
+      );
+      const [first] = rows;
+      assert.ok(first);
+      const path = src + '/rows/' + first.id;
+      const set = await call('owner', 'PATCH', path, { values: { Points: 7 } });
+      assert.equal(set.status, 200, set.text);
+      const one = await call('owner', 'PATCH', path, { values: { Points: null } });
+      assert.deepEqual((one.json as RowDto).values, { Name: first.values['Name'] });
+      failed(await update('owner', rows, { Name: null }), 400, 'invalid_body', 0);
+      assert.equal((await remove('owner', rows)).status, 204);
+    });
+
     await t.test('updates 50 rows and their titles, then deletes them', async () => {
       const [kept] = await add(1);
       assert.ok(kept);

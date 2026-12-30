@@ -497,7 +497,15 @@ export function mergeRowPatch(
   patch: RowValues,
   types: ReadonlyMap<string, string>,
 ): RowChange {
-  const merged: RowValues = { ...(isPlainObject(stored) ? stored : {}), ...patch };
+  // `null` removes a value. A title and a checkbox always have one, so it stays invalid for them.
+  const isRemoved = ([name, value]: [string, unknown]): boolean => {
+    const type = types.get(name);
+    return value === null && type !== undefined && type !== 'title' && type !== 'checkbox';
+  };
+  const entries = Object.entries({ ...(isPlainObject(stored) ? stored : {}), ...patch });
+  const merged: RowValues = Object.fromEntries(
+    entries.filter((entry) => !(Object.hasOwn(patch, entry[0]) && isRemoved(entry))),
+  );
   const { values, pageTitle } = validateRowValues(merged, types);
   const titleProp = firstTitleProperty(types);
   return titleProp !== undefined && Object.hasOwn(patch, titleProp)
