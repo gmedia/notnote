@@ -49,7 +49,8 @@ function trimDotsAndSpaces(text: string): string {
   return text.slice(start, end);
 }
 
-export function csvFileName(title: string): string {
+/** Makes a title safe as a file name. `fallback` replaces a title of which nothing is left. */
+export function downloadFileName(title: string, fallback: string, extension: string): string {
   const safe = trimDotsAndSpaces(title.replace(UNSAFE_FILE_NAME_CHARACTERS, '_'));
   let name = '';
   for (const character of safe) {
@@ -57,5 +58,9 @@ export function csvFileName(title: string): string {
     name += character;
   }
   name = trimDotsAndSpaces(name);
-  return `${name === '' ? DEFAULT_FILE_NAME : name}.csv`;
+  return `${name === '' ? fallback : name}.${extension}`;
+}
+
+export function csvFileName(title: string): string {
+  return downloadFileName(title, DEFAULT_FILE_NAME, 'csv');
 }
