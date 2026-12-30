@@ -71,7 +71,10 @@ export interface CsvTablePlan {
 }
 
 export interface CsvPlanOptions {
-  /** The types that the caller chose, by the column names of the plan. The others are guessed. */
+  /**
+   * The types that the caller chose. The others are guessed. The keys are `CsvColumn.name` and not
+   * `CsvColumn.header`: the header `'=Total` is the column `=Total`, and a second `Total` is `Total 2`.
+   */
   readonly types?: ReadonlyMap<string, CsvColumnType>;
 }
 
@@ -189,6 +192,7 @@ function findSeparator(text: string): CsvSeparator {
 
 /**
  * Reads CSV as in RFC 4180. Lines end with CRLF, LF or CR, and a byte order mark is left out.
+ * Only a quote at the start of a cell opens a quoted cell. Any other quote, as in `5" pipe`, is text.
  *
  * Throws a `NotNoteError` for a quote that never ends (`csv_open_quote`) and for more than 10 MB
  * (`csv_too_large`), 50,000 lines (`csv_too_many_lines`) or 30 columns (`csv_too_many_columns`).
@@ -536,7 +540,10 @@ function chosenTypes(
   }
   const titles = [...types.values()].filter((type) => type === 'title').length;
   if (titles > 1 || (titles === 0 && types.size === names.length))
-    throw new NotNoteError('csv_title_count', 'A table needs exactly one title column');
+    throw new NotNoteError(
+      'csv_title_count',
+      'A table needs exactly one title column: choose one, or leave a column without a type',
+    );
   return types;
 }
 
@@ -550,7 +557,7 @@ function chosenTypes(
  *
  * Throws a `NotNoteError` for no rows (`csv_empty`), for the limits of `parseCsv`, and for types of
  * columns that do not exist (`csv_unknown_column`) or that leave no or several titles
- * (`csv_title_count`).
+ * (`csv_title_count`), because the API accepts only tables with exactly one.
  */
 export function planCsvTable(rows: readonly CsvRow[], options: CsvPlanOptions = {}): CsvTablePlan {
   let width = 0;

@@ -299,6 +299,26 @@ describe('planCsvTable', () => {
     expect(plan(['B', 'title'])).toEqual(['text', 'title']);
   });
 
+  it('takes the chosen types by the names of the plan, not by those of the file', () => {
+    const types = new Map<string, CsvColumnType>([
+      ['=Total', 'text'],
+      ['A 2', 'phone'],
+    ]);
+    const { columns, rows } = planCsvTable(parseCsv("A,'=Total,A\nx,1,12345"), { types });
+    expect(columns.map(({ header, name, type }) => [header, name, type])).toEqual([
+      ['A', 'A', 'title'],
+      ["'=Total", '=Total', 'text'],
+      ['A', 'A 2', 'phone'],
+    ]);
+    expect(rows[0]?.values).toEqual({ A: 'x', '=Total': '1', 'A 2': '12345' });
+  });
+
+  it('says how to get a title if every column has another type', () => {
+    const types = new Map<string, CsvColumnType>([['A', 'number']]);
+    const { message } = errorOf(() => planCsvTable(parseCsv('A'), { types }));
+    expect(message).toContain('choose one, or leave a column without a type');
+  });
+
   it('keeps cells beyond the names and leaves out blank lines', () => {
     const { columns, rows } = planCsvTable(parseCsv('\nA,B\n\nx\ny,1,more\n'));
     expect(columns.map(({ name }) => name)).toEqual(['A', 'B', 'Column 3']);
@@ -321,6 +341,15 @@ describe('planCsvTable', () => {
       ],
     ],
     ['csv_title_count', 'A', [['A', 'number']]],
+    [
+      'csv_title_count',
+      'A,B',
+      [
+        ['A', 'number'],
+        ['B', 'text'],
+      ],
+    ],
+    ['csv_unknown_column', "'=Total,B", [["'=Total", 'number']]],
   ])('throws %s', (code, text, types) => {
     expect(errorOf(() => planCsvTable(parseCsv(text), { types: new Map(types) })).code).toBe(code);
   });
