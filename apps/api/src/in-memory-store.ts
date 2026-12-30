@@ -6,6 +6,7 @@ import {
   validateAddMemberUserId,
   validateRenameWorkspaceName,
 } from './database-rows.js';
+import { createInMemoryComments } from './in-memory-comments.js';
 import {
   createInMemoryPageFavorites,
   createInMemoryPageTrash,
@@ -264,6 +265,7 @@ export function createInMemoryWorkspacePageStore(
     pages.delete(pageId);
     grantsByWorkspace.get(page.workspaceId)?.delete(pageId);
     forgetPage(pageId);
+    comments.forgetPage(pageId);
   }
 
   async function listVisiblePages(
@@ -287,11 +289,24 @@ export function createInMemoryWorkspacePageStore(
     return sortByCreatedThenId(result.filter((page) => visible.has(page.id))).map(toPageDto);
   }
 
+  const isMember = (userId: string, workspaceId: string): boolean =>
+    workspaces.get(workspaceId)?.members.has(userId) === true;
+  const comments = createInMemoryComments({
+    now,
+    createId,
+    isMember,
+    findPage(workspaceId, pageId) {
+      const page = findPage(pageId);
+      return page?.workspaceId === workspaceId ? toPageDto(page) : undefined;
+    },
+    pageLevel: (workspaceId, pageId, userId) =>
+      pageLevel(workspaceId, workspaceParentMap(workspaceId), pageId, userId),
+  });
   const { forgetPage, ...favoriteMethods } = createInMemoryPageFavorites(listVisiblePages);
   const trashMethods = createInMemoryPageTrash({
     pages,
     now,
-    isMember: (userId, workspaceId) => workspaces.get(workspaceId)?.members.has(userId) === true,
+    isMember,
     listVisiblePages,
     grantsFor: grantsForWorkspace,
     parentsWithTrash: (workspaceId) => parentMap(workspaceId, () => true),
@@ -302,6 +317,7 @@ export function createInMemoryWorkspacePageStore(
   return {
     ...favoriteMethods,
     ...trashMethods,
+    comments,
 
     async listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]> {
       const list: WorkspaceDto[] = [];

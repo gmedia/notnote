@@ -1,4 +1,6 @@
 import type { AccessLevel } from '@notnote/permissions';
+import type { CommentStore } from './comments.js';
+
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Lengths of new values in UTF-16 code units. Longer values that are already stored stay valid. */
@@ -140,6 +142,8 @@ export interface WorkspacePageStore {
     targetUserId: string,
   ): Promise<void>;
   searchPages?(userId: string, workspaceId: string, query: string): Promise<readonly PageDto[]>;
+  /** Threads on pages, and the inbox of each member. */
+  readonly comments?: CommentStore;
 }
 
 export function isUuid(value: unknown): value is string {

@@ -16,6 +16,7 @@ import {
 } from './database-rows.js';
 import { isPlainObject, type DatabaseRowsStore } from './database-rows.js';
 import { InvalidFormulaError } from './formulas.js';
+import { answerCommentRoute, matchCommentRoute, type CommentRoute } from './comment-routes.js';
 import { health } from './health.js';
 import { createInMemoryDatabaseRowsStore } from './in-memory-database-rows-store.js';
 import { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.js';
@@ -98,6 +99,15 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   database_not_found: 404,
   page_not_in_trash: 409,
   row_page_not_trashable: 409,
+  invalid_thread_id: 400,
+  invalid_comment_id: 400,
+  invalid_notification_id: 400,
+  mention_not_allowed: 400,
+  thread_not_found: 404,
+  comment_not_found: 404,
+  notification_not_found: 404,
+  thread_resolved: 409,
+  thread_limit_reached: 409,
 };
 
 type RouteShape =
@@ -137,6 +147,7 @@ type RouteShape =
   | 'viewDuplicate'
   | 'viewRows'
   | 'viewRowsCount'
+  | 'comments'
   | 'import-synthetic'
   | 'page';
 
@@ -145,6 +156,7 @@ interface MatchedRoute {
   readonly param?: string;
   readonly secondParam?: string;
   readonly thirdParam?: string;
+  readonly comments?: CommentRoute;
   readonly allow: string;
   readonly methods: readonly string[];
 }
@@ -688,6 +700,11 @@ function matchRoute(pathname: string): MatchedRoute | null {
       allow: 'PATCH, DELETE',
       methods: ['PATCH', 'DELETE'],
     };
+  }
+  const comments = matchCommentRoute(pathname);
+  if (comments !== null) {
+    const { methods } = comments;
+    return { shape: 'comments', comments, allow: methods.join(', '), methods };
   }
   return null;
 }
@@ -1783,6 +1800,20 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           throw new NotNoteError('page_not_found', 'Page not found');
         const granted = await store.putPageGrant(userId, workspaceId, pageId, targetUserId, level);
         sendJson(response, 200, granted);
+        return;
+      }
+
+      if (route.comments !== undefined) {
+        const reply = await answerCommentRoute(store.comments, route.comments, {
+          userId,
+          method,
+          searchParams: new URL(request.url ?? '/', 'http://localhost').searchParams,
+          decodeId: decodeRouteParam,
+          readBody: () => readJsonObject(request),
+          ignoreBody: () => request.resume(),
+        });
+        if (reply.status === 204) sendNoContent(response);
+        else sendJson(response, reply.status, reply.json);
         return;
       }
 
