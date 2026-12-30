@@ -465,3 +465,16 @@ export type {
   SizedUpdate,
 } from './byte-budget-log.js';
 export { listAncestorIds, traceAncestorIds } from './ancestry.js';
+export { FORMULA_FUNCTION_NAMES, checkFormula } from './formula/check.js';
+export type { CheckedFormula, FormulaCheck, FormulaColumn, FormulaIssue } from './formula/check.js';
+export { evaluateFormula } from './formula/evaluate.js';
+export type {
+  FormulaContext,
+  FormulaError,
+  FormulaResult,
+  FormulaRow,
+} from './formula/evaluate.js';
+export { FormulaSyntaxError, parseFormula } from './formula/parse.js';
+export type { FormulaAst, FormulaNode } from './formula/parse.js';
+export { FORMULA_ERROR_CODES, FORMULA_LIMITS, FORMULA_TYPES } from './formula/values.js';
+export type { FormulaErrorCode, FormulaType } from './formula/values.js';
