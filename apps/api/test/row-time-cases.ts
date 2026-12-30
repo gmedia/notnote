@@ -54,7 +54,7 @@ export const TIME_BAD_FILTERS = [
     'is_empty',
     'is_not_empty',
   ].map((op) => ({ prop: 'Created', op, value: '2026-03-01' })),
-  ...['', '2026-02-30', '0000-01-01', '2026-03-01T00:00:00.000Z', 'today'].map((value) => ({
+  ...['', '2026-02-30', '0000-01-01', '2026-03-01T00:00:00.000Z', 'this_week'].map((value) => ({
     prop: 'Edited',
     op: 'gte',
     value,

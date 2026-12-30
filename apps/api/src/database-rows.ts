@@ -3,6 +3,7 @@ import { COMPUTED_PROPERTY_TYPES, livePageSql } from '@notnote/db-engine';
 import type { FormulaErrorCode } from '@notnote/db-engine';
 import { ACCESS_LEVELS, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
+import { isRelativeDateRange, relativeDateRange, resolveRelativeDay } from './relative-dates.js';
 import { MAX_PAGE_TITLE_LENGTH, isUuid } from './repository.js';
 
 export const DATABASE_PROPERTY_TYPES = [
@@ -37,6 +38,7 @@ export const ROW_FILTER_OPS = [
   'lte',
   'is_empty',
   'is_not_empty',
+  'within',
 ] as const;
 export type RowFilterOp = (typeof ROW_FILTER_OPS)[number];
 export const OPTION_COLORS = [
@@ -374,11 +376,13 @@ type Kind =
   | 'date_gte'
   | 'date_lt'
   | 'date_lte'
+  | 'date_within'
   | 'time_eq'
   | 'time_gt'
   | 'time_gte'
   | 'time_lt'
   | 'time_lte'
+  | 'time_within'
   | 'is_empty'
   | 'is_not_empty'
   | 'multi_select_is_empty'
@@ -391,9 +395,12 @@ type Kind =
 export type ValidatedListRowsFilter = {
   prop: string;
   kind: Kind;
+  /** The first day for the `_within` kinds. A relative date is already the day that it means. */
   value: string | number;
   /** Set for the `time_` kinds only. */
   type?: TimePropertyType;
+  /** The last day, which is part of the range. Set for the `_within` kinds only. */
+  last?: string;
 };
 export type ListRowsSort = {
   prop: string;
@@ -1168,23 +1175,34 @@ export function validateRowValues(
   };
 }
 
+function requireDateRange(value: string, now: Date): { value: string; last: string } {
+  if (!isRelativeDateRange(value)) return bad('invalid_query', 'Bad date range');
+  const { first, last } = relativeDateRange(value, now);
+  return { value: first, last };
+}
+
+/** Relative dates become the days that they mean at `now`. */
 function validateFilter(
   prop: string,
   op: string,
   value: string,
   propType: string | undefined,
+  now: Date,
 ): ValidatedListRowsFilter {
   if (propType === undefined) return bad('invalid_query', 'Unknown filterProp');
   if (!isRowFilterOp(op)) return bad('invalid_query', 'Bad op');
   if (UNQUERYABLE_TYPES.has(propType))
     return bad('invalid_query', `A ${propType} cannot be filtered by`);
   if (isTimePropertyType(propType)) {
+    if (op === 'within')
+      return { prop, kind: 'time_within', type: propType, ...requireDateRange(value, now) };
     if (op !== 'eq' && op !== 'gt' && op !== 'gte' && op !== 'lt' && op !== 'lte')
       return bad('invalid_query', 'Bad time op');
+    const day = resolveRelativeDay(value, now);
     // Postgres has no year 0.
-    if (!isIsoCalendarDate(value) || value.startsWith('0000'))
+    if (!isIsoCalendarDate(day) || day.startsWith('0000'))
       return bad('invalid_query', 'Bad day value');
-    return { prop, kind: `time_${op}`, value, type: propType };
+    return { prop, kind: `time_${op}`, value: day, type: propType };
   }
   if (op === 'is_empty' || op === 'is_not_empty') {
     if (value !== undefined && value !== null && typeof value !== 'string')
@@ -1253,9 +1271,11 @@ function validateFilter(
     return { prop, kind, value: Number(value) };
   }
   if (propType === 'date') {
+    if (op === 'within') return { prop, kind: 'date_within', ...requireDateRange(value, now) };
     if (op !== 'eq' && op !== 'neq' && op !== 'gt' && op !== 'gte' && op !== 'lt' && op !== 'lte')
       return bad('invalid_query', 'Bad date op');
-    if (!isIsoCalendarDate(value)) return bad('invalid_query', 'Bad date value');
+    const day = op === 'neq' ? value : resolveRelativeDay(value, now);
+    if (!isIsoCalendarDate(day)) return bad('invalid_query', 'Bad date value');
     const kind: Kind =
       op === 'eq'
         ? 'date_eq'
@@ -1268,7 +1288,7 @@ function validateFilter(
               : op === 'lt'
                 ? 'date_lt'
                 : 'date_lte';
-    return { prop, kind, value };
+    return { prop, kind, value: day };
   }
   if (propType === 'checkbox') {
     if ((op !== 'eq' && op !== 'neq') || (value !== 'true' && value !== 'false'))
@@ -1329,13 +1349,15 @@ function validateSort(prop: string, order: string, propType: string | undefined)
   return { prop, order, type: propType };
 }
 
+/** `now` decides what relative dates mean. Read it once for each request. */
 export function validateListRowsQuery(
   types: ReadonlyMap<string, string>,
   query: ListRowsQuery,
+  now: Date = new Date(),
 ): ValidatedListRowsQuery {
   const f = query.filter;
   const filter =
-    f === undefined ? undefined : validateFilter(f.prop, f.op, f.value, types.get(f.prop));
+    f === undefined ? undefined : validateFilter(f.prop, f.op, f.value, types.get(f.prop), now);
   const s = query.sort;
   const sort = s === undefined ? undefined : validateSort(s.prop, s.order, types.get(s.prop));
   return {
@@ -1385,6 +1407,8 @@ function parseViewConfig(input: unknown): DatabaseViewConfigDto {
     const value: unknown = item['value'];
     if (typeof prop !== 'string' || !isRowFilterOp(op))
       return bad('invalid_body', 'Invalid filter prop or op');
+    if (op === 'within' && !isRelativeDateRange(value))
+      return bad('invalid_body', 'The value of within must be a known date range');
     const needsValue = op !== 'is_empty' && op !== 'is_not_empty';
     if ((needsValue || Object.hasOwn(item, 'value')) && typeof value !== 'string')
       return bad('invalid_body', 'Filter value must be a string');
@@ -1480,7 +1504,8 @@ export function validateViewConfigForTypes(
   }
   for (const { prop, op, value = '' } of config.filters) {
     try {
-      validateFilter(prop, op, value, types.get(prop));
+      // Only a check, for which any time will do. The config keeps the relative date itself.
+      validateFilter(prop, op, value, types.get(prop), new Date(0));
     } catch {
       return bad('invalid_body', 'Invalid filter for property type');
     }
@@ -1613,12 +1638,14 @@ function storedViewItems(
 
 /**
  * Checks a stored view config against the current properties before its rows are read. A filter or
- * sort that no longer applies throws `invalid_query`, so it is never dropped from the result.
+ * sort that no longer applies throws `invalid_query`, so it is never dropped from the result. `now`
+ * decides what relative dates mean. Read it once for each request.
  */
 export function validateStoredViewRowsQuery(
   types: ReadonlyMap<string, string>,
   config: unknown,
   page?: ListRowsPage,
+  now: Date = new Date(),
 ): ValidatedViewRowsQuery {
   if (!isPlainObject(config)) return bad('invalid_query', 'Stored view config must be an object');
   const filters = storedViewItems(config, 'filters', MAX_VIEW_FILTERS, ['prop', 'op', 'value']);
@@ -1630,7 +1657,8 @@ export function validateStoredViewRowsQuery(
       const needsValue = op !== 'is_empty' && op !== 'is_not_empty';
       if (needsValue && typeof value !== 'string')
         return bad('invalid_query', 'Stored view filter value must be a string');
-      return validateFilter(prop, op, typeof value === 'string' ? value : '', types.get(prop));
+      const text = typeof value === 'string' ? value : '';
+      return validateFilter(prop, op, text, types.get(prop), now);
     }),
     sorts: sorts.map(({ prop, order }) =>
       typeof prop === 'string' && typeof order === 'string'
@@ -1646,18 +1674,21 @@ export function validateStoredViewRowsQuery(
 export function validateRowsQuery(
   types: ReadonlyMap<string, string>,
   { filters, sorts, page }: RowsQueryInput,
+  now: Date = new Date(),
 ): ValidatedViewRowsQuery {
   const config = validateViewConfigForTypes(types, { filters, sorts });
-  return validateStoredViewRowsQuery(types, config, validateListRowsPage(page, 'invalid_body'));
+  const validPage = validateListRowsPage(page, 'invalid_body');
+  return validateStoredViewRowsQuery(types, config, validPage, now);
 }
 
 /** Checks the filters of a count exactly like those of a query. */
 export function validateRowCountFilters(
   types: ReadonlyMap<string, string>,
   filters: DatabaseViewConfigDto['filters'],
+  now: Date = new Date(),
 ): readonly ValidatedListRowsFilter[] {
   const config = validateViewConfigForTypes(types, { filters });
-  return validateStoredViewRowsQuery(types, config).filters;
+  return validateStoredViewRowsQuery(types, config, undefined, now).filters;
 }
 
 /** Adds a layout to the JSON text of a config that has none, without parsing its numbers. */
@@ -1805,14 +1836,15 @@ export const rowTimesSql = (row: 'r' | 'rows'): string =>
 
 /** Compares with the start of the day in UTC or of the next one, so a filter means the whole day. */
 function timeFilterSql(
-  { kind, value }: ValidatedListRowsFilter,
+  { kind, value, last }: ValidatedListRowsFilter,
   type: TimePropertyType,
   bind: (v: unknown) => string,
 ): string {
   const time = 'r.' + TIME_COLUMN_SQL[type];
   const day = bind(value);
   const start = `(${day}::date::timestamp AT TIME ZONE 'UTC')`;
-  const end = `((${day}::date + 1)::timestamp AT TIME ZONE 'UTC')`;
+  const endOf = (d: string): string => `((${d}::date + 1)::timestamp AT TIME ZONE 'UTC')`;
+  const end = endOf(day);
   switch (kind) {
     case 'time_eq':
       return `(${time} >= ${start} AND ${time} < ${end})`;
@@ -1824,6 +1856,8 @@ function timeFilterSql(
       return `${time} < ${start}`;
     case 'time_lte':
       return `${time} < ${end}`;
+    case 'time_within':
+      return `(${time} >= ${start} AND ${time} < ${endOf(bind(last))})`;
     default:
       return bad('invalid_query', 'Unsupported filter kind');
   }
@@ -1928,6 +1962,10 @@ function filterFragment(
         v +
         '))'
       );
+    case 'date_within': {
+      const stored = `(r.values ->> ${k})`;
+      return `(jsonb_typeof(r.values -> ${k}) = 'string' AND length${stored} = 10 AND ${stored} >= ${v} AND ${stored} <= ${bind(filter.last)})`;
+    }
     case 'multi_select_contains':
       return hasOptionSql(k, v);
     case 'multi_select_not_contains':
@@ -2019,6 +2057,7 @@ export function matchesValidatedFilter(
   const has = Object.hasOwn(values, filter.prop);
   const v: unknown = has ? values[filter.prop] : undefined;
   const target = String(filter.value);
+  const last = filter.last ?? target;
   // The day in UTC of a time. Without one, no comparison is true.
   const day = typeof v === 'string' ? v.slice(0, 10) : NaN;
   switch (filter.kind) {
@@ -2032,6 +2071,8 @@ export function matchesValidatedFilter(
       return day < target;
     case 'time_lte':
       return day <= target;
+    case 'time_within':
+      return day >= target && day <= last;
     case 'text_eq':
       return typeof v === 'string' && v === target;
     case 'text_neq':
@@ -2072,6 +2113,8 @@ export function matchesValidatedFilter(
       return typeof v === 'string' && v.length === 10 && v < target;
     case 'date_lte':
       return typeof v === 'string' && v.length === 10 && v <= target;
+    case 'date_within':
+      return typeof v === 'string' && v.length === 10 && v >= target && v <= last;
     case 'is_empty':
       return !has || v === '';
     case 'is_not_empty':
@@ -2201,8 +2244,8 @@ function selectRowsSql(
  * `dsId`, then the filter key/value parameters (key only for `is_empty`/`is_not_empty`), then one key
  * parameter per sort, then the page parameters of `limitSql`, then `readerId`. Key placeholders are
  * bound once and reused, so the highest `$n` always equals `params.length`. The time columns have no
- * key: their filters bind only the day, and their sorts bind nothing. `contains` of a relation also
- * binds the reader.
+ * key: their filters bind only the day, and their sorts bind nothing. `within` binds the last day after
+ * the first one. `contains` of a relation also binds the reader.
  *
  * The query leaves out rows whose page the reader may not read. This happens before sorting and
  * paging, so a page is always full and hidden rows leave no gap. `null` shows every row; stores must
