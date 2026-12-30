@@ -59,6 +59,7 @@ export { buildCreateDatabaseInput, buildRowsQuery } from './database-client.js';
 export { createDatabaseClient, renderCellValue } from './database-client.js';
 export type { DatabaseItemDto, DatabasePropertyDto, DatabaseRowDto } from './database-client.js';
 export type {
+  BulkRowUpdate,
   CreateDatabaseRequest,
   CreateDatabaseViewRequest,
   DatabaseClient,
@@ -118,7 +119,14 @@ export {
   rowsErrorMessage,
 } from './active-view.js';
 export type { FilterRequest, ViewPlan } from './active-view.js';
-export { NO_ROWS, firstPagePaging, loadFirstRows, loadRowsPage } from './rows-source.js';
+export {
+  NO_ROWS,
+  firstPagePaging,
+  isSameSource,
+  loadFirstRows,
+  loadRowsPage,
+  loadRowsUpTo,
+} from './rows-source.js';
 export type { RowsClient, RowsSource } from './rows-source.js';
 export { ROW_COUNT_DELAY_MS, countSourceRows, requestRowCount, rowCountText } from './row-count.js';
 export type { RowCountClient } from './row-count.js';

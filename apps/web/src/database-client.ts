@@ -71,6 +71,10 @@ export interface UpdateDatabaseViewRequest {
 }
 
 export type RowValues = Record<string, unknown>;
+export interface BulkRowUpdate {
+  readonly rowId: string;
+  readonly values: RowValues;
+}
 interface DatabaseClientOptions {
   readonly workspaceId: string;
   readonly subject: string;
@@ -84,6 +88,10 @@ export interface DatabaseClient {
   addRow(dataSourceId: string, values: RowValues): Promise<DatabaseRowDto>;
   updateRow(dataSourceId: string, rowId: string, values: RowValues): Promise<DatabaseRowDto>;
   deleteRow(dataSourceId: string, rowId: string): Promise<void>;
+  /** Changes all rows or none. The error of one row has its position as `index`. */
+  bulkUpdateRows(dataSourceId: string, items: readonly BulkRowUpdate[]): Promise<void>;
+  /** Deletes all rows or none, like `bulkUpdateRows`. */
+  bulkDeleteRows(dataSourceId: string, rowIds: readonly string[]): Promise<void>;
   listRows(dataSourceId: string, params?: RowFilterParams): Promise<readonly DatabaseRowDto[]>;
   listRowsPage(
     dataSourceId: string,
@@ -240,7 +248,9 @@ function isViewDto(value: unknown): value is DatabaseViewDto {
   );
 }
 
-async function parseErrorMessage(res: Response): Promise<{ message: string; code: string | null }> {
+async function parseErrorMessage(
+  res: Response,
+): Promise<{ message: string; code: string | null; index: number | null }> {
   const text = await res.text().catch(() => '');
   let parsed: unknown;
   try {
@@ -252,15 +262,17 @@ async function parseErrorMessage(res: Response): Promise<{ message: string; code
     const errorBody = parsed['error'];
     const message = errorBody['message'];
     const code = errorBody['code'];
+    const index = errorBody['index'];
     return {
       message:
         typeof message === 'string' && message.length > 0
           ? message
           : `Request failed with status ${res.status}`,
       code: typeof code === 'string' ? code : null,
+      index: typeof index === 'number' && Number.isInteger(index) && index >= 0 ? index : null,
     };
   }
-  return { message: `Request failed with status ${res.status}`, code: null };
+  return { message: `Request failed with status ${res.status}`, code: null, index: null };
 }
 
 export function createDatabaseClient(options: DatabaseClientOptions): DatabaseClient {
@@ -292,7 +304,7 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     }
     if (!res.ok) {
       const failure = await parseErrorMessage(res);
-      throw new ApiClientError(failure.message, res.status, failure.code);
+      throw new ApiClientError(failure.message, res.status, failure.code, failure.index);
     }
     return res;
   };
@@ -309,8 +321,12 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     const data: unknown = await res.json();
     return data as T;
   };
-  const requestVoid = async (path: string, method: 'DELETE'): Promise<void> => {
-    const res = await send(path, method);
+  const requestVoid = async (
+    path: string,
+    method: 'DELETE' | 'POST',
+    body?: unknown,
+  ): Promise<void> => {
+    const res = await send(path, method, body);
     if (res.status === 204) return;
     await res.text();
     if (res.status !== 200) {
@@ -392,6 +408,10 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     updateRow: (dataSourceId, rowId, values) =>
       requestJson<DatabaseRowDto>(rowPath(dataSourceId, rowId), 'PATCH', { values }),
     deleteRow: (dataSourceId, rowId) => requestVoid(rowPath(dataSourceId, rowId), 'DELETE'),
+    bulkUpdateRows: (dataSourceId, items) =>
+      requestVoid(`${dataSourcePath(dataSourceId)}/bulk-rows/update`, 'POST', { items }),
+    bulkDeleteRows: (dataSourceId, rowIds) =>
+      requestVoid(`${dataSourcePath(dataSourceId)}/bulk-rows/delete`, 'POST', { rowIds }),
     listRows: async (dataSourceId, params) => {
       const qs = buildRowsQuery(params);
       const path = rowsPath(dataSourceId) + (qs ? `?${qs}` : '');

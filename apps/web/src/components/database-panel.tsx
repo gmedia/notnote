@@ -14,6 +14,7 @@ import {
 import type { ColumnChange } from '../column-edit.js';
 import { moveColumnName, requestColumnOrder } from '../column-order.js';
 import type { ColumnMoveDirection } from '../column-order.js';
+import { NO_SELECTION, keepLoadedRows, rowLabel, toggleAllRows, toggleRow } from '../bulk-rows.js';
 import {
   buildCreateDatabaseInput,
   createDatabaseClient,
@@ -45,11 +46,19 @@ import {
   firstRowsPaging,
   startRowsRequest,
 } from '../rows-paging.js';
-import { NO_ROWS, firstPagePaging, loadFirstRows, loadRowsPage } from '../rows-source.js';
+import {
+  NO_ROWS,
+  firstPagePaging,
+  isSameSource,
+  loadFirstRows,
+  loadRowsPage,
+  loadRowsUpTo,
+} from '../rows-source.js';
 import type { RowsSource } from '../rows-source.js';
 import { useColumnChange } from '../use-column-change.js';
 import { NO_LINES, linesStatus, sortLineColumns, viewConfigToLines } from '../view-lines.js';
 import { ActiveViewStatus } from './active-view-status.js';
+import { BulkRowActions } from './bulk-row-actions.js';
 import { ChangeColumnForm } from './change-column-form.js';
 import { ColumnHeads } from './column-heads.js';
 import { ExportCsvButton } from './export-csv-button.js';
@@ -57,6 +66,8 @@ import { FilterValueInput } from './filter-value-input.js';
 import { MoreFiltersAndSorts } from './more-filters-and-sorts.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
 import { RowCountStatus } from './row-count-status.js';
+import { SelectAllRowsHead, SelectRowHead } from './row-selection-cells.js';
+import { RowValueInput } from './row-value-input.js';
 import { SavedViews } from './saved-views.js';
 
 type Props = { readonly workspaceId: string; readonly subject: string };
@@ -117,12 +128,6 @@ function selectElement(
       {options.map(([v, l]) => h('option', { key: v, value: v }, l))}
     </select>
   );
-}
-
-function editInputType(type: string): 'number' | 'date' | 'text' {
-  if (type === 'number') return 'number';
-  if (type === 'date') return 'date';
-  return 'text';
 }
 
 const cell = (name: string, v: unknown): ReactElement =>
@@ -193,6 +198,8 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   };
   const [rows, setRows] = useState<readonly DatabaseRowDto[]>([]);
   const [paging, setPaging] = useState(() => firstRowsPaging(0));
+  const [selection, setSelection] = useState(NO_SELECTION);
+  const [bulkRunning, setBulkRunning] = useState(false);
   const [countedSource, setCountedSource] = useState<RowsSource | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [listDatabasesPending, setListDatabasesPending] = useState(true);
@@ -253,6 +260,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const showFirstRows = (page: DatabaseRowsPage, source: RowsSource = {}): void => {
     rowsSourceRef.current = source;
     setRows(page.rows);
+    setSelection((prev) => keepLoadedRows(prev, page.rows));
     setPaging(firstPagePaging(page, source));
     setCountedSource(page === NO_ROWS ? null : { ...source });
     setMutationErrorState((prev) => (prev?.reloadFailed === true ? null : prev));
@@ -260,17 +268,18 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
   const runListRows = async (
     dataSourceId: string,
     source: RowsSource = {},
-    options?: { readonly keepRowsOnError?: boolean },
+    options?: { readonly keepRowsOnError?: boolean; readonly rowCount?: number },
   ): Promise<RowsLoadResult> => {
     const seq = ++rowsSeqRef.current;
     const errSeq = ++errorSeqRef.current;
     const viewChanged = source.view?.id !== rowsSourceRef.current.view?.id;
+    if (!isSameSource(source, rowsSourceRef.current)) setSelection(NO_SELECTION);
     rowsSourceRef.current = source;
     if (viewChanged) showFirstRows(NO_ROWS, source);
     setPaging(startRowsRequest);
     setError(null);
     try {
-      const loaded = await loadFirstRows(api, dataSourceId, source);
+      const loaded = await loadRowsUpTo(api, dataSourceId, source, options?.rowCount ?? 0);
       if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
       showFirstRows(loaded, rowsSourceRef.current);
       if (errSeq === errorSeqRef.current) setError(null);
@@ -427,7 +436,8 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
     mutationErrorState !== null && mutationErrorState.key === scopeKey
       ? mutationErrorState.message
       : null;
-  const mutationBusy = locked || (mutationBusyState?.key === scopeKey && mutationBusyState.busy);
+  const mutationBusy =
+    locked || bulkRunning || (mutationBusyState?.key === scopeKey && mutationBusyState.busy);
   useEffect(() => {
     if (editingRowId !== null && !rows.some((r) => r.id === editingRowId)) {
       setEditState((prev) => (prev !== null && prev.rowId === editingRowId ? null : prev));
@@ -686,6 +696,12 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
         );
       }
     }
+  };
+  const reloadChangedRows = async (): Promise<string | null> => {
+    setBoardRefreshSeq((n) => n + 1);
+    const options = { keepRowsOnError: true, rowCount: rows.length };
+    const result = await runListRows(selectedDs, rowsSourceRef.current, options);
+    return result.status === 'failed' ? result.message : null;
   };
   const columnForm = columnDraft.key === scopeKey ? columnDraft : INIT_COLUMN;
   const columnMoving = movingScopes.has(scopeKey);
@@ -1107,6 +1123,14 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
           <table aria-label="Database rows">
             <ColumnHeads
               key={scopeKey}
+              leading={
+                <SelectAllRowsHead
+                  rows={rows}
+                  selection={selection}
+                  disabled={bulkRunning}
+                  onToggle={() => setSelection((prev) => toggleAllRows(rows, prev))}
+                />
+              }
               names={orderedProps.map((p) => p.name)}
               busy={columnBusy}
               onMove={(name, direction) => void moveColumn(name, direction)}
@@ -1114,6 +1138,12 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id} data-row-id={r.id}>
+                  <SelectRowHead
+                    label={rowLabel(r, orderedProps)}
+                    selected={selection.has(r.id)}
+                    disabled={bulkRunning}
+                    onToggle={() => setSelection((prev) => toggleRow(prev, r.id))}
+                  />
                   {orderedProps.map((p) => cell(p.name, r.values[p.name]))}
                   <td data-column="actions">
                     <button
@@ -1156,7 +1186,7 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
           {paging.nextOffset !== null ? (
             <button
               type="button"
-              disabled={paging.busy || locked}
+              disabled={paging.busy || locked || bulkRunning}
               onClick={() => void loadMoreRows()}
             >
               Load more rows
@@ -1192,26 +1222,13 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
               {orderedProps.map((p) => (
                 <label key={p.name}>
                   {p.name}
-                  {p.type === 'checkbox' ? (
-                    <input
-                      type="checkbox"
-                      aria-label={'Edit ' + p.name}
-                      data-testid="edit-row-field"
-                      data-property-name={p.name}
-                      checked={editDrafts.get(p.name) === true}
-                      onChange={(e) => setEditDraft(p.name, e.currentTarget.checked)}
-                    />
-                  ) : (
-                    <input
-                      type={editInputType(p.type)}
-                      step={p.type === 'number' ? 'any' : undefined}
-                      aria-label={'Edit ' + p.name}
-                      data-testid="edit-row-field"
-                      data-property-name={p.name}
-                      value={String(editDrafts.get(p.name) ?? '')}
-                      onChange={(e) => setEditDraft(p.name, e.currentTarget.value)}
-                    />
-                  )}
+                  <RowValueInput
+                    column={p}
+                    value={editDrafts.get(p.name)}
+                    label={'Edit ' + p.name}
+                    testId="edit-row-field"
+                    onChange={(value) => setEditDraft(p.name, value)}
+                  />
                 </label>
               ))}
               <button type="submit" data-testid="save-row-edit-button" disabled={mutationBusy}>
@@ -1223,6 +1240,23 @@ export function DatabasePanel({ workspaceId, subject }: Props): ReactElement {
             </form>
           ) : null}
         </div>
+      ) : null}
+      {selDb !== undefined ? (
+        <BulkRowActions
+          key={'bulk:' + scopeKey}
+          client={api}
+          workspaceId={workspaceId}
+          subject={subject}
+          dataSourceId={selDb.dataSourceId}
+          columns={orderedProps}
+          rows={rows}
+          selection={selection}
+          visible={viewMode === 'table'}
+          busy={rowsBusy}
+          onSelect={setSelection}
+          onRunningChange={setBulkRunning}
+          reloadRows={reloadChangedRows}
+        />
       ) : null}
     </section>
   );
