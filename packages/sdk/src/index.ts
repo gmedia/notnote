@@ -7,6 +7,7 @@ import {
   type SendRequest,
 } from './api-call.js';
 import { createDatabasesApi, type DatabasesApi } from './databases.js';
+import { createFavoritesApi, type FavoritesApi } from './favorites.js';
 import { createMembersApi, type MembersApi } from './members.js';
 import { createPagesApi, type PagesApi } from './pages.js';
 import { createRowsApi, type RowsApi } from './rows.js';
@@ -26,6 +27,7 @@ export type {
   DatabasePropertyType,
   DatabasesApi,
 } from './databases.js';
+export type { FavoriteList, FavoritesApi } from './favorites.js';
 export type {
   AddedWorkspaceMember,
   MembersApi,
@@ -33,7 +35,16 @@ export type {
   WorkspaceMemberList,
 } from './members.js';
 export { PAGE_KINDS } from './pages.js';
-export type { CreatePageInput, Page, PageBreadcrumbs, PageKind, PagesApi } from './pages.js';
+export type {
+  CreatePageInput,
+  Page,
+  PageBreadcrumbs,
+  PageChanges,
+  PageKind,
+  PagesApi,
+  TrashedPage,
+  TrashedPageList,
+} from './pages.js';
 export { ROW_FILTER_OPS, ROW_SORT_ORDERS } from './row-query.js';
 export type {
   PageQuery,
@@ -114,6 +125,7 @@ export interface NotNoteClient {
   readonly workspaces: WorkspacesApi;
   readonly members: MembersApi;
   readonly pages: PagesApi;
+  readonly favorites: FavoritesApi;
   readonly search: SearchApi;
   readonly databases: DatabasesApi;
   readonly rows: RowsApi;
@@ -306,6 +318,7 @@ export function createClient(options: SdkOptions): NotNoteClient {
     workspaces: createWorkspacesApi(send),
     members: createMembersApi(send, exchange),
     pages: createPagesApi(send),
+    favorites: createFavoritesApi(send),
     search: createSearchApi(send),
     databases: createDatabasesApi(send),
     rows: createRowsApi(send),
