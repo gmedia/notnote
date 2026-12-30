@@ -17,6 +17,11 @@ const EDITED = '2026-01-02T03:04:00.000Z';
 const NOW = Date.parse('2026-02-03T04:05:06.000Z');
 const UNREADABLE = page(29);
 const UNKNOWN = uuid('f', 1);
+const COVER = 'https://images.example/cover.png';
+const NO_ROW_ICON = 'row_icon: the import cannot set the icon of a database row yet';
+const NO_ROW_COVER = 'row_cover: the import cannot set the cover of a database row yet';
+const ICON_IMAGE = 'unsupported_icon: external, the icon of a page can only be an emoji';
+const HOSTED_COVER = 'cover_not_downloaded: Notion hosts the file, and its address expires';
 const LEFT_OUT = ['relation', 'rollup', 'formula', 'people', 'files'];
 
 function uuid(kind: string, index: number): string {
@@ -67,6 +72,23 @@ function below(type: 'page_id' | 'database_id' | 'block_id', id: string): object
   return { type, [type]: id };
 }
 
+const EMOJI_ICON = { type: 'emoji', emoji: '🚀' };
+const IMAGE = { type: 'external', external: { url: COVER } };
+
+/** Has another signature each time, as an address of Notion has. */
+function hostedFile(signature: number): object {
+  const url = `https://files.example/cover.png?signature=${signature}`;
+  return { type: 'file', file: { url, expiry_time: EDITED } };
+}
+
+/** Pages 10 and 11 have a look. The other objects of the workspace get theirs in `createWorkspace`. */
+function pageLook(index: number): object {
+  if (index === 10) {
+    return { icon: EMOJI_ICON, cover: IMAGE };
+  }
+  return index === 11 ? { icon: IMAGE, cover: hostedFile(1) } : { icon: null, cover: null };
+}
+
 interface Workspace {
   readonly objects: NotionObject[];
   readonly rows: Map<string, NotionObject[]>;
@@ -99,7 +121,7 @@ function createWorkspace(): Workspace {
     const title = [text(`Page ${index}`)];
     const parent = pageParent(index);
     const properties = { title: { id: 'title', type: 'title', title } };
-    objects.push({ ...common, object: 'page', id, parent, properties });
+    objects.push({ ...common, ...pageLook(index), object: 'page', id, parent, properties });
     children.set(id, [
       paragraph(blockId(id, 0), 'next', `/${compact(page((index + 1) % 30))}`),
       block(blockId(id, 1), 'toggle', { rich_text: [text('more')] }, true),
@@ -127,7 +149,8 @@ function createWorkspace(): Workspace {
     const types = ['title', 'rich_text', 'url', ...LEFT_OUT];
     const properties = Object.fromEntries(types.map((type) => [`My ${type}`, { type }]));
     const title = [text(`Database ${index}`)];
-    objects.push({ ...common, object: 'database', id, parent, title, properties });
+    const look = index === 0 ? { icon: EMOJI_ICON, cover: IMAGE } : {};
+    objects.push({ ...common, ...look, object: 'database', id, parent, title, properties });
   }
   for (let index = 0; index < 50; index += 1) {
     const id = row(index);
@@ -140,7 +163,9 @@ function createWorkspace(): Workspace {
       'My relation': { type: 'relation', relation: [{ id: row(0) }], has_more: false },
     };
     const parent = below('database_id', owner);
-    const object: NotionObject = { ...common, object: 'page', id, parent, properties };
+    // The search does not list row 49.
+    const look = index === 7 || index === 49 ? { icon: EMOJI_ICON, cover: IMAGE } : {};
+    const object: NotionObject = { ...common, ...look, object: 'page', id, parent, properties };
     rows.get(owner)?.push(object);
     // The search does not know the last row.
     if (index < 49) {
@@ -748,6 +773,130 @@ describe('runImport', () => {
     expect(to.objects.get(`row-${key}`)?.has('value My url')).toBe(false);
     expect(JSON.stringify(to.objects.get(`page-${compact(page(3))}`)?.get('document'))).toContain(
       'edited',
+    );
+  });
+
+  it('gives icons and covers to the target and reports each one that is lost', async () => {
+    const { to, start } = setUp();
+    const result = await start();
+    const lookOf = (id: string): unknown[] =>
+      ['icon', 'cover'].map((name) => to.objects.get(id)?.get(name));
+    const lost = (id: string, step: string, reasons: readonly string[]): object[] =>
+      reasons.map((reason) => ({ id, step, kind: 'left_out', part: null, reason }));
+
+    expect(lookOf(`page-${compact(page(10))}`)).toEqual(['🚀', COVER]);
+    expect(lookOf(`database-${compact(database(0))}`)).toEqual(['🚀', COVER]);
+    expect(lookOf(`page-${compact(page(11))}`)).toEqual([null, null]);
+    expect(lookOf(`page-${compact(page(12))}`)).toEqual([null, null]);
+    expect(issuesOf(result, page(10))).toEqual([]);
+    expect(issuesOf(result, page(11))).toEqual(
+      lost(page(11), 'create', [ICON_IMAGE, HOSTED_COVER]),
+    );
+    for (const id of [row(7), row(49)]) {
+      expect(issuesOf(result, id).filter(({ part }) => part === null)).toEqual(
+        lost(id, 'rows', [NO_ROW_ICON, NO_ROW_COVER]),
+      );
+    }
+    expect(result.report.unsupported).toEqual(
+      expect.arrayContaining([ICON_IMAGE, HOSTED_COVER, NO_ROW_ICON, NO_ROW_COVER]),
+    );
+    expect(await start()).toEqual(result);
+  });
+
+  it('updates a page or database when its icon or cover changes, and only then', async () => {
+    const { workspace, to, start } = setUp();
+    const change = (id: string, look: object): void => {
+      const index = workspace.objects.findIndex((object) => object.id === id);
+      workspace.objects[index] = { ...workspace.objects[index], ...look };
+    };
+    const creationsOf = async (): Promise<string[]> => {
+      const before = to.calls.length;
+      await start();
+      return to.calls.slice(before).filter((call) => /^(create|add)/.test(call));
+    };
+    await start();
+    const count = to.objects.size;
+    const lookOfTen = (): unknown[] => {
+      const written = to.objects.get(`page-${compact(page(10))}`);
+      return [written?.get('icon'), written?.get('cover')];
+    };
+    const createPageTen = [`createPage ${compact(page(10))}`];
+
+    change(page(10), { icon: { type: 'emoji', emoji: '🌙' } });
+    expect(await creationsOf()).toEqual(createPageTen);
+    expect(lookOfTen()).toEqual(['🌙', COVER]);
+
+    change(page(10), { cover: null });
+    expect(await creationsOf()).toEqual(createPageTen);
+    expect(lookOfTen()).toEqual(['🌙', null]);
+
+    change(database(0), { icon: null });
+    expect(await creationsOf()).toEqual([`createDatabase ${compact(database(0))}`]);
+
+    // Only the address of a file that is not kept is new.
+    change(page(11), { cover: hostedFile(2) });
+    expect(await creationsOf()).toEqual([]);
+    expect(to.objects.size).toBe(count);
+  });
+
+  it('works with a target that does not know icons and covers', async () => {
+    const { to, start } = setUp();
+    const target: ImportTarget = {
+      ...to.target,
+      createPage: ({
+        key,
+        parentId,
+        title,
+      }: {
+        key: string;
+        parentId: string | null;
+        title: string;
+      }) => to.target.createPage({ key, parentId, title }),
+    };
+    expect((await start({ target })).report.pagesImported).toBe(81);
+    expect(to.objects.get(`page-${compact(page(10))}`)?.has('icon')).toBe(false);
+  });
+
+  it('keeps long titles of many parts in full', async () => {
+    const parts = Array.from({ length: 60 }, (_, index) => `Part ${index} of a title 📚 `);
+    const workspace = createWorkspace();
+    const [first, second] = [page(10), database(0)].map((id) =>
+      workspace.objects.findIndex((object) => object.id === id),
+    );
+    const title = parts.map((part) => text(part));
+    const properties = { title: { id: 'title', type: 'title', title } };
+    workspace.objects[first ?? 0] = { ...workspace.objects[first ?? 0], properties };
+    workspace.objects[second ?? 0] = { ...workspace.objects[second ?? 0], title };
+    const { to, start } = setUp(workspace);
+    await start();
+    for (const id of [`page-${compact(page(10))}`, `database-${compact(database(0))}`]) {
+      expect(to.objects.get(id)?.get('title')).toBe(parts.join(''));
+    }
+  });
+
+  it('keeps the emoji of a callout and reports an image as its icon once', async () => {
+    const workspace = createWorkspace();
+    const callout = (index: number, icon: object): NotionBlock =>
+      block(blockId(page(12), index), 'callout', { rich_text: [text('Note')], icon });
+    workspace.children.set(page(12), [
+      callout(0, { type: 'emoji', emoji: '🔥' }),
+      callout(1, IMAGE),
+      callout(2, hostedFile(1)),
+    ]);
+    const { to, start } = setUp(workspace);
+    const result = await start();
+    const written = to.objects.get(`page-${compact(page(12))}`)?.get('document');
+    expect(written).toMatchObject({
+      content: ['🔥', '', ''].map((icon) => ({ type: 'callout', attrs: { icon } })),
+    });
+    expect(issuesOf(result, page(12))).toEqual(
+      [1, 2].map((index) => ({
+        id: page(12),
+        step: 'contents',
+        kind: 'simplified',
+        part: blockId(page(12), index),
+        reason: 'icon',
+      })),
     );
   });
 });

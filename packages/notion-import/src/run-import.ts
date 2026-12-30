@@ -16,6 +16,8 @@ import { planInventory, resolveBlockParents } from './inventory.js';
 import type { Inventory, InventoryEntry } from './inventory.js';
 import { notionPageKey, replacePageLinks, withAbsoluteLinks } from './page-links.js';
 import type { NewPageLink } from './page-links.js';
+import { readPageLook } from './page-look.js';
+import type { PageLook } from './page-look.js';
 import { mapPageProperties } from './page-properties.js';
 import type { PagePropertyValue } from './page-properties.js';
 import { isSafeRichTextHref } from './rich-text.js';
@@ -23,6 +25,7 @@ import { isSafeRichTextHref } from './rich-text.js';
 const CONCURRENCY = 3;
 const COLUMN_HASH = 'added';
 const NO_EDITOR_NODE = 'no_editor_node';
+const NO_LOOK: PageLook = { icon: null, cover: null, losses: [] };
 const STOPPING_CODES = [
   'invalid_token',
   'unauthorized',
@@ -41,6 +44,14 @@ export type ImportSource = Pick<
 /** Values by column name. `null` clears the value and only occurs in `updateRow`. */
 export type ImportRowValues = ReadonlyMap<string, PagePropertyValue | null>;
 
+/** `null` means that there is none, also if an earlier call with the same `key` gave one. */
+export interface ImportLook {
+  /** One emoji, as the API of NotNote accepts it. */
+  readonly icon?: string | null;
+  /** The http or https URL of an image, as the API of NotNote accepts it. */
+  readonly cover?: string | null;
+}
+
 export interface CreatedImportObject {
   readonly id: string;
 }
@@ -56,7 +67,7 @@ export interface CreatedRow extends CreatedImportObject {
  * `key` identifies the object in Notion. When a call repeats a `key`, or the name of a column, the
  * target must not create another object. It applies the input to the one it created before and
  * returns that ID. This happens when the process ended, or an answer was lost, before the ID was
- * saved, and when an object that exists has a new title or parent.
+ * saved, and when an object that exists has a new title, parent, icon or cover.
  *
  * An error is about one object, and the import goes on without it. These errors stop the import:
  * a `status` of 401, 429 or 503, or the `code` `invalid_token`, `unauthorized`, `network_error`,
@@ -64,18 +75,22 @@ export interface CreatedRow extends CreatedImportObject {
  */
 export interface ImportTarget {
   /** `parentId` is the ID of a page, also of the page of a row, or `null` at the top level. */
-  readonly createPage: (input: {
-    readonly key: string;
-    readonly parentId: string | null;
-    readonly title: string;
-  }) => Promise<CreatedImportObject>;
-  readonly createDatabase: (input: {
-    readonly key: string;
-    readonly parentId: string | null;
-    readonly title: string;
-    /** The name of the title column, which `addProperty` does not get. */
-    readonly titleColumn: string;
-  }) => Promise<CreatedImportObject>;
+  readonly createPage: (
+    input: {
+      readonly key: string;
+      readonly parentId: string | null;
+      readonly title: string;
+    } & ImportLook,
+  ) => Promise<CreatedImportObject>;
+  readonly createDatabase: (
+    input: {
+      readonly key: string;
+      readonly parentId: string | null;
+      readonly title: string;
+      /** The name of the title column, which `addProperty` does not get. */
+      readonly titleColumn: string;
+    } & ImportLook,
+  ) => Promise<CreatedImportObject>;
   readonly addProperty: (input: {
     readonly databaseId: string;
     readonly name: string;
@@ -206,6 +221,8 @@ interface Run {
   readonly records: Map<string, ImportRecord>;
   /** All pages, databases and rows by key. */
   readonly objects: Map<string, { readonly id: string; readonly title: string }>;
+  /** The icons and covers of what the search listed, by key. */
+  readonly looks: Map<string, PageLook>;
   readonly completeDatabases: Set<string>;
   readonly pages: Map<string, PageToFill>;
   relationsTotal: number;
@@ -241,7 +258,9 @@ export async function runImport(options: RunImportOptions): Promise<ImportResult
 
   let inventory: Inventory | undefined;
   await run.attempt({ id: null, step: 'inventory', part: null }, async () => {
-    inventory = planInventory(await run.read(() => options.source.search()));
+    const found = await run.read(() => options.source.search());
+    inventory = planInventory(found);
+    readLooks(run, found);
   });
   if (inventory === undefined) {
     const reason = run.issues.at(-1)?.reason ?? '';
@@ -254,6 +273,20 @@ export async function runImport(options: RunImportOptions): Promise<ImportResult
   await writeContents(run);
   const newLinks = await replaceLinks(run);
   return buildResult(run, inventory, newLinks);
+}
+
+/** Uses the first object with an ID, as `planInventory` does. */
+function readLooks(run: Run, found: readonly NotionObject[]): void {
+  for (const object of found) {
+    const { id, object: type } = object;
+    if (typeof id !== 'string' || (type !== 'page' && type !== 'database')) {
+      continue;
+    }
+    const key = comparableId(id);
+    if (!run.looks.has(key)) {
+      run.looks.set(key, readPageLook(object));
+    }
+  }
 }
 
 function recordKey(objectKey: string, pass: ImportPass): string {
@@ -290,6 +323,7 @@ function createRun(options: RunImportOptions): Run {
     issues,
     records,
     objects: new Map(),
+    looks: new Map(),
     completeDatabases: new Set(),
     pages: new Map(),
     relationsTotal: 0,
@@ -547,6 +581,8 @@ async function createContainers(
       key: string;
       parentId: string | null;
       title: string;
+      icon: string | null;
+      cover: string | null;
     }) => Promise<CreatedImportObject>,
   ): Promise<Created> => {
     const { id: notionId, parentId, title } = entry;
@@ -561,13 +597,18 @@ async function createContainers(
         reason: 'not_in_its_parent',
       });
     }
-    const contentHash = hashCanonical({ title, place: place?.notionId ?? null });
+    const { icon, cover, losses } = run.looks.get(key) ?? NO_LOOK;
+    for (const { reason } of losses) {
+      run.issues.push({ id: notionId, step: 'create', kind: 'left_out', part: null, reason });
+    }
+    const contentHash = hashCanonical({ title, place: place?.notionId ?? null, icon, cover });
     const saved = run.records.get(recordKey(key, 1));
     if (saved?.created !== undefined && saved.contentHash === contentHash) {
       return saved.created;
     }
     return run.write(async () => {
-      const id = checkedId((await call({ key, parentId: place?.pageId ?? null, title })).id);
+      const input = { key, parentId: place?.pageId ?? null, title, icon, cover };
+      const id = checkedId((await call(input)).id);
       const pageId = databaseIds.has(notionId) ? null : id;
       const created = { id, pageId, parentId, blockId: blockOf.get(notionId) ?? null };
       await run.save({ objectKey: key, pass: 1, contentHash, created });
@@ -731,6 +772,9 @@ function importRow(
     lossy.forEach(({ name, loss }) => report('simplified', name, loss));
     invalid.forEach(({ name, reason }) => report('left_out', name, `invalid_value: ${reason}`));
     missing.forEach((name) => report('left_out', name, 'missing_value'));
+    for (const reason of rowLookLosses(row)) {
+      run.issues.push({ id, step: 'rows', kind: 'left_out', part: null, reason });
+    }
     run.relationsTotal += countRelations(row);
 
     const contentHash = hashCanonical([...values]);
@@ -775,6 +819,16 @@ function importRow(
       linkColumns,
     });
   });
+}
+
+/** The target has no way to set the icon or cover of a row yet, so what could be kept is lost too. */
+function rowLookLosses(row: NotionObject): string[] {
+  const { icon, cover, losses } = readPageLook(row);
+  return [
+    ...(icon === null ? [] : ['row_icon: the import cannot set the icon of a database row yet']),
+    ...(cover === null ? [] : ['row_cover: the import cannot set the cover of a database row yet']),
+    ...losses.map(({ reason }) => reason),
+  ];
 }
 
 /** Notion lists at most 25 pages for each property, so this can be less than there are. */
