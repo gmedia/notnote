@@ -35,8 +35,26 @@ const MEMBER = {
   displayName: 'Alice',
   createdAt: '2026-01-02T03:04:05.000Z',
 };
-const PAGE = { id: PAGE_ID, title: 'Plan', parentId: PARENT_ID, kind: 'page' };
+const COVER = 'https://images.example/plan.png?size=2';
+const PAGE = {
+  id: PAGE_ID,
+  title: 'Plan',
+  parentId: PARENT_ID,
+  kind: 'page',
+  icon: '\u{1f4c5}',
+  cover: COVER,
+};
+/** As an API without icons and covers sends it. */
 const ROOT_ROW = { id: PARENT_ID, title: '', parentId: null, kind: 'database_row' };
+const TRASHED_PAGE = {
+  id: PAGE_ID,
+  title: 'Plan',
+  icon: null,
+  trashedAt: '2026-01-02T03:04:05.000Z',
+  trashedBy: { userId: USER_ID, displayName: 'Alice' },
+  parentId: PARENT_ID,
+  restoresToRoot: false,
+};
 
 const PROPERTY = { name: 'Name', type: 'title', position: 0 };
 const DATABASE = {
@@ -97,7 +115,24 @@ const WRONG_PAGES: readonly unknown[] = [
   { ...PAGE, title: 1 },
   { ...PAGE, parentId: 1 },
   { ...PAGE, kind: MARKER },
+  { ...PAGE, icon: 1 },
+  { ...PAGE, cover: [MARKER] },
   { id: PAGE_ID, title: MARKER, kind: 'page' },
+];
+const WRONG_TRASHED_PAGES: readonly unknown[] = [
+  null,
+  MARKER,
+  [TRASHED_PAGE],
+  PAGE,
+  { ...TRASHED_PAGE, id: 1 },
+  { ...TRASHED_PAGE, title: null },
+  { ...TRASHED_PAGE, icon: [MARKER] },
+  { ...TRASHED_PAGE, trashedAt: 1_700_000_000 },
+  { ...TRASHED_PAGE, trashedBy: MARKER },
+  { ...TRASHED_PAGE, trashedBy: { displayName: MARKER } },
+  { ...TRASHED_PAGE, trashedBy: { userId: USER_ID } },
+  { ...TRASHED_PAGE, parentId: 1 },
+  { ...TRASHED_PAGE, restoresToRoot: 'false' },
 ];
 
 const WRONG_PROPERTIES: readonly unknown[] = [
@@ -314,6 +349,22 @@ const METHODS: readonly MethodCase[] = [
     call: (client, ids, options) => client.pages.move(ids.pageId, ids.parentId, options),
   },
   {
+    name: 'pages.update',
+    verb: 'PATCH',
+    path: `/v1/pages/${PAGE_ID}`,
+    body: { title: 'Plan', parentId: PARENT_ID, icon: PAGE.icon, cover: COVER },
+    status: 200,
+    answer: PAGE,
+    wrong: WRONG_PAGES,
+    ids: ['pageId', 'parentId'],
+    call: (client, ids, options) =>
+      client.pages.update(
+        ids.pageId,
+        { title: 'Plan', parentId: ids.parentId, icon: PAGE.icon, cover: COVER },
+        options,
+      ),
+  },
+  {
     name: 'pages.delete',
     verb: 'DELETE',
     path: `/v1/pages/${PAGE_ID}`,
@@ -321,6 +372,44 @@ const METHODS: readonly MethodCase[] = [
     wrong: [null, { deleted: MARKER }],
     ids: ['pageId'],
     call: (client, ids, options) => client.pages.delete(ids.pageId, options),
+  },
+  {
+    name: 'pages.trash',
+    verb: 'POST',
+    path: `/v1/pages/${PAGE_ID}/trash`,
+    status: 204,
+    wrong: [null, { deleted: MARKER }],
+    ids: ['pageId'],
+    call: (client, ids, options) => client.pages.trash(ids.pageId, options),
+  },
+  {
+    name: 'pages.restore',
+    verb: 'POST',
+    path: `/v1/pages/${PAGE_ID}/restore`,
+    status: 200,
+    answer: PAGE,
+    wrong: WRONG_PAGES,
+    ids: ['pageId'],
+    call: (client, ids, options) => client.pages.restore(ids.pageId, options),
+  },
+  {
+    name: 'pages.deletePermanently',
+    verb: 'DELETE',
+    path: `/v1/pages/${PAGE_ID}?permanent=true`,
+    status: 204,
+    wrong: [null, { deleted: MARKER }],
+    ids: ['pageId'],
+    call: (client, ids, options) => client.pages.deletePermanently(ids.pageId, options),
+  },
+  {
+    name: 'pages.listTrash',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/trash`,
+    status: 200,
+    answer: { pages: [TRASHED_PAGE] },
+    wrong: [null, [TRASHED_PAGE], {}, ...WRONG_TRASHED_PAGES.map((item) => ({ pages: [item] }))],
+    ids: ['workspaceId'],
+    call: (client, ids, options) => client.pages.listTrash(ids.workspaceId, options),
   },
   {
     name: 'pages.breadcrumbs',
@@ -331,6 +420,46 @@ const METHODS: readonly MethodCase[] = [
     wrong: [null, [PAGE], {}, ...WRONG_PAGES.map((item) => ({ ancestors: [item] }))],
     ids: ['workspaceId', 'pageId'],
     call: (client, ids, options) => client.pages.breadcrumbs(ids.workspaceId, ids.pageId, options),
+  },
+  {
+    name: 'favorites.list',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/favorites`,
+    status: 200,
+    answer: { favorites: [PAGE, ROOT_ROW] },
+    wrong: [null, [PAGE], {}, ...WRONG_PAGES.map((item) => ({ favorites: [PAGE, item] }))],
+    ids: ['workspaceId'],
+    call: (client, ids, options) => client.favorites.list(ids.workspaceId, options),
+  },
+  {
+    name: 'favorites.add',
+    verb: 'PUT',
+    path: `/v1/workspaces/${WORKSPACE_ID}/favorites/${PAGE_ID}`,
+    status: 204,
+    wrong: [null, { added: MARKER }],
+    ids: ['workspaceId', 'pageId'],
+    call: (client, ids, options) => client.favorites.add(ids.workspaceId, ids.pageId, options),
+  },
+  {
+    name: 'favorites.remove',
+    verb: 'DELETE',
+    path: `/v1/workspaces/${WORKSPACE_ID}/favorites/${PAGE_ID}`,
+    status: 204,
+    wrong: [null, { deleted: MARKER }],
+    ids: ['workspaceId', 'pageId'],
+    call: (client, ids, options) => client.favorites.remove(ids.workspaceId, ids.pageId, options),
+  },
+  {
+    name: 'favorites.reorder',
+    verb: 'PUT',
+    path: `/v1/workspaces/${WORKSPACE_ID}/favorites-order`,
+    body: { pageIds: [PARENT_ID, PAGE_ID] },
+    status: 200,
+    answer: { favorites: [ROOT_ROW, PAGE] },
+    wrong: [null, [PAGE], {}, ...WRONG_PAGES.map((item) => ({ favorites: [PAGE, item] }))],
+    ids: ['workspaceId', 'pageId'],
+    call: (client, ids, options) =>
+      client.favorites.reorder(ids.workspaceId, [PARENT_ID, ids.pageId], options),
   },
   {
     name: 'search',
@@ -893,7 +1022,7 @@ describe('repeated typed methods', () => {
 
 describe('details of typed methods', () => {
   it('allows unknown extra fields', async () => {
-    const page = { ...PAGE, icon: 'star' };
+    const page = { ...PAGE, color: 'blue' };
     const client = clientWith(answering(() => Response.json({ pages: [page], total: 1 })));
 
     await expect(client.search(WORKSPACE_ID, 'plan')).resolves.toEqual({ pages: [page], total: 1 });
@@ -914,6 +1043,53 @@ describe('details of typed methods', () => {
 
     const bodies = await Promise.all(requestsOf(fetchImpl).map((request) => request.json()));
     expect(bodies).toEqual([{ title: '' }, { title: '', parentId: null }]);
+  });
+
+  it('sends only the given fields of a page, and null as null', async () => {
+    const fetchImpl = answering(() => Response.json(PAGE));
+    const { pages } = clientWith(fetchImpl);
+    const unset = { title: undefined, parentId: undefined, icon: undefined, cover: undefined };
+    const inputs = [
+      { title: '' },
+      { parentId: null },
+      { icon: PAGE.icon },
+      { cover: COVER },
+      { icon: null, cover: null },
+    ];
+    for (const input of inputs) {
+      await pages.update(PAGE_ID, { ...unset, ...input });
+      await pages.create(WORKSPACE_ID, { ...unset, title: 'Plan', ...input });
+    }
+
+    const bodies = await Promise.all(requestsOf(fetchImpl).map((request) => request.json()));
+    expect(bodies).toEqual(inputs.flatMap((input) => [input, { title: 'Plan', ...input }]));
+  });
+
+  it('accepts a page of an older API without icon and cover, and adds nothing to it', async () => {
+    const older = { id: PAGE_ID, title: 'Plan', parentId: null, kind: 'page' };
+    const client = clientWith(answering(() => Response.json(older)));
+
+    const page = await client.pages.rename(PAGE_ID, 'Plan');
+    expect(Object.keys(page)).toEqual(['id', 'title', 'parentId', 'kind']);
+  });
+
+  it('accepts a page in the trash whose user or parent is not known', async () => {
+    const pages = [
+      { ...TRASHED_PAGE, trashedBy: null, parentId: null, restoresToRoot: true },
+      { ...TRASHED_PAGE, trashedBy: { userId: USER_ID, displayName: null } },
+    ];
+    const client = clientWith(answering(() => Response.json({ pages })));
+
+    await expect(client.pages.listTrash(WORKSPACE_ID)).resolves.toEqual({ pages });
+  });
+
+  it('refuses an order of favorites that is not a list before a request', async () => {
+    const fetchImpl = answering(() => Response.json({ favorites: [] }));
+    const pageIds: readonly string[] = JSON.parse(`"${PAGE_ID}"`);
+
+    const error = await errorOf(clientWith(fetchImpl).favorites.reorder(WORKSPACE_ID, pageIds));
+    expect(error.code).toBe('invalid_input');
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('tells a new member from one who already was a member', async () => {
@@ -1072,11 +1248,13 @@ describe('routes of typed methods', () => {
   });
 
   it('are covered for every method of the client', () => {
-    const { workspaces, members, pages, databases, rows, views } = clientWith(answering());
+    const client = clientWith(answering());
+    const { workspaces, members, pages, favorites, databases, rows, views } = client;
     const names = [
       ...Object.keys(workspaces).map((key) => `workspaces.${key}`),
       ...Object.keys(members).map((key) => `members.${key}`),
       ...Object.keys(pages).map((key) => `pages.${key}`),
+      ...Object.keys(favorites).map((key) => `favorites.${key}`),
       ...Object.keys(databases).map((key) => `databases.${key}`),
       ...Object.keys(rows).map((key) => `rows.${key}`),
       ...Object.keys(views).map((key) => `views.${key}`),

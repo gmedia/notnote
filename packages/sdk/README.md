@@ -30,7 +30,7 @@ const { member, added } = await client.members.add(workspace.id, userId);
 
 ## Pages
 
-`list`, `create`, `rename`, `move`, `delete` and `breadcrumbs`.
+`list`, `create`, `update`, `rename`, `move`, `delete`, `trash`, `restore`, `deletePermanently`, `listTrash` and `breadcrumbs`.
 
 ```ts
 const plan = await client.pages.create(workspace.id, { title: 'Plan' });
@@ -38,8 +38,50 @@ const notes = await client.pages.create(workspace.id, { title: 'Notes', parentId
 
 const { ancestors } = await client.pages.breadcrumbs(workspace.id, notes.id); // [plan]
 await client.pages.move(notes.id, null); // to the root of the workspace
-await client.pages.delete(plan.id); // only a page without child pages
+await client.pages.update(notes.id, { icon: '📝', cover: 'https://images.example/notes.png' });
+await client.pages.update(notes.id, { cover: null }); // removes the cover, keeps the rest
 ```
+
+- `update` takes `title`, `parentId`, `icon` and `cover`, and sends only the fields that are given. `create` takes the same fields.
+- `icon` is one emoji and `cover` an http or https URL. Both are missing in the pages of an older API.
+- Load a cover only with `<img referrerpolicy="no-referrer">`, never through CSS or as HTML text, because any editor can choose its host.
+
+### Trash
+
+```ts
+await client.pages.trash(plan.id); // with everything below it
+const { pages: trashed } = await client.pages.listTrash(workspace.id);
+for (const { title, trashedAt, restoresToRoot } of trashed) {
+  console.log(title, trashedAt, restoresToRoot);
+}
+await client.pages.restore(plan.id);
+
+const draft = await client.pages.create(workspace.id, { title: 'Draft' });
+await client.pages.trash(draft.id);
+await client.pages.deletePermanently(draft.id); // cannot be undone
+```
+
+| Method              | Works for a page                            | Can be undone       |
+| ------------------- | ------------------------------------------- | ------------------- |
+| `trash`             | outside the trash, with everything below it | yes, with `restore` |
+| `deletePermanently` | in the trash, with everything below it      | no                  |
+| `delete`            | outside the trash, without child pages      | no                  |
+
+When `restoresToRoot` is `true`, the parent is in the trash too. A restore then moves the page to the root, where it has the access of a root page, so warn the user first.
+
+## Favorites
+
+`list`, `add`, `remove` and `reorder`. Each member has their own favorites in each workspace.
+
+```ts
+await client.favorites.add(workspace.id, plan.id); // at the end
+await client.favorites.add(workspace.id, notes.id);
+await client.favorites.reorder(workspace.id, [notes.id, plan.id]);
+const { favorites } = await client.favorites.list(workspace.id); // [notes, plan]
+await client.favorites.remove(workspace.id, plan.id);
+```
+
+`reorder` takes the IDs of all favorites that `list` returns, each once. A favorite in the trash is left out of the list and returns to its place after a restore.
 
 ## Search
 
@@ -196,7 +238,7 @@ A failed call rejects with a `NotNoteError`, which has a stable `code`. When the
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `invalid_id`            | An ID is empty or has characters other than letters, digits and hyphens. No request was sent.                                            |
 | `invalid_query`         | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.                                          |
-| `invalid_input`         | A bulk change has more than 50 items, or is not a list. No request was sent.                                                             |
+| `invalid_input`         | A bulk change has more than 50 items, or it or the order of favorites is not a list. No request was sent.                                |
 | `invalid_property_name` | The name of a property to rename or delete is empty, `.`, `..` or not valid Unicode. No request was sent.                                |
 | `invalid_response`      | The response does not have the expected shape. A change may have been made. Extra fields are not an error.                               |
 | `http_error`            | The API answered with an error. The error is a `NotNoteHttpError` with `status`, and with `index` when one item of a bulk change failed. |
