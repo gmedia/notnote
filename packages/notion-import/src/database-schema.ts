@@ -46,13 +46,18 @@ export interface SkippedDatabaseProperty {
   readonly sourceName: string;
   readonly notionType: string;
   readonly reason: SkippedPropertyReason;
-  /** What cannot be translated in a formula. Only for a formula that Notion gave the text of. */
-  readonly reasons?: readonly FormulaReason[];
+}
+
+/** A formula that cannot be translated. Only `formulaReasons` tells it from the other entries. */
+export interface SkippedFormulaProperty extends SkippedDatabaseProperty {
+  readonly notionType: 'formula';
+  readonly reason: 'unsupported_type';
+  readonly formulaReasons: readonly FormulaReason[];
 }
 
 export interface DatabaseSchemaPlan {
   readonly columns: readonly (PlannedDatabaseColumn | PlannedFormulaColumn)[];
-  readonly skipped: readonly SkippedDatabaseProperty[];
+  readonly skipped: readonly (SkippedDatabaseProperty | SkippedFormulaProperty)[];
 }
 
 interface SourceProperty {
@@ -138,16 +143,12 @@ export function planDatabaseSchema(database: NotionDatabase): DatabaseSchemaPlan
   const columns: (PlannedDatabaseColumn | PlannedFormulaColumn)[] = [
     { sourceName: title.sourceName, name: titleName, type: NOTION_COLUMN_TYPE_MAP.title },
   ];
-  const skipped = new Map<SourceProperty, SkippedDatabaseProperty>();
+  const skipped = new Map<SourceProperty, SkippedDatabaseProperty | SkippedFormulaProperty>();
   const usedNames = new Set([titleName]);
 
-  const skip = (
-    property: SourceProperty,
-    reason: SkippedPropertyReason,
-    reasons?: readonly FormulaReason[],
-  ): void => {
+  const skip = (property: SourceProperty, reason: SkippedPropertyReason): void => {
     const { sourceName, notionType } = property;
-    skipped.set(property, { sourceName, notionType, reason, ...(reasons && { reasons }) });
+    skipped.set(property, { sourceName, notionType, reason });
   };
   const add = (
     property: SourceProperty,
@@ -195,7 +196,12 @@ export function planDatabaseSchema(database: NotionDatabase): DatabaseSchemaPlan
     if (translation.ok) {
       add(property, { type: 'formula', expression: translation.expression });
     } else {
-      skip(property, 'unsupported_type', translation.reasons);
+      skipped.set(property, {
+        sourceName: property.sourceName,
+        notionType: 'formula',
+        reason: 'unsupported_type',
+        formulaReasons: translation.reasons,
+      });
     }
   }
 

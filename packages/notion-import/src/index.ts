@@ -176,6 +176,7 @@ export type {
   PlannedDatabaseColumn,
   PlannedFormulaColumn,
   SkippedDatabaseProperty,
+  SkippedFormulaProperty,
   SkippedPropertyReason,
 } from './database-schema.js';
 export { NOTION_FORMULA_FUNCTIONS, translateNotionFormula } from './formula-translation.js';

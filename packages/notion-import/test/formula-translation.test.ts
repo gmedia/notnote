@@ -398,11 +398,34 @@ describe('planDatabaseSchema with formulas', () => {
     const notionType = 'formula';
     const because = (part: string) => [{ part, message: expect.any(String) }];
     expect(plan.skipped).toEqual([
-      { sourceName: 'Rounded', notionType, reason, reasons: because('round') },
+      { sourceName: 'Rounded', notionType, reason, formulaReasons: because('round') },
       { sourceName: 'Owner', notionType: 'people', reason },
-      { sourceName: 'Nested', notionType, reason, reasons: because('prop(" Sum ")') },
+      { sourceName: 'Nested', notionType, reason, formulaReasons: because('prop(" Sum ")') },
       { sourceName: 'Amount ', notionType, reason: 'duplicate_name' },
     ]);
+  });
+
+  it('adds a field only to formulas that cannot be translated', () => {
+    const { skipped } = planDatabaseSchema({
+      properties: {
+        Task: { type: 'title' },
+        Owner: { type: 'people' },
+        'Task ': formula('f1', '1'),
+        'No text': { type: 'formula', formula: {} },
+        Rounded: formula('f2', 'round(1.5)'),
+      },
+    });
+    const fields = ['sourceName', 'notionType', 'reason'];
+    expect(skipped.map((entry) => [entry.sourceName, Object.keys(entry)])).toEqual([
+      ['Owner', fields],
+      ['Task ', fields],
+      ['No text', fields],
+      ['Rounded', [...fields, 'formulaReasons']],
+    ]);
+    const named = skipped.flatMap((entry) =>
+      'formulaReasons' in entry ? entry.formulaReasons.map(({ part }) => part) : [],
+    );
+    expect(named).toEqual(['round']);
   });
 
   it('has no value to write to a row', () => {
@@ -439,7 +462,7 @@ describe('planDatabaseSchema with formulas', () => {
     expect(plan.columns.every(({ type }) => type !== 'formula')).toBe(true);
     expect(plan.skipped).toMatchObject([
       { sourceName: 'Sum', reason: 'column_limit' },
-      { sourceName: 'Late', reason: 'unsupported_type', reasons: [{ part: 'prop("N29")' }] },
+      { sourceName: 'Late', reason: 'unsupported_type', formulaReasons: [{ part: 'prop("N29")' }] },
       { sourceName: 'N29', reason: 'column_limit' },
     ]);
   });
