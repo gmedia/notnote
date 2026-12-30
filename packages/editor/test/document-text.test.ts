@@ -7,6 +7,8 @@ const MAX_CPU_MS = 1_000;
 const LARGE = 5_000_000;
 const URL = 'https://example.com/a';
 const FAMILY = '👨‍👩‍👧';
+/** Longer than a piece. */
+const GAP = ` ${'- '.repeat(200)}`;
 
 interface JsonNode {
   readonly type: string;
@@ -133,6 +135,14 @@ describe('documentToText', () => {
     ['before an accent', 'abe\u0301', 3, 'ab', true],
     ['in the second flag', '🇮🇩🇸🇬', 6, '🇮🇩', true],
     ['in one of many flags', '🇮🇩'.repeat(2_000), 4_002, '🇮🇩'.repeat(1_000), true],
+    ['in a very long character', `ab${'\u0301'.repeat(5_000)}c`, 4_000, 'a', true],
+    [
+      'after a very long character',
+      `b${'\u0301'.repeat(5_000)}cd`,
+      5_002,
+      `b${'\u0301'.repeat(5_000)}c`,
+      true,
+    ],
     ['at zero', 'abc', 0, '', true],
     ['below zero', 'abc', -1, '', true],
   ])('stops at the limit %s', (_name, value, limit, expected, truncated) => {
@@ -314,11 +324,57 @@ describe('findSnippets', () => {
     60_000,
   );
 
-  it('keeps a long word whole, but cuts one without an end', () => {
+  const shown = (value: string, query: string): readonly string[] =>
+    findSnippets(value, query).flatMap(({ text: piece, hits }) =>
+      hits.map((hit) => piece.slice(hit.start, hit.end)),
+    );
+
+  it.each([
+    ['far from each other', ['one', 'one', 'one two', 'one two', 'three'], 'one two three'],
+    [
+      'that the piece with the most words leaves out',
+      ['a b c d', 'a b e', 'c d f', 'g'],
+      'a b c d e f g',
+    ],
+    ['that overlap', ['東京都', '京都', '会議', '東京'], '東京 京都 会議'],
+    [
+      'that start with another word',
+      ['plan', 'plan', 'planning', 'two', 'six'],
+      'plan planning two six',
+    ],
+  ])('shows all words %s', (_name, groups, query) => {
+    const found = shown(groups.join(GAP), query).join(' ');
+    expect(query.split(' ').filter((word) => !found.includes(word))).toEqual([]);
+  });
+
+  it('reads all of a long query', () => {
+    const others = (count: number): string =>
+      Array.from({ length: count }, (_, index) => `other${index} `).join('');
+    expect(shown('plan a planet', `${others(999)}planet`)).toEqual(['planet']);
+    expect(shown('plan a planet', `${'other '.repeat(5_000)}planet`)).toEqual(['planet']);
+    expect(shown('plan a planet', `${others(1_000)}planet`)).toEqual([]);
+  });
+
+  it('keeps a long word whole, and has no piece for one that is much too long', () => {
     const long = 'a'.repeat(200);
     expect(search(`x ${long} y`, 'aa')).toEqual([`x [aa]${'a'.repeat(198)}`]);
-    expect(findSnippets('a'.repeat(1_000), 'a')[0]?.text).toHaveLength(160);
+    expect(search('a'.repeat(1_000), 'a')).toEqual([]);
+    expect(search(`a${'\u0301'.repeat(1_000)} b`, 'a')).toEqual([]);
+    expect(search(`${'a'.repeat(1_000)}${GAP}`.repeat(5) + 'abc', 'a')).toEqual([
+      expect.stringMatching(/^- .* \[a\]bc$/),
+    ]);
     expect(findSnippets(FAMILY.repeat(1_000), FAMILY)[0]?.text.length).toBeLessThanOrEqual(160);
+  });
+
+  it.each([
+    ['accents', `a${'\u0301'.repeat(1_500)}`, 'plan'],
+    ['letters', 'b'.repeat(1_500), 'plan'],
+    ['joined emoji', `👩${'\u200d👩'.repeat(600)}`, 'plan'],
+  ])('does not cut a word or character with very many %s', (_name, long, expected) => {
+    const value = `${long}c plan ${long}`;
+    const start = value.indexOf(expected);
+    const hits = [{ start: expected.length - 4, end: expected.length }];
+    expect(findSnippets(value, 'plan')).toEqual([{ text: expected, start, hits }]);
   });
 });
 
@@ -348,6 +404,11 @@ describe('5 MB of text', () => {
     ['one accent', `a${fill('\u0301')}`, 'a\u0301'.repeat(100)],
     ['one emoji', fill(FAMILY), '👩 '.repeat(66)],
     ['one flag', fill('🇮🇩'), '🇮🇩'.repeat(50)],
+    [
+      'words that do not fit in 3 pieces',
+      fill(`${[...'abcdefgh'].join(GAP)}${GAP}`),
+      'a b c d e f g h',
+    ],
     ['a sentence', fill('Mari kita rapat besok pagi di kantor. '), 'kantor besok mari '.repeat(11)],
   ])(
     'searches %s in less than 1 second of CPU time',

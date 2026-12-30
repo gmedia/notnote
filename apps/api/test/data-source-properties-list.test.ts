@@ -173,7 +173,9 @@ it('GET lists properties in position order across all 13 types including POST-ad
   const expected = [...db.properties, ...added];
   expect(listed).toEqual(expected);
   expect(listed.map((p) => p.position)).toEqual([...Array(13).keys()]);
-  expect(new Set(listed.map((p) => p.type))).toEqual(new Set(DATABASE_PROPERTY_TYPES));
+  expect(new Set(listed.map((p) => p.type))).toEqual(
+    new Set(DATABASE_PROPERTY_TYPES.filter((type) => type !== 'relation')),
+  );
   expect(listed.map((p) => p.type)).toContain('select');
 });
 

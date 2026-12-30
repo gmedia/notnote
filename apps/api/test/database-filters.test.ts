@@ -30,6 +30,7 @@ const ALL_TYPES = [
   'phone',
   'created_time',
   'last_edited_time',
+  'relation',
 ] as const;
 const ALL_OPS = [
   'eq',
@@ -60,7 +61,10 @@ const PROPS = [
   { name: 'Created', type: 'created_time' },
   { name: 'Edited', type: 'last_edited_time' },
 ] satisfies readonly { name: string; type: DatabasePropertyType }[];
-const TYPES = new Map<string, string>(PROPS.map((p) => [p.name, p.type]));
+// The memory database of these tests has no relation, because it would need a second one.
+const TYPES = new Map<string, string>(
+  [...PROPS, { name: 'Links', type: 'relation' }].map((p) => [p.name, p.type]),
+);
 const PROP_OF: Record<(typeof ALL_TYPES)[number], string> = {
   title: 'Name',
   text: 'Notes',
@@ -75,6 +79,7 @@ const PROP_OF: Record<(typeof ALL_TYPES)[number], string> = {
   phone: 'Phone',
   created_time: 'Created',
   last_edited_time: 'Edited',
+  relation: 'Links',
 };
 
 const ALLOWED_NON_EMPTY: Record<DatabasePropertyType, readonly string[]> = {
@@ -91,6 +96,7 @@ const ALLOWED_NON_EMPTY: Record<DatabasePropertyType, readonly string[]> = {
   multi_select: ['contains', 'not_contains'],
   created_time: ['eq', 'gt', 'gte', 'lt', 'lte'],
   last_edited_time: ['eq', 'gt', 'gte', 'lt', 'lte'],
+  relation: ['contains'],
 };
 const isTime = (type: DatabasePropertyType): boolean => type.endsWith('_time');
 
@@ -110,6 +116,7 @@ const goodValueForOp = (type: DatabasePropertyType, op: string): string => {
   if (type === 'number') return '2';
   if (type === 'date' || isTime(type)) return '2026-01-15';
   if (type === 'checkbox') return 'true';
+  if (type === 'relation') return '6f1f2f0e-6c0b-4d57-9f0a-0d6b8a4a1c13';
   return 'red';
 };
 
@@ -145,7 +152,7 @@ function expectDensePlaceholders(sql: string, params: readonly unknown[]): void 
 }
 
 describe('constants and row value validation (11 types)', () => {
-  it('exports exact 13 property types and 12 filter ops in order', () => {
+  it('exports exact 14 property types and 12 filter ops in order', () => {
     expect([...DATABASE_PROPERTY_TYPES]).toEqual([...ALL_TYPES]);
     expect([...ROW_FILTER_OPS]).toEqual([...ALL_OPS]);
   });
@@ -182,6 +189,7 @@ describe('constants and row value validation (11 types)', () => {
       created_time: ['2026-01-01T00:00:00.000Z', '2026-01-01', null],
       last_edited_time: ['2026-01-01T00:00:00.000Z', '2026-01-01', null],
       phone: ['abcde', '1234', '+62 12-34x', '123456789012345678901234567890123'],
+      relation: [null, 'x', ['x']],
     };
     for (const type of ALL_TYPES) {
       const name = PROP_OF[type];
@@ -210,7 +218,7 @@ describe('constants and row value validation (11 types)', () => {
 });
 
 describe('filter/sort operator matrix and query param parsing', () => {
-  it('enforces exact 13x12 operator matrix and value rules with invalid_query', () => {
+  it('enforces exact 14x12 operator matrix and value rules with invalid_query', () => {
     for (const type of ALL_TYPES) {
       const prop = PROP_OF[type];
       for (const op of ALL_OPS) {
@@ -262,14 +270,14 @@ describe('filter/sort operator matrix and query param parsing', () => {
       'invalid_query',
     );
 
-    for (const t of [...TYPES.keys()].filter((name) => name !== 'Tags')) {
+    for (const t of [...TYPES.keys()].filter((name) => name !== 'Tags' && name !== 'Links')) {
       expect(validateListRowsQuery(TYPES, { sort: { prop: t, order: 'desc' } }).sort).toEqual({
         prop: t,
         order: 'desc',
         type: TYPES.get(t),
       });
     }
-    for (const t of ['Tags', 'Nope']) {
+    for (const t of ['Tags', 'Links', 'Nope']) {
       expectCode(
         () => validateListRowsQuery(TYPES, { sort: { prop: t, order: 'asc' } }),
         'invalid_query',

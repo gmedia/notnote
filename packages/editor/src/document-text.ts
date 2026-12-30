@@ -56,10 +56,10 @@ interface Frame {
 const DEFAULT_LIMIT = 200_000;
 const DEFAULT_SNIPPETS = 3;
 const DEFAULT_LENGTH = 160;
-const MAX_QUERY_LENGTH = 1_000;
+const MAX_WORDS = 1_000;
 
-/** A character of a reader that is longer than this can be cut between two code points. */
-const MAX_CHARACTER_LENGTH = 100;
+/** The most numbers in the table of a matcher. 1,000 words of 4 letters always fit. */
+const MAX_TABLE = 2 ** 24;
 
 /** How much text around a position is enough to find the borders at it. */
 const LOOK_AROUND = 1_000;
@@ -202,23 +202,29 @@ interface Matcher {
   readonly depth: readonly number[];
   /** Whether a word ends in a state. */
   readonly isWord: readonly boolean[];
+  /** The words by their state. */
+  readonly words: ReadonlyMap<number, string>;
   /** The state of the longest shorter word that ends in a state too, or 0. */
   readonly shorter: Int32Array;
 }
 
-/** All hits in the order of the text. They do not overlap. */
+/** All hits in the order of the text. Those that overlap are one hit. */
 interface Hits {
   count: number;
   readonly starts: Int32Array;
   readonly ends: Int32Array;
-  /** The state of the matcher for the word. */
+  /** The state of the matcher for the word that ends with each character of the text, or 0. */
   readonly words: Int32Array;
 }
 
-/** Hits that fit in one snippet. */
-interface HitGroup {
+/** Hits that are next to each other. */
+interface HitRange {
   readonly first: number;
   readonly last: number;
+}
+
+interface Piece extends HitRange {
+  readonly snippet: Snippet;
   readonly words: ReadonlySet<number>;
 }
 
@@ -259,10 +265,12 @@ const UNSPACED =
  * - Case, accents and the width of a letter do not matter. Punctuation separates words.
  * - A word is found at the start of a word in the text. In a script without spaces, like Japanese,
  *   it is found everywhere.
- * - A text does not need to have all words. The pieces are those that show the most words.
- * - All positions are at the border of a character that a reader sees, so that a hit in an emoji
- *   is the whole emoji. A piece is only cut inside a word that is much too long for it.
- * - Only the first 1,000 characters of the query are read.
+ * - A text does not need to have all words. The pieces are chosen to show each word that the text
+ *   has. If they are too few for that, they show as many as a quick choice finds.
+ * - A piece starts and ends at the border of a word, and a hit at the border of a character that a
+ *   reader sees, so that a hit in an emoji is the whole emoji. There is no piece for a hit in a
+ *   word that is much too long for one.
+ * - The first 1,000 different words of the query are searched.
  */
 export function findSnippets(
   text: string,
@@ -271,27 +279,29 @@ export function findSnippets(
 ): readonly Snippet[] {
   const maxSnippets = wholeNumber(options.maxSnippets, DEFAULT_SNIPPETS, 0, 20);
   const length = wholeNumber(options.length, DEFAULT_LENGTH, 20, 1_000);
-  const words = new Set(
-    Array.from(query.slice(0, MAX_QUERY_LENGTH), fold)
-      .join('')
-      .split(' ')
-      .filter((word) => word !== ''),
-  );
+  const words = wordsOf(query);
   if (words.size === 0 || maxSnippets === 0) return [];
 
-  const hits = findHits(text, createMatcher(words));
-  const groups = chooseGroups(hits, maxSnippets, Math.trunc(length * 0.75));
-  const snippets: Snippet[] = [];
-  let low = 0;
-  for (const [index, group] of groups.entries()) {
-    const next = groups[index + 1];
-    const high = next === undefined ? text.length : (hits.starts[next.first] ?? text.length);
-    const snippet = cutSnippet(text, hits, group, length, low, high);
-    if (snippet === null) continue;
-    snippets.push(snippet);
-    low = snippet.start + snippet.text.length;
+  const matcher = createMatcher(words);
+  const pieces = choosePieces(text, findHits(text, matcher), matcher, maxSnippets, length);
+  return pieces.map(({ snippet }) => snippet);
+}
+
+/** The different words of a query. One that would make the table too large is left out. */
+function wordsOf(query: string): ReadonlySet<string> {
+  const words = new Set<string>();
+  let letters: ReadonlySet<string> = new Set();
+  let states = 1;
+  for (const word of Array.from(query, fold).join('').split(' ')) {
+    if (words.size === MAX_WORDS) break;
+    if (word === '' || words.has(word)) continue;
+    const allLetters = new Set([...letters, ...word.split('')]);
+    if ((states + word.length) * (allLetters.size + 1) > MAX_TABLE) continue;
+    words.add(word);
+    letters = allLetters;
+    states += word.length;
   }
-  return snippets;
+  return words;
 }
 
 /** Returns a space for what separates words, and nothing for what does not matter. */
@@ -330,6 +340,7 @@ function createMatcher(words: ReadonlySet<string>): Matcher {
   const next = new Int32Array(maxStates * width);
   const depth = [0];
   const isWord = [false];
+  const wordOfState = new Map<number, string>();
   for (const word of words) {
     let state = 0;
     for (const letter of word.split('')) {
@@ -342,6 +353,7 @@ function createMatcher(words: ReadonlySet<string>): Matcher {
       state = next[cell] ?? 0;
     }
     isWord[state] = true;
+    wordOfState.set(state, word);
   }
 
   // Every state continues like the longest shorter state that ends with the same letters.
@@ -363,7 +375,7 @@ function createMatcher(words: ReadonlySet<string>): Matcher {
       }
     }
   }
-  return { letters, next, depth, isWord, shorter };
+  return { letters, next, depth, isWord, words: wordOfState, shorter };
 }
 
 function findHits(text: string, matcher: Matcher): Hits {
@@ -435,60 +447,164 @@ function addHit(hits: Hits, start: number, end: number, word: number): void {
     hits.count += 1;
   }
   ends[hits.count - 1] = end;
-  words[hits.count - 1] = word;
+  words[end - 1] = word;
 }
 
-/** Chooses the groups that show the most words together. The first ones win if they are equal. */
-function chooseGroups(hits: Hits, max: number, maxLength: number): readonly HitGroup[] {
-  const { count, starts, ends, words } = hits;
-  let top: HitGroup[] = [];
-  const bestOfWord = new Map<number, HitGroup>();
-  for (let index = 0; index < count;) {
-    const first = index;
-    const start = starts[first] ?? 0;
-    const found = new Set<number>();
-    do {
-      found.add(words[index] ?? 0);
-      index += 1;
-    } while (index < count && (ends[index] ?? 0) - start <= maxLength);
-
-    const group: HitGroup = { first, last: index - 1, words: found };
-    if (top.length < max || found.size > (top.at(-1)?.words.size ?? 0)) {
-      top = [...top, group].sort((a, b) => b.words.size - a.words.size).slice(0, max);
-    }
-    for (const word of found) {
-      if (found.size > (bestOfWord.get(word)?.words.size ?? 0)) bestOfWord.set(word, group);
-    }
-  }
-
-  const candidates = new Set([...top, ...bestOfWord.values()]);
-  const shown = new Set<number>();
-  const chosen: HitGroup[] = [];
-  while (chosen.length < max && candidates.size > 0) {
-    const newWords = (group: HitGroup): number =>
-      [...group.words].filter((word) => !shown.has(word)).length;
-    const [best] = [...candidates].sort(
-      (a, b) => newWords(b) - newWords(a) || b.words.size - a.words.size || a.first - b.first,
-    );
-    if (best === undefined) break;
-    candidates.delete(best);
-    chosen.push(best);
-    for (const word of best.words) shown.add(word);
-  }
-  return chosen.sort((a, b) => a.first - b.first);
-}
-
-/** Cuts the text around a group of hits, but not before `low` and not after `high`. */
-function cutSnippet(
+/** Chooses pieces that show the most different words, and returns them in the order of the text. */
+function choosePieces(
   text: string,
   hits: Hits,
-  group: HitGroup,
+  matcher: Matcher,
+  max: number,
   length: number,
-  low: number,
-  high: number,
-): Snippet | null {
+): readonly Piece[] {
+  /** Hits in words that are too long for a piece. */
+  const unusable: HitRange[] = [];
+  // Many hits take longer to look at, so they are not looked at as often.
+  let hitLength = 1;
+  for (let hit = 0; hit < hits.count; hit += 1) {
+    hitLength += (hits.ends[hit] ?? 0) - (hits.starts[hit] ?? 0);
+  }
+  const effort = Math.trunc(10_000_000 / hitLength);
+  const maxUnusable = Math.min(300, 20 + effort);
+  const maxTries = Math.min(20, 2 + effort);
+
+  const isFound = new Uint8Array(matcher.depth.length);
+  for (let index = 0; index < text.length; index += 1) isFound[hits.words[index] ?? 0] = 1;
+  const found = [...matcher.words.keys()].filter((word) => isFound[word] === 1);
+  const missing = (pieces: readonly Piece[]): readonly number[] => {
+    const shown = shownWords(pieces, matcher);
+    return found.filter((word) => !shown.has(word));
+  };
+  /** How much each word is wanted. */
+  const weights = new Map(found.map((word) => [word, 1]));
+
+  const addPiece = (pieces: readonly Piece[]): readonly Piece[] => {
+    const wanted = new Map(missing(pieces).map((word) => [word, weights.get(word) ?? 1]));
+    while (unusable.length < maxUnusable) {
+      const group = bestGroup(
+        hits,
+        matcher,
+        [...pieces, ...unusable],
+        wanted,
+        found.length,
+        length,
+      );
+      if (group === null) break;
+      let { first, last } = group;
+      while (first <= last) {
+        const piece = cutPiece(text, hits, { first, last }, length, pieces);
+        if (typeof piece !== 'string') {
+          return [...pieces, piece].sort((a, b) => a.first - b.first);
+        }
+        const hit = piece === 'no start' ? first++ : last--;
+        unusable.push({ first: hit, last: hit });
+      }
+    }
+    return pieces;
+  };
+
+  let best: readonly Piece[] = [];
+  let fewestMissing = Infinity;
+  for (let tries = 0; tries < maxTries && fewestMissing > 0; tries += 1) {
+    let pieces: readonly Piece[] = [];
+    for (let index = 0; index < max; index += 1) pieces = addPiece(pieces);
+    const missed = missing(pieces);
+    if (missed.length < fewestMissing) {
+      best = pieces;
+      fewestMissing = missed.length;
+    }
+    if (pieces.length < max) break;
+    // The best piece alone can leave words for which no piece is left, so they come first next time.
+    for (const word of missed) weights.set(word, (weights.get(word) ?? 1) + 1);
+  }
+  return best;
+}
+
+/** The words in the pieces. "planning" shows "plan" too. */
+function shownWords(pieces: readonly Piece[], { words }: Matcher): ReadonlySet<number> {
+  const found = new Set(pieces.flatMap((piece) => [...piece.words]));
+  const texts = Array.from(found, (state) => words.get(state) ?? '');
+  for (const [state, word] of words) {
+    const first = String.fromCodePoint(word.codePointAt(0) ?? 0);
+    const startsAnywhere = !WORD_CHARACTER.test(first) || UNSPACED.test(first);
+    if (texts.some((text) => (startsAnywhere ? text.includes(word) : text.startsWith(word)))) {
+      found.add(state);
+    }
+  }
+  return found;
+}
+
+/**
+ * The hits for one piece that show the most wanted words, then the most words, and then the first
+ * ones. They are not in the ranges that are taken.
+ */
+function bestGroup(
+  hits: Hits,
+  { depth }: Matcher,
+  taken: readonly HitRange[],
+  wanted: ReadonlyMap<number, number>,
+  maxTotal: number,
+  length: number,
+): HitRange | null {
+  const { count, starts, ends, words } = hits;
+  const maxLength = Math.trunc(length * 0.75);
+  const weights = Int32Array.from(depth, (_, state) => wanted.get(state) ?? 0);
+  const counts = new Int32Array(depth.length);
+  let total = 0;
+  let unseen = 0;
+  const change = (hit: number, by: 1 | -1): void => {
+    const end = ends[hit] ?? 0;
+    for (let index = starts[hit] ?? 0; index < end; index += 1) {
+      const word = words[index] ?? 0;
+      if (word === 0) continue;
+      const before = counts[word] ?? 0;
+      counts[word] = before + by;
+      if (before !== (by === 1 ? 0 : 1)) continue;
+      total += by;
+      unseen += by * (weights[word] ?? 0);
+    }
+  };
+
+  let best: HitRange | null = null;
+  let bestTotal = 0;
+  let bestUnseen = 0;
+  let low = 0;
+  const limits = [...taken].sort((a, b) => a.first - b.first);
+  for (const limit of [...limits, { first: count, last: count }]) {
+    let next = low;
+    for (let first = low; first < limit.first; first += 1) {
+      const maxEnd = (starts[first] ?? 0) + maxLength;
+      while (next < limit.first && (next === first || (ends[next] ?? 0) <= maxEnd)) {
+        change(next, 1);
+        next += 1;
+      }
+      if (unseen > bestUnseen || (unseen === bestUnseen && total > bestTotal)) {
+        best = { first, last: next - 1 };
+        bestTotal = total;
+        bestUnseen = unseen;
+        if (total === maxTotal) return best;
+      }
+      change(first, -1);
+    }
+    low = Math.max(low, limit.last + 1);
+  }
+  return best;
+}
+
+/** Cuts the text around a group of hits. A piece does not overlap the other pieces. */
+function cutPiece(
+  text: string,
+  hits: Hits,
+  group: HitRange,
+  length: number,
+  pieces: readonly Piece[],
+): Piece | 'no start' | 'no end' {
   const groupStart = hits.starts[group.first] ?? 0;
   const groupEnd = hits.ends[group.last] ?? 0;
+  const previous = pieces.findLast((piece) => piece.last < group.first)?.snippet;
+  const low = previous === undefined ? 0 : previous.start + previous.text.length;
+  const high = pieces.find((piece) => piece.first > group.last)?.snippet.start ?? text.length;
   const before = Math.max(0, Math.trunc((length - (groupEnd - groupStart)) / 2));
   const earliest = Math.max(low, groupStart - before);
   const to = Math.min(high, earliest + length);
@@ -497,58 +613,66 @@ function cutSnippet(
   // A long word at the edge can make the snippet this much longer on each side.
   const reach = Math.trunc(length / 2);
   const characters = bordersOf(GRAPHEMES, text, from - reach, to + reach);
-  const near = hitsBetween(hits, group, from - reach, to + reach).map(({ start, end }) => ({
-    start: borderBefore(characters, text, start),
-    end: borderAfter(characters, end),
-  }));
+  const nearHits = hitsBetween(hits, group, from - reach, to + reach);
+  const near = Array.from(hits.starts.subarray(nearHits.first, nearHits.last + 1), (hit, index) => {
+    const hitEnd = hits.ends[nearHits.first + index] ?? hit;
+    return {
+      start: characters.findLast((border) => border <= hit) ?? hit,
+      end: characters.find((border) => border >= hitEnd) ?? hitEnd,
+    };
+  });
+  const isBorder = new Set(characters);
   const words = bordersOf(WORDS, text, from - reach, to + reach).filter(
     (border) =>
+      isBorder.has(border) &&
       border >= Math.max(low, from - reach) &&
       border <= Math.min(high, to + reach) &&
-      !near.some((hit) => hit.start < border && border < hit.end),
+      // Only a hit that is longer than a piece can be cut.
+      !near.some((hit) => hit.start < border && border < hit.end && hit.end - hit.start <= length),
   );
-  const firstHit = borderBefore(characters, text, groupStart);
-  const lastHit = borderAfter(characters, groupEnd);
   let start =
-    words.find((border) => border >= from && border <= firstHit) ??
-    words.findLast((border) => border < from) ??
-    Math.max(low, borderBefore(characters, text, from));
+    words.find((border) => border >= from && border <= groupStart) ??
+    words.findLast((border) => border < from);
+  if (start === undefined) return 'no start';
   let end =
-    words.findLast((border) => border <= to && border >= lastHit) ??
-    words.find((border) => border > to) ??
-    borderBefore(characters, text, to);
+    words.findLast((border) => border <= to && border >= groupEnd) ??
+    words.find((border) => border > to);
+  if (end === undefined) return 'no end';
 
-  const isBorder = new Set(characters);
   while (start < end && isSpace(text, start) && isBorder.has(start + 1)) start += 1;
   while (start < end && isSpace(text, end - 1) && isBorder.has(end - 1)) end -= 1;
-  if (start >= end) return null;
 
+  let first = nearHits.last;
+  let last = nearHits.first;
   const inSnippet: { start: number; end: number }[] = [];
-  for (const hit of near) {
+  for (const [index, hit] of near.entries()) {
     const hitStart = Math.max(hit.start, start) - start;
     const hitEnd = Math.min(hit.end, end) - start;
-    const last = inSnippet.at(-1);
-    if (last !== undefined && hitStart < last.end) last.end = Math.max(last.end, hitEnd);
-    else if (hitStart < hitEnd) inSnippet.push({ start: hitStart, end: hitEnd });
+    if (hitStart >= hitEnd) continue;
+    const previousHit = inSnippet.at(-1);
+    if (previousHit !== undefined && hitStart < previousHit.end) previousHit.end = hitEnd;
+    else inSnippet.push({ start: hitStart, end: hitEnd });
+
+    const position = nearHits.first + index;
+    first = Math.min(first, position);
+    last = Math.max(last, position);
   }
-  return { text: text.slice(start, end), start, hits: inSnippet };
+  const shown = new Set(hits.words.subarray(start, end));
+  const snippet = { text: text.slice(start, end), start, hits: inSnippet };
+  return { first, last, snippet, words: shown };
 }
 
 /** The hits of a group and those around it that are between two positions. */
 function hitsBetween(
   { count, starts, ends }: Hits,
-  group: HitGroup,
+  group: HitRange,
   from: number,
   to: number,
-): readonly SnippetHit[] {
-  let first = group.first;
+): HitRange {
+  let { first, last } = group;
   while (first > 0 && (ends[first - 1] ?? 0) > from) first -= 1;
-  let next = group.last + 1;
-  while (next < count && (starts[next] ?? to) < to) next += 1;
-  return Array.from(starts.subarray(first, next), (start, index) => ({
-    start,
-    end: ends[first + index] ?? start,
-  }));
+  while (last + 1 < count && (starts[last + 1] ?? to) < to) last += 1;
+  return { first, last };
 }
 
 function isSpace(text: string, index: number): boolean {
@@ -557,18 +681,11 @@ function isSpace(text: string, index: number): boolean {
 
 /** The last border of a character that is not after the index. */
 function characterBorder(text: string, index: number): number {
-  return borderBefore(bordersOf(GRAPHEMES, text, index, index), text, index);
-}
-
-function borderBefore(borders: readonly number[], text: string, index: number): number {
-  const border = borders.findLast((value) => value <= index);
-  if (border !== undefined && index - border <= MAX_CHARACTER_LENGTH) return border;
-  return isInsideCodePoint(text, index) ? index - 1 : index;
-}
-
-function borderAfter(borders: readonly number[], index: number): number {
-  const border = borders.find((value) => value >= index);
-  return border !== undefined && border - index <= MAX_CHARACTER_LENGTH ? border : index;
+  for (let around = LOOK_AROUND; ; around *= 2) {
+    const borders = bordersOf(GRAPHEMES, text, index, index, around);
+    const border = borders.findLast((value) => value <= index);
+    if (border !== undefined || around > text.length) return border ?? 0;
+  }
 }
 
 /**
@@ -580,21 +697,22 @@ function bordersOf(
   text: string,
   from: number,
   to: number,
+  around = LOOK_AROUND,
 ): readonly number[] {
-  let start = Math.max(0, from - LOOK_AROUND);
+  let start = Math.max(0, from - around);
   if (isInsideCodePoint(text, start)) start -= 1;
   // Two regional indicators are a flag, so an even number of them must be before the start.
   let flags = start;
   while (flags >= 2 && isRegional(text.codePointAt(flags - 2) ?? 0)) flags -= 2;
   start -= (start - flags) % 4;
 
-  const end = Math.min(text.length, to + LOOK_AROUND);
+  const end = Math.min(text.length, to + around);
   const borders = Array.from(
     segmenter.segment(text.slice(start, end)),
     ({ index }) => start + index,
   );
-  // The start is only a border if the text starts there too.
-  if (start > 0) borders.shift();
+  // If the start is inside a character or word, it is not a border, and the next one can be wrong.
+  if (start > 0) borders.splice(0, 2);
   if (end === text.length) borders.push(end);
   return borders;
 }

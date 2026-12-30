@@ -141,6 +141,7 @@ it('validateAddPropertyInput enforces exact keys, 11 types, trim and 100-char bo
     type: 'text',
   });
   for (const type of DATABASE_PROPERTY_TYPES) {
+    if (type === 'relation') continue;
     expect(validateAddPropertyInput({ name: 'Col', type })).toEqual({ name: 'Col', type });
   }
   expect(

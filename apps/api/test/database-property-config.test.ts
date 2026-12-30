@@ -102,14 +102,15 @@ it('accepts only options for select, status and multi_select', () => {
   }
 });
 
-it('accepts only a known format for number and only {} for every other type', () => {
+it('accepts only a known format for number and only {} for types without settings', () => {
   for (const format of NUMBER_FORMATS)
     expect(validatePropertyConfig('number', { format })).toEqual({ format });
   for (const config of [null, [], {}, { format: 'PLAIN' }, { format: 1 }, { options: [] }])
     expect(() => validatePropertyConfig('number', config)).toThrow(invalid);
   expect(() => validatePropertyConfig('number', { format: 'usd', options: [] })).toThrow(invalid);
   for (const type of DATABASE_PROPERTY_TYPES) {
-    if (type === 'number' || OPTION_TYPES.some((known) => known === type)) continue;
+    if (type === 'number' || type === 'relation' || OPTION_TYPES.some((known) => known === type))
+      continue;
     expect(validatePropertyConfig(type, {})).toEqual({});
     for (const config of [null, [], { options: [] }, { format: 'plain' }, { x: 1 }])
       expect(() => validatePropertyConfig(type, config), type).toThrow(invalid);

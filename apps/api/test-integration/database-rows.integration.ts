@@ -29,6 +29,12 @@ import {
 } from '../test/database-delete-cases.ts';
 import { RENAME_CASES, RENAME_START } from '../test/database-rename-cases.ts';
 import { SORT_CASES } from '../test/database-sort-cases.ts';
+import {
+  RELATION_BAD_FILTERS,
+  RELATION_FILTERS,
+  RELATION_ROWS,
+  badLinks,
+} from '../test/relation-cases.ts';
 import { COPY_INVALID, COPY_PROPS, COPY_TITLES, COPY_VALUES } from '../test/row-duplicate-cases.ts';
 import { QUERY_CASES, QUERY_PROPS, QUERY_ROWS } from '../test/row-query-cases.ts';
 import { FILTER_CASES } from '../test/row-filter-cases.ts';
@@ -1622,7 +1628,7 @@ test(
         p('Edited', 'last_edited_time'),
       ];
       assert.deepEqual(
-        [...allProps.map((x) => x.type)].sort(),
+        [...allProps.map((x) => x.type), 'relation'].sort(),
         [...DATABASE_PROPERTY_TYPES].sort(),
       );
       const cd = await call('POST', dbP(ws), 'types-alice', {
@@ -7754,6 +7760,373 @@ test('view layouts over Postgres RLS', { timeout: 120_000 }, async (t) => {
         assert.equal((await call('guest', 'GET', board.path)).status, read);
         assert.equal((await call('guest', 'PUT', board.path, body)).status, write);
       }
+    });
+  });
+});
+
+test('relations over Postgres RLS', { timeout: 180_000 }, async (t) => {
+  await withAccessServer(async ({ ws, uid, adminPool, appPool, call, duringLock }) => {
+    const ok = async (who: AccessUser, method: string, path: string, body?: unknown) => {
+      const r = await call(who, method, path, body);
+      assert.ok(r.status < 300, `${method} ${path} ${r.text}`);
+      return r.json;
+    };
+    const refused = async (who: AccessUser, method: string, path: string, body?: unknown) => {
+      const r = await call(who, method, path, body);
+      return [r.status, r.code];
+    };
+    const database = async (workspace: string, title: string) => {
+      const body = { title, properties: [p('Name', 'title'), p('Kind', 'select')] };
+      const made = (await ok('owner', 'POST', dbP(workspace), body)) as Record<string, string>;
+      const ds = String(made['dataSourceId']);
+      const src = `/v1/workspaces/${workspace}/data-sources/${ds}`;
+      return { id: String(made['id']), ds, src, grants: `${dbP(workspace)}/${made['id']}/grants/` };
+    };
+    type Source = Awaited<ReturnType<typeof database>>;
+    const relate = (from: Source, name: string, dataSourceId: string, limit?: string) =>
+      ok('owner', 'POST', from.src + '/properties', {
+        name,
+        type: 'relation',
+        config: { dataSourceId, ...(limit === undefined ? {} : { limit }) },
+      });
+    const add = async (to: Source, values: object) =>
+      (await ok('owner', 'POST', to.src + '/rows', { values })) as RowDto;
+    const pathOf = (from: Source, row: RowDto) => `${from.src}/rows/${row.id}`;
+    const get = async (from: Source, row: RowDto, who: AccessUser = 'owner') =>
+      (await ok(who, 'GET', pathOf(from, row))) as RowDto;
+    const patch = async (from: Source, row: RowDto, values: object, who: AccessUser = 'owner') =>
+      (await ok(who, 'PATCH', pathOf(from, row), { values })) as RowDto;
+    const value = (rows: readonly RowDto[], hiddenCount = 0) => ({
+      items: rows.map((row) => ({ rowId: row.id, title: row.values['Name'] ?? '' })),
+      hiddenCount,
+    });
+    const idsOf = (rows: readonly RowDto[]) => rows.map((row) => row.id);
+    const stored = async (row: RowDto) =>
+      (
+        await adminPool.query(
+          'SELECT target_row_id AS id, position FROM relations WHERE source_row_id = $1 ORDER BY property_id, position',
+          [row.id],
+        )
+      ).rows.map(({ id, position }) => [id, position]);
+    const pageGrant = (pageId: unknown) =>
+      `/v1/workspaces/${ws}/pages/${String(pageId)}/grants/${uid.guest}`;
+
+    const projects = await database(ws, 'Projects');
+    const tasks = await database(ws, 'Tasks');
+    await relate(projects, 'Tasks', tasks.ds);
+    const [x, y, z] = [
+      await add(tasks, { Name: 'x' }),
+      await add(tasks, { Name: 'y' }),
+      await add(tasks, { Name: 'z' }),
+    ];
+    const task = new Map([x, y, z].map((row) => [String(row.values['Name']), row]));
+
+    await t.test('links two databases and answers alike everywhere', async () => {
+      const rows: RowDto[] = [];
+      for (const { name, tasks: names } of RELATION_ROWS) {
+        const targets = names.flatMap((n) => task.get(n) ?? []);
+        const row = await add(projects, { Name: name, Tasks: idsOf(targets) });
+        assert.deepEqual(row.values, { Name: name, Tasks: value(targets) });
+        assert.deepEqual(await get(projects, row), row);
+        rows.push(row);
+      }
+      const names = (json: unknown) => rowsOf(json).map((row) => String(row.values['Name']));
+      for (const { op, matches, ...rest } of RELATION_FILTERS) {
+        const id = 'task' in rest ? (task.get(rest.task)?.id ?? '') : '';
+        const filters = [{ prop: 'Tasks', op, value: id }];
+        const body = { name: `${op} ${id}`, config: { filters } };
+        const view = (await ok('owner', 'POST', projects.src + '/views', body)) as { id: string };
+        const viewRows = `${projects.src}/views/${view.id}/rows`;
+        const params = new URLSearchParams({ filterProp: 'Tasks', op, value: id }).toString();
+        for (const json of [
+          await ok('owner', 'GET', `${projects.src}/rows?${params}`),
+          await ok('owner', 'POST', projects.src + '/rows/query', { filters }),
+          await ok('owner', 'GET', viewRows),
+        ]) {
+          assert.equal(names(json).sort().join(''), matches, op);
+          for (const row of rowsOf(json))
+            assert.deepEqual(
+              row,
+              rows.find((r) => r.id === row.id),
+            );
+        }
+        assert.deepEqual(await ok('owner', 'GET', viewRows + '/count'), { count: matches.length });
+        await ok('owner', 'DELETE', `${projects.src}/views/${view.id}`);
+      }
+      for (const filter of RELATION_BAD_FILTERS) {
+        const query = new URLSearchParams({ filterProp: filter.prop, ...filter }).toString();
+        const bad = await refused('owner', 'GET', `${projects.src}/rows?${query}`);
+        assert.deepEqual(bad, [400, 'invalid_query'], query);
+      }
+      const sort = projects.src + '/rows?sortProp=Tasks';
+      assert.deepEqual(await refused('owner', 'GET', sort), [400, 'invalid_query']);
+      for (const row of rows) await ok('owner', 'DELETE', pathOf(projects, row));
+    });
+
+    await t.test('refuses other values and targets and writes nothing', async () => {
+      const row = await add(projects, { Name: 'a', Tasks: [x.id] });
+      for (const Tasks of badLinks(y.id, row.id)) {
+        const values = { Name: 'new', Tasks };
+        const label = JSON.stringify(Tasks);
+        for (const [method, path, body] of [
+          ['POST', '/rows', { values }],
+          ['POST', '/bulk-rows', { items: [{ values: {} }, { values }] }],
+          ['PATCH', '/rows/' + row.id, { values }],
+          ['POST', '/bulk-rows/update', { items: [{ rowId: row.id, values }] }],
+        ] as const) {
+          const r = await refused('owner', method, projects.src + path, body);
+          assert.deepEqual(r, [400, 'invalid_body'], `${path} ${label}`);
+        }
+      }
+      const listed = rowsOf(await ok('owner', 'GET', projects.src + '/rows'));
+      assert.deepEqual(listed, [row]);
+
+      // A failure after the links were written must take them back.
+      await adminPool.query(
+        "CREATE FUNCTION fail_row() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$",
+      );
+      await adminPool.query(
+        'CREATE TRIGGER fail_row BEFORE UPDATE ON rows FOR EACH ROW EXECUTE FUNCTION fail_row()',
+      );
+      const failed = await refused('owner', 'PATCH', pathOf(projects, row), {
+        values: { Tasks: [y.id] },
+      });
+      assert.deepEqual(failed, [500, 'internal_error']);
+      await adminPool.query('DROP TRIGGER fail_row ON rows');
+      assert.deepEqual(await get(projects, row), row);
+      await ok('owner', 'DELETE', pathOf(projects, row));
+    });
+
+    await t.test('links a database to itself, also a row to itself', async () => {
+      await relate(tasks, 'Next', tasks.ds, 'one');
+      assert.deepEqual((await patch(tasks, x, { Next: [y.id] })).values['Next'], value([y]));
+      assert.deepEqual((await patch(tasks, y, { Next: [y.id] })).values['Next'], value([y]));
+      const two = { values: { Next: [x.id, y.id] } };
+      const refusal = await refused('owner', 'PATCH', pathOf(tasks, x), two);
+      assert.deepEqual(refusal, [400, 'invalid_body']);
+      assert.deepEqual((await patch(tasks, y, { Next: null })).values['Next'], value([]));
+    });
+
+    await t.test('hides targets by page, trash, and database, and keeps their links', async () => {
+      const row = await add(projects, { Name: 'p', Tasks: idsOf([x, y, z]) });
+      const folder = (await ok('owner', 'POST', `/v1/workspaces/${ws}/pages`, {
+        title: 'Folder',
+      })) as { id: string };
+      await ok('owner', 'PATCH', '/v1/pages/' + z.pageId, { parentId: folder.id });
+      await ok('owner', 'PUT', pageGrant(x.pageId), { level: 'none' });
+      const shown = async (who: AccessUser) => (await get(projects, row, who)).values['Tasks'];
+      assert.deepEqual(await shown('guest'), value([y, z], 1));
+      await ok('owner', 'PUT', pageGrant(folder.id), { level: 'none' });
+      assert.deepEqual(await shown('guest'), value([y], 2));
+      assert.deepEqual(await shown('owner'), value([x, y, z]));
+
+      const filtered = async (op: string, id = '') =>
+        ok('guest', 'POST', projects.src + '/rows/count', {
+          filters: [{ prop: 'Tasks', op, value: id }],
+        });
+      assert.deepEqual(await filtered('contains', x.id), { count: 0 });
+      assert.deepEqual(await filtered('contains', y.id), { count: 1 });
+      assert.deepEqual(await filtered('is_empty'), { count: 0 });
+
+      // A hidden row is refused exactly like one that does not exist.
+      const replies = [];
+      for (const id of [x.id, randomUUID()])
+        replies.push(
+          await call('guest', 'PATCH', pathOf(projects, row), { values: { Tasks: [id] } }),
+        );
+      assert.deepEqual(replies[0], replies[1]);
+      assert.equal(replies[0]?.status, 400);
+
+      const w = await add(tasks, { Name: 'w' });
+      const changed = await patch(projects, row, { Tasks: [w.id, y.id] }, 'guest');
+      assert.deepEqual(changed.values['Tasks'], value([w, y], 2));
+      assert.deepEqual(await stored(row), [
+        [x.id, 0],
+        [w.id, 1],
+        [z.id, 2],
+        [y.id, 3],
+      ]);
+      const cleared = await patch(projects, row, { Tasks: null }, 'guest');
+      assert.deepEqual(cleared.values['Tasks'], value([], 2));
+      assert.deepEqual(await shown('owner'), value([x, z]));
+      const copy = (await ok('guest', 'POST', pathOf(projects, row) + '/duplicate')) as RowDto;
+      assert.deepEqual(copy.values['Tasks'], value([], 2));
+      assert.deepEqual(await stored(copy), await stored(row));
+
+      await relate(projects, 'Main', tasks.ds, 'one');
+      await patch(projects, row, { Main: [x.id] });
+      const main = { values: { Main: [y.id] } };
+      const full = await refused('guest', 'PATCH', pathOf(projects, row), main);
+      assert.deepEqual(full, [400, 'invalid_body']);
+
+      await ok('owner', 'POST', `/v1/pages/${folder.id}/trash`);
+      assert.deepEqual(await shown('owner'), value([x], 1));
+      await ok('owner', 'POST', `/v1/pages/${folder.id}/restore`);
+      assert.deepEqual(await shown('owner'), value([x, z]));
+
+      await patch(projects, row, { Tasks: idsOf([y]) });
+      await ok('owner', 'PUT', tasks.grants + uid.guest, { level: 'none' });
+      // A grant on the page does not open a row of a closed database.
+      await ok('owner', 'PUT', pageGrant(y.pageId), { level: 'manage' });
+      assert.deepEqual(await shown('guest'), value([], 1));
+      assert.deepEqual(await filtered('contains', y.id), { count: 0 });
+      const more = { name: 'More', type: 'relation', config: { dataSourceId: tasks.ds } };
+      const missing = [404, 'data_source_not_found'];
+      const properties = projects.src + '/properties';
+      assert.deepEqual(await refused('guest', 'POST', properties, more), missing);
+      await ok('owner', 'DELETE', tasks.grants + uid.guest);
+      for (const pageId of [x.pageId, y.pageId, folder.id])
+        await ok('owner', 'DELETE', pageGrant(pageId));
+      for (const gone of [row, copy]) await ok('owner', 'DELETE', pathOf(projects, gone));
+      await ok('owner', 'DELETE', projects.src + '/properties/Main');
+    });
+
+    await t.test('never links to another workspace', async () => {
+      const other = randomUUID();
+      await adminPool.query(WS_SQL, [other, 'Other', 'other-' + other.slice(0, 8)]);
+      await adminPool.query(MEM_SQL, [other, uid.owner]);
+      const foreign = await database(other, 'Foreign');
+      const secret = await add(foreign, { Name: 'secret' });
+      const body = { name: 'Out', type: 'relation', config: { dataSourceId: foreign.ds } };
+      const out = await refused('owner', 'POST', projects.src + '/properties', body);
+      assert.deepEqual(out, [404, 'data_source_not_found']);
+      const create = { title: 'D', properties: [p('Name', 'title'), body] };
+      const made = await refused('owner', 'POST', dbP(ws), create);
+      assert.deepEqual(made, [404, 'data_source_not_found']);
+      const values = { Tasks: [secret.id] };
+      const link = await refused('owner', 'POST', projects.src + '/rows', { values });
+      assert.deepEqual(link, [400, 'invalid_body']);
+      const contains = [{ prop: 'Tasks', op: 'contains', value: secret.id }];
+      const count = await ok('owner', 'POST', projects.src + '/rows/count', { filters: contains });
+      assert.deepEqual(count, { count: 0 });
+    });
+
+    await t.test('reads 200 rows with 20 links each in one additional query', async () => {
+      const targets = await database(ws, 'Many targets');
+      const sources = await database(ws, 'Many sources');
+      await relate(sources, 'Links', targets.ds);
+      const items = Array.from({ length: 20 }, (_, i) => ({ values: { Name: 't' + String(i) } }));
+      const linked = rowsOf(await ok('owner', 'POST', targets.src + '/bulk-rows', { items }));
+      const row = { values: { Links: idsOf(linked) } };
+      for (let i = 0; i < 4; i += 1)
+        await ok('owner', 'POST', sources.src + '/bulk-rows', { items: Array(50).fill(row) });
+      const queries: string[] = [];
+      const pool = {
+        connect: async () => {
+          const client = await appPool.connect();
+          return {
+            query: (sql: string, params?: unknown[]) => {
+              queries.push(sql);
+              return client.query(sql, params);
+            },
+            release: () => client.release(),
+          };
+        },
+      } as unknown as Pool;
+      const store = createPostgresDatabaseRowsStore({ pool });
+      const { rows } = await store.listRows(uid.owner, ws, sources.ds, {});
+      assert.equal(rows.length, 200);
+      for (const { values } of rows) assert.deepEqual(values['Links'], value(linked));
+      const withRelation = queries.length;
+      await store.listRows(uid.owner, ws, targets.ds, {});
+      assert.equal(withRelation - (queries.length - withRelation), 1);
+    });
+
+    await t.test('locks linked rows in ascending order, so nothing deadlocks', async () => {
+      await relate(tasks, 'Links', tasks.ds);
+      const made = [await add(tasks, { Name: 'm' }), await add(tasks, { Name: 'n' })];
+      const [low, high] = made.sort((a, b) => (a.id < b.id ? -1 : 1));
+      assert.ok(low && high);
+      const lock = 'SELECT id FROM rows WHERE id = $1 FOR UPDATE';
+      const link = (from: RowDto, to: RowDto) =>
+        call('owner', 'PATCH', pathOf(tasks, from), { values: { Links: [to.id] } });
+      const both = await duringLock(
+        [lock, [low.id]],
+        () => [link(low, high), link(high, low)],
+        async (holder) => {
+          // Fails if one of the two holds the higher row while it waits for the lower one.
+          await holder.query(lock + ' NOWAIT', [high.id]);
+          // A column change writes the rows of the linked database in any order, so it has to wait.
+          const change = 'SELECT id FROM workspaces WHERE id = $1 FOR NO KEY UPDATE NOWAIT';
+          await assert.rejects(adminPool.query(change, [ws]), pgCode('55P03'));
+        },
+      );
+      assert.deepEqual(
+        both.map((r) => r.status),
+        [200, 200],
+      );
+      assert.deepEqual((await get(tasks, low)).values['Links'], value([high]));
+      assert.deepEqual((await get(tasks, high)).values['Links'], value([low]));
+
+      // Links, bulk changes, column changes of the linked database, copies, and deletions together.
+      const source = await add(projects, { Name: 's' });
+      const pair = [low, high].map((row) => ({ rowId: row.id, values: { Kind: 'k' } }));
+      for (let i = 0; i < 15; i += 1) {
+        const extra = await add(tasks, { Name: 'extra', Links: idsOf([low, high]) });
+        const name = i % 2 === 0 ? 'Sort' : 'Kind';
+        const old = i % 2 === 0 ? 'Kind' : 'Sort';
+        const items = [...pair].reverse().map((item) => ({ ...item, values: { [old]: 'k' } }));
+        const replies = await Promise.all([
+          link(low, high),
+          link(high, low),
+          call('owner', 'PATCH', pathOf(projects, source), {
+            values: { Tasks: idsOf([high, extra, low]) },
+          }),
+          call('owner', 'POST', tasks.src + '/bulk-rows/update', { items }),
+          call('owner', 'PATCH', `${tasks.src}/properties/${old}`, { name }),
+          call('owner', 'POST', pathOf(tasks, extra) + '/duplicate'),
+          call('owner', 'DELETE', pathOf(tasks, extra)),
+        ]);
+        for (const r of replies) assert.ok(r.status < 500, r.text);
+        assert.deepEqual([replies[0]?.status, replies[1]?.status], [200, 200]);
+        const left = await stored(source);
+        assert.ok(!left.some(([id]) => id === extra.id));
+      }
+      if ((await call('owner', 'GET', tasks.src + '/rows?sortProp=Kind')).status !== 200)
+        await ok('owner', 'PATCH', tasks.src + '/properties/Sort', { name: 'Kind' });
+
+      const gone = await add(tasks, { Name: 'gone' });
+      const [late] = await duringLock(
+        [lock, [gone.id]],
+        () => [link(low, gone)],
+        async (holder) => {
+          await holder.query('DELETE FROM pages WHERE id = $1', [gone.pageId]);
+        },
+      );
+      assert.deepEqual([late?.status, late?.code], [400, 'invalid_body']);
+      assert.deepEqual((await get(tasks, low)).values['Links'], value([high]));
+    });
+
+    await t.test('a deletion removes the links and nothing else', async () => {
+      const edited = { name: 'Edited', type: 'last_edited_time' };
+      await ok('owner', 'POST', projects.src + '/properties', edited);
+      const row = await add(projects, { Name: 'p', Tasks: idsOf([z, x, y]) });
+      await ok('owner', 'DELETE', pathOf(tasks, x));
+      const expected = { ...row, values: { ...row.values, Tasks: value([z, y]) } };
+      assert.deepEqual(await get(projects, row), expected);
+      await ok('owner', 'PATCH', projects.src + '/properties/Tasks', { name: 'Work' });
+      const { Tasks: links, ...rest } = expected.values;
+      assert.deepEqual((await get(projects, row)).values, { ...rest, Work: links });
+
+      await relate(projects, 'Extra', tasks.ds);
+      const { values: before } = await patch(projects, row, { Extra: [y.id] });
+      await ok('owner', 'DELETE', projects.src + '/properties/Extra');
+      const { Extra: extra, ...others } = before;
+      assert.deepEqual(extra, value([y]));
+      assert.deepEqual((await get(projects, row)).values, others);
+      assert.equal((await stored(row)).length, 2);
+
+      // No route deletes a database yet, so this is what the foreign keys do.
+      await adminPool.query(
+        'DELETE FROM pages WHERE id IN (SELECT page_id FROM rows WHERE data_source_id = $1)',
+        [tasks.ds],
+      );
+      await adminPool.query('DELETE FROM databases WHERE id = $1', [tasks.id]);
+      const left = await get(projects, row);
+      assert.deepEqual(left, { ...row, values: { ...others, Work: value([]) } });
+      const values = { Work: [z.id] };
+      const late = await refused('owner', 'PATCH', pathOf(projects, row), { values });
+      assert.deepEqual(late, [400, 'invalid_body']);
     });
   });
 });
