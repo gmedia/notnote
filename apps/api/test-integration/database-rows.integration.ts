@@ -5,6 +5,7 @@ import test from 'node:test';
 import { applyMigrations, withWorkspaceTransaction } from '@notnote/db-engine';
 import { buildListRowsSql } from '../dist/database-rows.js';
 import { DATA_SOURCE_ID_SQL } from '../dist/postgres-database-rows-store.js';
+import { ROLLUPS_SQL } from '../dist/postgres-rollups.js';
 const WS_SQL = 'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)';
 const MEM_SQL = 'INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)';
 const CNT = 'SELECT count(*)::int AS c FROM ';
@@ -6099,6 +6100,8 @@ type AccessContext = {
   call(who: AccessUser, method: string, path: string, body?: unknown): Promise<AccessReply>;
   /** Runs `change` while a request waits for the lock taken by `lock`, then lets it continue. */
   readonly appPool: Pool;
+  /** Every statement that the running server has sent on its own `notnote_app` pool so far. */
+  readonly serverQueries: readonly string[];
   duringLock(
     lock: readonly [sql: string, params: readonly unknown[]],
     requests: () => Promise<AccessReply>[],
@@ -6130,6 +6133,7 @@ async function withAccessServer(
   for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
   const signals = new EventEmitter();
   const [out, errs]: [string[], string[]] = [[], []];
+  const serverQueries: string[] = [];
   let done: Promise<number> | undefined;
   try {
     await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
@@ -6156,6 +6160,18 @@ async function withAccessServer(
       stdout: { write: (s: string) => void out.push(s) },
       stderr: { write: (s: string) => void errs.push(s) },
       stopLimitMs: 2_000,
+      createPool: (config) => {
+        const pool = new Pool(config);
+        if (config.connectionString !== env.DATABASE_URL) return pool;
+        return pool.on('connect', (client) => {
+          client.query = new Proxy(client.query, {
+            apply: (query, self, args: unknown[]) => {
+              serverQueries.push(String(args[0]));
+              return Reflect.apply(query, self, args);
+            },
+          });
+        });
+      },
     });
     for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
       await new Promise((r) => setTimeout(r, 25));
@@ -6203,7 +6219,7 @@ async function withAccessServer(
       }
     };
     const pages = createPostgresWorkspacePageStore({ pool: appPool, adminPool });
-    await run({ ws, uid, adminPool, appPool, pages, call, duringLock });
+    await run({ ws, uid, adminPool, appPool, serverQueries, pages, call, duringLock });
     signals.emit('SIGTERM');
     assert.equal(await done, 0);
     done = undefined;
@@ -8138,7 +8154,7 @@ test('relations over Postgres RLS', { timeout: 180_000 }, async (t) => {
 });
 
 test('rollups over Postgres RLS', { timeout: 180_000 }, async (t) => {
-  await withAccessServer(async ({ ws, uid, adminPool, appPool, call, duringLock }) => {
+  await withAccessServer(async ({ ws, uid, adminPool, serverQueries, call, duringLock }) => {
     const ok = async (who: AccessUser, method: string, path: string, body?: unknown) => {
       const r = await call(who, method, path, body);
       assert.ok(r.status < 300, `${method} ${path} ${r.text}`);
@@ -8381,6 +8397,7 @@ test('rollups over Postgres RLS', { timeout: 180_000 }, async (t) => {
         {},
         { relation: 5, property: ['Amount'], function: null },
         { ...good, function: 'median' },
+        { ...good, limit: 'one' },
         { ...good, relation: 'Name' },
         { ...good, relation: 'Nope' },
         { ...good, property: 'Nope' },
@@ -8412,39 +8429,27 @@ test('rollups over Postgres RLS', { timeout: 180_000 }, async (t) => {
       const row = { values: { Links: linked.map(({ id }) => id) } };
       for (let i = 0; i < 4; i += 1)
         await ok('owner', 'POST', sources.src + '/bulk-rows', { items: Array(50).fill(row) });
-      const queries: string[] = [];
-      const pool = {
-        connect: async () => {
-          const client = await appPool.connect();
-          return {
-            query: (sql: string, params?: unknown[]) => {
-              queries.push(sql);
-              return client.query(sql, params);
-            },
-            release: () => client.release(),
-          };
-        },
-      } as unknown as Pool;
-      const store = createPostgresDatabaseRowsStore({ pool });
       const read = async () => {
-        const before = queries.length;
-        const { rows } = await store.listRows(uid.owner, ws, sources.ds, {});
+        const before = serverQueries.length;
+        const rows = rowsOf(await ok('owner', 'GET', sources.src + '/rows'));
         assert.equal(rows.length, 200);
-        return { rows, count: queries.length - before };
+        return { rows, queries: serverQueries.slice(before) };
       };
       const plain = await read();
       for (const name of ['sum', 'count', 'average'])
         await ok('owner', 'POST', sources.src + '/properties', {
           ...column(name, 'rollup', rollup('Amount', name)),
         });
-      const { rows, count } = await read();
+      const { rows, queries } = await read();
       for (const { values } of rows)
         assert.deepEqual(
           [values['sum'], values['count'], values['average']],
           [number(2), number(20), number(0.1)],
         );
-      // Three columns still cost one query together.
-      assert.equal(count - plain.count, 1);
+      // Three columns still cost one query together, counted on the pool of the running server.
+      assert.ok(plain.queries.length > 0 && !plain.queries.includes(ROLLUPS_SQL));
+      assert.equal(queries.length - plain.queries.length, 1);
+      assert.equal(queries.filter((sql) => sql === ROLLUPS_SQL).length, 1);
     });
   });
 });

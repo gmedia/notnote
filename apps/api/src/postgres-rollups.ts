@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import {
   hasRollupColumns,
   readRelationConfig,
+  readRollupConfig,
   rowTimesSql,
   visibleTargetSql,
 } from './database-rows.js';
@@ -47,6 +48,7 @@ async function withRollups(
   const found = await client.query<RollupRow>(ROLLUPS_SQL, [ws, ds, rowIds, userId]);
   const columns = new Map(
     found.rows.map(({ name, config, relation_config: relation, property_type: type, links }) => {
+      const rollup = readRollupConfig(config);
       const bySource = new Map<string, RollupLink[]>();
       for (const link of links ?? []) {
         const own = bySource.get(link.rowId);
@@ -54,7 +56,7 @@ async function withRollups(
         else own.push(link);
       }
       const target = readRelationConfig(relation) === undefined ? undefined : (type ?? undefined);
-      const valueOf = (rowId: string) => computeRollup(config, target, bySource.get(rowId) ?? []);
+      const valueOf = (rowId: string) => computeRollup(rollup, target, bySource.get(rowId) ?? []);
       return [name, valueOf] as const;
     }),
   );

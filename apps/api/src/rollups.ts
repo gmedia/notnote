@@ -4,7 +4,6 @@ import {
   isIsoCalendarDate,
   optionsInValue,
   readRelationConfig,
-  readRollupConfig,
 } from './database-rows.js';
 import type { RollupConfigDto, RollupFunction, RollupValueDto } from './database-rows.js';
 
@@ -107,15 +106,16 @@ const numberValue = (value: number): RollupValueDto =>
 
 /**
  * The value of a rollup for the links of one row, in their order. Both stores use it, so they always
- * agree. A stored config that is not valid any more, or a target column that is gone, gives `null`.
+ * agree. `config` comes from `readRollupConfig`. Without it, because the stored config is not valid any
+ * more, or without the target column, there is no value.
  */
 export function computeRollup(
-  config: unknown,
+  config: RollupConfigDto | undefined,
   type: string | undefined,
   links: readonly RollupLink[],
 ): RollupValueDto {
-  const name = readRollupConfig(config)?.function;
-  if (name === undefined || !canRollUp(name, type)) return null;
+  if (config === undefined || !canRollUp(config.function, type)) return null;
+  const name = config.function;
   const items = links.flatMap(({ value }) => itemsIn(type, value));
   switch (name) {
     case 'count':

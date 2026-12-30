@@ -2,6 +2,7 @@ import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
 import {
   readPropertyConfig,
+  readRollupConfig,
   validateAddPropertyInput,
   validateListRowsQuery,
   validateViewConfigForTypes,
@@ -78,8 +79,11 @@ async function setup() {
 describe('computing a rollup', () => {
   const numbers = (...digits: string[]) =>
     digits.map((text) => ({ value: Number(text), digits: text }));
-  const compute = (name: string, type: string, links: Parameters<typeof computeRollup>[2]) =>
-    computeRollup(rollup('P', name), type, links);
+  const compute = (
+    name: string,
+    type: string | undefined,
+    links: Parameters<typeof computeRollup>[2],
+  ) => computeRollup(readRollupConfig(rollup('P', name)), type, links);
 
   it('adds decimals exactly, also with more digits than a JavaScript number', () => {
     const sum = (...digits: string[]) => compute('sum', 'number', numbers(...digits));
@@ -108,9 +112,10 @@ describe('computing a rollup', () => {
   });
 
   it('has no value for a config that is not valid or a column that is gone', () => {
-    for (const config of ROLLUP_BAD_SHAPES) expect(computeRollup(config, 'number', [])).toBeNull();
+    for (const config of ROLLUP_BAD_SHAPES)
+      expect(computeRollup(readRollupConfig(config), 'number', [])).toBeNull();
     for (const type of [undefined, 'relation', 'rollup', 'formula', 'people'])
-      expect(computeRollup(rollup('P', 'count'), type, [])).toBeNull();
+      expect(compute('count', type, [])).toBeNull();
     expect(compute('sum', 'text', [{ value: 'a' }])).toBeNull();
   });
 });
@@ -324,6 +329,7 @@ describe('rollups in Postgres', () => {
   it.each([
     { config: {} },
     { config: { ...rollup('Amount', 'sum'), function: 'median' } },
+    { config: { ...rollup('Amount', 'sum'), limit: 'one' } },
     { relation_config: null, property_type: null, links: null },
     { relation_config: { dataSourceId: 'x' } },
     { property_type: null, links: null },
