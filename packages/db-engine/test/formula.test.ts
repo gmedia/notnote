@@ -218,6 +218,12 @@ const FUNCTION_CASES: Readonly<Record<string, readonly (readonly [string, string
     ['round(1.005, 2)', 'number:1.01'],
     ['round(0.0000001234, 8)', 'number:1.2e-7'],
     ['round(123456.789, 15)', 'number:123456.789'],
+    ['round(1e300, 15)', 'number:1e+300'],
+    ['round(-1e300)', 'number:-1e+300'],
+    ['round(99999999999999.5)', 'number:100000000000000'],
+    ['round(99999999999999.4, 15)', 'number:99999999999999.4'],
+    ['round(999999999999999.5, 1)', 'number:1000000000000000'],
+    ['round(-5e-324, 15)', 'number:0'],
     [`round(${N0}, 1)`, 'number:'],
     [`round(1.5, ${N0})`, 'number:'],
     ['round(1.5, 16)', 'error:invalid_argument'],
@@ -359,6 +365,7 @@ describe('formula syntax', () => {
 
   it('reads escapes, short numbers and spaces', () => {
     expect(show('"a\\"b\\\\c\\n\\td"')).toBe('text:a"b\\c\n\td');
+    expect(show('"a\nb"')).toBe('text:a\nb');
     expect(show(' .5+1e1\n+ 2.25 ')).toBe('number:12.75');
   });
 
@@ -421,6 +428,15 @@ describe('formula types', () => {
       '17',
       '22',
     ]);
+  });
+
+  it('checks a part again when the error inside it is fixed', () => {
+    expect(issues('abs(foo(), 1)')).toEqual([
+      '0 "abs" needs 1 value, not 2.',
+      '4 There is no function "foo".',
+    ]);
+    expect(issues('upper(abs("a"))')).toEqual(['10 "abs" needs number here, not text.']);
+    expect(issues('upper(abs(1))')).toEqual(['6 "upper" needs text here, not number.']);
   });
 });
 

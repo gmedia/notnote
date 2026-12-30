@@ -31,6 +31,7 @@ import { RENAME_CASES, RENAME_START } from '../test/database-rename-cases.ts';
 import { SORT_CASES } from '../test/database-sort-cases.ts';
 import { COPY_INVALID, COPY_PROPS, COPY_TITLES, COPY_VALUES } from '../test/row-duplicate-cases.ts';
 import { QUERY_CASES, QUERY_PROPS, QUERY_ROWS } from '../test/row-query-cases.ts';
+import { FILTER_CASES } from '../test/row-filter-cases.ts';
 
 type RowDto = { id: string; pageId: string; values: Record<string, unknown> };
 const rowsOf = (j: unknown): RowDto[] => (j as { rows: RowDto[] }).rows;
@@ -7021,5 +7022,57 @@ test('row duplicate over Postgres RLS', { timeout: 120_000 }, async (t) => {
       assert.equal(r.text, (await call('guest', 'GET', src + '/rows')).text);
       assert.deepEqual(await state(), before);
     });
+  });
+});
+
+test('text and option filters over Postgres RLS', { timeout: 120_000 }, async () => {
+  await withAccessServer(async ({ ws, adminPool, call }) => {
+    const made = async (path: string, body: unknown): Promise<Record<string, unknown>> => {
+      const r = await call('owner', 'POST', path, body);
+      assert.equal(r.status, 201, r.text);
+      return r.json as Record<string, unknown>;
+    };
+    for (const { type, rows, filters: cases } of FILTER_CASES) {
+      const properties =
+        type === 'title'
+          ? [p('V', 'title'), p('Key', 'text')]
+          : [p('Name', 'title'), p('Key', 'text'), p('V', type)];
+      const { dataSourceId } = await made(dbP(ws), { title: type, properties });
+      const src = '/v1/workspaces/' + ws + '/data-sources/' + String(dataSourceId);
+      const items = rows.map(({ key, value, raw }) => ({
+        values: { Key: key, ...(value === undefined || raw === true ? {} : { V: value }) },
+      }));
+      const added = rowsOf(await made(src + '/bulk-rows', { items }));
+      for (const [i, { key, value, raw }] of rows.entries()) {
+        if (raw !== true) continue;
+        const stored = await adminPool.query(
+          'UPDATE rows SET values = $2::jsonb WHERE id = $1 RETURNING values',
+          [added[i]?.id, JSON.stringify({ Key: key, V: value })],
+        );
+        assert.deepEqual(stored.rows, [{ values: { Key: key, V: value } }]);
+      }
+      for (const [i, { op, value, matches }] of cases.entries()) {
+        const label = [type, op, value].join(' ');
+        const filters = [{ prop: 'V', op, value }];
+        const view = await made(src + '/views', { name: 'v' + String(i), config: { filters } });
+        assert.deepEqual(view['config'], { filters, sorts: [] }, label);
+        const viewPath = src + '/views/' + String(view['id']) + '/rows';
+        const params = new URLSearchParams({ filterProp: 'V', op, value }).toString();
+        for (const r of [
+          await call('owner', 'GET', src + '/rows?' + params),
+          await call('owner', 'POST', src + '/rows/query', { filters }),
+          await call('owner', 'GET', viewPath),
+        ]) {
+          assert.equal(r.status, 200, label + r.text);
+          const found = rowsOf(r.json).map((row) => String(row.values['Key']));
+          assert.deepEqual(found.sort(), [...matches].sort(), label);
+        }
+        for (const r of [
+          await call('owner', 'POST', src + '/rows/count', { filters }),
+          await call('owner', 'GET', viewPath + '/count'),
+        ])
+          assert.deepEqual([r.status, r.json], [200, { count: matches.length }], label);
+      }
+    }
   });
 });

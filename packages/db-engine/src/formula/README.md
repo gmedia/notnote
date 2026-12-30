@@ -5,11 +5,11 @@ const checked = checkFormula(parseFormula('prop("Price") * 2'), columns);
 if (checked.ok) evaluateFormula(checked, row.values, { now: '2026-01-31T09:00:00Z' });
 ```
 
-`parseFormula` throws `FormulaSyntaxError`, a `NotNoteError` with a `position`. `checkFormula` returns the type of the result or a list of errors. `evaluateFormula` returns a value or an error value and never throws. Positions count from 0.
+`parseFormula` throws `FormulaSyntaxError`, a `NotNoteError` with a `position`. `checkFormula` returns the type of the result or a list of errors. A part that uses a part with an error may not be checked, so more errors can appear after the first ones are fixed. `evaluateFormula` returns a value or an error value and never throws. Positions count from 0.
 
 ## Syntax
 
-Numbers (`1`, `.5`, `2e3`), text in double quotes with the escapes `\"`, `\\`, `\n` and `\t`, `true`, `false`, `prop("Name")`, parentheses, `name(a, b)` and `a.name(b)`, which means `name(a, b)`. The names of functions and keywords are matched without case, the names of columns exactly.
+Numbers (`1`, `.5`, `2e3`), text in double quotes with the escapes `\"`, `\\`, `\n` and `\t` (all other characters stand for themselves, also a line break), `true`, `false`, `prop("Name")`, parentheses, `name(a, b)` and `a.name(b)`, which means `name(a, b)`. The names of functions and keywords are matched without case, the names of columns exactly.
 
 Operators from strong to weak:
 
@@ -102,4 +102,4 @@ All dates are in UTC, in the years 0 to 9999. A row has `YYYY-MM-DD` or an ISO t
 
 `parseFormula` throws `formula_syntax`, `formula_too_long` (more than 10,000 characters) or `formula_too_deep` (more than 100 levels). Parentheses, arguments, `not`, `-` before a value, the right side of `^` and the results of `? :` are each one level. A long chain such as `a + b + c` is not nested.
 
-Each computed part is one step, and so are 10 characters or one item of a list that an operator or a function reads or makes.
+Each computed part is one step, and so are 10 characters or one item of a list that an operator or a function reads or makes. The limits count UTF-16 units, so an emoji counts as 2 or more characters here, unlike in `length`.
