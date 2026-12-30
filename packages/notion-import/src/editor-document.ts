@@ -4,7 +4,9 @@ import { isSafeRichTextHref } from './rich-text.js';
 
 export type EditorMark =
   | { readonly type: 'bold' | 'italic' | 'strike' | 'underline' | 'code' }
-  | { readonly type: 'link'; readonly attrs: { readonly href: string } };
+  | { readonly type: 'link'; readonly attrs: { readonly href: string } }
+  /** The name of a color of Notion, for the text or with `_background` for what is behind it. */
+  | { readonly type: 'color'; readonly attrs: { readonly color: string } };
 
 export interface EditorText {
   readonly type: 'text';
@@ -47,29 +49,121 @@ export interface EditorList {
   readonly content: readonly EditorListItem[];
 }
 
-/** A node that can stand at the top level, in a quote and in a list item. */
+export interface EditorTaskItem {
+  readonly type: 'taskItem';
+  readonly attrs: { readonly checked: boolean };
+  /** Starts with a paragraph. */
+  readonly content: readonly EditorNode[];
+}
+
+export interface EditorTaskList {
+  readonly type: 'taskList';
+  readonly content: readonly EditorTaskItem[];
+}
+
+export interface EditorToggle {
+  readonly type: 'toggle';
+  /** The first node is the title: a paragraph or a heading. */
+  readonly content: readonly EditorNode[];
+}
+
+export interface EditorCallout {
+  readonly type: 'callout';
+  /** Empty if there is none. Without the attribute, the editor would store its own icon. */
+  readonly attrs: { readonly icon: string };
+  readonly content: readonly EditorNode[];
+}
+
+/** The sizes of a cell are left out, because all cells have the default. */
+export interface EditorTableCell {
+  readonly type: 'tableCell' | 'tableHeader';
+  readonly content: readonly EditorNode[];
+}
+
+export interface EditorTableRow {
+  readonly type: 'tableRow';
+  readonly content: readonly EditorTableCell[];
+}
+
+export interface EditorTable {
+  readonly type: 'table';
+  /** All rows have the same number of cells. */
+  readonly content: readonly EditorTableRow[];
+}
+
+export interface EditorColumn {
+  readonly type: 'column';
+  readonly content: readonly EditorNode[];
+}
+
+export interface EditorColumns {
+  readonly type: 'columns';
+  readonly content: readonly EditorColumn[];
+}
+
+export interface EditorImage {
+  readonly type: 'image';
+  readonly attrs: { readonly src: string; readonly alt: string | null };
+}
+
+export interface EditorFile {
+  readonly type: 'file';
+  readonly attrs: { readonly url: string; readonly name: string | null };
+}
+
+export interface EditorBookmark {
+  readonly type: 'bookmark';
+  readonly attrs: {
+    readonly url: string;
+    readonly title: string | null;
+    readonly description: string | null;
+  };
+}
+
+export interface EditorChildPage {
+  readonly type: 'childPage';
+  /** `pageId` is an ID of NotNote, never one of Notion, and `null` until the page is known. */
+  readonly attrs: { readonly pageId: string | null; readonly title: string | null };
+}
+
+/** A node that can stand at the top level and in every node that contains blocks. */
 export type EditorNode =
   | EditorParagraph
   | EditorHeading
   | EditorCodeBlock
   | EditorBlockquote
   | EditorList
+  | EditorTaskList
+  | EditorToggle
+  | EditorCallout
+  | EditorTable
+  | EditorColumns
+  | EditorImage
+  | EditorFile
+  | EditorBookmark
+  | EditorChildPage
   | { readonly type: 'horizontalRule' };
 
-/** The JSON of a TipTap document that uses only nodes and marks of `StarterKit`. */
+/** The JSON of a TipTap document that uses only nodes and marks of the schema of the web app. */
 export interface EditorDocument {
   readonly type: 'doc';
   readonly content: readonly EditorNode[];
 }
 
 export type SimplifiedReason =
-  /** The editor has no node for this type, so another node shows the content. */
+  /**
+   * The editor has no node for this type, or not at this place or without an address, so another
+   * node shows the content.
+   */
   | 'no_editor_node'
-  /** The heading is there, but it cannot be folded. */
+  /** Not in use any more: a heading that can be folded is the title of a toggle. */
   | 'toggle_heading'
-  /** The children follow the block instead of being inside it. */
+  /** Children that cannot be inside the block follow it. After a row, they follow the table. */
   | 'nesting'
-  /** A color, a format next to `code`, or any format or link in a code block is lost. */
+  /**
+   * An unknown color, a format next to `code`, or any format or link in a code block or in the
+   * caption of an image, a file or a bookmark is lost.
+   */
   | 'formatting'
   /** The text is there, but not as a link. */
   | 'unsafe_url'
@@ -99,17 +193,44 @@ interface PlacedBlock {
   problem: 'missing_parent' | 'parent_cycle' | null;
 }
 
-/** The content of the document, a quote or a list item while it is being filled. */
+type AnyListItem = EditorListItem | EditorTaskItem;
+
+/** The content of the document or of a node with blocks while it is being filled. */
 interface Level {
   readonly content: EditorNode[];
   /** The list at the end of `content`, with its last block. */
-  list: { readonly items: EditorListItem[]; readonly last: PlacedBlock } | null;
+  list: { readonly items: AnyListItem[]; readonly last: PlacedBlock } | null;
+}
+
+interface OpenTable {
+  readonly type: 'table';
+  readonly rows: EditorTableRow[];
+  readonly width: number;
+  readonly hasColumnHeader: boolean;
+  readonly hasRowHeader: boolean;
+}
+
+interface OpenColumns {
+  readonly type: 'columns';
+  readonly columns: EditorColumn[];
+}
+
+/** Where the children of a block go. */
+interface Place {
+  readonly level: Level;
+  /** Takes only its own kind of children. All others go to `level`, which is after it. */
+  readonly container: OpenTable | OpenColumns | null;
 }
 
 type InlinePart = string | RichTextSpan;
 type Losses = Set<SimplifiedReason>;
 
 const HEADING_LEVELS = { heading1: 1, heading2: 2, heading3: 3, heading4: 4 } as const;
+
+const COLOR_NAMES = 'gray brown orange yellow green blue purple pink red'.split(' ');
+const COLORS: ReadonlySet<string> = new Set(
+  COLOR_NAMES.flatMap((name) => [name, `${name}_background`]),
+);
 
 const NO_ANNOTATIONS = {
   bold: false,
@@ -128,38 +249,48 @@ const NO_ANNOTATIONS = {
  *
  * `code` excludes all other marks. A span with `code` and a link keeps the link, because its target
  * is not in the text. Any other span with `code` keeps only `code`.
+ *
+ * `documentToBlocks` of `@notnote/editor` reads the same blocks from the document, except that:
+ * - a heading that is a toggle is the first child of a `toggle` without text,
+ * - `embed` and `link_preview` are a `bookmark`, and `video`, `audio` and `pdf` are a `file`,
+ * - a caption is plain text, and formats that `simplified` reports as lost are not there,
+ * - rows are as long as the longest one, and an empty table, column or list of columns is filled,
+ * - neighboring spans with one format are one span, and every line break is `\n` without a format,
+ * - blocks that cannot be at their place or have no address, and the types without a node, are
+ *   text: `equation`, `table_of_contents`, `breadcrumb`, `child_database`, `link_to_page`,
+ *   `template`, `tabs`, `tab`, `meeting_notes`, `unsupported`, and also `synced_block`, because the
+ *   ID of its source in Notion means nothing in the editor.
  */
 export function blocksToEditorDocument(blocks: readonly MappedBlock[]): EditorDocumentResult {
   const simplified: SimplifiedBlock[] = [];
-  const top: Level = { content: [], list: null };
+  const top = inside([]);
 
   // An own stack, because deeply nested blocks would overflow the call stack.
   const stack = placeBlocks(blocks)
     .filter((placed) => placed.parent === null)
     .toReversed()
-    .map((placed) => ({ placed, level: top }));
+    .map((placed) => ({ placed, place: top }));
   for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
-    const { placed, level } = entry;
+    const { placed, place } = entry;
     const { id, type } = placed.block;
     const losses: Losses = new Set();
     if (placed.problem !== null) {
       losses.add(placed.problem);
     }
-    const childLevel = addBlock(placed, level, losses);
+    const childPlace = addBlock(placed, place, losses);
     for (const reason of losses) {
       simplified.push({ id, type, reason });
     }
-    for (const child of placed.children.toReversed()) {
-      if (child.parent === placed) {
-        stack.push({ placed: child, level: childLevel });
-      }
+    for (const child of childrenOf(placed).toReversed()) {
+      stack.push({ placed: child, place: childPlace });
     }
   }
 
-  if (top.content.length === 0) {
-    top.content.push({ type: 'paragraph' });
+  const { content } = top.level;
+  if (content.length === 0) {
+    content.push({ type: 'paragraph' });
   }
-  return { document: { type: 'doc', content: top.content }, simplified };
+  return { document: { type: 'doc', content }, simplified };
 }
 
 /**
@@ -241,9 +372,14 @@ function breakCycles(all: readonly PlacedBlock[]): void {
   }
 }
 
-/** Adds one block without its children and returns the level where the children belong. */
-function addBlock(placed: PlacedBlock, level: Level, losses: Losses): Level {
+function childrenOf(placed: PlacedBlock): readonly PlacedBlock[] {
+  return placed.children.filter((child) => child.parent === placed);
+}
+
+/** Adds one block without its children and returns the place where the children belong. */
+function addBlock(placed: PlacedBlock, { level, container }: Place, losses: Losses): Place {
   const { type, text, props } = placed.block;
+  const children = childrenOf(placed);
   switch (type) {
     case 'paragraph':
       addNode(level, paragraph(text, losses));
@@ -253,11 +389,11 @@ function addBlock(placed: PlacedBlock, level: Level, losses: Losses): Level {
     case 'heading3':
     case 'heading4': {
       const attrs = { level: HEADING_LEVELS[type] };
-      addNode(level, { type: 'heading', attrs, ...inlineContent(text, losses) });
+      const heading: EditorHeading = { type: 'heading', attrs, ...inlineContent(text, losses) };
       if (props.isToggleable === true) {
-        losses.add('toggle_heading');
-        return level;
+        return addParent(level, heading, (content) => ({ type: 'toggle', content }));
       }
+      addNode(level, heading);
       break;
     }
     case 'code':
@@ -265,52 +401,129 @@ function addBlock(placed: PlacedBlock, level: Level, losses: Losses): Level {
       break;
     case 'divider':
       addNode(level, { type: 'horizontalRule' });
-      if (hasText(text)) {
-        addNode(level, paragraph(text, losses));
-      }
+      addOwnText(level, text, losses);
       break;
     case 'bulleted_list_item':
-      return addListItem(placed, level, 'bulletList', paragraph(text, losses));
-    case 'numbered_list_item':
-      return addListItem(placed, level, 'orderedList', paragraph(text, losses));
-    case 'quote':
-      return addQuote(level, paragraph(text, losses));
-    default:
-      losses.add('no_editor_node');
-      return addSimplified(placed, level, losses);
-  }
-  if (placed.children.some((child) => child.parent === placed)) {
-    losses.add('nesting');
-  }
-  return level;
-}
-
-/** Adds a block that has no node of its own. */
-function addSimplified(placed: PlacedBlock, level: Level, losses: Losses): Level {
-  const { type, text, props } = placed.block;
-  switch (type) {
+    case 'numbered_list_item': {
+      const listType = type === 'numbered_list_item' ? 'orderedList' : 'bulletList';
+      const content: EditorNode[] = [paragraph(text, losses)];
+      const item: EditorListItem = { type: 'listItem', content };
+      addListItem(placed, level, item, (items) => ({ type: listType, content: items }));
+      return inside(content);
+    }
     case 'task': {
-      const box = props.checked === true ? '[x] ' : '[ ] ';
-      return addListItem(placed, level, 'bulletList', paragraph([box, ...text], losses));
+      const content: EditorNode[] = [paragraph(text, losses)];
+      const attrs = { checked: props.checked === true };
+      const item: EditorTaskItem = { type: 'taskItem', attrs, content };
+      addListItem(placed, level, item, (items) => ({ type: 'taskList', content: items }));
+      return inside(content);
+    }
+    case 'quote': {
+      const first = paragraph(text, losses);
+      return addParent(level, first, (content) => ({ type: 'blockquote', content }));
     }
     case 'toggle':
-      return addListItem(placed, level, 'bulletList', paragraph(text, losses));
+      return addParent(level, paragraph(text, losses), (content) => ({ type, content }));
     case 'callout': {
-      const icon = props.icon === undefined ? [] : [props.icon + ' '];
-      return addQuote(level, paragraph([...icon, ...text], losses));
+      const attrs = { icon: props.icon ?? '' };
+      return addParent(level, paragraph(text, losses), (content) => ({ type, attrs, content }));
     }
+    case 'table': {
+      const rows = children.filter((child) => child.block.type === 'table_row');
+      const table: OpenTable = {
+        type,
+        rows: [],
+        width: rows.reduce((width, row) => Math.max(width, cellsOf(row.block).length), 1),
+        hasColumnHeader: props.hasColumnHeader === true,
+        hasRowHeader: props.hasRowHeader === true,
+      };
+      if (rows.length === 0) {
+        addRow(table, [], losses);
+      }
+      if (rows.length < children.length) {
+        losses.add('nesting');
+      }
+      addOwnText(level, text, losses);
+      addNode(level, { type, content: table.rows });
+      return { level, container: table };
+    }
+    case 'table_row':
+      if (container?.type !== 'table') {
+        return addSimplified(placed, level, losses);
+      }
+      addRow(container, cellsOf(placed.block), losses);
+      break;
+    case 'columns': {
+      const own = children.filter((child) => child.block.type === 'column');
+      const columns: EditorColumn[] =
+        own.length > 0 ? [] : [{ type: 'column', content: [{ type: 'paragraph' }] }];
+      if (own.length < children.length) {
+        losses.add('nesting');
+      }
+      addOwnText(level, text, losses);
+      addNode(level, { type, content: columns });
+      return { level, container: { type, columns } };
+    }
+    case 'column': {
+      if (container?.type !== 'columns') {
+        return addSimplified(placed, level, losses);
+      }
+      const needsText = children.length === 0 || hasText(text);
+      const content: EditorNode[] = needsText ? [paragraph(text, losses)] : [];
+      container.columns.push({ type, content });
+      return inside(content);
+    }
+    case 'child_page': {
+      const title = [props.title ?? '', attributeText(text, losses)].filter((part) => part !== '');
+      const attrs = { pageId: props.pageId ?? null, title: title.join(' ') || null };
+      addNode(level, { type: 'childPage', attrs });
+      break;
+    }
+    case 'image':
+    case 'bookmark':
+    case 'embed':
+    case 'link_preview':
+    case 'video':
+    case 'audio':
+    case 'file':
+    case 'pdf': {
+      const { url } = props;
+      if (url === undefined || !isSafeRichTextHref(url)) {
+        return addSimplified(placed, level, losses);
+      }
+      const label = attributeText([...(props.caption ?? []), ...text], losses) || null;
+      const node = addressNode(type, url, label);
+      if (node.type !== type) {
+        losses.add('no_editor_node');
+      }
+      addNode(level, node);
+      break;
+    }
+    default:
+      return addSimplified(placed, level, losses);
+  }
+  if (children.length > 0) {
+    losses.add('nesting');
+  }
+  return { level, container: null };
+}
+
+/** Adds a block that cannot have its own node as text. Its children follow it. */
+function addSimplified({ block }: PlacedBlock, level: Level, losses: Losses): Place {
+  const { type, text, props } = block;
+  losses.add('no_editor_node');
+  switch (type) {
     case 'equation': {
       const lines = [props.expression ?? '', plainText(text, losses)];
       addNode(level, codeBlock(null, lines.filter((line) => line !== '').join('\n')));
-      return level;
+      break;
     }
     case 'table_row': {
-      const cells = [...(props.cells ?? []), ...(hasText(text) ? [text] : [])];
-      const parts = cells.flatMap((cell, index): InlinePart[] =>
+      const parts = cellsOf(block).flatMap((cell, index): InlinePart[] =>
         index === 0 ? [...cell] : [' | ', ...cell],
       );
       addNode(level, paragraph(parts, losses));
-      return level;
+      break;
     }
     case 'image':
     case 'video':
@@ -320,24 +533,38 @@ function addSimplified(placed: PlacedBlock, level: Level, losses: Losses): Level
     case 'bookmark':
     case 'embed':
     case 'link_preview': {
-      const label = urlLabel(type, props.url);
+      // The address is missing or not safe. `marksOf` reports the second.
+      const label = linked(props.url ?? `[${type}]`, props.url);
       addNode(level, paragraph(labelled(label, [...(props.caption ?? []), ...text]), losses));
-      return level;
+      break;
     }
-    case 'child_page':
     case 'child_database':
     case 'link_to_page': {
-      const title = `[${props.title || type}]`;
-      const label =
-        props.url === undefined
-          ? title
-          : { text: title, annotations: NO_ANNOTATIONS, link: props.url };
+      const label = linked(`[${props.title || type}]`, props.url);
       addNode(level, paragraph(labelled(label, text), losses));
-      return level;
+      break;
     }
     default:
       addNode(level, paragraph(labelled(`[${type}]`, text), losses));
-      return level;
+  }
+  return { level, container: null };
+}
+
+/** The node for a block with an address. Its type is another one if the editor has no own node. */
+function addressNode(
+  type: BlockType,
+  url: string,
+  label: string | null,
+): EditorImage | EditorBookmark | EditorFile {
+  switch (type) {
+    case 'image':
+      return { type, attrs: { src: url, alt: label } };
+    case 'bookmark':
+    case 'embed':
+    case 'link_preview':
+      return { type: 'bookmark', attrs: { url, title: label, description: null } };
+    default:
+      return { type: 'file', attrs: { url, name: label } };
   }
 }
 
@@ -346,29 +573,64 @@ function addNode(level: Level, node: EditorNode): void {
   level.list = null;
 }
 
-function addQuote(level: Level, first: EditorParagraph): Level {
-  const content: EditorNode[] = [first];
-  addNode(level, { type: 'blockquote', content });
-  return { content, list: null };
+function inside(content: EditorNode[]): Place {
+  return { level: { content, list: null }, container: null };
 }
 
-function addListItem(
+/** Adds a node that contains blocks. Its own text is the first of them. */
+function addParent(
+  level: Level,
+  first: EditorNode,
+  build: (content: EditorNode[]) => EditorNode,
+): Place {
+  const content = [first];
+  addNode(level, build(content));
+  return inside(content);
+}
+
+/** For blocks that have no text in Notion, and whose node has no place for it. */
+function addOwnText(level: Level, text: readonly RichTextSpan[], losses: Losses): void {
+  if (hasText(text)) {
+    addNode(level, paragraph(text, losses));
+  }
+}
+
+function cellsOf({ text, props }: MappedBlock): readonly (readonly RichTextSpan[])[] {
+  return [...(props.cells ?? []), ...(hasText(text) ? [text] : [])];
+}
+
+/** Adds empty cells to a row that is too short. */
+function addRow(
+  { rows, width, hasColumnHeader, hasRowHeader }: OpenTable,
+  cells: readonly (readonly RichTextSpan[])[],
+  losses: Losses,
+): void {
+  const isHeaderRow = hasColumnHeader && rows.length === 0;
+  const content = Array.from({ length: width }, (_, index): EditorTableCell => {
+    const isHeader = isHeaderRow || (hasRowHeader && index === 0);
+    return {
+      type: isHeader ? 'tableHeader' : 'tableCell',
+      content: [paragraph(cells[index] ?? [], losses)],
+    };
+  });
+  rows.push({ type: 'tableRow', content });
+}
+
+/** Continues the list before it or starts a new one. */
+function addListItem<Item extends AnyListItem>(
   placed: PlacedBlock,
   level: Level,
-  type: EditorList['type'],
-  first: EditorParagraph,
-): Level {
-  const content: EditorNode[] = [first];
-  const item: EditorListItem = { type: 'listItem', content };
+  item: Item,
+  build: (items: Item[]) => EditorNode,
+): void {
   if (level.list !== null && belongTogether(level.list.last, placed)) {
     level.list.items.push(item);
     level.list = { items: level.list.items, last: placed };
-  } else {
-    const items = [item];
-    addNode(level, { type, content: items });
-    level.list = { items, last: placed };
+    return;
   }
-  return { content, list: null };
+  const items = [item];
+  addNode(level, build(items));
+  level.list = { items, last: placed };
 }
 
 /** Blocks at the top level can still have different parents that are missing or in a cycle. */
@@ -395,14 +657,8 @@ function labelled(label: InlinePart, spans: readonly RichTextSpan[]): InlinePart
   return hasText(spans) ? [label, ' ', ...spans] : [label];
 }
 
-/** Media show their type, because the URL of a file in Notion is long and expires. */
-function urlLabel(type: BlockType, url: string | undefined): InlinePart {
-  if (url === undefined) {
-    return `[${type}]`;
-  }
-  const isAddress = type === 'bookmark' || type === 'embed' || type === 'link_preview';
-  const text = isAddress || !isSafeRichTextHref(url) ? url : `[${type}]`;
-  return { text, annotations: NO_ANNOTATIONS, link: url };
+function linked(text: string, link: string | undefined): InlinePart {
+  return link === undefined ? text : { text, annotations: NO_ANNOTATIONS, link };
 }
 
 function hasText(spans: readonly RichTextSpan[]): boolean {
@@ -416,6 +672,14 @@ function plainText(spans: readonly RichTextSpan[], losses: Losses): string {
     }
   }
   return spans.map((span) => span.text).join('');
+}
+
+/** The text of an attribute, which has no formats at all. */
+function attributeText(spans: readonly RichTextSpan[], losses: Losses): string {
+  if (spans.some((span) => span.text !== '' && span.annotations.code)) {
+    losses.add('formatting');
+  }
+  return plainText(spans, losses);
 }
 
 /** Has no `content` when there is no text, because a text node may not be empty. */
@@ -462,7 +726,9 @@ function marksOf({ annotations, link }: RichTextSpan, losses: Losses): EditorMar
   if (annotations.underline) {
     marks.push({ type: 'underline' });
   }
-  if (annotations.color !== 'default') {
+  if (COLORS.has(annotations.color)) {
+    marks.push({ type: 'color', attrs: { color: annotations.color } });
+  } else if (annotations.color !== 'default') {
     losses.add('formatting');
   }
   if (!annotations.code) {

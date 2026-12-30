@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { COLOR_NAMES, documentToBlocks, isInlineColor } from '@notnote/editor';
+import type { MarkdownBlock } from '@notnote/editor';
 import { BLOCK_TYPES } from '@notnote/shared';
 import type { BlockType, RichTextSpan } from '@notnote/shared';
 import { blocksToEditorDocument, mapNotionBlocks } from '../src/index.js';
@@ -57,6 +60,22 @@ function quote(...content: unknown[]) {
   return { type: 'blockquote', content };
 }
 
+function cell(...content: unknown[]) {
+  return { type: 'tableCell', content: [p(...content)] };
+}
+
+function header(...content: unknown[]) {
+  return { type: 'tableHeader', content: [p(...content)] };
+}
+
+function table(...rows: unknown[][]) {
+  return { type: 'table', content: rows.map((content) => ({ type: 'tableRow', content })) };
+}
+
+function columns(...content: unknown[][]) {
+  return { type: 'columns', content: content.map((nodes) => ({ type: 'column', content: nodes })) };
+}
+
 const BREAK = { type: 'hardBreak' };
 const LINK = { type: 'link', attrs: { href: URL } };
 
@@ -64,24 +83,69 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const NODES = 'paragraph heading codeBlock horizontalRule blockquote bulletList orderedList';
-const BLOCK_NODES: ReadonlySet<unknown> = new Set(NODES.split(' '));
-const INLINE: ReadonlySet<unknown> = new Set(['text', 'hardBreak']);
-const TEXT: ReadonlySet<unknown> = new Set(['text']);
-const LIST_ITEM: ReadonlySet<unknown> = new Set(['listItem']);
+type Check = (value: unknown) => boolean;
+type NodeSet = ReadonlySet<unknown>;
+
+const isString: Check = (value) => typeof value === 'string';
+const isLabel: Check = (value) => value === null || (isString(value) && value !== '');
+const isColor: Check = (value) => isInlineColor(value);
+const names = (list: string): NodeSet => new Set(list.split(' '));
+
+/** All attributes of each node and mark. A type that is not here has none. */
+const ATTRIBUTES = new Map<unknown, Readonly<Record<string, Check>>>([
+  ['heading', { level: (value) => [1, 2, 3, 4].some((level) => level === value) }],
+  ['codeBlock', { language: (value) => value === null || isString(value) }],
+  ['taskItem', { checked: (value) => typeof value === 'boolean' }],
+  ['callout', { icon: isString }],
+  ['image', { src: isString, alt: isLabel }],
+  ['file', { url: isString, name: isLabel }],
+  ['bookmark', { url: isString, title: isLabel, description: isLabel }],
+  ['childPage', { pageId: isLabel, title: isLabel }],
+  ['link', { href: isString }],
+  ['color', { color: isColor }],
+]);
+
+const LEAVES = names('hardBreak horizontalRule image file bookmark childPage');
+const BLOCK_NODES = names(
+  'paragraph heading codeBlock horizontalRule blockquote bulletList orderedList taskList toggle ' +
+    'callout table columns image file bookmark childPage',
+);
+const INLINE = names('text hardBreak');
 
 /** The allowed children of each node, and whether it may be empty. */
-const RULES = new Map<unknown, readonly [ReadonlySet<unknown>, boolean]>([
+const RULES = new Map<unknown, readonly [NodeSet, boolean]>([
   ['doc', [BLOCK_NODES, false]],
   ['blockquote', [BLOCK_NODES, false]],
+  ['toggle', [BLOCK_NODES, false]],
+  ['callout', [BLOCK_NODES, false]],
+  ['column', [BLOCK_NODES, false]],
+  ['tableCell', [BLOCK_NODES, false]],
+  ['tableHeader', [BLOCK_NODES, false]],
   ['listItem', [BLOCK_NODES, false]],
-  ['bulletList', [LIST_ITEM, false]],
-  ['orderedList', [LIST_ITEM, false]],
+  ['taskItem', [BLOCK_NODES, false]],
+  ['bulletList', [names('listItem'), false]],
+  ['orderedList', [names('listItem'), false]],
+  ['taskList', [names('taskItem'), false]],
+  ['table', [names('tableRow'), false]],
+  ['tableRow', [names('tableCell tableHeader'), false]],
+  ['columns', [names('column'), false]],
   ['paragraph', [INLINE, true]],
   ['heading', [INLINE, true]],
-  ['codeBlock', [TEXT, true]],
+  ['codeBlock', [names('text'), true]],
 ]);
-const SIMPLE_MARKS: ReadonlySet<unknown> = new Set('bold italic strike underline code'.split(' '));
+const MARKS = names('bold italic strike underline code link color');
+
+function hasItsAttributes({ type, attrs }: Record<string, unknown>): boolean {
+  const checks = Object.entries(ATTRIBUTES.get(type) ?? {});
+  if (checks.length === 0) {
+    return attrs === undefined;
+  }
+  return (
+    isObject(attrs) &&
+    Object.keys(attrs).length === checks.length &&
+    checks.every(([name, check]) => Object.hasOwn(attrs, name) && check(attrs[name]))
+  );
+}
 
 function markProblem(marks: unknown, parent: unknown): string | null {
   if (marks === undefined) {
@@ -94,10 +158,12 @@ function markProblem(marks: unknown, parent: unknown): string | null {
   if (new Set(types).size !== types.length || (types.includes('code') && types.length > 1)) {
     return 'marks exclude each other';
   }
-  const areKnown = marks.every(({ type, attrs }) =>
-    type === 'link' ? isObject(attrs) && typeof attrs['href'] === 'string' : SIMPLE_MARKS.has(type),
-  );
+  const areKnown = marks.every((mark) => MARKS.has(mark['type']) && hasItsAttributes(mark));
   return areKnown ? null : 'unknown mark';
+}
+
+function lengthOf(value: unknown): number {
+  return Array.isArray(value) ? value.length : 0;
 }
 
 /** Checks the rules of the editor without recursion and returns the problems and all text. */
@@ -125,10 +191,15 @@ function inspect(document: unknown): { problems: string[]; text: string } {
       texts.push(String(node['text']));
       continue;
     }
-    if (type === 'hardBreak' || type === 'horizontalRule') {
-      if (Object.keys(node).length !== 1) {
-        problems.push(`${type} has more than a type`);
+    if (!hasItsAttributes(node)) {
+      problems.push(`${String(type)} has other attributes`);
+    }
+    if (LEAVES.has(type)) {
+      if (content !== undefined || node['marks'] !== undefined) {
+        problems.push(`${String(type)} has content`);
       }
+      const { alt, name, title } = isObject(attrs) ? attrs : {};
+      texts.push(...[alt, name, title].filter((label) => typeof label === 'string'));
       continue;
     }
     const rule = RULES.get(type);
@@ -136,20 +207,19 @@ function inspect(document: unknown): { problems: string[]; text: string } {
       problems.push(`unknown node ${String(type)}`);
       continue;
     }
-    const level = isObject(attrs) ? attrs['level'] : undefined;
-    if (type === 'heading' && ![1, 2, 3, 4].some((known) => known === level)) {
-      problems.push('a heading has no level');
-    }
-    if (type === 'codeBlock' && !(isObject(attrs) && 'language' in attrs)) {
-      problems.push('a codeBlock has no language');
-    }
     const [allowed, mayBeEmpty] = rule;
     const children: readonly unknown[] = Array.isArray(content) ? content : [];
     if (children.length === 0 && (!mayBeEmpty || content !== undefined)) {
       problems.push(`${String(type)} is empty`);
     }
-    if (type === 'listItem' && !(isObject(children[0]) && children[0]['type'] === 'paragraph')) {
-      problems.push('a listItem does not start with a paragraph');
+    const isItem = type === 'listItem' || type === 'taskItem';
+    if (isItem && !(isObject(children[0]) && children[0]['type'] === 'paragraph')) {
+      problems.push(`a ${type} does not start with a paragraph`);
+    }
+    const lengths = children.map((row) => (isObject(row) ? row['content'] : undefined));
+    const isEven = lengths.every((row, _index, [first]) => lengthOf(row) === lengthOf(first));
+    if (type === 'table' && !isEven) {
+      problems.push('the rows of a table have different lengths');
     }
     for (const child of children.toReversed()) {
       if (!isObject(child) || !allowed.has(child['type'])) {
@@ -173,10 +243,12 @@ function build(blocks: readonly MappedBlock[]): EditorDocumentResult {
   deepFreeze(blocks);
   const result = blocksToEditorDocument(blocks);
   expect(inspect(result.document).problems).toEqual([]);
+  // The export of the editor knows everything in the document.
+  expect([...documentToBlocks(result.document).unsupported]).toEqual([]);
   return result;
 }
 
-function contentOf(blocks: readonly MappedBlock[]): unknown {
+function contentOf(blocks: readonly MappedBlock[]): readonly unknown[] {
   return build(blocks).document.content;
 }
 
@@ -185,8 +257,8 @@ function reasonsOf(blocks: readonly MappedBlock[]): string[] {
 }
 
 const HI = [span('Hi')];
+const NOTHING = { text: [] };
 const CAPTION = [span('Cap', { bold: true })];
-const MEDIA: MappedBlockProps = { url: URL, caption: CAPTION };
 const CAP = [text(' '), text('Cap', { type: 'bold' })];
 
 interface Case {
@@ -201,12 +273,13 @@ function heading(level: number): Case {
   return { text: HI, content, isNative: true };
 }
 
-function media(type: BlockType): Case {
-  return { props: MEDIA, content: [p(text(`[${type}]`, LINK), ...CAP)] };
-}
+const BOOKMARK = { type: 'bookmark', attrs: { url: URL, title: 'Cap', description: null } };
+const FILE = { type: 'file', attrs: { url: URL, name: 'Cap' } };
 
-function address(): Case {
-  return { props: MEDIA, content: [p(text(URL, LINK), ...CAP)] };
+/** The caption is not bold, because an attribute has no formats. */
+function address(node: unknown, isNative?: true): Case {
+  const props = { url: URL, caption: [span('Cap')] };
+  return { props, content: [node], ...(isNative ? { isNative } : {}) };
 }
 
 function named(type: BlockType): Case {
@@ -240,10 +313,21 @@ const CASES: Record<BlockType, Case> = {
   task: {
     text: HI,
     props: { checked: true },
-    content: [bullets(item(p(text('[x] '), text('Hi'))))],
+    content: [
+      {
+        type: 'taskList',
+        content: [{ type: 'taskItem', attrs: { checked: true }, content: [p(text('Hi'))] }],
+      },
+    ],
+    isNative: true,
   },
-  toggle: { text: HI, content: [bullets(item(p(text('Hi'))))] },
-  callout: { text: HI, props: { icon: '💡' }, content: [quote(p(text('💡 '), text('Hi')))] },
+  toggle: { text: HI, content: [{ type: 'toggle', content: [p(text('Hi'))] }], isNative: true },
+  callout: {
+    text: HI,
+    props: { icon: '🔥' },
+    content: [{ type: 'callout', attrs: { icon: '🔥' }, content: [p(text('Hi'))] }],
+    isNative: true,
+  },
   equation: {
     props: { expression: 'e=mc^2' },
     content: [{ type: 'codeBlock', attrs: { language: null }, content: [text('e=mc^2')] }],
@@ -252,19 +336,25 @@ const CASES: Record<BlockType, Case> = {
     props: { cells: [[span('a')], [], [span('b', { italic: true })]] },
     content: [p(text('a'), text(' | '), text(' | '), text('b', { type: 'italic' }))],
   },
-  image: media('image'),
-  video: media('video'),
-  audio: media('audio'),
-  file: media('file'),
-  pdf: media('pdf'),
-  bookmark: address(),
-  embed: address(),
-  link_preview: address(),
-  child_page: titled(),
+  image: address({ type: 'image', attrs: { src: URL, alt: 'Cap' } }, true),
+  file: address(FILE, true),
+  video: address(FILE),
+  audio: address(FILE),
+  pdf: address(FILE),
+  bookmark: address(BOOKMARK, true),
+  embed: address(BOOKMARK),
+  link_preview: address(BOOKMARK),
+  child_page: {
+    props: { targetId: 'x', title: 'Sub', pageId: 'new' },
+    content: [{ type: 'childPage', attrs: { pageId: 'new', title: 'Sub' } }],
+    isNative: true,
+  },
   child_database: titled(),
   link_to_page: { props: { targetId: 'x' }, content: [p(text('[link_to_page]'))] },
-  table: named('table'),
-  columns: named('columns'),
+  // With their own text, which Notion never sends. What is inside them has its own tests.
+  table: { text: HI, content: [p(text('Hi')), table([cell()])], isNative: true },
+  columns: { text: HI, content: [p(text('Hi')), columns([p()])], isNative: true },
+  // Outside of its parent.
   column: named('column'),
   synced_block: named('synced_block'),
   template: named('template'),
@@ -295,11 +385,28 @@ describe('blocksToEditorDocument block types', () => {
   });
 
   it.each<[string, BlockType, MappedBlockProps, unknown]>([
-    ['an open task', 'task', { checked: false }, bullets(item(p(text('[ ] '))))],
-    ['a callout without an icon', 'callout', {}, quote(p())],
+    ['a toggle without text', 'toggle', {}, { type: 'toggle', content: [p()] }],
+    [
+      'a callout without an icon',
+      'callout',
+      {},
+      { type: 'callout', attrs: { icon: '' }, content: [p()] },
+    ],
+    [
+      'an image without a caption',
+      'image',
+      { url: URL },
+      { type: 'image', attrs: { src: URL, alt: null } },
+    ],
+    ['a file without a URL', 'file', { caption: CAPTION }, p(text('[file]'), ...CAP)],
     ['an image without a URL', 'image', { caption: CAPTION }, p(text('[image]'), ...CAP)],
-    ['a bookmark without a caption', 'bookmark', { url: URL }, p(text(URL, LINK))],
-    ['a page without a title', 'child_page', { title: '' }, p(text('[child_page]'))],
+    [
+      'a page that is not known, without its ID of Notion',
+      'child_page',
+      { title: '', targetId: 'x' },
+      { type: 'childPage', attrs: { pageId: null, title: null } },
+    ],
+    ['a table without rows', 'table', { hasColumnHeader: true }, table([header()])],
     ['code without a language', 'code', {}, { type: 'codeBlock', attrs: { language: null } }],
   ])('builds %s', (_label, type, props, expected) => {
     expect(contentOf([block('b1', type, null, { text: [], props })])).toEqual([expected]);
@@ -355,11 +462,27 @@ describe('blocksToEditorDocument text', () => {
     expect(reasonsOf(blocks)).toEqual(['b1: formatting', 'b3: no_editor_node']);
   });
 
-  it('reports a color', () => {
-    const spans = [span('a', { color: 'red' }), span('b', { color: 'blue_background' })];
-    expect(reasonsOf([block('b1', 'paragraph', null, { text: spans })])).toEqual([
-      'b1: formatting',
-    ]);
+  it.each(COLOR_NAMES.flatMap((name) => [name, `${name}_background`]))('keeps %s', (color) => {
+    const blocks = [block('b1', 'paragraph', null, { text: [span('a', { color, bold: true })] })];
+    const mark = { type: 'color', attrs: { color } };
+    expect(contentOf(blocks)).toEqual([p(text('a', { type: 'bold' }, mark))]);
+    expect(reasonsOf(blocks)).toEqual([]);
+  });
+
+  it('reports a color that is unknown, next to code, in code or in a caption', () => {
+    const red = [span('a', { color: 'red' })];
+    const blocks = [
+      block('b1', 'paragraph', null, { text: [span('a', { color: 'mauve' })] }),
+      block('b2', 'paragraph', null, { text: [span('a', { color: 'red', code: true })] }),
+      block('b3', 'code', null, { text: red }),
+      block('b4', 'image', null, { text: [], props: { url: URL, caption: red } }),
+      block('b5', 'file', null, {
+        text: [],
+        props: { url: URL, caption: [span('a', { code: true })] },
+      }),
+    ];
+    expect(contentOf(blocks).slice(0, 2)).toEqual([p(text('a')), p(text('a', { type: 'code' }))]);
+    expect(reasonsOf(blocks)).toEqual(blocks.map(({ id }) => `${id}: formatting`));
   });
 
   it('shows the text of an unsafe URL without a link and reports it', () => {
@@ -393,7 +516,7 @@ describe('blocksToEditorDocument tree', () => {
     expect(contentOf(blocks)).toEqual([
       bullets(li('a'), li('b')),
       { type: 'orderedList', content: [li('1')] },
-      bullets(li('c')),
+      { type: 'toggle', content: [p(text('c'))] },
       bullets(li('d')),
       p(text('x')),
       bullets(li('e')),
@@ -403,7 +526,7 @@ describe('blocksToEditorDocument tree', () => {
     ]);
   });
 
-  it.each(['bulleted_list_item', 'numbered_list_item', 'task', 'toggle'] as const)(
+  it.each(['bulleted_list_item', 'numbered_list_item', 'task'] as const)(
     'puts children inside a %s and continues its list after them',
     (type) => {
       const blocks = [
@@ -415,46 +538,112 @@ describe('blocksToEditorDocument tree', () => {
       ];
       const [list, ...rest] = build(blocks).document.content;
       expect(rest).toEqual([]);
+      const inA = [{ type: 'heading' }, bullets(item(p(text('a2')), quote(p(text('a21')))))];
       expect(list).toMatchObject({
-        content: [
-          item(
-            { type: 'paragraph' },
-            { type: 'heading' },
-            bullets(item(p(text('a2')), quote(p(text('a21'))))),
-          ),
-          item({ type: 'paragraph' }),
-        ],
+        content: [{ content: [{ type: 'paragraph' }, ...inA] }, { content: [p(text('b'))] }],
       });
     },
   );
 
-  it.each(['quote', 'callout'] as const)('puts children inside a %s', (type) => {
+  it.each([
+    ['quote', { type: 'blockquote' }],
+    ['callout', { type: 'callout', attrs: { icon: '' } }],
+    ['toggle', { type: 'toggle' }],
+  ] as const)('puts children inside a %s', (type, node) => {
     const blocks = [block('a', type), block('b', 'paragraph', 'a'), block('c')];
-    expect(contentOf(blocks)).toEqual([quote(p(text('a')), p(text('b'))), p(text('c'))]);
+    const content = [p(text('a')), p(text('b'))];
+    expect(contentOf(blocks)).toEqual([{ ...node, content }, p(text('c'))]);
+    expect(reasonsOf(blocks)).toEqual([]);
+  });
+
+  it('makes a heading that is a toggle the title of a toggle', () => {
+    const props = { isToggleable: true } as const;
+    const blocks = [block('h', 'heading2', null, { props }), block('a', 'divider', 'h', NOTHING)];
+    const title = { type: 'heading', attrs: { level: 2 }, content: [text('h')] };
+    expect(contentOf(blocks)).toEqual([
+      { type: 'toggle', content: [title, { type: 'horizontalRule' }] },
+    ]);
+    expect(reasonsOf(blocks)).toEqual([]);
+  });
+
+  it('fills short rows and marks the headers of a table', () => {
+    const row = (id: string, ...cells: string[]): MappedBlock =>
+      block(id, 'table_row', 't', {
+        text: [],
+        props: { cells: cells.map((name) => [span(name)]) },
+      });
+    const rows = [row('r1', 'a'), row('r2'), row('r3', 'b', 'c', 'd')];
+    const build3 = (props: MappedBlockProps) => [
+      block('t', 'table', null, { text: [], props }),
+      ...rows,
+    ];
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((name) => text(name));
+
+    expect(contentOf(build3({}))).toEqual([
+      table([cell(a), cell(), cell()], [cell(), cell(), cell()], [cell(b), cell(c), cell(d)]),
+    ]);
+    expect(contentOf(build3({ hasColumnHeader: true, hasRowHeader: true }))).toEqual([
+      table(
+        [header(a), header(), header()],
+        [header(), cell(), cell()],
+        [header(b), cell(c), cell(d)],
+      ),
+    ]);
+    expect(reasonsOf(build3({}))).toEqual([]);
+  });
+
+  it('puts blocks into columns and fills an empty column', () => {
+    const blocks = [
+      block('cs', 'columns', null, NOTHING),
+      block('c1', 'column', 'cs', NOTHING),
+      block('a', BULLET, 'c1'),
+      block('inner', 'columns', 'c1', NOTHING),
+      block('c2', 'column', 'cs', NOTHING),
+    ];
+    expect(contentOf(blocks)).toEqual([
+      columns([bullets(item(p(text('a')))), columns([p()])], [p()]),
+    ]);
+    expect(reasonsOf(blocks)).toEqual([]);
+  });
+
+  it('places what the schema forbids in a table or in columns after it and reports it', () => {
+    const cells = { text: [], props: { cells: [[span('1')]] } };
+    const blocks = [
+      block('t', 'table', null, NOTHING),
+      block('r1', 'table_row', 't', cells),
+      block('q', 'quote', 'r1'),
+      block('t2', 'table', 't', NOTHING),
+      block('r2', 'table_row', 't', cells),
+      block('cs', 'columns', null, NOTHING),
+      block('x', 'paragraph', 'cs'),
+      block('c', 'column', 'cs'),
+      block('c2', 'column', 'c'),
+    ];
+    const one = cell(text('1'));
+    expect(contentOf(blocks)).toEqual([
+      ...[table([one], [one]), quote(p(text('q'))), table([cell()])],
+      ...[columns([p(text('c')), p(text('[column]'), text(' '), text('c2'))]), p(text('x'))],
+    ]);
+    expect(reasonsOf(blocks)).toEqual([
+      ...['t: nesting', 'r1: nesting', 'cs: nesting', 'c2: no_editor_node'],
+    ]);
   });
 
   it('puts the children of any other block after it and reports lost nesting', () => {
-    const toggle = { props: { isToggleable: true } } as const;
     const blocks = [
       block('a'),
       block('b', 'paragraph', 'a'),
       block('c', 'paragraph', 'b'),
-      block('h', 'heading1', null, toggle),
+      block('h', 'heading1'),
       block('d', 'paragraph', 'h'),
-      block('t', 'table', null, { text: [] }),
-      block('r', 'table_row', 't'),
+      block('i', 'image', null, { props: { url: URL } }),
+      block('e', 'paragraph', 'i'),
     ];
-    const { document, simplified } = build(blocks);
     const h = { type: 'heading', attrs: { level: 1 }, content: [text('h')] };
+    const image = { type: 'image', attrs: { src: URL, alt: 'i' } };
     const before = [p(text('a')), p(text('b')), p(text('c')), h, p(text('d'))];
-    expect(document.content).toEqual([...before, p(text('[table]')), p(text('r'))]);
-    expect(simplified).toEqual([
-      { id: 'a', type: 'paragraph', reason: 'nesting' },
-      { id: 'b', type: 'paragraph', reason: 'nesting' },
-      { id: 'h', type: 'heading1', reason: 'toggle_heading' },
-      { id: 't', type: 'table', reason: 'no_editor_node' },
-      { id: 'r', type: 'table_row', reason: 'no_editor_node' },
-    ]);
+    expect(contentOf(blocks)).toEqual([...before, image, p(text('e'))]);
+    expect(reasonsOf(blocks)).toEqual(['a', 'b', 'h', 'i'].map((id) => `${id}: nesting`));
   });
 
   it('places a block without its parent at the top level, at its position in the list', () => {
@@ -561,17 +750,216 @@ describe('blocksToEditorDocument tree', () => {
         type: 'doc',
         content: [
           { type: 'heading', attrs: { level: 1 }, content: [text('Plan')] },
-          bullets(item(p(text('[x] '), text('Ship')), p(text('Soon')))),
-          p(text('[Sub]')),
+          {
+            type: 'taskList',
+            content: [
+              {
+                type: 'taskItem',
+                attrs: { checked: true },
+                content: [p(text('Ship')), p(text('Soon'))],
+              },
+            ],
+          },
+          { type: 'childPage', attrs: { pageId: null, title: 'Sub' } },
           p(text('[unsupported]')),
         ],
       },
-      simplified: [
-        { id: 't', type: 'task', reason: 'no_editor_node' },
-        { id: 'c', type: 'child_page', reason: 'no_editor_node' },
-        { id: 'u', type: 'unsupported', reason: 'no_editor_node' },
-      ],
+      simplified: [{ id: 'u', type: 'unsupported', reason: 'no_editor_node' }],
     });
+  });
+});
+
+describe('blocksToEditorDocument and the editor', () => {
+  const RICH = [
+    span('a', { bold: true, color: 'red' }),
+    span('b', { underline: true }, URL),
+    span('\n'),
+    span('c', { code: true }),
+  ];
+  const PLAIN_CAPTION = { url: URL, caption: HI };
+
+  /** What `documentToBlocks` must return for a block that is not an exception. */
+  function readBack({ type, text: own, props }: MappedBlock, children: MarkdownBlock[]) {
+    const { caption = [], url = '', cells = [], title = '' } = props;
+    const { checked = false, language = '', icon = '' } = props;
+    const blocks: Partial<Record<BlockType, MarkdownBlock>> = {
+      divider: { type },
+      image: { type, text: caption, url },
+      file: { type, text: caption, url },
+      bookmark: { type, text: caption, url, children },
+      child_page: { type, text: [span(title)] },
+      table: { type, children },
+      table_row: { type, cells },
+      columns: { type, children },
+      column: { type, children },
+      code: { type, text: own, language },
+      task: { type, text: own, checked, children },
+      callout: { type, text: own, icon, children },
+    };
+    const isLine = type === 'paragraph' || type.startsWith('heading');
+    return blocks[type] ?? { type, text: own, ...(isLine ? {} : { children }) };
+  }
+
+  const SAMPLES: readonly MappedBlock[] = [
+    ...(['paragraph', 'heading1', 'heading2', 'heading3', 'heading4'] as const).map((type) =>
+      block(type, type, null, { text: RICH }),
+    ),
+    ...(['bulleted_list_item', 'numbered_list_item', 'quote', 'toggle'] as const).map((type) =>
+      block(type, type, null, { text: RICH }),
+    ),
+    block('task', 'task', null, { text: RICH, props: { checked: true } }),
+    block('open task', 'task', 'task', { text: HI, props: { checked: false } }),
+    block('callout', 'callout', null, { text: RICH, props: { icon: '🔥' } }),
+    block('in callout', 'numbered_list_item', 'callout', { text: HI }),
+    block('code', 'code', null, { text: [span('a\nb')], props: { language: 'c++' } }),
+    block('divider', 'divider', null, NOTHING),
+    ...(['image', 'file', 'bookmark'] as const).map((type) =>
+      block(type, type, null, { text: [], props: PLAIN_CAPTION }),
+    ),
+    block('child_page', 'child_page', null, { text: [], props: { title: 'Sub' } }),
+    block('table', 'table', null, NOTHING),
+    block('row 1', 'table_row', 'table', { text: [], props: { cells: [RICH, []] } }),
+    block('row 2', 'table_row', 'table', { text: [], props: { cells: [HI, RICH] } }),
+    block('columns', 'columns', null, NOTHING),
+    block('column', 'column', 'columns', NOTHING),
+    block('in column', 'toggle', 'column', { text: RICH }),
+    block('in toggle', 'paragraph', 'in column', { text: HI }),
+  ];
+
+  it('gives the same blocks for every type that both know', () => {
+    const children = new Map<string | null, MarkdownBlock[]>([[null, []]]);
+    for (const sample of SAMPLES) {
+      const own: MarkdownBlock[] = [];
+      children.set(sample.id, own);
+      children.get(sample.parentId)?.push(readBack(sample, own));
+    }
+    const { document, simplified } = build(SAMPLES);
+    expect(documentToBlocks(document).blocks).toEqual(children.get(null));
+    expect(simplified).toEqual([]);
+  });
+
+  it('gives another type only for the exceptions in the comment', () => {
+    const known = new Set(SAMPLES.map(({ type }) => type));
+    const others = BLOCK_TYPES.filter((type) => !known.has(type)).map((type) => {
+      const { text: own = [], props = {} } = CASES[type];
+      const [first] = documentToBlocks(
+        build([block('b1', type, null, { text: own, props })]).document,
+      ).blocks;
+      return `${type}: ${first?.type}`;
+    });
+    expect(others.sort()).toEqual(
+      [
+        ...['embed: bookmark', 'link_preview: bookmark'],
+        ...['video: file', 'audio: file', 'pdf: file', 'equation: code'],
+        ...['table_of_contents', 'breadcrumb', 'child_database', 'link_to_page', 'template'].map(
+          (type) => `${type}: paragraph`,
+        ),
+        ...['tabs', 'tab', 'meeting_notes', 'unsupported', 'synced_block'].map(
+          (type) => `${type}: paragraph`,
+        ),
+      ].sort(),
+    );
+  });
+
+  const read = (name: string): string =>
+    readFileSync(
+      new globalThis.URL(`../../../apps/web/src/editor/${name}`, import.meta.url),
+      'utf8',
+    );
+  const schema = read('schema.ts');
+  const definitions = [
+    'planned-blocks.ts',
+    'container-blocks.ts',
+    'media-blocks.ts',
+    'color-mark.ts',
+  ]
+    .map(read)
+    .join('\nexport const ');
+
+  /** Attributes from the packages of TipTap, and what adds them to the schema. */
+  const TIPTAP = new Map([
+    ['heading.level', 'StarterKit.configure('],
+    ['link.href', 'StarterKit.configure('],
+    ['codeBlock.language', 'CodeBlockWithLanguage,'],
+    ['taskItem.checked', 'TaskItem.configure('],
+  ]);
+
+  function between(value: string, start: string, end: string): string {
+    const from = value.indexOf(start);
+    return from < 0 ? '' : (value.slice(from + start.length).split(end)[0] ?? '');
+  }
+
+  function isInSchema(list: 'NODE_NAMES' | 'MARK_NAMES', name: string): boolean {
+    return between(schema, `export const ${list} = [`, ']').includes(`'${name}',`);
+  }
+
+  function hasAttribute(type: string, name: string): boolean {
+    const extension = TIPTAP.get(`${type}.${name}`);
+    if (extension !== undefined) {
+      return between(schema, 'documentExtensions: Extensions = [', '\n];').includes(extension);
+    }
+    const definition = between(definitions, `name: '${type}',`, '\nexport const ');
+    const stored = between(definition, 'attributes: [', ']').includes(`'${name}'`);
+    return (
+      stored ||
+      between(definition, 'addAttributes: () => ({', '  renderHTML').includes(`${name}: {`)
+    );
+  }
+
+  it('writes only nodes, marks and attributes that the schema of the web app has', () => {
+    const all = BLOCK_TYPES.map((type) =>
+      block(type, type, null, { text: CASES[type].text ?? [], props: CASES[type].props ?? {} }),
+    );
+    const nodes = new Set<string>();
+    const marks = new Set<string>();
+    const attributes = new Set<string>();
+    const note = (names: Set<string>, value: unknown): void => {
+      const { type, attrs } = isObject(value) ? value : {};
+      names.add(String(type));
+      Object.keys(isObject(attrs) ? attrs : {}).forEach((name) =>
+        attributes.add(`${String(type)}.${name}`),
+      );
+    };
+    const everyFormat = { bold: true, italic: true, strikethrough: true, underline: true };
+    const texts = [span('a\n', { ...everyFormat, color: 'red' }, URL), span('b', { code: true })];
+    const rows = [
+      block('t', 'table', null, { text: [], props: { hasColumnHeader: true } }),
+      block('r', 'table_row', 't', NOTHING),
+      block('s', 'table_row', 't', NOTHING),
+    ];
+    const stack: unknown[] = [
+      build([...all, ...rows, block('x', 'paragraph', null, { text: texts })]).document,
+    ];
+    for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+      note(nodes, node);
+      if (isObject(node)) {
+        stack.push(...(Array.isArray(node['content']) ? node['content'] : []));
+        (Array.isArray(node['marks']) ? node['marks'] : []).forEach((mark) => note(marks, mark));
+      }
+    }
+
+    // Everything that the checker knows was written, so nothing is left out here.
+    expect([...nodes].sort()).toEqual([...RULES.keys(), ...LEAVES, 'text'].sort());
+    expect([...marks].sort()).toEqual([...MARKS].sort());
+    expect([...nodes].filter((name) => !isInSchema('NODE_NAMES', name))).toEqual([]);
+    expect([...marks].filter((name) => !isInSchema('MARK_NAMES', name))).toEqual([]);
+    const known = [...ATTRIBUTES].flatMap(([type, checks]) =>
+      Object.keys(checks).map((name) => `${String(type)}.${name}`),
+    );
+    expect([...attributes].sort()).toEqual(known.sort());
+    const missing = known.filter((name) => {
+      const [type = '', attribute = ''] = name.split('.');
+      return !hasAttribute(type, attribute);
+    });
+    expect(missing).toEqual([]);
+  });
+
+  it('notices a node, a mark and an attribute that the schema does not have', () => {
+    expect(isInSchema('NODE_NAMES', 'video')).toBe(false);
+    expect(isInSchema('MARK_NAMES', 'highlight')).toBe(false);
+    expect(hasAttribute('image', 'width')).toBe(false);
+    expect(hasAttribute('bookmark', 'name')).toBe(false);
+    expect(hasAttribute('callout', 'color')).toBe(false);
   });
 });
 
@@ -588,25 +976,37 @@ function randomBlocks(seed: number): MappedBlock[] {
   const next = randomSource(seed);
   const spans = (value: string): RichTextSpan[] => {
     const flags = { bold: next(3) === 0, italic: next(4) === 0, code: next(3) === 0 };
+    const color = ['default', 'red', 'blue_background', 'mauve'][next(4)] ?? 'default';
     const link = next(4) === 0 ? URL : null;
-    return next(5) === 0 ? [span('')] : [span(value, flags, link), span(next(3) === 0 ? '\n' : '')];
+    return next(5) === 0
+      ? [span('')]
+      : [span(value, { ...flags, color }, link), span(next(3) === 0 ? '\n' : '')];
   };
   const count = next(40);
+  let last: BlockType = 'paragraph';
   return Array.from({ length: count }, (_, index) => {
     const parent = next(count + 2);
     const props: MappedBlockProps = {
       checked: next(2) === 0,
-      cells: [spans(`<cell ${index}>`), []],
+      cells: [spans(`<cell ${index}>`), ...Array.from({ length: next(3) }, () => [])],
+      hasColumnHeader: next(2) === 0,
+      hasRowHeader: next(2) === 0,
+      title: next(2) === 0 ? '' : `<title ${index}>`,
+      ...(next(2) === 0 ? { isToggleable: true } : {}),
       caption: spans(`<caption ${index}>`),
       expression: next(2) === 0 ? '' : `<expression ${index}>`,
       ...(next(2) === 0 ? { url: URL } : {}),
     };
+    // Rows and columns would hardly ever be in a parent of their own.
+    const inside = last === 'table' ? 'table_row' : last === 'columns' ? 'column' : undefined;
+    const random = BLOCK_TYPES[next(BLOCK_TYPES.length)] ?? 'paragraph';
+    last = next(2) === 0 ? (inside ?? random) : random;
     return {
       // Some IDs repeat, some parents are missing, come later or form a cycle.
       id: `b${next(10) === 0 ? 0 : index}`,
       parentId: next(3) === 0 ? null : `b${next(4) === 0 ? parent : Math.max(index - 1, 0)}`,
       position: next(3),
-      type: BLOCK_TYPES[next(BLOCK_TYPES.length)] ?? 'paragraph',
+      type: last,
       text: spans(`<text ${index}>`),
       props,
     };
@@ -616,6 +1016,9 @@ function randomBlocks(seed: number): MappedBlock[] {
 const PROP_TEXT = new Map<BlockType, (props: MappedBlockProps) => readonly RichTextSpan[]>([
   ['table_row', ({ cells = [] }) => cells.flat()],
   ['equation', ({ expression = '' }) => [span(expression)]],
+  ...(['child_page', 'child_database', 'link_to_page'] as const).map(
+    (type) => [type, ({ title = '' }: MappedBlockProps) => [span(title)]] as const,
+  ),
   ...(['image', 'video', 'audio', 'file', 'pdf', 'bookmark', 'embed', 'link_preview'] as const).map(
     (type) => [type, ({ caption = [] }: MappedBlockProps) => caption] as const,
   ),
@@ -633,11 +1036,20 @@ describe('blocksToEditorDocument limits', () => {
       );
       const wrong = shown.filter((part) => part !== '' && all.split(part).length !== 2);
       expect(wrong, `list ${seed}`).toEqual([]);
-      const other = blocks.filter(({ type }) => CASES[type].isNative === undefined);
+      // Whether a row or a column has its node depends on its parent.
+      const isFixed = ({ type }: { type: BlockType }) => type !== 'table_row' && type !== 'column';
+      const other = blocks.filter(
+        ({ type, props }) =>
+          CASES[type].isNative === undefined ||
+          (['image', 'file', 'bookmark'].includes(type) && props.url === undefined),
+      );
       const reported = simplified.filter(({ reason }) => reason === 'no_editor_node');
-      const names = (list: readonly { id: string; type: string }[]): string[] =>
-        list.map(({ id, type }) => `${id} ${type}`).sort();
-      expect(names(reported)).toEqual(names(other));
+      const label = (list: readonly { id: string; type: BlockType }[]): string[] =>
+        list
+          .filter(isFixed)
+          .map(({ id, type }) => `${id} ${type}`)
+          .sort();
+      expect(label(reported)).toEqual(label(other));
       simplified.forEach(({ reason }) => seen.add(reason));
     }
     expect([...seen].sort()).toEqual(
@@ -661,7 +1073,35 @@ describe('blocksToEditorDocument limits', () => {
     expect(simplified).toEqual([]);
   }, 60_000);
 
-  it.each(['bulleted_list_item', 'quote', 'paragraph'] as const)(
+  it('builds 100,000 blocks in tables and columns', () => {
+    const TYPES = ['table', 'table_row', 'table_row', 'columns', 'column'] as const;
+    const blocks = Array.from({ length: 100_000 }, (_, index) => {
+      const place = index % 5;
+      const parent = place === 0 || place === 3 ? null : `b${index - (place === 2 ? 2 : 1)}`;
+      return block(`b${index}`, TYPES[place], parent);
+    });
+    const { document, simplified } = blocksToEditorDocument(blocks);
+    const { problems, text: all } = inspect(document);
+    expect(problems).toEqual([]);
+    expect(all).toHaveLength(blocks.reduce((sum, { id }) => sum + id.length, 0));
+    expect(simplified).toEqual([]);
+  }, 60_000);
+
+  it('builds 5,000 nested columns', () => {
+    const blocks = Array.from({ length: 5000 }, (_, index) =>
+      block(
+        `<${index}>`,
+        index % 2 === 0 ? 'columns' : 'column',
+        index === 0 ? null : `<${index - 1}>`,
+      ),
+    );
+    const { document, simplified } = blocksToEditorDocument(blocks);
+    expect(inspect(document)).toEqual({ problems: [], text: blocks.map(({ id }) => id).join('') });
+    expect(simplified).toEqual([]);
+  }, 60_000);
+
+  const NESTED = ['bulleted_list_item', 'task', 'toggle', 'callout', 'quote', 'table', 'paragraph'];
+  it.each(BLOCK_TYPES.filter((type) => NESTED.includes(type)))(
     'builds 5,000 nested blocks of the type %s, also as a cycle',
     (type) => {
       const blocks = Array.from({ length: 5000 }, (_, index) =>
@@ -681,6 +1121,8 @@ describe('blocksToEditorDocument limits', () => {
 });
 
 describe('the checker of this test', () => {
+  const color = (name: string) => ({ type: 'color', attrs: { color: name } });
+
   it.each<[string, unknown]>([
     ['an empty document', { type: 'doc', content: [] }],
     ['an empty text', { type: 'doc', content: [p(text(''))] }],
@@ -702,6 +1144,27 @@ describe('the checker of this test', () => {
       },
     ],
     ['text without a paragraph', { type: 'doc', content: [text('a')] }],
+    ['an unknown node', { type: 'doc', content: [{ type: 'video' }] }],
+    ['an unknown color', { type: 'doc', content: [p(text('a', color('mauve')))] }],
+    ['a table without rows', { type: 'doc', content: [table()] }],
+    ['a row without cells', { type: 'doc', content: [table([])] }],
+    ['rows of different length', { type: 'doc', content: [table([cell()], [cell(), cell()])] }],
+    [
+      'a row outside of a table',
+      { type: 'doc', content: [{ type: 'tableRow', content: [cell()] }] },
+    ],
+    ['a block in columns', { type: 'doc', content: [{ type: 'columns', content: [p()] }] }],
+    ['an empty column', { type: 'doc', content: [columns([])] }],
+    ['an empty toggle', { type: 'doc', content: [{ type: 'toggle', content: [] }] }],
+    ['a callout without an icon', { type: 'doc', content: [{ type: 'callout', content: [p()] }] }],
+    ['an extra attribute', { type: 'doc', content: [{ ...FILE, attrs: { url: URL, size: 1 } }] }],
+    [
+      'a task without its state',
+      {
+        type: 'doc',
+        content: [{ type: 'taskList', content: [{ type: 'taskItem', content: [p()] }] }],
+      },
+    ],
   ])('rejects %s', (_label, document) => {
     expect(inspect(document).problems).not.toEqual([]);
   });

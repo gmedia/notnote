@@ -12,6 +12,8 @@ const UUID_LENGTHS = [36, 32];
 export interface NewPageLink {
   readonly url: string;
   readonly title: string;
+  /** The ID of the new page. A database has none. */
+  readonly pageId?: string;
 }
 
 export interface PageLinkReplacement {
@@ -127,9 +129,12 @@ export function replacePageLinks(
       }
       uncounted += 1;
       const found = find(comparableId(targetId));
-      return found === undefined
-        ? texts
-        : { ...texts, url: found.url, title: props.title || found.title };
+      if (found === undefined) {
+        return texts;
+      }
+      const { url: newUrl, title, pageId } = found;
+      const newPage = type === 'child_page' && pageId !== undefined ? { pageId } : {};
+      return { ...texts, ...newPage, url: newUrl, title: props.title || title };
     }
     return texts;
   };

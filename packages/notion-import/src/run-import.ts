@@ -920,7 +920,7 @@ async function replaceLinks(run: Run): Promise<ReadonlyMap<string, NewPageLink>>
           'The target did not return an http or https URL',
         );
       }
-      newLinks.set(key, { url, title: object.title });
+      newLinks.set(key, { url, title: object.title, ...(pageId === null ? {} : { pageId }) });
     });
   }
 

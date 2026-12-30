@@ -33,6 +33,8 @@ export interface MappedBlockProps {
   readonly cells?: readonly (readonly RichTextSpan[])[];
   /** `link_to_page`, `child_page`, `child_database` and a copied `synced_block`: a Notion ID */
   readonly targetId?: string;
+  /** `child_page`: the ID of the new page. Only `runImport` sets it. */
+  readonly pageId?: string;
   /** `child_page` and `child_database` */
   readonly title?: string;
   /** Headings that are a toggle */
