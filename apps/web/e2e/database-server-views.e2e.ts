@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
+import { addRow, cellIn, editCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import {
   chooseWorkspace,
@@ -278,32 +279,28 @@ test('every reload after a change of a row or column uses the active view', asyn
   const [first = '', second = '', third = ''] = RANGE_NAMES;
 
   requests.length = 0;
-  await row(first).getByTestId('edit-row-button').click();
-  await control('Edit Score').fill('5');
-  await button('Save row changes').click();
+  await editCell(panel, cellIn(row(first), 'Score'), '5');
   await expect(titles.first()).toHaveText(second);
   await expect(row(first)).toHaveCount(0);
-  await expect(panel.getByTestId('edit-row-form')).toHaveCount(0);
+  await expect(panel.getByTestId('hidden-rows-notice')).toContainText(`"${first}"`);
 
   await row(second).getByTestId('delete-row-button').click();
   await button('Confirm delete row').click();
   await expect(titles.first()).toHaveText(third);
 
-  await control('Row Name').fill('Too high');
-  await control('Row Score').fill('999');
-  await button('Add row').click();
-  await expect(control('Row Name')).toHaveValue('');
+  await addRow(panel, 'Too high', new Map([['Score', '999']]));
   await expect.poll(() => requests.length).toBe(3);
-  await control('Row Name').fill('Added');
-  await control('Row Team').fill('Zero');
-  await control('Row Score').fill('240.5');
-  await button('Add row').click();
+  const added = new Map([
+    ['Team', 'Zero'],
+    ['Score', '240.5'],
+  ]);
+  await addRow(panel, 'Added', added);
   await expect(titles.first()).toHaveText('Added');
   await expect(row('Too high')).toHaveCount(0);
 
   await panel.getByTestId('add-existing-column-name').fill('Notes');
   await panel.getByTestId('add-existing-column-submit').click();
-  await expect(control('Row Notes')).toBeVisible();
+  await expect(panel.getByRole('columnheader', { name: 'Notes', exact: true })).toBeVisible();
   await expect.poll(() => requests.length).toBe(5);
   await expect(ui.loadMore).toBeEnabled();
   await ui.loadMore.click();
@@ -344,11 +341,7 @@ test('a view that the server refuses clears the rows after a row or column chang
   const message = 'The view "Range" cannot be shown: the server refused it: Unknown filterProp';
   await ui.applyRange();
   await setFilterProp('Gone');
-  await ui
-    .row(RANGE_NAMES[0] ?? '')
-    .getByTestId('edit-row-button')
-    .click();
-  await ui.button('Save row changes').click();
+  await editCell(ui.panel, cellIn(ui.row(RANGE_NAMES[0] ?? ''), 'Score'), '240.5');
   await ui.expectRefused(message);
   await expect(ui.panel.getByTestId('row-mutation-error')).toHaveText(
     `Row saved, but the table could not be reloaded: ${message}`,
@@ -374,11 +367,7 @@ test('a failed reload after an edit keeps the rows of the view', async ({ page }
     (url) => url.pathname === `${ui.range}/rows`,
     (route) => route.fulfill({ status: 503, json: { error: { code: 'x', message: 'Down' } } }),
   );
-  await ui
-    .row(RANGE_NAMES[0] ?? '')
-    .getByTestId('edit-row-button')
-    .click();
-  await ui.button('Save row changes').click();
+  await editCell(ui.panel, cellIn(ui.row(RANGE_NAMES[0] ?? ''), 'Score'), '240.5');
   await expect(ui.panel.getByTestId('row-mutation-error')).toContainText(
     'Row saved, but the table could not be reloaded: Down',
   );

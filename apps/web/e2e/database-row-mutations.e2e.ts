@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { cellIn, editCell, leaveRow, openCell, setCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import {
   chooseWorkspace,
@@ -157,13 +158,13 @@ test('database table edits and deletes rows from server truth and reports confli
   await expect(rowALocator).toHaveCount(1);
   await expect(rowBLocator).toHaveCount(1);
 
-  await panel.locator(`[data-testid="edit-row-button"][data-row-id="${rowA.id}"]`).click();
-  await expect(panel.getByTestId('edit-row-form')).toBeVisible();
-  await expect(panel.getByLabel('Edit Name')).toHaveValue('RowA');
-  await expect(panel.getByLabel('Edit Points')).toHaveValue('10');
-  await panel.getByLabel('Edit Points').fill('5');
-  await panel.getByRole('button', { name: 'Save row changes', exact: true }).click();
-  await expect(panel.getByTestId('edit-row-form')).toHaveCount(0);
+  const nameControl = await openCell(cellIn(rowALocator, 'Name'));
+  await expect(nameControl).toHaveValue('RowA');
+  await nameControl.press('Escape');
+  const pointsControl = await openCell(cellIn(rowALocator, 'Points'));
+  await expect(pointsControl).toHaveValue('10');
+  await pointsControl.press('Escape');
+  await editCell(panel, cellIn(rowALocator, 'Points'), '5');
   await expect(rowALocator.locator('td[data-column="Points"]')).toHaveText('5');
   await expect(panel.getByTestId('row-mutation-error')).toHaveCount(0);
 
@@ -278,19 +279,17 @@ test('a failed refetch after a saved edit or delete is reported next to the tabl
     },
   );
 
-  await rowALocator.getByTestId('edit-row-button').click();
-  await panel.getByLabel('Edit Points').fill('5');
-  await panel.getByTestId('save-row-edit-button').click();
+  await editCell(panel, pointsCell, '5');
   await expect(mutationError).toContainText('Row saved, but the table could not be reloaded');
-  await expect(panel.getByTestId('edit-row-form')).toBeVisible();
-  await expect(panel.getByTestId('save-row-edit-button')).toBeEnabled();
-  await expect(rowsTable.locator('tbody tr')).toHaveText(rowsBefore);
-  await expect(pointsCell).toHaveText('10');
+  await expect(rowsTable.locator('tbody tr')).toHaveText(
+    rowsBefore.map((text) => text.replace('10', '5')),
+  );
+  await expect(pointsCell).toHaveText('5');
   expect(findRowByTitle(parseRows(await apiGet(rowsPath)), 'RowA').values['Points']).toBe(5);
 
   failRowLists = false;
-  await panel.getByTestId('save-row-edit-button').click();
-  await expect(panel.getByTestId('edit-row-form')).toHaveCount(0);
+  await editCell(panel, pointsCell, '6');
+  await editCell(panel, pointsCell, '5');
   await expect(mutationError).toHaveCount(0);
   await expect(pointsCell).toHaveText('5');
   await expect(rowsTable.locator('tbody tr')).toHaveCount(2);
@@ -313,9 +312,7 @@ test('a failed refetch after a saved edit or delete is reported next to the tabl
   await expect(rowsTable).toContainText('RowB');
 });
 
-test('clearing a field is saved, or refused with an error when the server cannot clear it', async ({
-  page,
-}) => {
+test('clearing a cell removes its value, and an invalid value is not sent', async ({ page }) => {
   const runId = randomBytes(4).toString('hex');
   const workspaceName = `ws-row-clear-${runId}`;
   const workspace = await seedPost('/v1/workspaces', {
@@ -345,32 +342,29 @@ test('clearing a field is saved, or refused with an error when the server cannot
   const panel = page.locator('section[aria-label="Databases"]');
   await panel.locator('#database-select').selectOption(dsId);
   const tableRows = panel.locator('table[aria-label="Database rows"] tbody tr');
-  const mutationError = panel.getByTestId('row-mutation-error');
   await expect(tableRows).toHaveCount(1);
   await expect(tableRows).toContainText('old note');
-  const rowsBefore = await tableRows.allTextContents();
 
-  await panel.getByTestId('edit-row-button').click();
-  await panel.getByLabel('Edit Notes').fill('');
-  await panel.getByLabel('Edit Tags').fill('');
-  await panel.getByLabel('Edit Points').fill('');
-  await panel.getByTestId('save-row-edit-button').click();
-  await expect(mutationError).toHaveText('Row Points cannot be cleared; enter a value or cancel');
-  await expect(panel.getByTestId('edit-row-form')).toBeVisible();
-  await expect(tableRows).toHaveText(rowsBefore);
-
-  await panel.getByLabel('Edit Points').fill('7');
-  await panel.getByLabel('Edit Contact').fill('not-an-email');
-  await panel.getByTestId('save-row-edit-button').click();
-  await expect(mutationError).toContainText('Bad value: Contact');
-  await expect(panel.getByTestId('edit-row-form')).toBeVisible();
-  await expect(tableRows).toHaveText(rowsBefore);
+  const contact = await openCell(cellIn(tableRows, 'Contact'));
+  await contact.fill('not-an-email');
+  await contact.press('Enter');
+  await expect(panel.getByTestId('cell-error')).toHaveText('Row Contact must be an email address');
+  await expect(contact).toHaveValue('not-an-email');
   expect(findRowByTitle(parseRows(await apiGet(rowsPath)), 'RowA').values).toEqual(seeded);
+  await contact.fill('');
+  await contact.press('Enter');
+  await expect(contact).toHaveCount(0);
 
-  await panel.getByLabel('Edit Contact').fill('');
-  await panel.getByTestId('save-row-edit-button').click();
-  await expect(panel.getByTestId('edit-row-form')).toHaveCount(0);
-  await expect(mutationError).toHaveCount(0);
+  await setCell(cellIn(tableRows, 'Notes'), '');
+  const tags = await openCell(cellIn(tableRows, 'Tags'));
+  await tags.press('Backspace');
+  await tags.press('Backspace');
+  await tags.press('Enter');
+  await setCell(cellIn(tableRows, 'Points'), '');
+  await expect(cellIn(tableRows, 'Points')).toHaveText('');
+  await setCell(cellIn(tableRows, 'Points'), '7');
+  await leaveRow(panel);
+  await expect(panel.getByRole('alert')).toHaveCount(0);
 
   await page.reload();
   await selectWorkspace(page, wsId);
@@ -379,8 +373,6 @@ test('clearing a field is saved, or refused with an error when the server cannot
   await expect(tableRows.locator('td[data-column="Tags"]')).toHaveText('');
   expect(findRowByTitle(parseRows(await apiGet(rowsPath)), 'RowA').values).toEqual({
     Name: 'RowA',
-    Notes: '',
-    Tags: [],
     Points: 7,
   });
 });

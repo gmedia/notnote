@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
+import { addRow as addGridRow } from './database-cells.ts';
 import { pgAdminUrl } from './stack-config.ts';
 import {
   chooseWorkspace,
@@ -72,11 +73,9 @@ async function createDatabase(panel: Locator, title: string): Promise<string> {
 }
 
 async function addRow(panel: Locator, name: string, score: string): Promise<void> {
-  await panel.getByLabel('Row Name').fill(name);
-  await panel.getByLabel('Row Score').fill(score);
   const counted = nextCount(panel.page());
-  await panel.getByRole('button', { name: 'Add row', exact: true }).click();
-  await expect(panel.getByRole('cell', { name, exact: true })).toBeVisible();
+  await addGridRow(panel, name, new Map([['Score', score]]));
+  await expect(panel.getByRole('gridcell', { name, exact: true })).toBeVisible();
   await counted;
 }
 

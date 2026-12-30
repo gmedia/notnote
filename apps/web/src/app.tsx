@@ -214,14 +214,7 @@ export function App({ store }: { readonly store: ShellStore }) {
         <div className="nn-scroll" {...(isDrawerOpen ? { inert: true } : {})}>
           <PendingContentSaveAlert subject={subject} />
           <ShellAlerts state={state} isErrorInDialog={workspaceDialog !== null} />
-          {workspaceId !== null ? (
-            <LostDatabaseChangeAlert
-              key={`lost-change:${workspaceId}:${subject}`}
-              workspaceId={workspaceId}
-              subject={subject}
-              panelRestarts={state.accessEndings}
-            />
-          ) : null}
+          <LostDatabaseChangeAlert panelKey={panelScope} />
           {hasPage ? (
             <PageView
               store={store}

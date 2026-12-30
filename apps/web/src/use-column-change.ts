@@ -16,6 +16,8 @@ interface ColumnChangeOptions {
     dataSourceId: string,
     update: (database: DatabaseItemDto) => DatabaseItemDto,
   ) => void;
+  /** Waits for requests that still use the old name. New ones are locked already. */
+  readonly beforeChange: () => Promise<void>;
   /** Puts the change into everything that the panel shows for this scope. */
   readonly onApply: (change: ColumnChange) => void;
   /** Loads the rows on screen again and returns the message of a failure. */
@@ -37,6 +39,7 @@ export function useColumnChange(options: ColumnChangeOptions) {
   const run = async (requested: ColumnChange): Promise<ColumnChangeOutcome> => {
     const { client, dataSourceId, scopeKey, mountedRef, scopeRef, scopeEpochRef } = options;
     const epoch = scopeEpochRef.current;
+    await options.beforeChange();
     const result = await requestColumnChange(client, dataSourceId, requested);
     const { change, properties, error } = result;
     if (change === null) return result;

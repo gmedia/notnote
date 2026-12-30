@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { addRow, cellIn, editCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import {
   chooseWorkspace,
@@ -123,17 +124,10 @@ test('loads 200 rows, then all 205 once, and every new first load starts again',
   expect(allTitles.slice(0, 200)).toEqual(firstTitles);
   expect([...allTitles].sort()).toEqual(NAMES);
 
-  await panel.getByLabel('Row Name').fill('Item 206');
-  await panel.getByRole('button', { name: 'Add row', exact: true }).click();
-  await ui.expectFirstRows();
-  await loadMore.click();
+  await addRow(panel, 'Item 206');
   await ui.expectAllRows(206);
 
-  await bodyRows.last().getByTestId('edit-row-button').click();
-  await panel.getByLabel('Edit Name').fill('Renamed');
-  await panel.getByTestId('save-row-edit-button').click();
-  await ui.expectFirstRows();
-  await loadMore.click();
+  await editCell(panel, cellIn(bodyRows.last(), 'Name'), 'Renamed');
   await ui.expectAllRows(206);
   await expect(titles.last()).toHaveText('Renamed');
 
@@ -244,8 +238,7 @@ test('a failed reload after an edit keeps the rows and the button usable', async
     (url) => url.pathname.endsWith('/rows') && !url.searchParams.has('offset'),
     (route) => route.fulfill({ status: 503, json: { error: { code: 'x', message: 'Down' } } }),
   );
-  await bodyRows.first().getByTestId('edit-row-button').click();
-  await panel.getByTestId('save-row-edit-button').click();
+  await editCell(panel, cellIn(bodyRows.first(), 'Name'), 'Changed');
   await expect(mutationError).toContainText('Row saved, but the table could not be reloaded');
   await ui.expectFirstRows();
   await loadMore.click();

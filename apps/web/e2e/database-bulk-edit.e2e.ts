@@ -454,7 +454,7 @@ for (const target of ['database', 'workspace', 'user'] as const) {
       await expect(ui.count).toHaveText('0');
       await expect(ui.status).toHaveText('');
       await expect(ui.panel.getByRole('alert')).toHaveCount(0);
-      await expect(ui.button('Add row')).toBeEnabled();
+      await expect(ui.button('New')).toBeEnabled();
     };
     await expectEmpty();
     const late = page.waitForResponse('**/bulk-rows/delete');

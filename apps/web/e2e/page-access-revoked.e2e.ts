@@ -280,15 +280,17 @@ test('a row that could not be saved is reported although the database panel rest
   await signInAsBob(page, workspace);
   await openDatabases(page);
   await page.locator('#database-select').selectOption(dataSourceId);
-  const draft = page.getByLabel('Row Name', { exact: true });
-  await draft.fill('Unsaved row');
-  await page.getByRole('button', { name: 'Add row', exact: true }).click();
+  // The panel is hidden while a page is shown.
+  const newRow = page.getByRole('button', { name: 'New', exact: true, includeHidden: true });
+  await newRow.click();
+  await expect(newRow).toBeDisabled();
   await page.locator(`#treeitem-${pageId}`).click();
   await expect(editorOf(page)).toBeVisible();
 
   await workspace.setBobsLevel(`pages/${pageId}`, 'none');
   await expect(page.locator('[data-state="page-access-ended"]')).toBeVisible();
-  await expect(draft).toHaveValue('');
+  await expect(newRow).toBeEnabled();
+  await expect(page.getByTestId('db-rows-count')).toHaveText('0');
   const alert = page.getByTestId('lost-database-change-alert');
   await expect(alert).toHaveCount(0);
   failSave();
@@ -298,8 +300,7 @@ test('a row that could not be saved is reported although the database panel rest
 
   // The panel shows failures of its own changes itself.
   await page.locator(`[data-data-source-id="${dataSourceId}"]`).click();
-  await draft.fill('Unsaved row');
-  await page.getByRole('button', { name: 'Add row', exact: true }).click();
+  await newRow.click();
   await expect(page.getByTestId('db-error')).toHaveText('Down');
   await expect(alert).toHaveCount(0);
 });

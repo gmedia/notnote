@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
+import { addRow, cellIn, editCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import { chooseWorkspace, openDatabases, switchStubUser } from './shell-helpers.ts';
 
@@ -351,21 +352,20 @@ test('reloads after a change of a row or column use the active lines', async ({ 
   const [first = '', second = '', third = ''] = RANGE_NAMES;
   const row = (name: string) => panel.locator('tbody tr').filter({ hasText: name });
   await ui.applyRange();
-  await row(first).getByTestId('edit-row-button').click();
-  await control('Edit Score').fill('5');
-  await button('Save row changes').click();
+  await editCell(panel, cellIn(row(first), 'Score'), '5');
   await expect(titles.first()).toHaveText(second);
   await row(second).getByTestId('delete-row-button').click();
   await button('Confirm delete row').click();
   await expect(titles.first()).toHaveText(third);
-  await control('Row Name').fill('Added');
-  await control('Row Team').fill('Zero');
-  await control('Row Score').fill('240.5');
-  await button('Add row').click();
+  const added = new Map([
+    ['Team', 'Zero'],
+    ['Score', '240.5'],
+  ]);
+  await addRow(panel, 'Added', added);
   await expect(titles.first()).toHaveText('Added');
   await panel.getByTestId('add-existing-column-name').fill('Notes');
   await panel.getByTestId('add-existing-column-submit').click();
-  await expect(control('Row Notes')).toBeVisible();
+  await expect(panel.getByRole('columnheader', { name: 'Notes', exact: true })).toBeVisible();
   await expect.poll(() => queries.length).toBe(5);
   expect(queries).toEqual(Array(5).fill(query(RANGE)));
 
@@ -402,7 +402,7 @@ test('reloads after a change of a row or column use the active lines', async ({ 
   await control('Column to change').selectOption('Due');
   await button('Delete column').click();
   await button('Confirm delete column').click();
-  await expect(control('Row Due')).toHaveCount(0);
+  await expect(panel.getByRole('columnheader', { name: 'Due', exact: true })).toHaveCount(0);
   await expect.poll(() => queries.length).toBe(4);
   expect(queries.at(-1)).toEqual(query(left));
   await expect(ui.sortLines).toHaveCount(1);

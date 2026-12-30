@@ -24,6 +24,11 @@ export class DatabaseChanges {
     return () => void this.listeners.delete(listener);
   }
 
+  /** Reports text that was typed but never sent. The number is older than that of every change. */
+  lose(scope: ChangeScope): void {
+    for (const listener of [...this.listeners]) listener({ ...scope, id: 0 });
+  }
+
   async watch<T>(scope: ChangeScope, change: () => Promise<T>): Promise<T> {
     this.newestId += 1;
     const failed: FailedChange = { ...scope, id: this.newestId };

@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { addRow } from './database-cells.ts';
 import { pgAdminUrl } from './stack-config.ts';
 import {
   chooseWorkspace,
@@ -108,13 +109,11 @@ test('add a column to an existing database, use it, and keep it after reload', a
   const table = panel.locator('table[aria-label="Database rows"]');
   const select = panel.locator('#database-select');
   const count = panel.getByTestId('db-rows-count');
-  const addRow = panel.getByRole('button', { name: 'Add row', exact: true });
   const column = addColumnUi(panel);
 
   const otherDs = await createDbUi(panel, 'Other', '', '');
   const dsId = await createDbUi(panel, 'Tasks', 'Notes', 'Score');
-  await panel.getByLabel('Row Name').fill('First row');
-  await addRow.click();
+  await addRow(panel, 'First row');
   await expect(count).toHaveText('1');
   await expect(column.header('NewStatusCol')).toHaveCount(0);
   await expect(column.type.locator('option[value="status"]')).toHaveCount(1);
@@ -125,14 +124,12 @@ test('add a column to an existing database, use it, and keep it after reload', a
   await column.type.selectOption('status');
   await column.submit.click();
   await expect(column.header('NewStatusCol')).toBeVisible();
-  await expect(panel.getByLabel('Row NewStatusCol')).toBeVisible();
+  await expect(cellOf(table, 'First row', 'NewStatusCol')).toBeVisible();
   await expect(column.name).toHaveValue('');
   await expect(column.error).toHaveCount(0);
   await expect(count).toHaveText('1');
 
-  await panel.getByLabel('Row Name').fill('Second row');
-  await panel.getByLabel('Row NewStatusCol').fill('ActiveVal');
-  await addRow.click();
+  await addRow(panel, 'Second row', new Map([['NewStatusCol', 'ActiveVal']]));
   await expect(count).toHaveText('2');
   await expect(cellOf(table, 'Second row', 'NewStatusCol')).toHaveText('ActiveVal');
   await expect(cellOf(table, 'First row', 'NewStatusCol')).toHaveText('');
@@ -141,7 +138,7 @@ test('add a column to an existing database, use it, and keep it after reload', a
   await selectWorkspace(page, wsId);
   await expect(select).toHaveValue(dsId);
   await expect(column.header('NewStatusCol')).toBeVisible();
-  await expect(panel.getByLabel('Row NewStatusCol')).toBeVisible();
+  await expect(cellOf(table, 'First row', 'NewStatusCol')).toBeVisible();
   await expect(cellOf(table, 'Second row', 'NewStatusCol')).toHaveText('ActiveVal');
 
   await column.name.fill('NewStatusCol');
@@ -163,14 +160,11 @@ test('server conflicts, filters, and multi_select on added columns', async ({ pa
   const panel = page.locator('section[aria-label="Databases"]');
   const table = panel.locator('table[aria-label="Database rows"]');
   const count = panel.getByTestId('db-rows-count');
-  const addRow = panel.getByRole('button', { name: 'Add row', exact: true });
   const apply = panel.getByRole('button', { name: 'Apply filter and sort', exact: true });
   const column = addColumnUi(panel);
   const dsId = await createDbUi(panel, 'Tasks', 'Notes', '');
   for (const title of ['Keep me', 'Hide me']) {
-    await panel.getByLabel('Row Name').fill(title);
-    await panel.getByLabel('Row Notes').fill(title);
-    await addRow.click();
+    await addRow(panel, title, new Map([['Notes', title]]));
     await expect(table).toContainText(title);
   }
 
@@ -204,9 +198,7 @@ test('server conflicts, filters, and multi_select on added columns', async ({ pa
   await panel.getByLabel('Filter property').selectOption('');
   await apply.click();
   await expect(count).toHaveText('2');
-  await panel.getByLabel('Row Name').fill('Tagged');
-  await panel.getByLabel('Row Tags').fill('red, blue, red,');
-  await addRow.click();
+  await addRow(panel, 'Tagged', new Map([['Tags', ['red', 'blue']]]));
   await expect(count).toHaveText('3');
   await expect(cellOf(table, 'Tagged', 'Tags')).toHaveText('red, blue');
   await expect(panel.getByLabel('Filter property').locator('option[value="Tags"]')).toHaveCount(1);
@@ -236,8 +228,7 @@ test('a slow add-column response does not leak onto another database', async ({ 
   const column = addColumnUi(panel);
   const dsB = await createDbUi(panel, 'B', '', '');
   const dsA = await createDbUi(panel, 'A', '', '');
-  await panel.getByLabel('Row Name').fill('Only in A');
-  await panel.getByRole('button', { name: 'Add row', exact: true }).click();
+  await addRow(panel, 'Only in A');
   await expect(count).toHaveText('1');
 
   const gates: Array<() => void> = [];
