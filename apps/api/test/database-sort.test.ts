@@ -35,7 +35,14 @@ async function seeded(properties: CreateDatabasePropertyInput[], items: readonly
 
 describe('sorting by a single-value type', () => {
   it('has a case for every type with stored values except multi_select', () => {
-    const other = ['multi_select', 'created_time', 'last_edited_time', 'relation', 'rollup'];
+    const other = [
+      'multi_select',
+      'created_time',
+      'last_edited_time',
+      'relation',
+      'rollup',
+      'formula',
+    ];
     expect(SORT_CASES.map((c) => c.type).sort()).toEqual(
       DATABASE_PROPERTY_TYPES.filter((type) => !other.includes(type)).sort(),
     );
