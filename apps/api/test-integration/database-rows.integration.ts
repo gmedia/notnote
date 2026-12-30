@@ -5,6 +5,7 @@ import test from 'node:test';
 import { applyMigrations, withWorkspaceTransaction } from '@notnote/db-engine';
 import { buildListRowsSql } from '../dist/database-rows.js';
 import { DATA_SOURCE_ID_SQL } from '../dist/postgres-database-rows-store.js';
+import { ROLLUPS_SQL } from '../dist/postgres-rollups.js';
 const WS_SQL = 'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)';
 const MEM_SQL = 'INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)';
 const CNT = 'SELECT count(*)::int AS c FROM ';
@@ -35,6 +36,12 @@ import {
   RELATION_ROWS,
   badLinks,
 } from '../test/relation-cases.ts';
+import {
+  ROLLUP_BAD_CONFIGS,
+  ROLLUP_CASES,
+  ROLLUP_TARGETS,
+  ROLLUP_TARGET_PROPS,
+} from '../test/rollup-cases.ts';
 import { COPY_INVALID, COPY_PROPS, COPY_TITLES, COPY_VALUES } from '../test/row-duplicate-cases.ts';
 import { QUERY_CASES, QUERY_PROPS, QUERY_ROWS } from '../test/row-query-cases.ts';
 import { FILTER_CASES } from '../test/row-filter-cases.ts';
@@ -1628,7 +1635,7 @@ test(
         p('Edited', 'last_edited_time'),
       ];
       assert.deepEqual(
-        [...allProps.map((x) => x.type), 'relation'].sort(),
+        [...allProps.map((x) => x.type), 'relation', 'rollup'].sort(),
         [...DATABASE_PROPERTY_TYPES].sort(),
       );
       const cd = await call('POST', dbP(ws), 'types-alice', {
@@ -6093,6 +6100,8 @@ type AccessContext = {
   call(who: AccessUser, method: string, path: string, body?: unknown): Promise<AccessReply>;
   /** Runs `change` while a request waits for the lock taken by `lock`, then lets it continue. */
   readonly appPool: Pool;
+  /** Every statement that the running server has sent on its own `notnote_app` pool so far. */
+  readonly serverQueries: readonly string[];
   duringLock(
     lock: readonly [sql: string, params: readonly unknown[]],
     requests: () => Promise<AccessReply>[],
@@ -6124,6 +6133,7 @@ async function withAccessServer(
   for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
   const signals = new EventEmitter();
   const [out, errs]: [string[], string[]] = [[], []];
+  const serverQueries: string[] = [];
   let done: Promise<number> | undefined;
   try {
     await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
@@ -6150,6 +6160,18 @@ async function withAccessServer(
       stdout: { write: (s: string) => void out.push(s) },
       stderr: { write: (s: string) => void errs.push(s) },
       stopLimitMs: 2_000,
+      createPool: (config) => {
+        const pool = new Pool(config);
+        if (config.connectionString !== env.DATABASE_URL) return pool;
+        return pool.on('connect', (client) => {
+          client.query = new Proxy(client.query, {
+            apply: (query, self, args: unknown[]) => {
+              serverQueries.push(String(args[0]));
+              return Reflect.apply(query, self, args);
+            },
+          });
+        });
+      },
     });
     for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
       await new Promise((r) => setTimeout(r, 25));
@@ -6197,7 +6219,7 @@ async function withAccessServer(
       }
     };
     const pages = createPostgresWorkspacePageStore({ pool: appPool, adminPool });
-    await run({ ws, uid, adminPool, appPool, pages, call, duringLock });
+    await run({ ws, uid, adminPool, appPool, serverQueries, pages, call, duringLock });
     signals.emit('SIGTERM');
     assert.equal(await done, 0);
     done = undefined;
@@ -8127,6 +8149,331 @@ test('relations over Postgres RLS', { timeout: 180_000 }, async (t) => {
       const values = { Work: [z.id] };
       const late = await refused('owner', 'PATCH', pathOf(projects, row), { values });
       assert.deepEqual(late, [400, 'invalid_body']);
+    });
+  });
+});
+
+test('rollups over Postgres RLS', { timeout: 180_000 }, async (t) => {
+  await withAccessServer(async ({ ws, uid, adminPool, serverQueries, call, duringLock }) => {
+    const ok = async (who: AccessUser, method: string, path: string, body?: unknown) => {
+      const r = await call(who, method, path, body);
+      assert.ok(r.status < 300, `${method} ${path} ${r.text}`);
+      return r.json;
+    };
+    const refused = async (who: AccessUser, method: string, path: string, body?: unknown) => {
+      const r = await call(who, method, path, body);
+      return [r.status, r.code];
+    };
+    const database = async (title: string, properties: readonly object[]) => {
+      const body = { title, properties };
+      const made = (await ok('owner', 'POST', dbP(ws), body)) as Record<string, string>;
+      const ds = String(made['dataSourceId']);
+      const src = `/v1/workspaces/${ws}/data-sources/${ds}`;
+      return { ds, src, grant: `${dbP(ws)}/${made['id']}/grants/${uid.guest}` };
+    };
+    const rollup = (property: string, name: string, relation = 'Links') => ({
+      relation,
+      property,
+      function: name,
+    });
+    const column = (name: string, type: string, config: object) => ({ name, type, config });
+    const number = (value: number) => ({ type: 'number', value });
+    const add = async (src: string, values: object) =>
+      (await ok('owner', 'POST', src + '/rows', { values })) as RowDto;
+
+    const invoices = await database('Invoices', ROLLUP_TARGET_PROPS);
+    const customers = await database('Customers', [
+      column('Sum', 'rollup', rollup('Amount', 'sum')),
+      p('Name', 'title'),
+      column('Links', 'relation', { dataSourceId: invoices.ds }),
+    ]);
+    const columns = customers.src + '/properties';
+    const targetColumns = invoices.src + '/properties';
+    const valuesOf = async (row: RowDto, who: AccessUser = 'owner') =>
+      ((await ok(who, 'GET', `${customers.src}/rows/${row.id}`)) as RowDto).values;
+    const configOf = async (name: string) =>
+      (
+        (await ok('owner', 'GET', columns)) as { properties: { name: string; config: object }[] }
+      ).properties.find((prop) => prop.name === name)?.config;
+    const targets: RowDto[] = [];
+    for (const values of ROLLUP_TARGETS) targets.push(await add(invoices.src, values));
+    const [x, y, z] = targets;
+    assert.ok(x && y && z);
+
+    await t.test('computes every function for no, one, and several links', async () => {
+      const names = ROLLUP_CASES.map(([name, property]) => `${name} ${property}`);
+      for (const [name, property] of ROLLUP_CASES) {
+        const body = column(`${name} ${property}`, 'rollup', rollup(property, name));
+        const added = (await ok('owner', 'POST', columns, body)) as { config: object };
+        assert.deepEqual(added.config, body.config);
+      }
+      const made: RowDto[] = [];
+      for (const [index, links] of [[], [x], [y, x, z]].entries()) {
+        const row = await add(customers.src, { Links: links.map((link) => link.id) });
+        for (const [i, name] of names.entries())
+          assert.deepEqual(row.values[name], ROLLUP_CASES[i]?.[index + 2], name);
+        assert.deepEqual(await valuesOf(row), row.values);
+        made.push(row);
+      }
+      const all = [...made].sort((a, b) => (a.id < b.id ? -1 : 1));
+      const view = (await ok('owner', 'POST', customers.src + '/views', { name: 'V' })) as RowDto;
+      for (const json of [
+        await ok('owner', 'GET', customers.src + '/rows'),
+        await ok('owner', 'POST', customers.src + '/rows/query', {}),
+        await ok('owner', 'GET', `${customers.src}/views/${view.id}/rows`),
+      ])
+        assert.deepEqual(rowsOf(json), all);
+
+      const path = `${customers.src}/rows/${made[0]?.id}`;
+      const patched = (await ok('owner', 'PATCH', path, { values: { Links: [x.id] } })) as RowDto;
+      assert.deepEqual(patched.values['Sum'], number(0.1));
+      const copy = (await ok('owner', 'POST', path + '/duplicate')) as RowDto;
+      assert.deepEqual(copy.values['Sum'], number(0.1));
+      const last = await ok('owner', 'PUT', columns + '/Sum/config', rollup('Made', 'max'));
+      assert.deepEqual((last as { config: object }).config, rollup('Made', 'max'));
+      const time = { type: 'date', value: x.values['Made'] };
+      assert.deepEqual((await valuesOf(patched))['Sum'], time);
+      await ok('owner', 'POST', targetColumns, p('Edited', 'last_edited_time'));
+      const target = `${invoices.src}/rows/${x.id}`;
+      const edited = (await ok('owner', 'PATCH', target, { values: { Name: 'x' } })) as RowDto;
+      assert.notEqual(edited.values['Edited'], edited.values['Made']);
+      await ok('owner', 'PUT', columns + '/Sum/config', rollup('Edited', 'max'));
+      const lastEdit = { type: 'date', value: edited.values['Edited'] };
+      assert.deepEqual((await valuesOf(patched))['Sum'], lastEdit);
+      await ok('owner', 'PUT', columns + '/Sum/config', rollup('Amount', 'sum'));
+      await ok('owner', 'DELETE', targetColumns + '/Edited');
+      for (const name of names)
+        await ok('owner', 'DELETE', `${columns}/${encodeURIComponent(name)}`);
+
+      // Postgres keeps digits that a JavaScript number does not have.
+      const big = ['9007199254740993', '-9007199254740992'];
+      const ids: string[] = [];
+      for (const digits of big) {
+        const row = await add(invoices.src, {});
+        const set =
+          'UPDATE rows SET values = jsonb_build_object($2::text, $3::numeric) WHERE id = $1';
+        await adminPool.query(set, [row.id, 'Amount', digits]);
+        ids.push(row.id);
+      }
+      assert.deepEqual((await add(customers.src, { Links: ids })).values['Sum'], number(1));
+      for (const id of ids) await ok('owner', 'DELETE', `${invoices.src}/rows/${id}`);
+    });
+
+    await t.test('refuses other configs, values, filters, and sorts', async () => {
+      const back = column('Back', 'relation', { dataSourceId: customers.ds });
+      await ok('owner', 'POST', targetColumns, back);
+      const total = column('Total', 'rollup', rollup('Name', 'count', 'Back'));
+      await ok('owner', 'POST', targetColumns, total);
+      const invalid = [400, 'invalid_body'];
+      for (const config of ROLLUP_BAD_CONFIGS) {
+        const body = { name: 'R', type: 'rollup', config };
+        const label = JSON.stringify(config);
+        assert.deepEqual(await refused('owner', 'POST', columns, body), invalid, label);
+        // Without a body, the request is refused before the store.
+        if (!Object.hasOwn(Object(config), 'relation')) continue;
+        const change = await refused('owner', 'PUT', columns + '/Sum/config', config);
+        assert.deepEqual(change, invalid, label);
+      }
+      for (const name of ['Total', 'Back']) await ok('owner', 'DELETE', `${targetColumns}/${name}`);
+      assert.deepEqual(await configOf('Sum'), rollup('Amount', 'sum'));
+
+      const row = await add(customers.src, { Links: [x.id] });
+      for (const Sum of [null, 5, number(5)]) {
+        const values = { Name: 'new', Sum };
+        for (const [method, path, body] of [
+          ['POST', '/rows', { values }],
+          ['POST', '/bulk-rows', { items: [{ values }] }],
+          ['PATCH', '/rows/' + row.id, { values }],
+          ['POST', '/bulk-rows/update', { items: [{ rowId: row.id, values }] }],
+        ] as const)
+          assert.deepEqual(await refused('owner', method, customers.src + path, body), invalid);
+      }
+      assert.deepEqual(await valuesOf(row), row.values);
+      for (const query of [
+        'filterProp=Sum&op=eq&value=1',
+        'filterProp=Sum&op=is_empty',
+        'sortProp=Sum',
+      ]) {
+        const r = await refused('owner', 'GET', `${customers.src}/rows?${query}`);
+        assert.deepEqual(r, [400, 'invalid_query'], query);
+      }
+      const filters = [{ prop: 'Sum', op: 'eq', value: '1' }];
+      const sorts = [{ prop: 'Sum', order: 'asc' }];
+      const views = customers.src + '/views';
+      const view = (await ok('owner', 'POST', views, { name: 'Plain' })) as RowDto;
+      for (const [method, path, body] of [
+        ['POST', customers.src + '/rows/query', { filters }],
+        ['POST', customers.src + '/rows/query', { sorts }],
+        ['POST', customers.src + '/rows/count', { filters }],
+        ['POST', views, { name: 'F', config: { filters } }],
+        ['POST', views, { name: 'S', config: { sorts } }],
+        ['PUT', `${views}/${view.id}`, { name: 'Plain', config: { filters } }],
+      ] as const) {
+        const r = await refused('owner', method, path, body);
+        assert.deepEqual(r, [400, 'invalid_query'], `${method} ${path} ${JSON.stringify(body)}`);
+      }
+      await ok('owner', 'DELETE', `${views}/${view.id}`);
+    });
+
+    await t.test('counts only rows that the caller may see', async () => {
+      const count = column('Count', 'rollup', rollup('Name', 'count'));
+      await ok('owner', 'POST', columns, count);
+      const row = await add(customers.src, { Links: [x.id, y.id, z.id] });
+      const seen = async (who: AccessUser) => {
+        const { Sum, Count } = await valuesOf(row, who);
+        return [Sum, Count];
+      };
+      const all = [number(0.3), number(3)];
+      assert.deepEqual(await seen('guest'), all);
+      const page = `/v1/workspaces/${ws}/pages/${String(x.pageId)}/grants/${uid.guest}`;
+      await ok('owner', 'PUT', page, { level: 'none' });
+      assert.deepEqual(await seen('guest'), [number(0.2), number(2)]);
+      const listed = rowsOf(await ok('guest', 'GET', customers.src + '/rows'));
+      assert.deepEqual(listed.find(({ id }) => id === row.id)?.values['Sum'], number(0.2));
+      await ok('owner', 'DELETE', page);
+
+      const folder = (await ok('owner', 'POST', `/v1/workspaces/${ws}/pages`, {
+        title: 'Folder',
+      })) as RowDto;
+      await ok('owner', 'PATCH', '/v1/pages/' + String(y.pageId), { parentId: folder.id });
+      await ok('owner', 'POST', `/v1/pages/${folder.id}/trash`);
+      assert.deepEqual(await seen('owner'), [number(0.1), number(2)]);
+      await ok('owner', 'POST', `/v1/pages/${folder.id}/restore`);
+
+      await ok('owner', 'PUT', invoices.grant, { level: 'none' });
+      assert.deepEqual(await seen('guest'), [number(0), number(0)]);
+      assert.deepEqual(await seen('owner'), all);
+      for (const property of ['Amount', 'Nope']) {
+        const body = column('G', 'rollup', rollup(property, 'count'));
+        const r = await refused('guest', 'POST', columns, body);
+        assert.deepEqual(r, [404, 'data_source_not_found']);
+      }
+      await ok('owner', 'DELETE', invoices.grant);
+      await ok('owner', 'DELETE', columns + '/Count');
+    });
+
+    await t.test('follows renames in one transaction and refuses deletions', async () => {
+      const row = await add(customers.src, { Links: [x.id, y.id] });
+      // The same name in another data source is another column.
+      await ok('owner', 'POST', columns, p('Amount', 'number'));
+      await ok('owner', 'PATCH', columns + '/Amount', { name: 'Own' });
+      assert.deepEqual(await configOf('Sum'), rollup('Amount', 'sum'));
+
+      await adminPool.query(
+        "CREATE FUNCTION fail_rename() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$",
+      );
+      await adminPool.query(
+        "CREATE TRIGGER fail_rename BEFORE UPDATE ON properties FOR EACH ROW WHEN (NEW.name = 'Total') EXECUTE FUNCTION fail_rename()",
+      );
+      const failed = await refused('owner', 'PATCH', targetColumns + '/Amount', { name: 'Total' });
+      assert.deepEqual(failed, [500, 'internal_error']);
+      await adminPool.query('DROP TRIGGER fail_rename ON properties');
+      assert.deepEqual(await configOf('Sum'), rollup('Amount', 'sum'));
+
+      await ok('owner', 'PATCH', targetColumns + '/Amount', { name: 'Total' });
+      await ok('owner', 'PATCH', columns + '/Links', { name: 'Invoices' });
+      assert.deepEqual(await configOf('Sum'), rollup('Total', 'sum', 'Invoices'));
+      assert.deepEqual((await valuesOf(row))['Sum'], number(0.3));
+      for (const path of [targetColumns + '/Total', columns + '/Invoices'])
+        assert.deepEqual(await refused('owner', 'DELETE', path), [409, 'property_in_use']);
+
+      // A new rollup waits for a rename that is not finished, and then does not find the old name.
+      const late = { title: 'Late', properties: [] as object[] };
+      late.properties = [
+        p('Name', 'title'),
+        column('Links', 'relation', { dataSourceId: invoices.ds }),
+        column('R', 'rollup', rollup('Total', 'sum')),
+      ];
+      const replies = await duringLock(
+        ['SELECT id FROM workspaces WHERE id = $1 FOR NO KEY UPDATE', [ws]],
+        () => [
+          call('owner', 'POST', dbP(ws), late),
+          call('owner', 'POST', columns, column('R', 'rollup', rollup('Total', 'sum', 'Invoices'))),
+        ],
+        (holder) =>
+          holder.query(
+            "UPDATE properties SET name = 'Amount' WHERE data_source_id = $1 AND name = 'Total'",
+            [invoices.ds],
+          ),
+      );
+      for (const r of replies) assert.deepEqual([r.status, r.code], [400, 'invalid_body']);
+
+      // That rename went around the API, so the config names a column that does not exist.
+      assert.equal((await valuesOf(row))['Sum'], null);
+      const undo =
+        "UPDATE properties SET name = 'Total' WHERE data_source_id = $1 AND name = 'Amount'";
+      await adminPool.query(undo, [invoices.ds]);
+      await ok('owner', 'PATCH', targetColumns + '/Total', { name: 'Amount' });
+      await ok('owner', 'PATCH', columns + '/Invoices', { name: 'Links' });
+      assert.deepEqual(await configOf('Sum'), rollup('Amount', 'sum'));
+      assert.deepEqual((await valuesOf(row))['Sum'], number(0.3));
+    });
+
+    await t.test('answers null for a stored config that is not valid any more', async () => {
+      const row = await add(customers.src, { Links: [x.id] });
+      const good = rollup('Amount', 'sum');
+      const set = async (name: string, config: unknown) =>
+        adminPool.query(
+          'UPDATE properties SET config = $3::jsonb WHERE data_source_id = $1 AND name = $2',
+          [customers.ds, name, JSON.stringify(config)],
+        );
+      for (const config of [
+        {},
+        { relation: 5, property: ['Amount'], function: null },
+        { ...good, function: 'median' },
+        { ...good, limit: 'one' },
+        { ...good, relation: 'Name' },
+        { ...good, relation: 'Nope' },
+        { ...good, property: 'Nope' },
+        { ...good, property: 'Name' },
+      ]) {
+        await set('Sum', config);
+        const label = JSON.stringify(config);
+        assert.equal((await valuesOf(row))['Sum'], null, label);
+        const rows = rowsOf(await ok('owner', 'GET', customers.src + '/rows'));
+        assert.ok(rows.length > 0 && rows.every(({ values }) => values['Sum'] === null), label);
+        await ok('owner', 'GET', columns);
+      }
+      await set('Sum', good);
+      for (const config of [{}, { dataSourceId: 'x' }, { dataSourceId: randomUUID() }]) {
+        await set('Links', config);
+        assert.equal((await valuesOf(row))['Sum'], null);
+      }
+      await set('Links', { dataSourceId: invoices.ds });
+      assert.deepEqual(await valuesOf(row), row.values);
+    });
+
+    await t.test('reads 200 rows with 20 links each in one additional query', async () => {
+      const sources = await database('Many', [
+        p('Name', 'title'),
+        column('Links', 'relation', { dataSourceId: invoices.ds }),
+      ]);
+      const items = Array.from({ length: 20 }, () => ({ values: { Amount: 0.1 } }));
+      const linked = rowsOf(await ok('owner', 'POST', invoices.src + '/bulk-rows', { items }));
+      const row = { values: { Links: linked.map(({ id }) => id) } };
+      for (let i = 0; i < 4; i += 1)
+        await ok('owner', 'POST', sources.src + '/bulk-rows', { items: Array(50).fill(row) });
+      const read = async () => {
+        const before = serverQueries.length;
+        const rows = rowsOf(await ok('owner', 'GET', sources.src + '/rows'));
+        assert.equal(rows.length, 200);
+        return { rows, queries: serverQueries.slice(before) };
+      };
+      const plain = await read();
+      for (const name of ['sum', 'count', 'average'])
+        await ok('owner', 'POST', sources.src + '/properties', {
+          ...column(name, 'rollup', rollup('Amount', name)),
+        });
+      const { rows, queries } = await read();
+      for (const { values } of rows)
+        assert.deepEqual(
+          [values['sum'], values['count'], values['average']],
+          [number(2), number(20), number(0.1)],
+        );
+      // Three columns still cost one query together, counted on the pool of the running server.
+      assert.ok(plain.queries.length > 0 && !plain.queries.includes(ROLLUPS_SQL));
+      assert.equal(queries.length - plain.queries.length, 1);
+      assert.equal(queries.filter((sql) => sql === ROLLUPS_SQL).length, 1);
     });
   });
 });

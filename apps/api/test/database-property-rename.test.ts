@@ -25,6 +25,7 @@ import {
   UPDATE_ROW_VALUES_SQL,
   createPostgresDatabaseRowsStore,
 } from '../src/postgres-database-rows-store';
+import { RENAME_ROLLUP_PROPERTY_SQL } from '../src/postgres-rollups';
 import { LOCK_WORKSPACE_SQL, MEMBERSHIP_SQL } from '../src/postgres-store';
 import { runServer } from '../src/server';
 import { RENAME_CASES, RENAME_START } from './database-rename-cases';
@@ -319,6 +320,7 @@ it('Postgres rename locks the workspace, then the data source, then reads and wr
   };
   const locked = [RENAME_LOCK_WORKSPACE_SQL, LOCK_DATA_SOURCE_SQL, LIST_DATA_SOURCE_PROPERTIES_SQL];
   const writes = [
+    RENAME_ROLLUP_PROPERTY_SQL,
     RENAME_PROPERTY_SQL,
     RENAME_ROW_VALUES_KEY_SQL,
     RENAME_VIEW_CONFIG_PROP_SQL,

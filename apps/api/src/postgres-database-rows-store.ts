@@ -13,13 +13,18 @@ import {
 import {
   COPIED_LINKS_SQL,
   LOCK_LINKED_ROWS_SQL,
+  RELATION_COLUMNS_SQL,
   SHARE_LINKED_ROWS_SQL,
   linkChecker,
   lockLinkedRows,
   storeLinks,
-  withLinks,
 } from './postgres-relations.js';
 import type { CopiedLink, LinkChange } from './postgres-relations.js';
+import {
+  RENAME_ROLLUP_PROPERTY_SQL,
+  ROLLUP_USING_PROPERTY_SQL,
+  withLinkedValues,
+} from './postgres-rollups.js';
 import {
   DATABASE_PROPERTY_TYPES,
   atBulkItem,
@@ -35,9 +40,11 @@ import {
   mergeRowPatch,
   parseBulkRowIds,
   parseBulkRowPatches,
+  parsePropertyConfigBody,
   parsePropertyOrderBody,
   parseRowPatchBody,
   readRelationConfig,
+  readRollupConfig,
   readStoredViewConfig,
   readViewConfig,
   requireNoCopyOptions,
@@ -80,6 +87,7 @@ import type {
 } from './database-rows.js';
 import { requireManagerKept } from './page-grants.js';
 import { isUuid } from './repository.js';
+import { ROLLUP_IN_USE_MESSAGE, requireRollupType, rollupTarget } from './rollups.js';
 import {
   CHAIN_GRANTS_CTE_SQL,
   CHILD_PAGE_SQL,
@@ -475,7 +483,7 @@ export function createPostgresDatabaseRowsStore(
       found.map((row) => toRowDto(row, types)),
       page,
     );
-    return { ...result, rows: await withLinks(client, reader, types, result.rows) };
+    return { ...result, rows: await withLinkedValues(client, reader, types, result.rows) };
   }
 
   /**
@@ -546,6 +554,38 @@ export function createPostgresDatabaseRowsStore(
     }
   }
 
+  /**
+   * Checks new rollups. `columns` are those of their data source, or that it will have. It must run
+   * under a workspace lock that excludes column changes, because the config stores names of columns.
+   */
+  async function requireRollups(
+    client: PoolClient,
+    [ws, userId]: readonly [ws: string, userId: string],
+    properties: readonly Omit<CreateDatabasePropertyInput, 'name'>[],
+    columns: readonly { readonly name: string; readonly config?: unknown }[],
+  ): Promise<void> {
+    for (const { type, config } of properties) {
+      const rollup = type === 'rollup' ? readRollupConfig(config) : undefined;
+      if (rollup === undefined) continue;
+      const target = rollupTarget(rollup, columns);
+      const types = await dsProps(client, [ws, target, userId], 'read');
+      requireRollupType(rollup, types.get(rollup.property));
+    }
+  }
+
+  async function requireRollup(
+    client: PoolClient,
+    [ws, ds, userId]: readonly [ws: string, ds: string, userId: string],
+    property: Omit<CreateDatabasePropertyInput, 'name'>,
+  ): Promise<void> {
+    if (property.type !== 'rollup') return;
+    const relations = await client.query<{ name: string; config: unknown }>(RELATION_COLUMNS_SQL, [
+      ws,
+      ds,
+    ]);
+    await requireRollups(client, [ws, userId], [property], relations.rows);
+  }
+
   /** Writes new rows with their pages and links, after `shareColumns`. Checks everything first. */
   async function insertRows(
     client: PoolClient,
@@ -572,7 +612,7 @@ export function createPostgresDatabaseRowsStore(
       rowId: id,
     }));
     await storeLinks(client, ws, linked);
-    return withLinks(client, [ws, ds, userId], types, created);
+    return withLinkedValues(client, [ws, ds, userId], types, created);
   }
 
   /** Writes a new row together with its page. `shareColumns` and the checks must run before it. */
@@ -670,7 +710,10 @@ export function createPostgresDatabaseRowsStore(
       const input = validateCreateDatabaseInput(body);
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
+        if (input.properties.some(({ type }) => type === 'rollup'))
+          await client.query(RENAME_LOCK_WORKSPACE_SQL, [ws]);
         await requireRelationTargets(client, [ws, userId], input.properties);
+        await requireRollups(client, [ws, userId], input.properties, input.properties);
         const dbRes = await client.query<DbRow>(INSERT_DATABASE_SQL, [ws, input.title]);
         const databaseId = oneId(dbRes.rows);
         const dsRes = await client.query<DbRow>(INSERT_DATA_SOURCE_SQL, [
@@ -726,7 +769,7 @@ export function createPostgresDatabaseRowsStore(
         const created = await insertRow(client, [ws, ds], types, copy);
         const added = links.filter((link) => left.has(link.targetId));
         await storeLinks(client, ws, [{ rowId: created.id, removed: [], added }]);
-        const [answer] = await withLinks(client, [ws, ds, userId], types, [created]);
+        const [answer] = await withLinkedValues(client, [ws, ds, userId], types, [created]);
         return answer ?? created;
       });
     },
@@ -765,7 +808,7 @@ export function createPostgresDatabaseRowsStore(
         }
         await storeNewOptions(client, [ws, ds, userId], types, [patch]);
         const updated = await storeRowChange(client, [ws, ds, rid], types, change);
-        const [answer] = await withLinks(client, [ws, ds, userId], types, [updated]);
+        const [answer] = await withLinkedValues(client, [ws, ds, userId], types, [updated]);
         return answer ?? updated;
       });
     },
@@ -805,7 +848,7 @@ export function createPostgresDatabaseRowsStore(
           links === undefined ? [] : [{ ...links, rowId }],
         );
         await storeLinks(client, ws, linked);
-        return withLinks(client, [ws, ds, userId], types, updated);
+        return withLinkedValues(client, [ws, ds, userId], types, updated);
       });
     },
 
@@ -865,7 +908,7 @@ export function createPostgresDatabaseRowsStore(
         const types = await dsProps(client, [ws, ds, userId], 'read');
         const sql = hasTimeColumns(types) ? SELECT_ROW_WITH_TIMES_SQL : SELECT_ROW_SQL;
         const row = toRowDto(await visibleRow(client, [ws, ds, rid, userId], sql), types);
-        const [answer] = await withLinks(client, [ws, ds, userId], types, [row]);
+        const [answer] = await withLinkedValues(client, [ws, ds, userId], types, [row]);
         return answer ?? row;
       });
     },
@@ -1148,6 +1191,7 @@ export function createPostgresDatabaseRowsStore(
         if (input.type === 'title' && Array.from(lockedTypes.values()).includes('title'))
           throw new NotNoteError('invalid_body', 'Data source already has a title property');
         await requireRelationTargets(client, [ws, userId], [input]);
+        await requireRollup(client, [ws, ds, userId], input);
         const nextPos = await client.query<DbRow>(NEXT_PROPERTY_POSITION_SQL, [ws, ds]);
         const position = Number(nextPos.rows[0]?.position);
         if (!Number.isInteger(position) || position < 0) throw new Error('Bad property position');
@@ -1210,6 +1254,7 @@ export function createPostgresDatabaseRowsStore(
             'Property name already exists in data source',
           );
         const params = [ws, ds, propertyName, name];
+        await client.query(RENAME_ROLLUP_PROPERTY_SQL, params);
         await client.query(RENAME_PROPERTY_SQL, params);
         await client.query(RENAME_ROW_VALUES_KEY_SQL, params);
         await client.query(RENAME_VIEW_CONFIG_PROP_SQL, params);
@@ -1224,6 +1269,10 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         const { current } = await lockProperty(client, [ws, ds, userId], propertyName);
         await addColumnConfigs(client, [ws, ds, userId], [current]);
+        if (current.type === 'rollup') {
+          const { config } = parsePropertyConfigBody(current.type, body);
+          await requireRollup(client, [ws, ds, userId], { type: current.type, config });
+        }
         return changePropertyConfig(client, [ws, ds], current, body);
       });
     },
@@ -1242,6 +1291,9 @@ export function createPostgresDatabaseRowsStore(
             'property_in_use',
             'Property is used by a filter, sort, or board of a view of this data source',
           );
+        const rollups = await client.query(ROLLUP_USING_PROPERTY_SQL, params);
+        if (rollups.rows.length > 0)
+          throw new NotNoteError('property_in_use', ROLLUP_IN_USE_MESSAGE);
         await client.query(DELETE_PROPERTY_SQL, params);
         await client.query(DELETE_ROW_VALUES_KEY_SQL, params);
         await client.query(REMOVE_VIEW_LAYOUT_PROP_SQL, params);

@@ -19,6 +19,7 @@ export const DATABASE_PROPERTY_TYPES = [
   'created_time',
   'last_edited_time',
   'relation',
+  'rollup',
 ] as const;
 export type DatabasePropertyType = (typeof DATABASE_PROPERTY_TYPES)[number];
 export const ROW_FILTER_OPS = [
@@ -85,16 +86,41 @@ export type RelationValueDto = {
   readonly items: readonly { readonly rowId: string; readonly title: string }[];
   readonly hiddenCount: number;
 };
+export const ROLLUP_FUNCTIONS = [
+  'count',
+  'count_values',
+  'count_unique',
+  'sum',
+  'average',
+  'min',
+  'max',
+  'show_values',
+  'percent_checked',
+] as const;
+export type RollupFunction = (typeof ROLLUP_FUNCTIONS)[number];
+/** `relation` is a column of the same data source and `property` one of the data source it leads to. */
+export type RollupConfigDto = {
+  readonly relation: string;
+  readonly property: string;
+  readonly function: RollupFunction;
+};
+/** The value of a rollup column in an answer. It is `null` when there is nothing to compute. */
+export type RollupValueDto =
+  | { readonly type: 'number'; readonly value: number }
+  | { readonly type: 'date'; readonly value: string }
+  | { readonly type: 'list'; readonly value: readonly (string | number | boolean)[] }
+  | null;
 /** The row IDs to link, in order, by the name of the column. */
 export type RowLinks = ReadonlyMap<string, readonly string[]>;
 /**
  * `options` for `select`, `status` and `multi_select`, `format` for `number`, `dataSourceId` for
- * `relation`, otherwise no key.
+ * `relation`, `relation`, `property` and `function` for `rollup`, otherwise no key.
  */
 export type DatabasePropertyConfigDto =
   | { readonly options: readonly PropertyOptionDto[] }
   | { readonly format: NumberFormat }
   | RelationConfigDto
+  | RollupConfigDto
   | Readonly<Record<string, never>>;
 export type CreateDatabasePropertyInput = {
   name: string;
@@ -376,7 +402,7 @@ export type CompiledListRowsSql = { sql: string; params: readonly unknown[] };
 export type ValidatedRowValues = { values: RowValues; pageTitle: string; links?: RowLinks };
 
 const TYPE_SET: ReadonlySet<string> = new Set<string>(DATABASE_PROPERTY_TYPES);
-/** Every type with one comparable value, so all except `multi_select` and `relation`. */
+/** Every type with one comparable value, so all except `multi_select`, `relation`, and `rollup`. */
 const SORTABLE_TYPES: ReadonlySet<DatabasePropertyType> = new Set<DatabasePropertyType>([
   'title',
   'text',
@@ -428,6 +454,10 @@ export function withRowTimes(
 
 export function hasRelationColumns(types: ReadonlyMap<string, string>): boolean {
   return [...types.values()].includes('relation');
+}
+
+export function hasRollupColumns(types: ReadonlyMap<string, string>): boolean {
+  return [...types.values()].includes('rollup');
 }
 
 export function isRowFilterOp(value: unknown): value is RowFilterOp {
@@ -492,7 +522,7 @@ function optionalConfig(
   type: DatabasePropertyType,
   input: Record<string, unknown>,
 ): { config?: DatabasePropertyConfigDto } {
-  return Object.hasOwn(input, 'config') || type === 'relation'
+  return Object.hasOwn(input, 'config') || type === 'relation' || type === 'rollup'
     ? { config: validatePropertyConfig(type, input['config']) }
     : {};
 }
@@ -529,6 +559,16 @@ export function readRelationConfig(value: unknown): RelationConfigDto | undefine
   return { dataSourceId: dataSourceId.toLowerCase(), ...(limit === undefined ? {} : { limit }) };
 }
 
+/** Reads the config of a rollup column, or `undefined` if it is not valid. Checks no other column. */
+export function readRollupConfig(value: unknown): RollupConfigDto | undefined {
+  if (!hasExactKeys(value, ['relation', 'property', 'function'])) return undefined;
+  const { relation, property } = value;
+  const known = ROLLUP_FUNCTIONS.find((name) => name === value['function']);
+  if (!isValidPropertyName(relation) || !isValidPropertyName(property) || known === undefined)
+    return undefined;
+  return { relation, property, function: known };
+}
+
 /** Checks a complete config, as a client sends it, against the type of its column. */
 export function validatePropertyConfig(
   type: DatabasePropertyType,
@@ -548,6 +588,14 @@ export function validatePropertyConfig(
       bad(
         'invalid_body',
         'The config of a relation must have a dataSourceId and optionally a limit',
+      )
+    );
+  if (type === 'rollup')
+    return (
+      readRollupConfig(input) ??
+      bad(
+        'invalid_body',
+        'The config of a rollup must have a relation, a property, and a known function',
       )
     );
   if (!hasOptions(type)) {
@@ -655,6 +703,7 @@ export function readPropertyConfig(
   if (readsOptionsFromRows(type, stored)) return addOptions({ options: [] }, [...used].sort());
   if (hasOptions(type) && hasStoredOptions(stored)) return structuredClone(stored);
   if (type === 'relation') return readRelationConfig(stored) ?? {};
+  if (type === 'rollup') return readRollupConfig(stored) ?? {};
   if (type !== 'number') return {};
   const format = isPlainObject(stored) ? stored['format'] : undefined;
   return { format: NUMBER_FORMATS.find((known) => known === format) ?? 'plain' };
@@ -846,11 +895,11 @@ export function mergeRowPatch(
   patch: RowValues,
   types: ReadonlyMap<string, string>,
 ): RowChange {
-  // `null` removes a value. A title and a checkbox always have one, and a time cannot be written, so
-  // it stays invalid for them.
+  // `null` removes a value. A title and a checkbox always have one, and a computed value cannot be
+  // written, so it stays invalid for them.
   const isRemoved = ([name, value]: [string, unknown]): boolean => {
     const type = types.get(name);
-    if (type === undefined || isTimePropertyType(type)) return false;
+    if (type === undefined || READ_ONLY_TYPES.has(type)) return false;
     return value === null && type !== 'title' && type !== 'checkbox';
   };
   const all = Object.entries({ ...(isPlainObject(stored) ? stored : {}), ...patch });
@@ -1087,6 +1136,7 @@ function validateFilter(
 ): ValidatedListRowsFilter {
   if (propType === undefined) return bad('invalid_query', 'Unknown filterProp');
   if (!isRowFilterOp(op)) return bad('invalid_query', 'Bad op');
+  if (propType === 'rollup') return bad('invalid_query', 'A rollup cannot be filtered by');
   if (isTimePropertyType(propType)) {
     if (op !== 'eq' && op !== 'gt' && op !== 'gte' && op !== 'lt' && op !== 'lte')
       return bad('invalid_query', 'Bad time op');
@@ -1382,6 +1432,8 @@ export function validateViewConfigForTypes(
   if (!isPlainObject(input)) return bad('invalid_body', 'View config must be an object');
   const { layout, ...rest } = input;
   const config = parseViewConfig(rest);
+  if ([...config.filters, ...config.sorts].some(({ prop }) => types.get(prop) === 'rollup'))
+    return bad('invalid_query', 'A rollup cannot be filtered or sorted by');
   for (const { prop, op, value = '' } of config.filters) {
     try {
       validateFilter(prop, op, value, types.get(prop));
@@ -1699,12 +1751,13 @@ const TIME_COLUMN_SQL: Readonly<Record<TimePropertyType, string>> = {
   last_edited_time: 'updated_at',
 };
 
-const isoTimeSql = (row: string, type: TimePropertyType): string =>
-  `to_char(${row}.${TIME_COLUMN_SQL[type]} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ${type}`;
+/** The time of a row as text in ISO 8601. */
+export const isoTimeSql = (row: string, type: TimePropertyType): string =>
+  `to_char(${row}.${TIME_COLUMN_SQL[type]} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 /** Selects or returns the `RowTimes` of a row. `row` is the name of `rows` in the statement. */
 export const rowTimesSql = (row: 'r' | 'rows'): string =>
-  `${isoTimeSql(row, 'created_time')}, ${isoTimeSql(row, 'last_edited_time')}`;
+  `${isoTimeSql(row, 'created_time')} AS created_time, ${isoTimeSql(row, 'last_edited_time')} AS last_edited_time`;
 
 /** Compares with the start of the day in UTC or of the next one, so a filter means the whole day. */
 function timeFilterSql(

@@ -25,6 +25,7 @@ import {
   parseViewBody,
   parseViewOrderBody,
   readRelationConfig,
+  readRollupConfig,
   readViewConfig,
   readViewLayout,
   requireLinkTargets,
@@ -65,6 +66,7 @@ import type {
   ListRowsResult,
   ListRowsSort,
   RelationValueDto,
+  RollupValueDto,
   RowChange,
   RowLinks,
   RowTimes,
@@ -75,6 +77,12 @@ import type {
 } from './database-rows.js';
 import { requireManagerKept } from './page-grants.js';
 import { isUuid } from './repository.js';
+import {
+  ROLLUP_IN_USE_MESSAGE,
+  computeRollup,
+  requireRollupType,
+  rollupTarget,
+} from './rollups.js';
 
 export type DatabaseRowsMembershipChecker = (userId: string, wsId: string) => Promise<void> | void;
 export type InMemoryDatabaseRowsStoreOptions = {
@@ -310,17 +318,36 @@ export function createInMemoryDatabaseRowsStore(
     return { items, hiddenCount: 0 };
   }
 
-  /** The row as it is answered. Its stored values have neither times nor links. */
+  /** Counts only links to rows that the user may see, like the items of `relationValue`. */
+  function rollupValue(userId: string, row: RowRec, name: string): RollupValueDto {
+    const ws = row.workspaceId;
+    const column = (propsByDs.get(key(ws, row.dataSourceId)) ?? []).find((p) => p.name === name);
+    const rollup = readRollupConfig(column?.config);
+    if (rollup === undefined) return null;
+    const { config, open } = relationTarget(userId, row, rollup.relation);
+    if (config === undefined) return null;
+    const types = typeMap(ws, config.dataSourceId);
+    const links = (open ? (row.links.get(rollup.relation) ?? []) : []).map((rowId) => {
+      const linked = rows.get(key(ws, rowId));
+      const values = linked === undefined ? {} : withRowTimes(linked.values, types, linked.times);
+      return { value: Object.hasOwn(values, rollup.property) ? values[rollup.property] : null };
+    });
+    return computeRollup(rollup, types.get(rollup.property), links);
+  }
+
+  /** The row as it is answered. Its stored values have neither times, links, nor rollups. */
   function answered(
     userId: string,
     row: RowRec,
     types = typeMap(row.workspaceId, row.dataSourceId),
   ): RowRec {
-    const links = [...types]
-      .filter(([, type]) => type === 'relation')
-      .map(([name]) => [name, relationValue(userId, row, name)] as const);
+    const linked = new Map<string, RelationValueDto | RollupValueDto>();
+    for (const [name, type] of types) {
+      if (type === 'relation') linked.set(name, relationValue(userId, row, name));
+      if (type === 'rollup') linked.set(name, rollupValue(userId, row, name));
+    }
     const values = withRowTimes(row.values, types, row.times);
-    return { ...row, values: { ...values, ...Object.fromEntries(links) } };
+    return { ...row, values: { ...values, ...Object.fromEntries(linked) } };
   }
 
   /** Checks changed links and returns all links of the row. Hidden links always stay. */
@@ -351,6 +378,35 @@ export function createInMemoryDatabaseRowsStore(
       const target = type === 'relation' ? readRelationConfig(config) : undefined;
       if (target !== undefined) requireDs(userId, ws, target.dataSourceId, 'read');
     }
+  }
+
+  /** `columns` are those of the data source of the rollups, or that it will have. */
+  function requireRollups(
+    userId: string,
+    ws: string,
+    properties: readonly CreateDatabasePropertyInput[],
+    columns: readonly CreateDatabasePropertyInput[],
+  ): void {
+    for (const { type, config } of properties) {
+      const rollup = type === 'rollup' ? readRollupConfig(config) : undefined;
+      if (rollup === undefined) continue;
+      const target = rollupTarget(rollup, columns);
+      requireDs(userId, ws, target, 'read');
+      requireRollupType(rollup, typeMap(ws, target).get(rollup.property));
+    }
+  }
+
+  /** Which key in the config of a rollup names this column, if any. */
+  function rollupKeyOf(
+    { workspaceId, dataSourceId, type, config }: PropRec,
+    [ws, ds, name]: readonly [ws: string, ds: string, name: string],
+  ): 'relation' | 'property' | undefined {
+    const rollup = type === 'rollup' && workspaceId === ws ? readRollupConfig(config) : undefined;
+    if (rollup === undefined) return undefined;
+    if (dataSourceId === ds && rollup.relation === name) return 'relation';
+    const own = propsByDs.get(key(ws, dataSourceId)) ?? [];
+    const relation = readRelationConfig(own.find((p) => p.name === rollup.relation)?.config);
+    return relation?.dataSourceId === ds && rollup.property === name ? 'property' : undefined;
   }
 
   /** Every change of a stored row goes through here, so none forgets the time. */
@@ -431,17 +487,12 @@ export function createInMemoryDatabaseRowsStore(
   }
 
   /** `row` has its new links already, because they are checked before anything is stored. */
-  function storeRowChange(
-    userId: string,
-    row: RowRec,
-    change: RowChange,
-    time: string,
-  ): DatabaseRowDto {
+  function storeRowChange(row: RowRec, change: RowChange, time: string): RowRec {
     const pageKey = key(row.workspaceId, row.pageId);
     const page = pages.get(pageKey);
     if (change.pageTitle !== undefined && page !== undefined)
       pages.set(pageKey, { ...page, title: change.pageTitle });
-    return toRowDto(answered(userId, editRow(row, structuredClone(change.values), time)));
+    return editRow(row, structuredClone(change.values), time);
   }
 
   /** `gone` holds the pages that the same request deletes before this one. */
@@ -516,6 +567,7 @@ export function createInMemoryDatabaseRowsStore(
       const input = validateCreateDatabaseInput(body);
       await requireMembership(userId, ws);
       requireRelationTargets(userId, ws, input.properties);
+      requireRollups(userId, ws, input.properties, input.properties);
       const id = nextId((x) => databases.has(key(ws, x)));
       const dsId = nextId((x) => x === id || dataSources.has(key(ws, x)));
       const properties = input.properties.map((p, position): PropRec => {
@@ -610,7 +662,7 @@ export function createInMemoryDatabaseRowsStore(
       const change = mergeRowPatch(existing.values, patch, typeMap(ws, ds));
       const links = changedLinks(userId, existing, change.links);
       storeNewOptions(ws, ds, [patch]);
-      return storeRowChange(userId, { ...existing, links }, change, now());
+      return toRowDto(answered(userId, storeRowChange({ ...existing, links }, change, now())));
     },
 
     async bulkUpdateRows(userId, wsId, dsId, body: unknown) {
@@ -630,7 +682,9 @@ export function createInMemoryDatabaseRowsStore(
       const patches = items.map((item) => item.patch);
       storeNewOptions(ws, ds, patches);
       const time = now();
-      return changes.map(({ row, change }) => storeRowChange(userId, row, change, time));
+      const updated = changes.map(({ row, change }) => storeRowChange(row, change, time));
+      // Only now, because a row can show values of another row of the same request.
+      return updated.map((row) => toRowDto(answered(userId, row)));
     },
 
     async deleteRow(userId, wsId, dsId, rowId) {
@@ -919,6 +973,7 @@ export function createInMemoryDatabaseRowsStore(
       if (input.type === 'title' && list.some((p) => p.type === 'title'))
         throw new NotNoteError('invalid_body', 'Data source already has a title property');
       requireRelationTargets(userId, ws, [input]);
+      requireRollups(userId, ws, [input], list);
       let maxPosition = -1;
       for (const p of list) {
         if (p.position > maxPosition) maxPosition = p.position;
@@ -974,10 +1029,21 @@ export function createInMemoryDatabaseRowsStore(
           'Property name already exists in data source',
         );
       const newName = (prop: string): string => (prop === propertyName ? name : prop);
-      propsByDs.set(
-        key(ws, ds),
-        list.map((p) => ({ ...p, name: newName(p.name) })),
-      );
+      // Rollups of every data source can use the column. They are found by its old name.
+      const changed = [...propsByDs].map(([dsKey, columns]) => {
+        const next = columns.map((p): PropRec => {
+          const used = rollupKeyOf(p, [ws, ds, propertyName]);
+          const rollup = readRollupConfig(p.config);
+          const config = used && rollup ? { ...rollup, [used]: name } : p.config;
+          return {
+            ...p,
+            ...(config === undefined ? {} : { config }),
+            name: dsKey === key(ws, ds) ? newName(p.name) : p.name,
+          };
+        });
+        return [dsKey, next] as const;
+      });
+      for (const [dsKey, columns] of changed) propsByDs.set(dsKey, columns);
       const time = now();
       for (const [rowKey, row] of rows) {
         if (row.workspaceId !== ws || row.dataSourceId !== ds) continue;
@@ -1009,6 +1075,7 @@ export function createInMemoryDatabaseRowsStore(
       const current = list.find((p) => p.name === propertyName);
       if (current === undefined) throw new NotNoteError('property_not_found', 'Property not found');
       const { config, renames, removeFromRows } = parsePropertyConfigBody(current.type, body);
+      requireRollups(userId, ws, [{ ...current, config }], list);
       const removed = new Set<unknown>(
         removedOptions(propertyDto(current).config, config, renames),
       );
@@ -1068,6 +1135,8 @@ export function createInMemoryDatabaseRowsStore(
             'Property is used by a filter, sort, or board of a view of this data source',
           );
       }
+      if ([...propsByDs.values()].flat().some((p) => rollupKeyOf(p, [ws, ds, propertyName])))
+        throw new NotNoteError('property_in_use', ROLLUP_IN_USE_MESSAGE);
       propsByDs.set(
         key(ws, ds),
         list

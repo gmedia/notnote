@@ -31,6 +31,7 @@ const ALL_TYPES = [
   'created_time',
   'last_edited_time',
   'relation',
+  'rollup',
 ] as const;
 const ALL_OPS = [
   'eq',
@@ -61,9 +62,12 @@ const PROPS = [
   { name: 'Created', type: 'created_time' },
   { name: 'Edited', type: 'last_edited_time' },
 ] satisfies readonly { name: string; type: DatabasePropertyType }[];
-// The memory database of these tests has no relation, because it would need a second one.
+// The memory database of these tests has no relation or rollup, which would need a second one.
 const TYPES = new Map<string, string>(
-  [...PROPS, { name: 'Links', type: 'relation' }].map((p) => [p.name, p.type]),
+  [...PROPS, { name: 'Links', type: 'relation' }, { name: 'Sum', type: 'rollup' }].map((p) => [
+    p.name,
+    p.type,
+  ]),
 );
 const PROP_OF: Record<(typeof ALL_TYPES)[number], string> = {
   title: 'Name',
@@ -80,6 +84,7 @@ const PROP_OF: Record<(typeof ALL_TYPES)[number], string> = {
   created_time: 'Created',
   last_edited_time: 'Edited',
   relation: 'Links',
+  rollup: 'Sum',
 };
 
 const ALLOWED_NON_EMPTY: Record<DatabasePropertyType, readonly string[]> = {
@@ -97,6 +102,7 @@ const ALLOWED_NON_EMPTY: Record<DatabasePropertyType, readonly string[]> = {
   created_time: ['eq', 'gt', 'gte', 'lt', 'lte'],
   last_edited_time: ['eq', 'gt', 'gte', 'lt', 'lte'],
   relation: ['contains'],
+  rollup: [],
 };
 const isTime = (type: DatabasePropertyType): boolean => type.endsWith('_time');
 
@@ -152,7 +158,7 @@ function expectDensePlaceholders(sql: string, params: readonly unknown[]): void 
 }
 
 describe('constants and row value validation (11 types)', () => {
-  it('exports exact 14 property types and 12 filter ops in order', () => {
+  it('exports exact 15 property types and 12 filter ops in order', () => {
     expect([...DATABASE_PROPERTY_TYPES]).toEqual([...ALL_TYPES]);
     expect([...ROW_FILTER_OPS]).toEqual([...ALL_OPS]);
   });
@@ -190,6 +196,7 @@ describe('constants and row value validation (11 types)', () => {
       last_edited_time: ['2026-01-01T00:00:00.000Z', '2026-01-01', null],
       phone: ['abcde', '1234', '+62 12-34x', '123456789012345678901234567890123'],
       relation: [null, 'x', ['x']],
+      rollup: [null, 5, { type: 'number', value: 5 }],
     };
     for (const type of ALL_TYPES) {
       const name = PROP_OF[type];
@@ -218,12 +225,12 @@ describe('constants and row value validation (11 types)', () => {
 });
 
 describe('filter/sort operator matrix and query param parsing', () => {
-  it('enforces exact 14x12 operator matrix and value rules with invalid_query', () => {
+  it('enforces exact 15x12 operator matrix and value rules with invalid_query', () => {
     for (const type of ALL_TYPES) {
       const prop = PROP_OF[type];
       for (const op of ALL_OPS) {
         const allowed =
-          (!isTime(type) && (op === 'is_empty' || op === 'is_not_empty')) ||
+          (!isTime(type) && type !== 'rollup' && (op === 'is_empty' || op === 'is_not_empty')) ||
           ALLOWED_NON_EMPTY[type].includes(op);
         const value = goodValueForOp(type, op);
         if (allowed) {
@@ -270,14 +277,14 @@ describe('filter/sort operator matrix and query param parsing', () => {
       'invalid_query',
     );
 
-    for (const t of [...TYPES.keys()].filter((name) => name !== 'Tags' && name !== 'Links')) {
+    for (const t of [...TYPES.keys()].filter((name) => !['Tags', 'Links', 'Sum'].includes(name))) {
       expect(validateListRowsQuery(TYPES, { sort: { prop: t, order: 'desc' } }).sort).toEqual({
         prop: t,
         order: 'desc',
         type: TYPES.get(t),
       });
     }
-    for (const t of ['Tags', 'Links', 'Nope']) {
+    for (const t of ['Tags', 'Links', 'Sum', 'Nope']) {
       expectCode(
         () => validateListRowsQuery(TYPES, { sort: { prop: t, order: 'asc' } }),
         'invalid_query',

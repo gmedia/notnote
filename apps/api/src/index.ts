@@ -60,6 +60,7 @@ export type { CreateDatabaseInput, CreatedDatabaseDto, DatabaseGrantDto } from '
 export type { DatabasePropertyType, DatabaseRowDto, DatabaseRowsStore } from './database-rows.js';
 export type { ListRowsPage, ListRowsQuery, ListRowsResult } from './database-rows.js';
 export type { RelationConfigDto, RelationValueDto } from './database-rows.js';
+export type { RollupConfigDto, RollupFunction, RollupValueDto } from './database-rows.js';
 export { BulkItemError, validateViewConfigForTypes } from './database-rows.js';
 export type {
   DatabaseViewConfigDto,
