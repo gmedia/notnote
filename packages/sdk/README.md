@@ -3,7 +3,7 @@
 HTTP client for the NotNote API.
 
 ```ts
-import { createClient } from '@notnote/sdk';
+import { createClient, NotNoteHttpError } from '@notnote/sdk';
 
 const client = createClient({ baseUrl: 'http://127.0.0.1:4000', token: 'stub:alice' });
 ```
@@ -78,7 +78,7 @@ await client.databases.deleteProperty(workspace.id, tasks.dataSourceId, 'Notes /
 
 ## Rows
 
-`list`, `listPage`, `all`, `get`, `add`, `addMany`, `update` and `delete`.
+`list`, `listPage`, `all`, `query`, `queryAll`, `count`, `get`, `add`, `addMany`, `update`, `updateMany`, `delete`, `deleteMany` and `duplicate`.
 
 ```ts
 const { dataSourceId } = tasks;
@@ -104,9 +104,64 @@ for await (const { values } of client.rows.all(workspace.id, dataSourceId, query
 
 The `value` of a filter is a string, a finite number, a boolean or `null`, and is sent as text: `10` as `'10'`, and `null` as `'null'`. To find rows without a value, use `is_empty`. `ROW_FILTER_OPS` lists all operators; `is_empty` and `is_not_empty` need no value.
 
+### Several filters and sorts
+
+```ts
+const filters = [
+  { prop: 'Cost', op: 'gte', value: 10 },
+  { prop: 'Done', op: 'neq', value: true },
+] as const;
+const sorts = [
+  { prop: 'Cost', order: 'desc' },
+  { prop: 'Name', order: 'asc' },
+] as const;
+
+const { count } = await client.rows.count(workspace.id, dataSourceId, { filters });
+const { rows, nextOffset } = await client.rows.query(workspace.id, dataSourceId, {
+  filters,
+  sorts,
+  limit: 50,
+});
+for await (const { values } of client.rows.queryAll(workspace.id, dataSourceId, {
+  filters,
+  sorts,
+})) {
+  console.log(values['Name']);
+}
+```
+
+- A row must match all filters, at most 20. The first of at most 5 sorts is the most significant one.
+- `query` returns one page like `listPage`, and `queryAll` reads every row with the same rules as `all`.
+- `count` takes only `filters`. The number can change before the next request.
+
+### Bulk changes
+
+```ts
+const expensive = rows.map(({ id }) => id);
+await client.rows.updateMany(
+  workspace.id,
+  dataSourceId,
+  expensive.map((rowId) => ({ rowId, values: { Done: true, Tags: null } })),
+);
+
+const copy = await client.rows.duplicate(workspace.id, dataSourceId, row.id); // 'Plan (copy)'
+try {
+  await client.rows.deleteMany(workspace.id, dataSourceId, [copy.id, row.id]);
+} catch (error) {
+  if (error instanceof NotNoteHttpError && error.index !== undefined) {
+    console.error(`Nothing was deleted, because item ${error.index} failed`);
+  }
+}
+```
+
+- `updateMany` and `deleteMany` take 1 to 50 rows and change all of them or none. More than 50 are refused with `invalid_input` before a request; the client does not split them, because the parts would not be all or none.
+- When one item is the reason of a failure, the error has its `index`, counted from 0.
+- In `updateMany`, `null` removes a value, except of a title or a checkbox.
+- `duplicate` copies the values of a row, not the content of its page.
+
 ## Views
 
-`list`, `create`, `update`, `duplicate`, `delete`, `rows` and `allRows`. A saved view has up to 20 filters and 5 sorts, in the same form as above.
+`list`, `create`, `update`, `duplicate`, `delete`, `rows`, `allRows` and `countRows`. A saved view has up to 20 filters and 5 sorts, in the same form as above.
 
 ```ts
 const view = await client.views.create(workspace.id, dataSourceId, {
@@ -119,7 +174,7 @@ for await (const { values } of client.views.allRows(workspace.id, dataSourceId, 
 }
 ```
 
-`rows` returns one page. `allRows` reads every row of the view with the same rules as `rows.all`.
+`rows` returns one page. `allRows` reads every row of the view with the same rules as `rows.all`. `countRows` returns `{ count }`, the number of rows that match the filters of the view.
 
 `update` without a `config` changes only the name.
 
@@ -137,15 +192,16 @@ Methods that change something are never repeated automatically, also when the cl
 
 A failed call rejects with a `NotNoteError`, which has a stable `code`. When the caller aborts, it rejects with the reason of the signal instead.
 
-| Code                    | Meaning                                                                                                    |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `invalid_id`            | An ID is empty or has characters other than letters, digits and hyphens. No request was sent.              |
-| `invalid_query`         | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.            |
-| `invalid_property_name` | The name of a property to rename or delete is empty, `.`, `..` or not valid Unicode. No request was sent.  |
-| `invalid_response`      | The response does not have the expected shape. A change may have been made. Extra fields are not an error. |
-| `http_error`            | The API answered with an error. The error is a `NotNoteHttpError` with `status`.                           |
-| `timeout`               | The call did not finish within `timeoutMs`.                                                                |
-| `network_error`         | The request could not be sent, or the connection was lost.                                                 |
+| Code                    | Meaning                                                                                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_id`            | An ID is empty or has characters other than letters, digits and hyphens. No request was sent.                                            |
+| `invalid_query`         | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.                                          |
+| `invalid_input`         | A bulk change has more than 50 items, or is not a list. No request was sent.                                                             |
+| `invalid_property_name` | The name of a property to rename or delete is empty, `.`, `..` or not valid Unicode. No request was sent.                                |
+| `invalid_response`      | The response does not have the expected shape. A change may have been made. Extra fields are not an error.                               |
+| `http_error`            | The API answered with an error. The error is a `NotNoteHttpError` with `status`, and with `index` when one item of a bulk change failed. |
+| `timeout`               | The call did not finish within `timeoutMs`.                                                                                              |
+| `network_error`         | The request could not be sent, or the connection was lost.                                                                               |
 
 `client.request()` sends any other request. It does not check the shape of the response.
 

@@ -17,7 +17,14 @@ import {
   type PageQuery,
   type ViewConfig,
 } from './row-query.js';
-import { isRowsPage, readAllRows, type DatabaseRow, type RowsPage } from './rows.js';
+import {
+  isRowCount,
+  isRowsPage,
+  readAllRows,
+  type DatabaseRow,
+  type RowCount,
+  type RowsPage,
+} from './rows.js';
 
 export interface DatabaseView {
   readonly id: string;
@@ -89,6 +96,13 @@ export interface ViewsApi {
     viewId: string,
     options?: SdkReadOptions,
   ) => AsyncGenerator<DatabaseRow, void, undefined>;
+  /** Counts the rows that match the filters of the view, with the same rules as `rows.count`. */
+  readonly countRows: (
+    workspaceId: string,
+    dataSourceId: string,
+    viewId: string,
+    options?: SdkReadOptions,
+  ) => Promise<RowCount>;
 }
 
 export function createViewsApi(send: SendRequest): ViewsApi {
@@ -170,6 +184,17 @@ export function createViewsApi(send: SendRequest): ViewsApi {
     async *allRows(workspaceId, dataSourceId, viewId, options) {
       const path = viewRowsPath(workspaceId, dataSourceId, viewId);
       yield* readAllRows(send, { name: 'views.allRows', path }, options);
+    },
+    async countRows(workspaceId, dataSourceId, viewId, options) {
+      return read(
+        send,
+        {
+          name: 'views.countRows',
+          path: `${viewRowsPath(workspaceId, dataSourceId, viewId)}/count`,
+          accepts: isRowCount,
+        },
+        options,
+      );
     },
   };
 }

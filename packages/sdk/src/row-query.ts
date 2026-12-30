@@ -54,6 +54,18 @@ export interface PageQuery {
 
 export interface RowsPageQuery extends RowsQuery, PageQuery {}
 
+export interface RowCountQuery {
+  /** At most 20. A row must match all filters. */
+  readonly filters?: readonly RowFilter[] | undefined;
+}
+
+export interface RowsConfigQuery extends RowCountQuery {
+  /** At most 5. The first sort is the most significant one. */
+  readonly sorts?: readonly RowSort[] | undefined;
+}
+
+export interface RowsConfigPageQuery extends RowsConfigQuery, PageQuery {}
+
 export interface ViewConfig {
   /** A row must match all filters. */
   readonly filters: readonly RowFilter[];
@@ -62,6 +74,7 @@ export interface ViewConfig {
 }
 
 type QueryParams = Readonly<Record<string, string>>;
+type QueryBody = Readonly<Record<string, unknown>>;
 
 interface SentFilter extends RowFilter {
   readonly value?: string;
@@ -89,8 +102,35 @@ export function pageParams(query: PageQuery = {}): QueryParams {
   assertFields('query', query, ['limit', 'offset']);
   const { limit, offset = 0 } = query;
   return {
+    ...(limit !== undefined && { limit: String(checkedCount('limit', limit)) }),
+    offset: String(checkedCount('offset', offset)),
+  };
+}
+
+export function rowCountBody(query: RowCountQuery = {}): QueryBody {
+  assertFields('query', query, ['filters']);
+  const { filters } = query;
+  return {
+    ...(filters !== undefined && { filters: checkedList('filters', filters).map(checkedFilter) }),
+  };
+}
+
+export function rowsConfigBody(query: RowsConfigQuery = {}): QueryBody {
+  assertFields('query', query, ['filters', 'sorts']);
+  const { filters, sorts } = query;
+  return {
+    ...rowCountBody({ filters }),
+    ...(sorts !== undefined && { sorts: checkedList('sorts', sorts).map(checkedSort) }),
+  };
+}
+
+export function rowsConfigPageBody(query: RowsConfigPageQuery = {}): QueryBody {
+  assertFields('query', query, ['filters', 'sorts', 'limit', 'offset']);
+  const { limit, offset, ...rest } = query;
+  return {
+    ...rowsConfigBody(rest),
     ...(limit !== undefined && { limit: checkedCount('limit', limit) }),
-    offset: checkedCount('offset', offset),
+    ...(offset !== undefined && { offset: checkedCount('offset', offset) }),
   };
 }
 
@@ -159,11 +199,18 @@ function checkedSort(sort: RowSort): RowSort {
   return { prop, order };
 }
 
-function checkedCount(name: string, value: number): string {
+function checkedList<T>(name: string, value: readonly T[]): readonly T[] {
+  if (!Array.isArray(value)) {
+    throw invalidQuery(`${name} must be a list`);
+  }
+  return value;
+}
+
+function checkedCount(name: string, value: number): number {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw invalidQuery(`${name} must be a whole number from 0`);
   }
-  return String(value);
+  return value;
 }
 
 function assertText(name: string, value: unknown): void {

@@ -138,6 +138,16 @@ const WRONG_ROW_PAGES: readonly unknown[] = [
   { nextOffset: null },
   ...WRONG_ROWS.map((item) => ({ rows: [item], nextOffset: null })),
 ];
+const WRONG_COUNTS: readonly unknown[] = [
+  null,
+  3,
+  [3],
+  {},
+  { count: '3' },
+  { count: -1 },
+  { count: 1.5 },
+  { count: null, note: MARKER },
+];
 const WRONG_VIEWS: readonly unknown[] = [
   null,
   MARKER,
@@ -169,6 +179,8 @@ interface Ids {
 interface MethodCase {
   readonly name: string;
   readonly verb: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  /** For a method that only reads, although its verb is not `GET`. */
+  readonly onlyReads?: true;
   readonly path: string;
   readonly body?: unknown;
   readonly status: number;
@@ -475,6 +487,51 @@ const METHODS: readonly MethodCase[] = [
       collect(client.rows.all(ids.workspaceId, ids.dataSourceId, QUERY, options)),
   },
   {
+    name: 'rows.query',
+    verb: 'POST',
+    onlyReads: true,
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows/query`,
+    body: { ...CONFIG, limit: 2, offset: 4 },
+    status: 200,
+    answer: { rows: [ROW], nextOffset: 6 },
+    wrong: WRONG_ROW_PAGES,
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.rows.query(
+        ids.workspaceId,
+        ids.dataSourceId,
+        { ...CONFIG, limit: 2, offset: 4 },
+        options,
+      ),
+  },
+  {
+    name: 'rows.queryAll',
+    verb: 'POST',
+    onlyReads: true,
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows/query`,
+    body: { ...CONFIG, limit: 200, offset: 0 },
+    status: 200,
+    answer: { rows: [ROW], nextOffset: null },
+    result: [ROW],
+    wrong: WRONG_ROW_PAGES,
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      collect(client.rows.queryAll(ids.workspaceId, ids.dataSourceId, CONFIG, options)),
+  },
+  {
+    name: 'rows.count',
+    verb: 'POST',
+    onlyReads: true,
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows/count`,
+    body: { filters: CONFIG.filters },
+    status: 200,
+    answer: { count: 3 },
+    wrong: WRONG_COUNTS,
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.rows.count(ids.workspaceId, ids.dataSourceId, { filters: CONFIG.filters }, options),
+  },
+  {
     name: 'rows.get',
     verb: 'GET',
     path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows/${ROW_ID}`,
@@ -530,6 +587,45 @@ const METHODS: readonly MethodCase[] = [
     ids: ['workspaceId', 'dataSourceId', 'rowId'],
     call: (client, ids, options) =>
       client.rows.delete(ids.workspaceId, ids.dataSourceId, ids.rowId, options),
+  },
+  {
+    name: 'rows.updateMany',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/bulk-rows/update`,
+    body: { items: [{ rowId: ROW_ID, values: { Done: false, Cost: null } }] },
+    status: 200,
+    answer: { rows: [ROW] },
+    wrong: [null, [ROW], {}, ...WRONG_ROWS.map((item) => ({ rows: [ROW, item] }))],
+    ids: ['workspaceId', 'dataSourceId', 'rowId'],
+    call: (client, ids, options) =>
+      client.rows.updateMany(
+        ids.workspaceId,
+        ids.dataSourceId,
+        [{ rowId: ids.rowId, values: { Done: false, Cost: null } }],
+        options,
+      ),
+  },
+  {
+    name: 'rows.deleteMany',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/bulk-rows/delete`,
+    body: { rowIds: [ROW_ID] },
+    status: 204,
+    wrong: [null, { deleted: MARKER }],
+    ids: ['workspaceId', 'dataSourceId', 'rowId'],
+    call: (client, ids, options) =>
+      client.rows.deleteMany(ids.workspaceId, ids.dataSourceId, [ids.rowId], options),
+  },
+  {
+    name: 'rows.duplicate',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows/${ROW_ID}/duplicate`,
+    status: 201,
+    answer: ROW,
+    wrong: WRONG_ROWS,
+    ids: ['workspaceId', 'dataSourceId', 'rowId'],
+    call: (client, ids, options) =>
+      client.rows.duplicate(ids.workspaceId, ids.dataSourceId, ids.rowId, options),
   },
   {
     name: 'views.list',
@@ -621,10 +717,21 @@ const METHODS: readonly MethodCase[] = [
     call: (client, ids, options) =>
       collect(client.views.allRows(ids.workspaceId, ids.dataSourceId, ids.viewId, options)),
   },
+  {
+    name: 'views.countRows',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/views/${VIEW_ID}/rows/count`,
+    status: 200,
+    answer: { count: 0 },
+    wrong: WRONG_COUNTS,
+    ids: ['workspaceId', 'dataSourceId', 'viewId'],
+    call: (client, ids, options) =>
+      client.views.countRows(ids.workspaceId, ids.dataSourceId, ids.viewId, options),
+  },
 ];
 
-const READS = METHODS.filter(({ verb }) => verb === 'GET');
-const WRITES = METHODS.filter(({ verb }) => verb !== 'GET');
+const READS = METHODS.filter(({ verb, onlyReads }) => verb === 'GET' || onlyReads);
+const WRITES = METHODS.filter((method) => !READS.includes(method));
 
 async function collect(rows: AsyncIterable<DatabaseRow>): Promise<readonly DatabaseRow[]> {
   const collected: DatabaseRow[] = [];
@@ -920,7 +1027,12 @@ describe('routes of typed methods', () => {
       .flatMap((part) => {
         const path = part.split('$/')[0]?.replaceAll('\\/', '/').replaceAll('([^/]+)', ':id');
         const methods = part.split('methods: [')[1]?.split(']')[0]?.split(',') ?? [];
-        return methods.map((method) => `${method.replaceAll("'", '').trim()} ${path}`);
+        // `bulk-rows/(update|delete)` stands for two paths.
+        const [start = '', choices = '', end = ''] = path?.split(/[()]/) ?? [];
+        const paths = choices.split('|').map((choice) => `${start}${choice}${end}`);
+        return methods.flatMap((method) =>
+          paths.map((each) => `${method.replaceAll("'", '').trim()} ${each}`),
+        );
       });
   }
 
