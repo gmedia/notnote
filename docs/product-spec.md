@@ -130,6 +130,15 @@ Follow ADR-007 (`docs/adr/0007-hybrid-notion-import.md`):
 - **Unmigratable disclosure (ADR-007):** Notion API does not expose **page history, permissions, backlinks, or notifications** (and resolved comment behavior may differ). Disclose these limits **up front before cutover** in product/import UX.
 - **Fixtures safety:** automated tests use **synthetic fixtures only** (`tests/fixtures`). Never commit real Notion exports, customer data, or tokens. Live workspace spikes run under operator control outside the coding sandbox with tokens never entering agent prompts or files.
 
+### 4.7 Comments, mentions, and inbox
+
+- **Threads:** a thread belongs to a page. It is about the whole page or about a piece of text, which it names by the ID of a mark in the text and by a quote of at most 500 characters. The Yjs document stays the only source of the content (§4.3): the server never reads it for comments, and a thread stays when its text is deleted.
+- **Comments:** a comment is a list of plain text and mentions of members, never HTML. Reading needs `read` on the page and writing needs `comment` or higher (§3.2). Only the author edits a comment; the author or a member with `manage` deletes it. A deleted first comment with replies leaves an empty place without text and author.
+- **Resolving:** everybody who may comment can resolve and reopen a thread. A resolved thread takes no replies.
+- **Inbox:** a member is notified about a mention and about a reply in a thread in which they wrote, never about own actions, and once per comment. Somebody who cannot read the page cannot be mentioned there, and the answer does not say why.
+- **Access decides at the time of reading:** entries about a page that is denied or in the trash are neither shown nor counted, and come back with the access. No title, text, or name reaches a person through the inbox after their access has ended.
+- **Personal data:** only the display name is shown. It stays on the comments of a person who has left the workspace.
+
 ## 5. Non-goals (binding until Phase 5 unless owner changes `README.md`)
 
 - **Mobile apps** (native iOS/Android).

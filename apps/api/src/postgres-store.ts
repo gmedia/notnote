@@ -33,6 +33,8 @@ import {
   toPageDto,
   type PageRow,
 } from './postgres-page-access.js';
+import { createPostgresComments } from './postgres-comments.js';
+import { createPostgresInbox } from './postgres-inbox.js';
 import { createPostgresPageFavorites } from './postgres-page-favorites.js';
 import { createPostgresPageTrash } from './postgres-page-trash.js';
 import {
@@ -256,6 +258,7 @@ export function createPostgresWorkspacePageStore(
   return {
     ...createPostgresPageFavorites(pool, options.enforcePageGrants),
     ...createPostgresPageTrash(pool, findPageWorkspaceCandidates),
+    comments: { ...createPostgresComments(pool), ...createPostgresInbox(pool) },
 
     async listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]> {
       const normalizedUserId = requireUuid(userId, 'invalid_body', 'userId');

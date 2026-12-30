@@ -37,6 +37,9 @@ const TENANT_TABLES = [
   'doc_updates',
   'page_snapshots',
   'page_favorites',
+  'comment_threads',
+  'comments',
+  'comment_notifications',
 ] as const;
 
 const V0_ALL_TABLES = ['schema_migrations', 'workspaces', 'users', ...V0_TENANT_TABLES]
@@ -60,6 +63,9 @@ const EXPECTED_COUNTS: Record<(typeof TENANT_TABLES)[number], number> = {
   doc_updates: 2,
   page_snapshots: 1,
   page_favorites: 1,
+  comment_threads: 1,
+  comments: 1,
+  comment_notifications: 1,
 };
 
 function requireEnv(name: string): string {
@@ -184,6 +190,17 @@ function pkLookup(
       where: 'workspace_id = $1 AND page_id = $2',
       params: [ws, ids.childPage],
     },
+    {
+      table: 'comment_threads',
+      where: 'workspace_id = $1 AND page_id = $2',
+      params: [ws, ids.childPage],
+    },
+    { table: 'comments', where: 'workspace_id = $1 AND author_id = $2', params: [ws, userId] },
+    {
+      table: 'comment_notifications',
+      where: 'workspace_id = $1 AND user_id = $2',
+      params: [ws, userId],
+    },
   ];
 }
 
@@ -283,6 +300,18 @@ async function seedWorkspaceDomainRows(
     await client.query(
       'INSERT INTO page_favorites (workspace_id, user_id, page_id, position) VALUES ($1, $2, $3, 0)',
       [ws, userId, ids.childPage],
+    );
+    await client.query(
+      'INSERT INTO comment_threads (workspace_id, page_id, position) VALUES ($1, $2, 1)',
+      [ws, ids.childPage],
+    );
+    await client.query(
+      "INSERT INTO comments (workspace_id, thread_id, position, author_id, body) SELECT $1, id, 1, $2, '[]'::jsonb FROM comment_threads",
+      [ws, userId],
+    );
+    await client.query(
+      "INSERT INTO comment_notifications (workspace_id, user_id, comment_id, kind) SELECT $1, $2, id, 'reply' FROM comments",
+      [ws, userId],
     );
     const seqResult = await client.query<{ seq: string | null }>(
       'SELECT min(seq)::text AS seq FROM doc_updates WHERE workspace_id = $1 AND page_id = $2',
@@ -475,11 +504,11 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         const sortedResults = concurrentResults
           .map((r) => [...r])
           .sort((a, b) => a.length - b.length);
-        assert.deepEqual(sortedResults, [[], ['0001', '0002', '0003']]);
+        assert.deepEqual(sortedResults, [[], ['0001', '0002', '0003', '0004']]);
         assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
         assert.equal(
           await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
-          3,
+          4,
         );
 
         await closeTrackedPool(adminPoolB);
@@ -487,11 +516,11 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         assert.deepEqual(await applyMigrations(adminPoolA), []);
         assert.equal(
           await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
-          3,
+          4,
         );
         assert.deepEqual(await runMigrations(adminPoolA, 'up'), []);
 
-        assert.deepEqual(await runMigrations(adminPoolA, 'down'), ['0003', '0002', '0001']);
+        assert.deepEqual(await runMigrations(adminPoolA, 'down'), ['0004', '0003', '0002', '0001']);
         assert.deepEqual(await publicTableNames(adminPoolA), []);
         const reg = await adminPoolA.query<{ reg: string | null }>(
           "SELECT to_regclass('public.schema_migrations') AS reg",
@@ -512,7 +541,7 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
           0,
         );
 
-        assert.deepEqual(await applyMigrations(adminPoolA), ['0001', '0002', '0003']);
+        assert.deepEqual(await applyMigrations(adminPoolA), ['0001', '0002', '0003', '0004']);
         assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
         assert.deepEqual(await applyMigrations(adminPoolA), []);
         const ledger = await adminPoolA.query<{ version: string }>(
@@ -520,7 +549,7 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         );
         assert.deepEqual(
           ledger.rows.map((r) => r.version),
-          ['0001', '0002', '0003'],
+          ['0001', '0002', '0003', '0004'],
         );
       },
     );
@@ -579,14 +608,20 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
 
       assert.deepEqual(
         await publicTableNames(adminPoolA),
-        [...V0_ALL_TABLES, 'page_favorites'].sort(),
+        [
+          ...V0_ALL_TABLES,
+          'page_favorites',
+          'comment_threads',
+          'comments',
+          'comment_notifications',
+        ].sort(),
       );
       const ledger = await adminPoolA.query<{ version: string }>(
         'SELECT version FROM schema_migrations ORDER BY version',
       );
       assert.deepEqual(
         ledger.rows.map((r) => r.version),
-        ['0001', '0003'],
+        ['0001', '0003', '0004'],
       );
       assert.equal(
         await countRows(
@@ -614,7 +649,7 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
       assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
       assert.equal(
         await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
-        3,
+        4,
       );
       const fnsAfterUp = await adminPoolA.query<{
         alloc: boolean;
@@ -828,13 +863,13 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
           ).rows.map((row) => row.version);
         try {
           await refusedByLock(() => rollbackMigrations(adminPoolA));
-          assert.deepEqual(await versions(), ['0001', '0002', '0003']);
+          assert.deepEqual(await versions(), ['0001', '0002', '0003', '0004']);
           assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
 
           await adminPoolA.query(m3.downSql);
           await adminPoolA.query("DELETE FROM schema_migrations WHERE version = '0003'");
           await refusedByLock(() => applyMigrations(adminPoolA));
-          assert.deepEqual(await versions(), ['0001', '0002']);
+          assert.deepEqual(await versions(), ['0001', '0002', '0004']);
           assert.deepEqual(await applyMigrations(adminPoolA), ['0003'], 'a second try works');
           // The pool has one connection, so this is the session of the migration.
           const { rows } = await adminPoolA.query('SHOW lock_timeout');
@@ -844,6 +879,170 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         }
       },
     );
+
+    await t.test('0004 keeps comments sound, private and small for notnote_app', async () => {
+      const m4 = (await loadMigrations()).find((m) => m.version === '0004');
+      assert.ok(m4, '0004 migration pair must load');
+      for (const sql of [m4.upSql, m4.downSql])
+        assert.ok(sql.includes("SET LOCAL lock_timeout = '5s';"));
+      const [ws, otherWs, member, former, stranger, page] = Array.from({ length: 6 }, () =>
+        randomUUID(),
+      );
+      assert.ok(ws && otherWs && member && former && stranger && page);
+      for (const id of [ws, otherWs])
+        await adminPoolA.query("INSERT INTO workspaces (id, name, slug) VALUES ($1, 'W', $2)", [
+          id,
+          id,
+        ]);
+      for (const id of [member, former, stranger])
+        await adminPoolA.query(
+          "INSERT INTO users (id, oidc_subject, display_name, email) VALUES ($1::uuid, $1::text, 'Name ' || $1::text, 'private@example.com')",
+          [id],
+        );
+      for (const id of [member, former])
+        await adminPoolA.query('INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)', [
+          ws,
+          id,
+        ]);
+      await adminPoolA.query('INSERT INTO pages (workspace_id, id) VALUES ($1, $2)', [ws, page]);
+
+      const run = <T extends object>(sql: string, params: readonly unknown[] = [], at = ws) =>
+        withWorkspaceTransaction(appPool, at, async (client) => {
+          return (await client.query<T>(sql, [...params])).rows;
+        });
+      const refused = async (code: string, sql: string, params: readonly unknown[] = [], at = ws) =>
+        assert.rejects(
+          run(sql, params, at),
+          (error: unknown) => isPgErrorCode(error, code),
+          `${code}: ${sql}`,
+        );
+      const addThread =
+        'INSERT INTO comment_threads (workspace_id, page_id, position, anchor_id, anchor_quote) VALUES ($1, $2, $3, $4, $5) RETURNING id';
+      const addComment =
+        'INSERT INTO comments (workspace_id, thread_id, position, author_id, body) VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING id';
+      const notify =
+        'INSERT INTO comment_notifications (workspace_id, user_id, comment_id, kind) VALUES ($1, $2, $3, $4)';
+      const quote = '😀'.repeat(250);
+      const [thread] = await run<{ id: string }>(addThread, [ws, page, 1, 'mark', quote]);
+      assert.ok(thread);
+      const [comment] = await run<{ id: string }>(addComment, [ws, thread.id, 1, former, '[]']);
+      const [answer] = await run<{ id: string }>(addComment, [ws, thread.id, 2, member, '[]']);
+      assert.ok(comment && answer);
+      await run(notify, [ws, member, comment.id, 'mention']);
+
+      await refused('23505', addThread, [ws, page, 1, null, null]);
+      for (const [position, id, text] of [
+        [0, null, null],
+        [2, 'mark', null],
+        [2, null, 'quote'],
+        [2, '', 'quote'],
+        [2, 'a b', 'quote'],
+        [2, 'x'.repeat(65), 'quote'],
+        [2, 'mark', ''],
+        [2, 'mark', 'x'.repeat(501)],
+      ])
+        await refused('23514', addThread, [ws, page, position, id, text]);
+      await refused('23505', addComment, [ws, thread.id, 2, member, '[]']);
+      await refused('23514', addComment, [ws, thread.id, 3, member, '{}']);
+      await refused('23505', notify, [ws, member, comment.id, 'reply']);
+      await refused('23514', notify, [ws, former, comment.id, 'like']);
+      await refused('23514', 'UPDATE comment_threads SET resolved_by = $1', [member]);
+      // An empty place has neither text nor author, and only a first comment leaves one.
+      const empty =
+        "UPDATE comments SET deleted_at = now(), body = '[]'::jsonb, author_id = NULL WHERE id = $1";
+      await refused('23514', empty, [answer.id]);
+      await refused('23514', 'UPDATE comments SET deleted_at = now() WHERE id = $1', [comment.id]);
+
+      // Another workspace sees nothing and can refer to nothing.
+      const tables = ['comment_threads', 'comments', 'comment_notifications'];
+      for (const table of tables)
+        assert.deepEqual(await run(`SELECT * FROM ${table}`, [], otherWs), [], table);
+      await refused('42501', addThread, [ws, page, 2, null, null], otherWs);
+      await refused('23503', addThread, [otherWs, page, 1, null, null], otherWs);
+      await refused('23503', addComment, [otherWs, thread.id, 3, member, '[]'], otherWs);
+      await refused('23503', notify, [otherWs, member, answer.id, 'reply'], otherWs);
+
+      const security = await adminPoolA.query(
+        'SELECT relrowsecurity AS enabled, relforcerowsecurity AS forced FROM pg_class WHERE relname = ANY($1::text[])',
+        [tables],
+      );
+      assert.deepEqual(
+        security.rows,
+        tables.map(() => ({ enabled: true, forced: true })),
+      );
+      const columns = await adminPoolA.query<{ allowed: string }>(
+        "SELECT table_name || ' ' || privilege_type || ' ' || string_agg(column_name, ',' ORDER BY column_name) AS allowed FROM information_schema.column_privileges WHERE grantee = 'notnote_app' AND table_name = ANY($1::text[]) AND privilege_type <> 'SELECT' GROUP BY table_name, privilege_type",
+        [tables],
+      );
+      assert.deepEqual(columns.rows.map(({ allowed }) => allowed).sort(), [
+        'comment_notifications INSERT comment_id,kind,user_id,workspace_id',
+        'comment_notifications UPDATE read_at',
+        'comment_threads INSERT anchor_id,anchor_quote,page_id,position,workspace_id',
+        'comment_threads UPDATE resolved_at,resolved_by',
+        'comments INSERT author_id,body,position,thread_id,workspace_id',
+        'comments UPDATE author_id,body,deleted_at,edited_at',
+      ]);
+      for (const table of tables) await refused('42501', `TRUNCATE ${table}`);
+      const foreignKeys = await adminPoolA.query<{ name: string; indexed: boolean }>(
+        "SELECT c.conname AS name, EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid AND (string_to_array(i.indkey::text, ' ')::int2[])[1:cardinality(c.conkey)] @> c.conkey) AS indexed FROM pg_constraint c WHERE c.contype = 'f' AND c.conrelid::regclass::text = ANY($1::text[])",
+        [tables],
+      );
+      assert.equal(foreignKeys.rows.length, 9);
+      assert.deepEqual(
+        foreignKeys.rows.filter(({ indexed }) => !indexed),
+        [],
+      );
+
+      // Names: of members and of people who left something here, and nothing else about them.
+      await adminPoolA.query('DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2', [
+        ws,
+        former,
+      ]);
+      const names = 'SELECT * FROM comment_user_names($1::uuid[]) ORDER BY user_id';
+      const everybody = [member, former, stranger];
+      assert.deepEqual(
+        await run(names, [everybody]),
+        [member, former].sort().map((id) => ({ user_id: id, display_name: `Name ${id}` })),
+      );
+      assert.deepEqual(await run('SELECT id FROM users'), [{ id: member }], 'the policy stays');
+      assert.deepEqual(await run(names, [everybody], otherWs), []);
+      assert.deepEqual((await appPool.query(names, [everybody])).rows, [], 'without a workspace');
+      const access = await adminPoolA.query(
+        "SELECT has_function_privilege('notnote_app', p.oid, 'EXECUTE') AS app, EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0) AS everybody, p.proconfig FROM pg_proc p WHERE p.proname = 'comment_user_names'",
+      );
+      assert.deepEqual(access.rows, [
+        { app: true, everybody: false, proconfig: ['search_path=pg_catalog, public, pg_temp'] },
+      ]);
+
+      // A comment outlives its author, and everything goes with the page.
+      await run(empty, [comment.id]);
+      await adminPoolA.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [everybody]);
+      assert.deepEqual(await run('SELECT author_id FROM comments'), [
+        { author_id: null },
+        { author_id: null },
+      ]);
+      assert.deepEqual(await run('SELECT id FROM comment_notifications'), []);
+      await run('DELETE FROM pages WHERE id = $1', [page]);
+      for (const table of tables)
+        assert.equal(
+          await countRows(adminPoolA, `SELECT count(*)::int AS count FROM ${table}`),
+          0,
+          table,
+        );
+
+      await adminPoolA.query(m4.downSql);
+      await adminPoolA.query("DELETE FROM schema_migrations WHERE version = '0004'");
+      assert.deepEqual(
+        await publicTableNames(adminPoolA),
+        ALL_TABLES.filter((table) => !tables.includes(table)),
+      );
+      const left = await adminPoolA.query(
+        "SELECT to_regprocedure('comment_user_names(uuid[])') AS name",
+      );
+      assert.deepEqual(left.rows, [{ name: null }]);
+      assert.deepEqual(await applyMigrations(adminPoolA), ['0004']);
+      await adminPoolA.query('DELETE FROM workspaces WHERE id = ANY($1::uuid[])', [[ws, otherWs]]);
+    });
 
     const wsA = randomUUID();
     const wsB = randomUUID();
@@ -2208,7 +2407,7 @@ test('snapshot log reader and snapshot pointer CAS over RLS', { timeout: 120_000
     const appPool = trackSnapshotPool({ connectionString: snapshotAppUrl, max: 4 });
     assert.deepEqual(
       await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on temp DB'),
-      ['0001', '0002', '0003'],
+      ['0001', '0002', '0003', '0004'],
     );
 
     const wsA = randomUUID();
@@ -2444,7 +2643,7 @@ test('page_ancestors closure audit over RLS', { timeout: 120_000 }, async () => 
     const appPool = trackClosurePool({ connectionString: closureAppUrl, max: 4 });
     assert.deepEqual(
       await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on closure DB'),
-      ['0001', '0002', '0003'],
+      ['0001', '0002', '0003', '0004'],
     );
 
     const roleRow = await appPool.query<{ current_user: string }>('SELECT current_user');
@@ -2686,7 +2885,7 @@ test('snapshot pointer CAS delete and list over RLS', { timeout: 120_000 }, asyn
     const appPool = trackPrunePool({ connectionString: pruneAppUrl, max: 4 });
     assert.deepEqual(
       await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on prune DB'),
-      ['0001', '0002', '0003'],
+      ['0001', '0002', '0003', '0004'],
     );
 
     const ws1 = randomUUID();
@@ -2957,7 +3156,7 @@ test('byte budget doc_updates reader over RLS', { timeout: 120_000 }, async () =
     const appPool = trackBudgetPool({ connectionString: budgetAppUrl, max: 4 });
     assert.deepEqual(
       await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on budget DB'),
-      ['0001', '0002', '0003'],
+      ['0001', '0002', '0003', '0004'],
     );
 
     const w1 = randomUUID();
@@ -3152,7 +3351,7 @@ test('ancestor chain list over RLS', { timeout: 120_000 }, async () => {
     const appPool = trackAncestryPool({ connectionString: ancestryAppUrl, max: 4 });
     assert.deepEqual(
       await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on ancestry DB'),
-      ['0001', '0002', '0003'],
+      ['0001', '0002', '0003', '0004'],
     );
 
     const roleResult = await appPool.query<{

@@ -1021,14 +1021,17 @@ describe('migration SQL parsing and schema invariants', () => {
       '0002_doc_updates.up.sql',
       '0003_page_features.down.sql',
       '0003_page_features.up.sql',
+      '0004_comments.down.sql',
+      '0004_comments.up.sql',
     ]);
     expect(parseMigrationFileNames(sqlFiles)).toEqual([
       { version: '0001', name: '0001_schema_v0' },
       { version: '0002', name: '0002_doc_updates' },
       { version: '0003', name: '0003_page_features' },
+      { version: '0004', name: '0004_comments' },
     ]);
     const loaded = await loadMigrations();
-    expect(loaded.map((migration) => migration.version)).toEqual(['0001', '0002', '0003']);
+    expect(loaded.map((migration) => migration.version)).toEqual(['0001', '0002', '0003', '0004']);
     expect(loaded[0]?.name).toBe('0001_schema_v0');
     expect(loaded[1]?.name).toBe('0002_doc_updates');
     expect(loaded[0]?.upSql).toContain('CREATE TABLE workspaces');
