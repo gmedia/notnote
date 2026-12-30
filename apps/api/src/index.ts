@@ -58,6 +58,20 @@ export {
   type SignalSource,
   type StopSignal,
 } from './server.js';
+export { readFileSettings, type FileSettings } from './server.js';
+export { cleanUpFiles, startFileCleanup, type FileCleanupOptions } from './file-cleanup.js';
+export { createPageFiles, storageKey } from './page-files.js';
+export type {
+  FileTarget,
+  PageFileDto,
+  PageFiles,
+  PageFilesOptions,
+  PageFilesStore,
+  Upload,
+} from './page-files.js';
+export { createPostgresPageFilesStore } from './postgres-page-files-store.js';
+export { createS3Storage, readS3Settings } from './s3-storage.js';
+export type { ByteRange, ObjectStorage, S3Settings } from './s3-storage.js';
 export type {
   AppendUpdateResult,
   PageUpdateItem,

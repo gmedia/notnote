@@ -79,19 +79,19 @@ describe('storeSchemaVersion', () => {
     page.on('update', updates);
     storeSchemaVersion(page);
     expect(updates).not.toHaveBeenCalled();
-    expect(Object.keys(page.getMap(SCHEMA_FIELD).toJSON()).sort()).toEqual(['1', '2']);
+    expect(Object.keys(page.getMap(SCHEMA_FIELD).toJSON()).sort()).toEqual(['1', '3']);
     expect(inspectDocument(page)).toBeNull();
   });
 
   it('keeps the newest version when two tabs store different ones at the same time', () => {
     const a = createDoc();
     const b = createDoc();
-    storeSchemaVersion(a, 2);
-    storeSchemaVersion(b, 3);
+    storeSchemaVersion(a, 3);
+    storeSchemaVersion(b, 4);
     Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
     Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
-    expect(inspectDocument(a)).toEqual({ kind: 'version', version: 3 });
-    expect(inspectDocument(b)).toEqual({ kind: 'version', version: 3 });
+    expect(inspectDocument(a)).toEqual({ kind: 'version', version: 4 });
+    expect(inspectDocument(b)).toEqual({ kind: 'version', version: 4 });
   });
 
   it('refuses a version that is no number', () => {
@@ -143,9 +143,9 @@ describe('SchemaGuard', () => {
       Y.applyUpdate(page, update);
       if (page.getXmlFragment('content').length > 0) expect(reason()).not.toBeNull();
     });
-    storeSchemaVersion(newer, 3);
+    storeSchemaVersion(newer, 4);
     newer.getXmlFragment('content').insert(0, [new Y.XmlElement('paragraph')]);
-    expect(reason()).toEqual({ kind: 'version', version: 3 });
+    expect(reason()).toEqual({ kind: 'version', version: 4 });
   });
 
   it('says nothing about known changes, and nothing after it is stopped', () => {

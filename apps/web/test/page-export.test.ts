@@ -72,6 +72,20 @@ describe('buildPageFile', () => {
     expect(countsOf('html')).toEqual(planned);
   });
 
+  it('names uploaded files, which are not in the export', () => {
+    const page = doc(
+      other('image', { name: 'cat.png', fileId: 'f', pageId: 'p' })(),
+      other('file', { name: 'a.pdf', fileId: 'g', pageId: 'p' })(),
+    );
+    const editor = openPage(pageOf(page));
+    for (const format of ['markdown', 'html'] as const) {
+      const file = buildPageFile(editor, 'Page', format);
+      expect(file.content).toContain('that is not in this export: cat.png');
+      expect(file.content).toContain('that is not in this export: a.pdf');
+      expect(exportStatusText(format, file.incomplete)).toContain('image (1), file (1)');
+    }
+  });
+
   it('counts formats that go on over several texts once', () => {
     const page = pageOf(
       doc(

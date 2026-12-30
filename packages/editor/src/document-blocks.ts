@@ -8,7 +8,7 @@ export interface DocumentBlocks {
   /**
    * How many nodes and marks of each type lost something: unknown ones, links and colors that are
    * not allowed, mentions, because only their label is kept, and every node in a table cell that is
-   * not a paragraph, because a cell only has text.
+   * not a paragraph, because a cell only has text. An uploaded image or file only leaves its name.
    */
   readonly unsupported: ReadonlyMap<string, number>;
 }
@@ -174,7 +174,10 @@ export function documentToBlocks(document: unknown): DocumentBlocks {
       case 'bookmark':
       case 'file':
       case 'childPage':
-        out.push(leafBlock(node));
+        if (isUploaded(node)) {
+          count(unsupported, type);
+          out.push({ type: 'paragraph', text: plainSpans(uploadedText(node)) });
+        } else out.push(leafBlock(node));
         open(content, format, out);
         break;
       case 'columns':
@@ -267,6 +270,17 @@ export function readNode(value: unknown): DocumentNode {
 
 export function textOf(value: unknown): string {
   return typeof value === 'string' ? value : '';
+}
+
+/** An uploaded file has no address that works outside of the page. */
+function isUploaded({ type, attrs }: DocumentNode): boolean {
+  if (type !== 'image' && type !== 'file') return false;
+  return textOf(attrs.fileId) !== '' || textOf(attrs.uploadId) !== '';
+}
+
+function uploadedText({ type, attrs }: DocumentNode): string {
+  const name = textOf(attrs.name) || textOf(attrs.alt);
+  return `[${type} that is not in this export${name === '' ? '' : `: ${name}`}]`;
 }
 
 /** The text and the address of a block without content. */
@@ -411,7 +425,9 @@ function readLines(
     if (endsLine) endLine(lines);
     if (TEXT_BLOCKS.has(type)) startLine(lines);
     if (LEAF_BLOCKS.has(type)) {
-      const { label, url } = readLeaf(node);
+      const { label, url } = isUploaded(node)
+        ? { label: uploadedText(node), url: '' }
+        : readLeaf(node);
       const link = isSafeLink(url) ? url : nodeFormat.link;
       appendText(lines, label === '' ? url : label, { ...nodeFormat, link });
     } else if (!isKnownBlock(node)) {

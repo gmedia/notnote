@@ -190,7 +190,6 @@ describe('planned blocks', () => {
     const { textContent, innerHTML } = openPage(pageOf(FULL_DOCUMENT)).view.dom;
     for (const text of [
       'Bookmark (not supported yet): Example',
-      'File (not supported yet): a.pdf',
       'Page (not supported yet): Child',
       '@Bob',
       'left',

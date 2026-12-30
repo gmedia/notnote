@@ -1,7 +1,7 @@
 import type { BlockKind } from './editor/block-kinds.js';
 
 /** What the slash menu can insert, or turn the current block into. */
-export type SlashCommandId = BlockKind | 'horizontalRule' | 'image' | 'table';
+export type SlashCommandId = BlockKind | 'horizontalRule' | 'image' | 'file' | 'table';
 
 export const SLASH_GROUPS = ['Text', 'Lists', 'Containers', 'Media'] as const;
 export type SlashGroup = (typeof SLASH_GROUPS)[number];
@@ -34,16 +34,25 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { id: 'toggle', label: 'Toggle', keywords: ['collapse', 'details'], group: 'Containers' },
   { id: 'callout', label: 'Callout', keywords: ['note', 'info', 'emoji'], group: 'Containers' },
   { id: 'image', label: 'Image', keywords: ['picture', 'photo'], group: 'Media' },
+  { id: 'file', label: 'File', keywords: ['upload', 'attachment', 'pdf'], group: 'Media' },
   { id: 'table', label: 'Table', keywords: ['grid', 'rows'], group: 'Media' },
 ];
 
-/** A table cannot be in a table, so it is not offered there. */
-export function filterSlashCommands(query: string, inTable = false): readonly SlashCommand[] {
+/**
+ * A table cannot be in a table, so it is not offered there. A file has to be uploaded, which not
+ * every server can store.
+ */
+export function filterSlashCommands(
+  query: string,
+  inTable = false,
+  canUpload = true,
+): readonly SlashCommand[] {
   const q = query.trim().toLowerCase();
   return SLASH_COMMANDS.filter(
     (item) =>
       (item.label.toLowerCase().includes(q) || item.keywords.some((k) => k.includes(q))) &&
-      !(inTable && item.id === 'table'),
+      !(inTable && item.id === 'table') &&
+      (canUpload || item.id !== 'file'),
   );
 }
 

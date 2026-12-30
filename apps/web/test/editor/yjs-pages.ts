@@ -4,6 +4,7 @@ import { Collaboration } from '@tiptap/extension-collaboration';
 import StarterKit from '@tiptap/starter-kit';
 import * as Y from 'yjs';
 import { createPageEditor } from '../../src/editor/page-editor.js';
+import type { PageFileAccess } from '../../src/page-file-access.js';
 import { createDoc } from '../../src/safe-update.js';
 import { stubLayout } from './layout-stub.js';
 
@@ -60,10 +61,15 @@ export const xmlOf = (doc: Y.Doc): string => doc.getXmlFragment('content').toStr
 
 const cleanups: (() => void)[] = [];
 
-export function openPage(doc: Y.Doc, editable = true): Editor {
+export function openPage(doc: Y.Doc, editable = true, files?: PageFileAccess): Editor {
   const element = document.createElement('div');
   document.body.append(element);
-  const editor = createPageEditor({ element, doc, editable });
+  const editor = createPageEditor({
+    element,
+    doc,
+    editable,
+    ...(files === undefined ? {} : { files }),
+  });
   cleanups.push(() => {
     editor.destroy();
     element.remove();

@@ -6,7 +6,8 @@ import type { Attribute } from '@tiptap/core';
  * keeps them when it meets them. They say what they are, and no menu offers them.
  */
 
-function storedAttributes(names: readonly string[]): Record<string, Partial<Attribute>> {
+/** Attributes that are null in old pages, and that keep their value when a block is copied. */
+export function storedAttributes(names: readonly string[]): Record<string, Partial<Attribute>> {
   return Object.fromEntries(
     names.map((name) => {
       const key = `data-${name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
@@ -84,13 +85,6 @@ export const Bookmark = plannedLeaf({
   label: 'Bookmark',
   attributes: ['url', 'title', 'description'],
   shown: ['title', 'url'],
-});
-
-export const FileBlock = plannedLeaf({
-  name: 'file',
-  label: 'File',
-  attributes: ['url', 'name'],
-  shown: ['name', 'url'],
 });
 
 export const ChildPage = plannedLeaf({

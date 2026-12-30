@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement, RefObject } from 'react';
 import type { Editor } from '@tiptap/core';
+import { filesOf } from '../../editor/file-handling.js';
 import { BlockHandle } from './block-handle.js';
 import { BubbleToolbar } from './bubble-toolbar.js';
 import { CompactToolbar } from './compact-toolbar.js';
+import { FileNotice } from './file-notice.js';
 import { ImagePanel } from './image-panel.js';
 import { SlashMenu } from './slash-menu.js';
 import { TableToolbar } from './table-toolbar.js';
@@ -32,9 +34,11 @@ export function EditorTools({ editor, area }: EditorToolsProps): ReactElement | 
       editor.off('focus', onFocus);
     };
   }, [editor]);
+  const files = filesOf(editor);
   if (editor.isDestroyed || !editor.isEditable) return null;
   return (
     <>
+      {files === null ? null : <FileNotice files={files} />}
       <BlockHandle editor={editor} area={area} openRequest={blockMenuRequest} />
       {isCompact ? (
         <CompactToolbar

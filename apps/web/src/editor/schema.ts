@@ -11,16 +11,8 @@ import StarterKit from '@tiptap/starter-kit';
 import { ColorMark } from './color-mark.js';
 import { Callout, Toggle } from './container-blocks.js';
 import { isAllowedLink } from './links.js';
-import { CodeBlockWithLanguage, ImageBlock } from './media-blocks.js';
-import {
-  Bookmark,
-  ChildPage,
-  Column,
-  Columns,
-  FileBlock,
-  Mention,
-  SyncedBlock,
-} from './planned-blocks.js';
+import { CodeBlockWithLanguage, FileBlock, ImageBlock } from './media-blocks.js';
+import { Bookmark, ChildPage, Column, Columns, Mention, SyncedBlock } from './planned-blocks.js';
 
 /**
  * The complete schema of a page, in one place.
@@ -35,8 +27,9 @@ import {
  *
  * 1: the starter kit of TipTap. Pages of this version have no version in them.
  * 2: tasks, tables, toggles, callouts, images, colors, and the planned blocks.
+ * 3: uploaded images and files: `name`, `fileId`, `pageId` and `uploadId`, and the `size` of a file.
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const NODE_NAMES = [
   'doc',
@@ -55,13 +48,13 @@ export const NODE_NAMES = [
   'horizontalRule',
   'hardBreak',
   'image',
+  'file',
   'table',
   'tableRow',
   'tableHeader',
   'tableCell',
   // Planned. They are kept and shown, but cannot be created yet.
   'bookmark',
-  'file',
   'mention',
   'columns',
   'column',
@@ -102,8 +95,8 @@ export const documentExtensions: Extensions = [
   Toggle,
   Callout,
   ImageBlock,
-  Bookmark,
   FileBlock,
+  Bookmark,
   Mention,
   Columns,
   Column,

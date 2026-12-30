@@ -21,7 +21,7 @@ describe('document schema', () => {
     const schema = documentSchema();
     expect(Object.keys(schema.nodes).sort()).toEqual([...NODE_NAMES].sort());
     expect(Object.keys(schema.marks).sort()).toEqual([...MARK_NAMES].sort());
-    expect(SCHEMA_VERSION).toBe(2);
+    expect(SCHEMA_VERSION).toBe(3);
   });
 
   it('keeps every node of the first version with the same content and attributes', () => {

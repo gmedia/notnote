@@ -21,6 +21,7 @@ const EXPECTED_ORDER: ReadonlyArray<{ id: SlashCommandId; label: string }> = [
   { id: 'toggle', label: 'Toggle' },
   { id: 'callout', label: 'Callout' },
   { id: 'image', label: 'Image' },
+  { id: 'file', label: 'File' },
   { id: 'table', label: 'Table' },
 ];
 
@@ -28,8 +29,8 @@ const labelsOf = (items: ReadonlyArray<{ label: string }>): string[] =>
   items.map((item) => item.label);
 
 describe('SLASH_COMMANDS and filterSlashCommands', () => {
-  it('defines the 14 commands in exact id and label order', () => {
-    expect(SLASH_COMMANDS).toHaveLength(14);
+  it('defines the 15 commands in exact id and label order', () => {
+    expect(SLASH_COMMANDS).toHaveLength(15);
     expect(SLASH_COMMANDS.map((c) => ({ id: c.id, label: c.label }))).toEqual(EXPECTED_ORDER);
     for (const item of SLASH_COMMANDS) {
       expect(item.keywords.length).toBeGreaterThan(0);
@@ -37,7 +38,7 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
     }
   });
 
-  it('returns all 14 commands in order as a fresh array for an empty query', () => {
+  it('returns all 15 commands in order as a fresh array for an empty query', () => {
     const all = filterSlashCommands('');
     expect(all).not.toBe(SLASH_COMMANDS);
     expect(labelsOf(all)).toEqual(EXPECTED_ORDER.map((c) => c.label));
@@ -52,7 +53,7 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
 
   it('offers no planned block', () => {
     const ids = SLASH_COMMANDS.map(({ id }) => String(id));
-    for (const planned of ['bookmark', 'file', 'mention', 'columns', 'syncedBlock', 'childPage']) {
+    for (const planned of ['bookmark', 'mention', 'columns', 'syncedBlock', 'childPage']) {
       expect(ids).not.toContain(planned);
     }
   });
@@ -60,6 +61,12 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
   it('offers no table in a table', () => {
     expect(filterSlashCommands('tab').map(({ id }) => id)).toEqual(['table']);
     expect(filterSlashCommands('tab', true)).toEqual([]);
+  });
+
+  it('offers files only where they can be uploaded', () => {
+    expect(filterSlashCommands('upload').map(({ id }) => id)).toEqual(['file']);
+    expect(filterSlashCommands('upload', false, false)).toEqual([]);
+    expect(filterSlashCommands('', false, false)).toHaveLength(14);
   });
 
   it('matches headings for hea and code block for cod', () => {

@@ -4,7 +4,9 @@ import { Collaboration, isChangeOrigin } from '@tiptap/extension-collaboration';
 import { Plugin } from '@tiptap/pm/state';
 import type * as Y from 'yjs';
 import { CONTENT_FIELD } from '../page-content-sync.js';
+import type { PageFileAccess } from '../page-file-access.js';
 import { BlockKeys } from './block-keys.js';
+import { FileHandling } from './file-handling.js';
 import { PasteStructure } from './paste.js';
 import { PlaceholderText } from './placeholder.js';
 import { readableContent, readableExtensions } from './readable-content.js';
@@ -51,6 +53,8 @@ export interface PageEditorOptions {
   readonly element: HTMLElement;
   readonly doc: Y.Doc;
   readonly editable: boolean;
+  /** The uploaded files of the page. Without it they are only named. */
+  readonly files?: PageFileAccess;
   readonly onExitStart?: () => void;
 }
 
@@ -59,7 +63,7 @@ export interface PageEditorOptions {
  * only exist while a `SchemaGuard` has found nothing.
  */
 export function createPageEditor(options: PageEditorOptions): Editor {
-  const { element, doc, editable, onExitStart } = options;
+  const { element, doc, editable, files = null, onExitStart } = options;
   const editor = new Editor({
     element,
     editable,
@@ -69,6 +73,7 @@ export function createPageEditor(options: PageEditorOptions): Editor {
       ...documentExtensions,
       TrailingParagraph,
       PlaceholderText,
+      FileHandling.configure({ files }),
       PasteStructure,
       BlockKeys,
       ReadOnlyControls,
@@ -84,11 +89,15 @@ export function createPageEditor(options: PageEditorOptions): Editor {
 }
 
 /** A view of a page that this version must not edit. It is not connected to `fragment`. */
-export function createPageReader(element: HTMLElement, fragment: Y.XmlFragment): Editor {
+export function createPageReader(
+  element: HTMLElement,
+  fragment: Y.XmlFragment,
+  files: PageFileAccess | null = null,
+): Editor {
   return new Editor({
     element,
     editable: false,
-    extensions: [...readableExtensions, ReadOnlyControls],
+    extensions: [...readableExtensions, FileHandling.configure({ files }), ReadOnlyControls],
     content: readableContent(fragment),
   });
 }

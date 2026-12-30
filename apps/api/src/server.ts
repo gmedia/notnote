@@ -3,6 +3,7 @@ import { isIPv6 } from 'node:net';
 import { NotNoteError } from '@notnote/shared';
 import { Pool } from 'pg';
 import { parseStubSubject, resolveStubUserId } from './auth.js';
+import { limitBodyTime } from './body-time-limit.js';
 import {
   BulkItemError,
   parseListRowsQueryParams,
@@ -17,6 +18,8 @@ import {
 import { isPlainObject, type DatabaseRowsStore } from './database-rows.js';
 import { InvalidFormulaError } from './formulas.js';
 import { answerCommentRoute, matchCommentRoute, type CommentRoute } from './comment-routes.js';
+import { startFileCleanup } from './file-cleanup.js';
+import { downloadFile, fileDetails, removeFile, uploadFile } from './file-routes.js';
 import { health } from './health.js';
 import { createInMemoryDatabaseRowsStore } from './in-memory-database-rows-store.js';
 import { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.js';
@@ -36,9 +39,16 @@ import {
   type PageUpdatesStore,
 } from './page-updates.js';
 import { createPostgresDatabaseRowsStore } from './postgres-database-rows-store.js';
+import { createPostgresPageFilesStore } from './postgres-page-files-store.js';
 import { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
 import { createPostgresWorkspacePageStore } from './postgres-store.js';
 import { parsePageAppearance } from './page-features.js';
+import {
+  DEFAULT_MAX_FILE_BYTES,
+  UPLOAD_LIMIT_MS,
+  createPageFiles,
+  type PageFiles,
+} from './page-files.js';
 import { assertPageUpdateAccess, isAccessLevel } from './page-grants.js';
 import {
   assertDuplicateUpdatesStore,
@@ -58,6 +68,7 @@ import {
   type UpdatePageInput,
   type WorkspacePageStore,
 } from './repository.js';
+import { createS3Storage, readS3Settings, type S3Settings } from './s3-storage.js';
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = '4000';
@@ -67,6 +78,10 @@ const MAX_JSON_BODY_BYTES = 1_048_576;
 const DEFAULT_ADMIN_DATABASE_URL = 'postgresql://notnote:notnote@127.0.0.1:5432/notnote';
 const CORS_ORIGIN_MESSAGE =
   'API_CORS_ORIGIN must be an http or https origin with no path, query, fragment, or credentials';
+/** The greatest object that S3 takes in one request. */
+const MAX_FILE_BYTES_LIMIT = 5 * 1_024 ** 3;
+const DEFAULT_CLEANUP_SECONDS = 60;
+const MAX_CLEANUP_SECONDS = 86_400;
 const WORKSPACE_IDS_MESSAGE = 'API_WORKSPACE_IDS must be a comma-separated list of UUIDs';
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 const STOP_LIMIT_MS = 5_000;
@@ -116,6 +131,14 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   notification_not_found: 404,
   thread_resolved: 409,
   thread_limit_reached: 409,
+  invalid_file_id: 400,
+  file_not_found: 404,
+  upload_aborted: 400,
+  length_required: 411,
+  file_too_large: 413,
+  range_not_satisfiable: 416,
+  storage_not_configured: 501,
+  storage_unavailable: 503,
 };
 
 type RouteShape =
@@ -129,6 +152,10 @@ type RouteShape =
   | 'pageBreadcrumbs'
   | 'pageTrash'
   | 'pageRestore'
+  | 'fileSettings'
+  | 'pageFiles'
+  | 'pageFile'
+  | 'pageFileDetails'
   | 'workspaceTrash'
   | 'favorites'
   | 'favorite'
@@ -180,12 +207,21 @@ export interface ServerSettings {
   readonly corsOrigin?: string;
 }
 
+export interface FileSettings {
+  /** Undefined when this server has no file storage. */
+  readonly storage: S3Settings | undefined;
+  readonly maxBytes: number;
+  readonly cleanupSeconds: number;
+}
+
 export interface ApiServerOptions {
   readonly corsOrigin?: string;
   readonly store?: WorkspacePageStore;
   readonly pageUpdatesStore?: PageUpdatesStore;
   readonly databaseRowsStore?: DatabaseRowsStore;
   readonly syntheticImportService?: SyntheticImportService;
+  /** Without it the server has no file storage and says so. */
+  readonly files?: PageFiles;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -228,6 +264,34 @@ export function readSettings(env: Environment): ServerSettings {
     host,
     port,
     ...(corsOrigin === undefined ? {} : { corsOrigin }),
+  };
+}
+
+function readWholeNumber(env: Environment, name: string, fallback: number, max: number): number {
+  const text = env[name]?.trim() || String(fallback);
+  const value = Number(text);
+  if (/^[0-9]{1,15}$/.test(text) && value >= 1 && value <= max) return value;
+  throw new NotNoteError(
+    'invalid_file_settings',
+    `${name} must be a whole number from 1 to ${max}`,
+  );
+}
+
+export function readFileSettings(env: Environment): FileSettings {
+  return {
+    storage: readS3Settings(env),
+    maxBytes: readWholeNumber(
+      env,
+      'API_MAX_FILE_BYTES',
+      DEFAULT_MAX_FILE_BYTES,
+      MAX_FILE_BYTES_LIMIT,
+    ),
+    cleanupSeconds: readWholeNumber(
+      env,
+      'API_FILE_CLEANUP_SECONDS',
+      DEFAULT_CLEANUP_SECONDS,
+      MAX_CLEANUP_SECONDS,
+    ),
   };
 }
 
@@ -361,6 +425,38 @@ function matchRoute(pathname: string): MatchedRoute | null {
         methods: ['GET'],
       };
     }
+  }
+  if (pathname === '/v1/file-settings') {
+    return { shape: 'fileSettings', allow: 'GET', methods: ['GET'] };
+  }
+  const filesMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/files(?:\/([^/]+))?$/.exec(
+    pathname,
+  );
+  if (filesMatch?.[1] !== undefined && filesMatch[2] !== undefined) {
+    const page = { param: filesMatch[1], secondParam: filesMatch[2] };
+    if (filesMatch[3] === undefined)
+      return { shape: 'pageFiles', ...page, allow: 'POST', methods: ['POST'] };
+    return {
+      shape: 'pageFile',
+      ...page,
+      thirdParam: filesMatch[3],
+      allow: 'GET, DELETE',
+      methods: ['GET', 'DELETE'],
+    };
+  }
+  const detailsMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/files\/([^/]+)\/details$/.exec(
+    pathname,
+  );
+  if (detailsMatch?.[1] !== undefined) {
+    const [, param, secondParam = '', thirdParam = ''] = detailsMatch;
+    return {
+      shape: 'pageFileDetails',
+      param,
+      secondParam,
+      thirdParam,
+      allow: 'GET',
+      methods: ['GET'],
+    };
   }
   const pageGrantsMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/grants$/.exec(pathname);
   if (pageGrantsMatch !== null) {
@@ -994,7 +1090,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
   const databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
   const syntheticImportService =
     options.syntheticImportService ?? inMemorySyntheticImportFor(store);
-  const onError = options.onError;
+  const { files, onError } = options;
 
   const handleError = (response: ServerResponse, error: unknown): void => {
     if (response.writableEnded || response.destroyed) {
@@ -1021,7 +1117,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         if (error.code === 'invalid_token') {
           extraHeaders['www-authenticate'] = 'Bearer';
           extraHeaders['connection'] = 'close';
-        } else if (error.code === 'payload_too_large') {
+        } else if (error.code === 'payload_too_large' || error.code === 'file_too_large') {
           extraHeaders['connection'] = 'close';
         }
         sendErrorEnvelope(response, status, error.code, error.message, extraHeaders);
@@ -1041,8 +1137,13 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
       handleError(response, error);
     });
   });
+  // Five minutes in Node, which is too short for a large file on a slow line. The server has one
+  // value for all requests, so `handleRequest` keeps the old one for everything but uploads.
+  const bodyLimitMs = server.requestTimeout;
+  if (files !== undefined) server.requestTimeout = UPLOAD_LIMIT_MS;
 
   async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const endBodyLimit = limitBodyTime(request, response, bodyLimitMs);
     if (!server.listening) {
       response.setHeader('connection', 'close');
     }
@@ -1278,6 +1379,45 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         }
         const ancestors = await listPageBreadcrumbs.call(store, userId, workspaceId, pageId);
         sendJson(response, 200, { ancestors: [...ancestors] });
+        return;
+      }
+
+      if (route.shape === 'fileSettings') {
+        request.resume();
+        const maxBytes = files?.maxBytes ?? 0;
+        sendJson(response, 200, { uploads: files !== undefined, maxBytes });
+        return;
+      }
+
+      if (
+        route.shape === 'pageFiles' ||
+        route.shape === 'pageFile' ||
+        route.shape === 'pageFileDetails'
+      ) {
+        const target = {
+          workspaceId: decodeRouteParam(route.param ?? '', 'invalid_workspace_id'),
+          pageId: decodeRouteParam(route.secondParam ?? '', 'invalid_page_id'),
+          userId: userId.toLowerCase(),
+        };
+        const exchange = { request, response, files };
+        if (route.shape === 'pageFiles') {
+          // An upload has its own limits.
+          if (files !== undefined) endBodyLimit();
+          sendJson(response, 201, await uploadFile(exchange, target));
+          return;
+        }
+        request.resume();
+        const fileId = decodeRouteParam(route.thirdParam ?? '', 'invalid_file_id');
+        if (route.shape === 'pageFileDetails') {
+          sendJson(response, 200, await fileDetails(exchange, target, fileId));
+          return;
+        }
+        if (method === 'GET') {
+          await downloadFile(exchange, target, fileId);
+          return;
+        }
+        await removeFile(exchange, target, fileId);
+        sendNoContent(response);
         return;
       }
 
@@ -1997,8 +2137,10 @@ export async function runServer(options: RunServerOptions): Promise<number> {
 
   let settings: ServerSettings;
   let workspaceIds: readonly string[];
+  let fileSettings: FileSettings;
   try {
     settings = readSettings(env);
+    fileSettings = readFileSettings(env);
     workspaceIds = readWorkspaceIds(env);
   } catch (error) {
     if (!(error instanceof NotNoteError)) {
@@ -2013,6 +2155,8 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   let pageUpdatesStore: PageUpdatesStore;
   let databaseRowsStore: DatabaseRowsStore;
   let syntheticImportService = options.syntheticImportService;
+  let files: PageFiles | undefined;
+  let startCleanup: (() => () => Promise<void>) | undefined;
   const databaseUrl = env['DATABASE_URL'];
   if (options.store !== undefined) {
     store = options.store;
@@ -2046,6 +2190,17 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     databaseRowsStore = options.databaseRowsStore ?? createPostgresDatabaseRowsStore({ pool });
     syntheticImportService =
       options.syntheticImportService ?? createPostgresSyntheticImportService({ pool });
+    const { storage: s3, maxBytes, cleanupSeconds } = fileSettings;
+    if (s3 !== undefined) {
+      const storage = createS3Storage(s3);
+      const onError = (error: unknown): void => {
+        stderr.write(`File storage: ${error instanceof Error ? error.message : 'unknown error'}\n`);
+      };
+      const filesStore = createPostgresPageFilesStore({ pool });
+      files = createPageFiles({ store: filesStore, storage, maxBytes, onStorageError: onError });
+      startCleanup = () =>
+        startFileCleanup({ pool, adminPool, storage, onError }, cleanupSeconds * 1_000);
+    }
   } else {
     store = createInMemoryWorkspacePageStore();
     pageUpdatesStore = options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
@@ -2058,6 +2213,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     pageUpdatesStore,
     databaseRowsStore,
     ...(syntheticImportService === undefined ? {} : { syntheticImportService }),
+    ...(files === undefined ? {} : { files }),
   });
   try {
     await listen(server, settings);
@@ -2071,9 +2227,11 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     return 1;
   }
 
+  const stopCleanup = startCleanup?.();
   const stopped = stopOnSignal(server, signals, stopLimitMs);
   stdout.write(`Listening on http://${boundHostAndPort(server)}\n`);
   await stopped;
+  await stopCleanup?.();
   if (ownedPools.length > 0) {
     const outcomes = await Promise.all(
       ownedPools.map((owned) => closePoolWithinLimit(owned, stopLimitMs)),

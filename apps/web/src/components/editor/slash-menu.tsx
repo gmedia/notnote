@@ -4,6 +4,7 @@ import type { Editor } from '@tiptap/core';
 import { isInTable } from '@tiptap/pm/tables';
 import { SLASH_GROUPS, filterSlashCommands } from '../../slash-menu.js';
 import type { SlashCommand, SlashCommandId } from '../../slash-menu.js';
+import { filesOf } from '../../editor/file-handling.js';
 import { readTrigger, runSlashCommand } from '../../editor/slash-commands.js';
 import { Icon } from './icons.js';
 import { textBox, useFloating } from './use-editor.js';
@@ -34,7 +35,13 @@ export function SlashMenu({ editor, onAskForImage }: SlashMenuProps): ReactEleme
   const [activeIndex, setActiveIndex] = useState(0);
   const dismissed = useRef<Trigger | null>(null);
   const commands =
-    trigger === null ? [] : filterSlashCommands(trigger.query, isInTable(editor.state));
+    trigger === null
+      ? []
+      : filterSlashCommands(
+          trigger.query,
+          isInTable(editor.state),
+          filesOf(editor)?.canUpload ?? false,
+        );
   const isOpen = commands.length > 0;
   const active = commands[activeIndex] ?? commands[0];
 

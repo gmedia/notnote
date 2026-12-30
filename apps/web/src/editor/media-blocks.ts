@@ -4,7 +4,11 @@ import { CodeBlock } from '@tiptap/extension-code-block';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import type { NodeView } from '@tiptap/pm/view';
 import { languageChoices } from './code-languages.js';
+import { FILE_ATTRIBUTES } from './file-blocks.js';
+import { createFileView } from './file-view.js';
+import { createImageView } from './image-view.js';
 import { imageUrl } from './links.js';
+import { storedAttributes } from './planned-blocks.js';
 import { CONTROL_CLASS, ignoresMutation, stopsEvent } from './view-controls.js';
 
 function textAttribute(node: ProseMirrorNode, name: string): string | null {
@@ -12,61 +16,21 @@ function textAttribute(node: ProseMirrorNode, name: string): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
-function createImageView(initial: ProseMirrorNode): NodeView {
-  let node = initial;
-  const dom = document.createElement('figure');
-  dom.className = 'nn-image';
-  dom.dataset['type'] = 'image';
-  const image = document.createElement('img');
-  // Both must be set before the address, because that starts the request.
-  image.setAttribute('referrerpolicy', 'no-referrer');
-  image.setAttribute('loading', 'lazy');
-  image.decoding = 'async';
-  image.draggable = false;
-  const problem = document.createElement('figcaption');
-  problem.className = 'nn-image-problem';
-  dom.append(image);
-
-  const showProblem = (): void => {
-    const alt = textAttribute(node, 'alt');
-    const address = textAttribute(node, 'src') ?? 'no address';
-    problem.textContent = `Image not available: ${alt === null ? address : `${alt} (${address})`}`;
-    image.hidden = true;
-    dom.append(problem);
-  };
-  const render = (): void => {
-    image.alt = textAttribute(node, 'alt') ?? '';
-    image.hidden = false;
-    problem.remove();
-    const url = imageUrl(node.attrs['src']);
-    if (url === null) {
-      image.removeAttribute('src');
-      showProblem();
-    } else if (image.getAttribute('src') !== url) image.src = url;
-  };
-  image.addEventListener('error', showProblem);
-  render();
-
-  return {
-    dom,
-    update: (updated) => {
-      if (updated.type !== node.type) return false;
-      const changed = !updated.sameMarkup(node);
-      node = updated;
-      if (changed) render();
-      return true;
-    },
-    ignoreMutation: () => true,
-  };
-}
-
-/** An image at an address of the web. There is no upload, so nothing is stored but the address. */
+/**
+ * An image at an address of the web, or an uploaded one. An uploaded image has no address in the
+ * page: the browser loads it with the token of the reader.
+ */
 export const ImageBlock = Node.create({
   name: 'image',
   group: 'block',
   atom: true,
-  addAttributes: () => ({ src: { default: null }, alt: { default: null } }),
+  addAttributes: () => ({
+    src: { default: null },
+    alt: { default: null },
+    ...storedAttributes(['name', ...FILE_ATTRIBUTES]),
+  }),
   parseHTML: () => [
+    { tag: 'img[data-file-id], img[data-upload-id]' },
     {
       tag: 'img[src]',
       getAttrs: (dom) => (imageUrl(dom.getAttribute('src')) === null ? false : null),
@@ -78,7 +42,29 @@ export const ImageBlock = Node.create({
     return ['img', mergeAttributes(policy, attributes, { src: imageUrl(src) })];
   },
   addNodeView() {
-    return ({ node }) => createImageView(node);
+    return ({ editor, node, getPos }) => createImageView(editor, node, getPos);
+  },
+});
+
+const FILE_BLOCK = {
+  name: 'file',
+  attributes: ['url', 'name', 'size', ...FILE_ATTRIBUTES],
+} as const;
+
+/** An uploaded file, or one at an address of the web, for example from an import. */
+export const FileBlock = Node.create({
+  name: FILE_BLOCK.name,
+  group: 'block',
+  atom: true,
+  addAttributes: () => storedAttributes(FILE_BLOCK.attributes),
+  parseHTML: () => [{ tag: 'div[data-type="file"]' }],
+  renderHTML: ({ node, HTMLAttributes }) => [
+    'div',
+    mergeAttributes(HTMLAttributes, { 'data-type': 'file' }),
+    textAttribute(node, 'name') ?? textAttribute(node, 'url') ?? 'File',
+  ],
+  addNodeView() {
+    return ({ editor, node, getPos }) => createFileView(editor, node, getPos);
   },
 });
 
