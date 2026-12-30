@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { livePageSql } from '@notnote/db-engine';
+import { COMPUTED_PROPERTY_TYPES, livePageSql } from '@notnote/db-engine';
 import { ACCESS_LEVELS, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import { MAX_PAGE_TITLE_LENGTH, isUuid } from './repository.js';
@@ -377,6 +377,8 @@ function bad(code: string, message: string): never {
 export function isDatabasePropertyType(value: unknown): value is DatabasePropertyType {
   return typeof value === 'string' && TYPE_SET.has(value);
 }
+
+const READ_ONLY_TYPES: ReadonlySet<string> = COMPUTED_PROPERTY_TYPES;
 
 function isTimePropertyType(type: unknown): type is TimePropertyType {
   return type === 'created_time' || type === 'last_edited_time';
@@ -945,6 +947,8 @@ export function validateRowValues(
   const entries: [string, unknown][] = [];
   for (const [key, v] of Object.entries(values)) {
     const type = types.get(key);
+    if (type !== undefined && READ_ONLY_TYPES.has(type))
+      return bad('invalid_body', 'Read-only column: ' + key);
     if (type === undefined || !isValidRowValue(type, v))
       return bad('invalid_body', 'Bad value: ' + key);
     entries.push([key, v]);
@@ -1573,11 +1577,12 @@ const TIME_COLUMN_SQL: Readonly<Record<TimePropertyType, string>> = {
   last_edited_time: 'updated_at',
 };
 
-const isoTimeSql = (type: TimePropertyType): string =>
-  `to_char(${TIME_COLUMN_SQL[type]} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ${type}`;
+const isoTimeSql = (row: string, type: TimePropertyType): string =>
+  `to_char(${row}.${TIME_COLUMN_SQL[type]} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS ${type}`;
 
-/** Selects or returns the `RowTimes` of a row. */
-export const ROW_TIMES_SQL = `${isoTimeSql('created_time')}, ${isoTimeSql('last_edited_time')}`;
+/** Selects or returns the `RowTimes` of a row. `row` is the name of `rows` in the statement. */
+export const rowTimesSql = (row: 'r' | 'rows'): string =>
+  `${isoTimeSql(row, 'created_time')}, ${isoTimeSql(row, 'last_edited_time')}`;
 
 /** Compares with the start of the day in UTC or of the next one, so a filter means the whole day. */
 function timeFilterSql(
@@ -1939,7 +1944,7 @@ export function buildViewRowsSql(
   readerId: string | null,
 ): CompiledListRowsSql {
   const target = [wsId, dsId, readerId] as const;
-  const columns = 'r.id, r.page_id, r.values' + (query.times ? ', ' + ROW_TIMES_SQL : '');
+  const columns = 'r.id, r.page_id, r.values' + (query.times ? ', ' + rowTimesSql('r') : '');
   return selectRowsSql(columns, target, query.filters, (bind) => {
     const order = [...query.sorts.map((sort) => sortFragment(sort, bind)), 'r.id ASC'].join(', ');
     return ' ORDER BY ' + order + limitSql(query.page, bind);

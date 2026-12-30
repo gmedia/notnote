@@ -869,6 +869,19 @@ export { blocksToHtml } from './blocks-html.js';
 export type { BlocksHtml, BlocksHtmlOptions } from './blocks-html.js';
 export { blocksToMarkdown } from './blocks-markdown.js';
 export type { BlocksMarkdown, MarkdownBlock } from './blocks-markdown.js';
+export { CSV_COLUMN_TYPES, CSV_SEPARATORS, parseCsv, planCsvTable } from './csv-table.js';
+export type {
+  CsvColumn,
+  CsvColumnType,
+  CsvParseOptions,
+  CsvPlanOptions,
+  CsvProblem,
+  CsvRow,
+  CsvSeparator,
+  CsvTablePlan,
+  CsvTableRow,
+  CsvValue,
+} from './csv-table.js';
 export { documentToBlocks } from './document-blocks.js';
 export type { DocumentBlocks } from './document-blocks.js';
 export { markdownToBlocks } from './markdown-blocks.js';

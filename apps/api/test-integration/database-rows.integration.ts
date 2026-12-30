@@ -6094,8 +6094,14 @@ type AccessContext = {
   ): Promise<AccessReply[]>;
 };
 
-/** A migrated database with one workspace, a server on it, and the members `owner` and `guest`. */
-async function withAccessServer(run: (context: AccessContext) => Promise<void>): Promise<void> {
+/**
+ * A new temporary database with one workspace, a server on it, and the members `owner` and `guest`.
+ * Every session on it has the time zone `timezone`, if there is one.
+ */
+async function withAccessServer(
+  run: (context: AccessContext) => Promise<void>,
+  timezone?: string,
+): Promise<void> {
   const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
   const appBase = process.env['DATABASE_URL'] ?? '';
   assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
@@ -6115,6 +6121,9 @@ async function withAccessServer(run: (context: AccessContext) => Promise<void>):
   let done: Promise<number> | undefined;
   try {
     await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    // Before the first connection, because a session keeps the time zone that it started with.
+    if (timezone !== undefined)
+      await maint.query(`ALTER DATABASE "${testDb}" SET timezone TO '${timezone}'`);
     await applyMigrations(adminPool);
     const uid = {
       owner: resolveStubUserId('rowacc-owner'),
@@ -7343,10 +7352,10 @@ test('row duplicate over Postgres RLS', { timeout: 120_000 }, async (t) => {
 });
 
 test('row times over Postgres RLS', { timeout: 120_000 }, async (t) => {
-  await withAccessServer(async ({ ws, uid, adminPool, call }) => {
-    // The server connects after this, so a day that is not read as UTC would move every border.
-    const { rows: names } = await adminPool.query('SELECT current_database() AS name');
-    await adminPool.query(`ALTER DATABASE "${names[0]?.name}" SET timezone TO 'Asia/Jakarta'`);
+  await withAccessServer(async ({ ws, uid, adminPool, appPool, call }) => {
+    // A day that is not read as UTC would move every border. `appPool` connects like the server.
+    for (const pool of [adminPool, appPool])
+      assert.deepEqual((await pool.query('SHOW timezone')).rows, [{ TimeZone: 'Asia/Jakarta' }]);
     const ok = async (method: string, path: string, body?: unknown) => {
       const r = await call('owner', method, path, body);
       assert.ok(r.status < 300, `${method} ${path} ${r.text}`);
@@ -7487,7 +7496,7 @@ test('row times over Postgres RLS', { timeout: 120_000 }, async (t) => {
         ] as const) {
           const r = await call('owner', method, src + path, body);
           assert.deepEqual([r.status, r.code], [400, 'invalid_body'], path);
-          assert.match(r.text, /Edited/);
+          assert.match(r.text, /Read-only column: Edited/);
         }
       }
       assert.deepEqual(await stored(row.id), before);
@@ -7502,8 +7511,19 @@ test('row times over Postgres RLS', { timeout: 120_000 }, async (t) => {
       assert.deepEqual(namesOf(rowsOf(found.json)).sort(), ['b', 'e']);
       const count = await call('guest', 'POST', src + '/rows/count', { filters });
       assert.deepEqual(count.json, { count: 2 });
+      const sorts = [{ prop: 'Edited', order: 'desc' }];
+      const path = await view('guest', { filters, sorts });
+      const list = '/rows?filterProp=Created&op=eq&value=2026-03-01&sortProp=Edited&order=desc';
+      for (const url of [path, src + list]) {
+        const visible = await call('guest', 'GET', url);
+        assert.deepEqual(rowsOf(visible.json), [rows.get('b'), rows.get('e')], url);
+      }
+      const shown = await call('guest', 'GET', src + '/rows/' + rows.get('b')?.id);
+      assert.deepEqual(shown.json, rows.get('b'));
+      const hidden = await call('guest', 'GET', src + '/rows/' + rows.get('a')?.id);
+      assert.deepEqual([hidden.status, hidden.code], [404, 'row_not_found']);
     });
-  });
+  }, 'Asia/Jakarta');
 });
 
 test('text and option filters over Postgres RLS', { timeout: 120_000 }, async () => {

@@ -12,7 +12,6 @@ import {
 } from './postgres-property-config.js';
 import {
   DATABASE_PROPERTY_TYPES,
-  ROW_TIMES_SQL,
   atBulkItem,
   attachRawViewConfigJson,
   buildListRowsSql,
@@ -30,6 +29,7 @@ import {
   readStoredViewConfig,
   readViewConfig,
   requireNoCopyOptions,
+  rowTimesSql,
   toListRowsResult,
   withLayoutJson,
   withRowTimes,
@@ -99,7 +99,7 @@ export const INSERT_DATABASE_ROW_SQL =
 const selectRowSql = (times: string): string =>
   `SELECT r.id, r.page_id, r.values${times}, (SELECT COALESCE(json_agg(chain), '[]'::json) FROM (${chainGrantsSql('r.page_id', '$4')}) chain) AS page_chain FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2 AND r.id = $3`;
 export const SELECT_ROW_SQL = selectRowSql('');
-export const SELECT_ROW_WITH_TIMES_SQL = selectRowSql(', ' + ROW_TIMES_SQL);
+export const SELECT_ROW_WITH_TIMES_SQL = selectRowSql(', ' + rowTimesSql('r'));
 export const SELECT_ROW_FOR_UPDATE_SQL =
   'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 FOR UPDATE';
 export const SELECT_ROW_PAGE_FOR_UPDATE_SQL =
@@ -248,7 +248,7 @@ function oneId(rows: readonly DbRow[]): string {
 
 /** Lets a statement that ends with `RETURNING` also return the times, if a column needs them. */
 function returningTimes(sql: string, types: ReadonlyMap<string, string>): string {
-  return hasTimeColumns(types) ? `${sql}, ${ROW_TIMES_SQL}` : sql;
+  return hasTimeColumns(types) ? `${sql}, ${rowTimesSql('rows')}` : sql;
 }
 
 function toRowDto(row: DbRow | undefined, types: ReadonlyMap<string, string>): DatabaseRowDto {

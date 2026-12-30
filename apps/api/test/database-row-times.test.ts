@@ -4,10 +4,10 @@ import type { Pool } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resolveStubUserId } from '../src/auth';
 import {
-  ROW_TIMES_SQL,
   buildListRowsSql,
   buildRowCountSql,
   buildViewRowsSql,
+  rowTimesSql,
   validateListRowsQuery,
   validateRowCountFilters,
   validateStoredViewRowsQuery,
@@ -168,7 +168,7 @@ describe('time columns over HTTP (in-memory)', () => {
           ['POST', '/bulk-rows/update', { items: [{ ...good, values }] }, 0],
         ] as const) {
           const { status, json } = await call(method, src + path, body);
-          const error = { code: 'invalid_body', message: expect.stringContaining(name) };
+          const error = { code: 'invalid_body', message: 'Read-only column: ' + name };
           expect([status, json], `${path} ${String(value)}`).toEqual([
             400,
             { error: { ...error, ...(index === undefined ? {} : { index }) } },
@@ -276,7 +276,7 @@ describe('time columns over HTTP (in-memory)', () => {
 
 describe('SQL of time columns', () => {
   const FROM = 'FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2';
-  const SELECT = `SELECT r.id, r.page_id, r.values, ${ROW_TIMES_SQL} ${FROM}`;
+  const SELECT = `SELECT r.id, r.page_id, r.values, ${rowTimesSql('r')} ${FROM}`;
   const start = "($3::date::timestamp AT TIME ZONE 'UTC')";
   const end = "(($3::date + 1)::timestamp AT TIME ZONE 'UTC')";
   const value = '2026-03-01';
@@ -307,6 +307,14 @@ describe('SQL of time columns', () => {
       expect(count.sql).toContain(`SELECT count(*)::int AS count ${FROM} AND ${condition} AND r.`);
       expect(count.params).toEqual(['ws', 'ds', value, 'reader']);
     }
+  });
+
+  it('reads the times from the row itself, whatever else the statement joins', () => {
+    const iso = `AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+    for (const row of ['r', 'rows'] as const)
+      expect(rowTimesSql(row)).toBe(
+        `to_char(${row}.created_at ${iso} AS created_time, to_char(${row}.updated_at ${iso} AS last_edited_time`,
+      );
   });
 
   it('numbers the parameters of other columns around those of a time', () => {
@@ -357,7 +365,7 @@ describe('Postgres store', () => {
       query: async (sql: string, params: readonly unknown[] = []) => {
         queries.push({ sql, params });
         const isRow = /^(SELECT r\.id|INSERT INTO rows|UPDATE rows)/.test(sql);
-        const found = sql.includes(ROW_TIMES_SQL) ? answer : row;
+        const found = sql.includes(' AS created_time') ? answer : row;
         return { rows: answers.get(sql) ?? (isRow ? [found] : []) };
       },
       release: () => undefined,
@@ -399,7 +407,7 @@ describe('Postgres store', () => {
       expect(queries.some(({ sql }) => sql.includes('created_time'))).toBe(timeColumns);
       if (write === undefined) continue;
       const written = queries.find(({ sql }) => sql.startsWith(write));
-      expect(written?.sql).toBe(timeColumns ? `${write}, ${ROW_TIMES_SQL}` : write);
+      expect(written?.sql).toBe(timeColumns ? `${write}, ${rowTimesSql('rows')}` : write);
       expect(String(written?.params[3])).not.toContain('Created');
     }
   });
@@ -416,7 +424,7 @@ describe('Postgres store', () => {
       const { store, queries } = fake(true);
       await expect(run(store)).rejects.toMatchObject({
         code: 'invalid_body',
-        message: expect.stringContaining('Edited'),
+        message: 'Read-only column: Edited',
       });
       expect(queries.filter(({ sql }) => /^(INSERT|UPDATE)/.test(sql))).toEqual([]);
       expect(queries.at(-1)?.sql).toBe('ROLLBACK');
