@@ -11,30 +11,12 @@ import {
   type SdkWriteOptions,
   type SendRequest,
 } from './api-call.js';
-
-export const DATABASE_PROPERTY_TYPES = [
-  'title',
-  'text',
-  'number',
-  'checkbox',
-  'select',
-  'multi_select',
-  'status',
-  'date',
-  'url',
-  'email',
-  'phone',
-] as const;
-export type DatabasePropertyType = (typeof DATABASE_PROPERTY_TYPES)[number];
-
-export interface DatabasePropertyInput {
-  readonly name: string;
-  readonly type: DatabasePropertyType;
-}
-
-export interface DatabaseProperty extends DatabasePropertyInput {
-  readonly position: number;
-}
+import {
+  isDatabaseProperty,
+  type DatabaseProperty,
+  type DatabasePropertyChange,
+  type DatabasePropertyInput,
+} from './property-config.js';
 
 export interface Database {
   readonly id: string;
@@ -97,6 +79,17 @@ export interface DatabasesApi {
     newName: string,
     options?: SdkWriteOptions,
   ) => Promise<DatabaseProperty>;
+  /**
+   * Replaces the whole config of a property that has one. Without `removeFromRows`, the API refuses to
+   * remove an option that a row uses. The config of a relation cannot be changed.
+   */
+  readonly updateProperty: (
+    workspaceId: string,
+    dataSourceId: string,
+    name: string,
+    change: DatabasePropertyChange,
+    options?: SdkWriteOptions,
+  ) => Promise<DatabaseProperty>;
   /** Deletes the property and its value in every row. The values cannot be restored. */
   readonly deleteProperty: (
     workspaceId: string,
@@ -152,14 +145,14 @@ export function createDatabasesApi(send: SendRequest): DatabasesApi {
         options,
       );
     },
-    async addProperty(workspaceId, dataSourceId, { name, type }, options) {
+    async addProperty(workspaceId, dataSourceId, { name, type, config }, options) {
       return write(
         send,
         {
           name: 'databases.addProperty',
           method: 'POST',
           path: `${dataSourcePath(workspaceId, dataSourceId)}/properties`,
-          json: { name, type },
+          json: { name, type, ...(config !== undefined && { config }) },
           accepts: isDatabaseProperty,
         },
         options,
@@ -191,6 +184,19 @@ export function createDatabasesApi(send: SendRequest): DatabasesApi {
         options,
       );
     },
+    async updateProperty(workspaceId, dataSourceId, name, change, options) {
+      return write(
+        send,
+        {
+          name: 'databases.updateProperty',
+          method: 'PUT',
+          path: `${propertyPath(workspaceId, dataSourceId, name)}/config`,
+          json: { ...change },
+          accepts: isDatabaseProperty,
+        },
+        options,
+      );
+    },
     async deleteProperty(workspaceId, dataSourceId, name, options) {
       return write(
         send,
@@ -212,15 +218,6 @@ function databasesPath(workspaceId: string): string {
 
 function propertyPath(workspaceId: string, dataSourceId: string, name: string): string {
   return `${dataSourcePath(workspaceId, dataSourceId)}/properties/${propertyNameSegment(name)}`;
-}
-
-function isDatabaseProperty(value: unknown): value is DatabaseProperty {
-  return (
-    isRecord(value) &&
-    typeof value['name'] === 'string' &&
-    DATABASE_PROPERTY_TYPES.some((type) => type === value['type']) &&
-    Number.isInteger(value['position'])
-  );
 }
 
 function isDatabasePropertyList(value: unknown): value is DatabasePropertyList {

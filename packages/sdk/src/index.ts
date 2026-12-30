@@ -16,15 +16,11 @@ import { createViewsApi, type ViewsApi } from './views.js';
 import { createWorkspacesApi, type WorkspacesApi } from './workspaces.js';
 
 export type { SdkReadOptions, SdkWriteOptions } from './api-call.js';
-export { DATABASE_PROPERTY_TYPES } from './databases.js';
 export type {
   CreateDatabaseInput,
   Database,
   DatabaseList,
-  DatabaseProperty,
-  DatabasePropertyInput,
   DatabasePropertyList,
-  DatabasePropertyType,
   DatabasesApi,
 } from './databases.js';
 export type { FavoriteList, FavoritesApi } from './favorites.js';
@@ -45,8 +41,39 @@ export type {
   TrashedPage,
   TrashedPageList,
 } from './pages.js';
-export { ROW_FILTER_OPS, ROW_SORT_ORDERS } from './row-query.js';
+export {
+  DATABASE_PROPERTY_TYPES,
+  isKnownProperty,
+  NUMBER_FORMATS,
+  OPTION_COLORS,
+  RELATION_LIMITS,
+  ROLLUP_FUNCTIONS,
+} from './property-config.js';
 export type {
+  DatabaseProperty,
+  DatabasePropertyChange,
+  DatabasePropertyInput,
+  DatabasePropertyType,
+  EmptyPropertyConfig,
+  FormulaConfig,
+  KnownDatabaseProperty,
+  NumberConfig,
+  NumberFormat,
+  OptionColor,
+  OptionRename,
+  OptionsConfig,
+  OptionsConfigChange,
+  PropertyConfigByType,
+  PropertyOption,
+  RelationConfig,
+  RelationLimit,
+  RollupConfig,
+  RollupFunction,
+  UnknownDatabaseProperty,
+} from './property-config.js';
+export { ROW_FILTER_OPS, ROW_SORT_ORDERS, VIEW_LAYOUT_TYPES } from './row-query.js';
+export type {
+  BoardViewLayout,
   PageQuery,
   RowCountQuery,
   RowFilter,
@@ -58,19 +85,26 @@ export type {
   RowsConfigQuery,
   RowsPageQuery,
   RowsQuery,
+  UngroupedViewLayout,
   ViewConfig,
+  ViewLayout,
+  ViewLayoutType,
 } from './row-query.js';
+export { readRowValue } from './row-values.js';
 export type {
-  DatabaseRow,
+  FormulaValue,
+  LinkedRow,
+  NewRowValues,
+  RelationValue,
+  RollupValue,
   RowChanges,
-  RowCount,
-  RowList,
-  RowsApi,
-  RowsPage,
-  RowUpdate,
   RowValue,
+  RowValueByType,
+  RowValueOf,
   RowValues,
-} from './rows.js';
+  WritableRowValue,
+} from './row-values.js';
+export type { DatabaseRow, RowCount, RowList, RowsApi, RowsPage, RowUpdate } from './rows.js';
 export type { SearchApi, SearchResult } from './search.js';
 export type { DatabaseView, DatabaseViewList, ViewInput, ViewsApi } from './views.js';
 export type { CreateWorkspaceInput, Workspace, WorkspacesApi } from './workspaces.js';
