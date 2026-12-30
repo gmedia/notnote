@@ -315,7 +315,7 @@ export function isInline({ type, text, content }: DocumentNode, nextToText: bool
   return text !== '' || (nextToText && !content.some((node) => isKnownBlock(readNode(node))));
 }
 
-function isKnownBlock({ type }: DocumentNode): boolean {
+export function isKnownBlock({ type }: DocumentNode): boolean {
   return KNOWN_BLOCKS.has(type);
 }
 
