@@ -3,7 +3,7 @@
 HTTP client for the NotNote API.
 
 ```ts
-import { createClient, NotNoteHttpError } from '@notnote/sdk';
+import { createClient, NotNoteHttpError, readRowValue } from '@notnote/sdk';
 
 const client = createClient({ baseUrl: 'http://127.0.0.1:4000', token: 'stub:alice' });
 ```
@@ -93,7 +93,7 @@ The API searches page titles and returns at most 50 pages.
 
 ## Databases
 
-`list`, `create`, `get`, `rename`, `addProperty`, `reorderProperties`, `renameProperty` and `deleteProperty`. A database has a data source, and the methods for its properties, rows and views take the `dataSourceId`.
+`list`, `create`, `get`, `rename`, `addProperty`, `reorderProperties`, `renameProperty`, `updateProperty` and `deleteProperty`. A database has a data source, and the methods for its properties, rows and views take the `dataSourceId`.
 
 ```ts
 const tasks = await client.databases.create(workspace.id, {
@@ -113,10 +113,58 @@ await client.databases.renameProperty(workspace.id, tasks.dataSourceId, 'Old', '
 await client.databases.deleteProperty(workspace.id, tasks.dataSourceId, 'Notes / links');
 ```
 
-- Pass property names as they are; the client encodes them for the path. A property with the name `.` or `..` cannot be renamed or deleted this way, because URLs drop these segments.
-- `deleteProperty` also deletes the value in every row, and the values cannot be restored. The API refuses it with status `409` for the title and for a property that a filter or sort of a saved view uses.
+- Pass property names as they are; the client encodes them for the path. A property with the name `.` or `..` cannot be renamed, changed or deleted this way, because URLs drop these segments.
+- `deleteProperty` also deletes the value in every row, and the values cannot be restored. The API refuses it with status `409` for the title and for a property that a saved view, a rollup or a formula uses.
 
 `DATABASE_PROPERTY_TYPES` lists all property types.
+
+### Options, relations and computed properties
+
+```ts
+const { dataSourceId: customers } = await client.databases.create(workspace.id, {
+  title: 'Customers',
+  properties: [{ name: 'Name', type: 'title' }],
+});
+
+// A property with options
+await client.databases.addProperty(workspace.id, customers, {
+  name: 'Status',
+  type: 'select',
+  config: {
+    options: [
+      { name: 'Lead', color: 'gray' },
+      { name: 'Lost', color: 'red' },
+    ],
+  },
+});
+await client.databases.updateProperty(workspace.id, customers, 'Status', {
+  options: [{ name: 'Prospect', color: 'blue' }],
+  renames: [{ from: 'Lead', to: 'Prospect' }], // also in all rows and view filters
+  removeFromRows: true, // takes 'Lost' out of all rows, which cannot be undone
+});
+
+// A relation, and values that are computed from it and from the row
+await client.databases.addProperty(workspace.id, customers, {
+  name: 'Tasks',
+  type: 'relation',
+  config: { dataSourceId: tasks.dataSourceId },
+});
+await client.databases.addProperty(workspace.id, customers, {
+  name: 'Total',
+  type: 'rollup',
+  config: { relation: 'Tasks', property: 'Cost', function: 'sum' },
+});
+await client.databases.addProperty(workspace.id, customers, {
+  name: 'Label',
+  type: 'formula',
+  config: { expression: 'prop("Name")' },
+});
+```
+
+- `updateProperty` replaces the whole config. The config of a relation cannot be changed.
+- Without `removeFromRows`, the API refuses to remove an option that a row uses, with status `409`.
+- `isKnownProperty(property)` tells whether this version knows the type. After it, a comparison of `property.type` also gives the type of `property.config`. A newer API can have other types; their `config` is `unknown`.
+- `config` is missing in the answers of an older API, and `{}` for a relation, rollup or formula whose stored config is not valid any more.
 
 ## Rows
 
@@ -145,6 +193,42 @@ for await (const { values } of client.rows.all(workspace.id, dataSourceId, query
 - `list` returns at most 200 rows and does not tell whether there are more.
 
 The `value` of a filter is a string, a finite number, a boolean or `null`, and is sent as text: `10` as `'10'`, and `null` as `'null'`. To find rows without a value, use `is_empty`. `ROW_FILTER_OPS` lists all operators; `is_empty` and `is_not_empty` need no value.
+
+### Read and write values
+
+A row has its values by name, but not their types, so they are `unknown`. `readRowValue` takes the row and a property, checks the value and returns it with its type:
+
+```ts
+const task = await client.rows.add(workspace.id, dataSourceId, { Name: 'Call', Cost: 5 });
+const customer = await client.rows.add(workspace.id, customers, {
+  Name: 'Ada',
+  Status: 'Prospect',
+  Tasks: [task.id], // the IDs of the rows to link
+});
+
+const links = readRowValue(customer, { name: 'Tasks', type: 'relation' });
+console.log(links?.items[0]?.title, links?.hiddenCount); // 'Call' 0
+const total = readRowValue(customer, { name: 'Total', type: 'rollup' });
+console.log(total?.value); // 5
+
+await client.rows.update(workspace.id, customers, customer.id, { Tasks: null }); // no links
+```
+
+| Type                               | Value that is read                                                                                           | Value to write       |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------ | -------------------- |
+| `number`                           | number                                                                                                       | the same             |
+| `checkbox`                         | boolean                                                                                                      | the same             |
+| `multi_select`                     | list of option names                                                                                         | the same             |
+| `relation`                         | `{ items: [{ rowId, title }], hiddenCount }`                                                                 | list of row IDs      |
+| `rollup`                           | `{ type, value }` with the type `number`, `date` or `list`, or `null`                                        | none, it is computed |
+| `formula`                          | `{ type, value }` with the type `number`, `text`, `checkbox`, `date` or `list`, or `{ type: 'error', code }` | none, it is computed |
+| `created_time`, `last_edited_time` | ISO 8601 text in UTC                                                                                         | none, it is computed |
+| every other type                   | text                                                                                                         | the same             |
+
+- `readRowValue` returns `undefined` when the row has no value, and the value as `unknown` for a type that this version does not know. It throws `invalid_response` when the value does not fit the type.
+- `null` removes a value in `update` and `updateMany`, except of a title or a checkbox. A new row leaves the value out instead.
+- The list of a relation replaces the links. Links to rows that the caller may not see stay; `hiddenCount` is their number.
+- The types refuse the objects of computed values. A time is text like any other, so only the API refuses it, with status `400`.
 
 ### Several filters and sorts
 
@@ -198,7 +282,6 @@ try {
 
 - `updateMany` and `deleteMany` take 1 to 50 rows and change all of them or none. More than 50 are refused with `invalid_input` before a request; the client does not split them, because the parts would not be all or none.
 - When one item is the reason of a failure, the error has its `index`, counted from 0.
-- In `updateMany`, `null` removes a value, except of a title or a checkbox.
 - `duplicate` copies the values of a row, not the content of its page.
 
 ## Views
@@ -220,6 +303,23 @@ for await (const { values } of client.views.allRows(workspace.id, dataSourceId, 
 
 `update` without a `config` changes only the name.
 
+The `config` can have a `layout`:
+
+```ts
+await client.views.create(workspace.id, customers, {
+  name: 'Pipeline',
+  config: {
+    filters: [],
+    sorts: [],
+    layout: { type: 'board', groupBy: 'Status', hidden: ['Total'], widths: { Name: 240 } },
+  },
+});
+```
+
+- The type is `table`, `board` or `list`. Only a `board` has a `groupBy`, the name of a `select`, `status` or `checkbox` property.
+- An `update` with a `config` without `layout` keeps the layout. With one, it replaces the whole layout.
+- `rows.query` takes no layout, so pass it only the `filters` and `sorts` of a view.
+
 ## Options
 
 The last argument of every method is optional and takes `signal` and `timeoutMs`. Reading methods also take `maxRetries`:
@@ -234,16 +334,16 @@ Methods that change something are never repeated automatically, also when the cl
 
 A failed call rejects with a `NotNoteError`, which has a stable `code`. When the caller aborts, it rejects with the reason of the signal instead.
 
-| Code                    | Meaning                                                                                                                                  |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_id`            | An ID is empty or has characters other than letters, digits and hyphens. No request was sent.                                            |
-| `invalid_query`         | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.                                          |
-| `invalid_input`         | A bulk change has more than 50 items, or it or the order of favorites is not a list. No request was sent.                                |
-| `invalid_property_name` | The name of a property to rename or delete is empty, `.`, `..` or not valid Unicode. No request was sent.                                |
-| `invalid_response`      | The response does not have the expected shape. A change may have been made. Extra fields are not an error.                               |
-| `http_error`            | The API answered with an error. The error is a `NotNoteHttpError` with `status`, and with `index` when one item of a bulk change failed. |
-| `timeout`               | The call did not finish within `timeoutMs`.                                                                                              |
-| `network_error`         | The request could not be sent, or the connection was lost.                                                                               |
+| Code                    | Meaning                                                                                                                                   |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_id`            | An ID is empty or has characters other than letters, digits and hyphens. No request was sent.                                             |
+| `invalid_query`         | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.                                           |
+| `invalid_input`         | A bulk change has more than 50 items, or it or the order of favorites is not a list. No request was sent.                                 |
+| `invalid_property_name` | The name of a property to rename, change or delete is empty, `.`, `..` or not valid Unicode. No request was sent.                         |
+| `invalid_response`      | The response does not have the expected shape. A change may have been made. Extra fields are not an error. Also thrown by `readRowValue`. |
+| `http_error`            | The API answered with an error. The error is a `NotNoteHttpError` with `status`, and with `index` when one item of a bulk change failed.  |
+| `timeout`               | The call did not finish within `timeoutMs`.                                                                                               |
+| `network_error`         | The request could not be sent, or the connection was lost.                                                                                |
 
 `client.request()` sends any other request. It does not check the shape of the response.
 

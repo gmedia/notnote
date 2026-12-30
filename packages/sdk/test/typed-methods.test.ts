@@ -63,11 +63,8 @@ const DATABASE = {
   title: 'Tasks',
   properties: [PROPERTY, { name: 'Tags', type: 'multi_select', position: 1 }],
 };
-const ROW: DatabaseRow = {
-  id: ROW_ID,
-  pageId: PAGE_ID,
-  values: { Name: 'Plan', Cost: 1.5, Done: true, Tags: ['a', 'b'] },
-};
+const VALUES = { Name: 'Plan', Cost: 1.5, Done: true, Tags: ['a', 'b'] };
+const ROW: DatabaseRow = { id: ROW_ID, pageId: PAGE_ID, values: VALUES };
 const QUERY: RowsQuery = {
   filter: { prop: 'Name', op: 'eq', value: 'a&b' },
   sort: { prop: 'Due', order: 'desc' },
@@ -140,7 +137,9 @@ const WRONG_PROPERTIES: readonly unknown[] = [
   MARKER,
   [PROPERTY],
   { ...PROPERTY, name: 1 },
-  { ...PROPERTY, type: MARKER },
+  { ...PROPERTY, type: [MARKER] },
+  { ...PROPERTY, config: MARKER },
+  { ...PROPERTY, type: 'number', config: { format: MARKER } },
   { ...PROPERTY, position: '0' },
 ];
 const WRONG_DATABASES: readonly unknown[] = [
@@ -160,8 +159,8 @@ const WRONG_ROWS: readonly unknown[] = [
   { ...ROW, id: 1 },
   { ...ROW, pageId: null },
   { ...ROW, values: [MARKER] },
-  { ...ROW, values: { Name: null } },
-  { ...ROW, values: { Name: { text: MARKER } } },
+  { ...ROW, values: { Tasks: { items: [MARKER], hiddenCount: 0 } } },
+  { ...ROW, values: { Total: { type: 'number', value: MARKER } } },
   { ...ROW, values: { Tags: [MARKER, 1] } },
 ];
 const WRONG_ROW_PAGES: readonly unknown[] = [
@@ -567,6 +566,24 @@ const METHODS: readonly MethodCase[] = [
       ),
   },
   {
+    name: 'databases.updateProperty',
+    verb: 'PUT',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/properties/Due%20date/config`,
+    body: { format: 'idr' },
+    status: 200,
+    answer: { name: PROPERTY_NAME, type: 'number', position: 1, config: { format: 'idr' } },
+    wrong: WRONG_PROPERTIES,
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.databases.updateProperty(
+        ids.workspaceId,
+        ids.dataSourceId,
+        PROPERTY_NAME,
+        { format: 'idr' },
+        options,
+      ),
+  },
+  {
     name: 'databases.deleteProperty',
     verb: 'DELETE',
     path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/properties/Due%20date`,
@@ -675,25 +692,25 @@ const METHODS: readonly MethodCase[] = [
     name: 'rows.add',
     verb: 'POST',
     path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows`,
-    body: { values: ROW.values },
+    body: { values: VALUES },
     status: 201,
     answer: ROW,
     wrong: WRONG_ROWS,
     ids: ['workspaceId', 'dataSourceId'],
     call: (client, ids, options) =>
-      client.rows.add(ids.workspaceId, ids.dataSourceId, ROW.values, options),
+      client.rows.add(ids.workspaceId, ids.dataSourceId, VALUES, options),
   },
   {
     name: 'rows.addMany',
     verb: 'POST',
     path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/bulk-rows`,
-    body: { items: [{ values: ROW.values }, { values: {} }] },
+    body: { items: [{ values: VALUES }, { values: {} }] },
     status: 201,
     answer: { rows: [ROW, ROW] },
     wrong: [null, [ROW], {}, ...WRONG_ROWS.map((item) => ({ rows: [ROW, item] }))],
     ids: ['workspaceId', 'dataSourceId'],
     call: (client, ids, options) =>
-      client.rows.addMany(ids.workspaceId, ids.dataSourceId, [ROW.values, {}], options),
+      client.rows.addMany(ids.workspaceId, ids.dataSourceId, [VALUES, {}], options),
   },
   {
     name: 'rows.update',

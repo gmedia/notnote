@@ -1,5 +1,6 @@
 import { NotNoteError } from '@notnote/shared';
 import { isListOf, isRecord } from './api-call.js';
+import { isOneOf } from './property-config.js';
 
 export const ROW_FILTER_OPS = [
   'eq',
@@ -66,11 +67,41 @@ export interface RowsConfigQuery extends RowCountQuery {
 
 export interface RowsConfigPageQuery extends RowsConfigQuery, PageQuery {}
 
+export const VIEW_LAYOUT_TYPES = ['table', 'board', 'list'] as const;
+export type ViewLayoutType = (typeof VIEW_LAYOUT_TYPES)[number];
+
+interface ViewLayoutColumns {
+  /** Names of the properties that the view does not show. The title cannot be hidden. */
+  readonly hidden?: readonly string[] | undefined;
+  /** Whole numbers from 60 to 1000 by property name. */
+  readonly widths?: Readonly<Record<string, number>> | undefined;
+  readonly wrap?: boolean | undefined;
+}
+
+export interface BoardViewLayout extends ViewLayoutColumns {
+  readonly type: 'board';
+  /** Name of a `select`, `status` or `checkbox` property. */
+  readonly groupBy: string;
+}
+
+export interface UngroupedViewLayout extends ViewLayoutColumns {
+  readonly type: Exclude<ViewLayoutType, 'board'>;
+  readonly groupBy?: undefined;
+}
+
+/** How a view shows its rows. It does not change which rows the API returns. */
+export type ViewLayout = BoardViewLayout | UngroupedViewLayout;
+
 export interface ViewConfig {
   /** A row must match all filters. */
   readonly filters: readonly RowFilter[];
   /** The first sort is the most significant one. */
   readonly sorts: readonly RowSort[];
+  /**
+   * Missing in the answers of an older API. An update of the config without it keeps the layout, and
+   * with it replaces the whole layout.
+   */
+  readonly layout?: ViewLayout | undefined;
 }
 
 type QueryParams = Readonly<Record<string, string>>;
@@ -135,20 +166,43 @@ export function rowsConfigPageBody(query: RowsConfigPageQuery = {}): QueryBody {
 }
 
 export function checkedViewConfig(config: ViewConfig): ViewConfig {
-  assertFields('config', config, ['filters', 'sorts']);
-  const { filters, sorts } = config;
+  assertFields('config', config, ['filters', 'sorts', 'layout']);
+  const { filters, sorts, layout } = config;
   if (!Array.isArray(filters) || !Array.isArray(sorts)) {
     throw invalidQuery('config must have a list of filters and a list of sorts');
   }
-  return { filters: filters.map(checkedFilter), sorts: sorts.map(checkedSort) };
+  return {
+    filters: filters.map(checkedFilter),
+    sorts: sorts.map(checkedSort),
+    ...(layout !== undefined && { layout: checkedLayout(layout) }),
+  };
 }
 
 export function isViewConfig(value: unknown): value is ViewConfig {
   return (
     isRecord(value) &&
     isListOf(value['filters'], isRowFilter) &&
-    isListOf(value['sorts'], isRowSort)
+    isListOf(value['sorts'], isRowSort) &&
+    (value['layout'] === undefined || isViewLayout(value['layout']))
   );
+}
+
+function isViewLayout(value: unknown): value is ViewLayout {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const { type, groupBy, hidden, widths, wrap } = value;
+  return (
+    isOneOf(type, VIEW_LAYOUT_TYPES) &&
+    (type === 'board' ? typeof groupBy === 'string' : groupBy === undefined) &&
+    (hidden === undefined || isListOf(hidden, isText)) &&
+    (widths === undefined || (isRecord(widths) && Object.values(widths).every(Number.isInteger))) &&
+    (wrap === undefined || typeof wrap === 'boolean')
+  );
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === 'string';
 }
 
 function isRowFilter(value: unknown): value is RowFilter {
@@ -197,6 +251,16 @@ function checkedSort(sort: RowSort): RowSort {
   assertText('prop of a sort', prop);
   assertOneOf('order of a sort', order, ROW_SORT_ORDERS);
   return { prop, order };
+}
+
+function checkedLayout(layout: ViewLayout): ViewLayout {
+  assertFields('layout', layout, ['type', 'groupBy', 'hidden', 'widths', 'wrap']);
+  if (!isViewLayout(layout)) {
+    throw invalidQuery(
+      `layout must have a type (${VIEW_LAYOUT_TYPES.join(', ')}), a groupBy for a board only, and optionally hidden (names), widths (whole numbers by name) and wrap (a boolean)`,
+    );
+  }
+  return layout;
 }
 
 function checkedList<T>(name: string, value: readonly T[]): readonly T[] {

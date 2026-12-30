@@ -24,17 +24,15 @@ import {
   type RowsPageQuery,
   type RowsQuery,
 } from './row-query.js';
+import {
+  isAnsweredValue,
+  type NewRowValues,
+  type RowChanges,
+  type RowValues,
+} from './row-values.js';
 
 const LARGEST_PAGE = 200;
 const MOST_CHANGED_ROWS = 50;
-
-export type RowValue = string | number | boolean | readonly string[];
-
-/** Values by property name. A property without a value is left out. */
-export type RowValues = Readonly<Record<string, RowValue>>;
-
-/** New values by property name. `null` removes the value, except of a title or a checkbox. */
-export type RowChanges = Readonly<Record<string, RowValue | null>>;
 
 export interface RowUpdate {
   readonly rowId: string;
@@ -117,22 +115,22 @@ export interface RowsApi {
   readonly add: (
     workspaceId: string,
     dataSourceId: string,
-    values: RowValues,
+    values: NewRowValues,
     options?: SdkWriteOptions,
   ) => Promise<DatabaseRow>;
   /** Adds 1 to 50 rows: all of them, or none when one is refused. */
   readonly addMany: (
     workspaceId: string,
     dataSourceId: string,
-    rows: readonly RowValues[],
+    rows: readonly NewRowValues[],
     options?: SdkWriteOptions,
   ) => Promise<RowList>;
-  /** Changes only the given values. */
+  /** Changes only the given values. The list of a relation replaces all links that are visible. */
   readonly update: (
     workspaceId: string,
     dataSourceId: string,
     rowId: string,
-    values: RowValues,
+    values: RowChanges,
     options?: SdkWriteOptions,
   ) => Promise<DatabaseRow>;
   readonly delete: (
@@ -416,23 +414,13 @@ function checkedItemId(rowId: string, index: number): string {
   }
 }
 
-function isText(value: unknown): value is string {
-  return typeof value === 'string';
-}
-
-function isRowValue(value: unknown): value is RowValue {
-  return (
-    isText(value) || Number.isFinite(value) || typeof value === 'boolean' || isListOf(value, isText)
-  );
-}
-
 function isDatabaseRow(value: unknown): value is DatabaseRow {
   return (
     isRecord(value) &&
     typeof value['id'] === 'string' &&
     typeof value['pageId'] === 'string' &&
     isRecord(value['values']) &&
-    Object.values(value['values']).every(isRowValue)
+    Object.values(value['values']).every(isAnsweredValue)
   );
 }
 
