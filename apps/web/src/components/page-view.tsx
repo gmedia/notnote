@@ -5,6 +5,7 @@ import type { PageExportSource } from '../page-export.js';
 import type { ShellStore } from '../shell-store.js';
 import { titleDraftKey } from '../title-drafts.js';
 import { PageAppearanceControls } from './page-appearance.js';
+import type { CommentSurface } from './editor/comment-surface.js';
 import { PageContentEditor } from './page-content-editor.js';
 import { PageTitle } from './page-title.js';
 
@@ -26,6 +27,7 @@ export interface PageViewProps {
   /** For the page of a row: takes the title and the columns in place of the title field. */
   readonly headSlotRef: ((element: HTMLDivElement | null) => void) | null;
   readonly isTitleLocked: boolean;
+  readonly comments: CommentSurface | undefined;
 }
 
 /** The toolbar shows icons; the name appears as a tooltip when the pointer reaches a button. */
@@ -107,6 +109,7 @@ export function PageView(props: PageViewProps): ReactElement {
                 onExportSourceChange={props.onExportSourceChange}
                 onEditorChange={keepEditor}
                 onExitStart={focusTitle}
+                comments={props.comments}
                 onLocalEdit={(edited) => store.send({ type: 'page/edited', pageId: edited })}
                 onReadDenied={props.onReadDenied}
                 onEditDenied={() => {

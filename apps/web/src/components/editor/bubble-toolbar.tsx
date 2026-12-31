@@ -20,6 +20,7 @@ import type { ColorChoice } from '../../editor/inline-commands.js';
 import { webUrl } from '@notnote/editor';
 import { hasSelectedText } from '../../editor/slash-commands.js';
 import { SLASH_COMMANDS } from '../../slash-menu.js';
+import { COMMENT_KEYS } from './comment-surface.js';
 import { Icon } from './icons.js';
 import { LinkForm } from './link-form.js';
 import { PopupMenu } from './popup-menu.js';
@@ -105,7 +106,13 @@ function LinkCard({ editor, href, onEdit }: { editor: Editor; href: string; onEd
 }
 
 /** The tools for selected text, and the address of the link at the cursor. */
-export function BubbleToolbar({ editor }: { readonly editor: Editor }): ReactElement | null {
+export function BubbleToolbar({
+  editor,
+  onComment,
+}: {
+  readonly editor: Editor;
+  readonly onComment: (() => void) | undefined;
+}): ReactElement | null {
   const [panel, setPanel] = useState<Panel | null>(null);
   const isEditable = editor.isEditable;
   const hasText = isEditable && hasSelectedText(editor);
@@ -193,6 +200,17 @@ export function BubbleToolbar({ editor }: { readonly editor: Editor }): ReactEle
           >
             <Icon name="color" />
           </button>
+          {onComment === undefined ? null : (
+            <button
+              type="button"
+              aria-label="Comment"
+              title={`Comment (${COMMENT_KEYS})`}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onComment}
+            >
+              <Icon name="comment" />
+            </button>
+          )}
         </div>
       ) : null}
       {panel === 'kind' && block !== null ? (

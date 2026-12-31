@@ -1,5 +1,6 @@
 import { APPEARANCE_CSS } from './styles/appearance-styles.js';
 import { BASE_CSS } from './styles/base-styles.js';
+import { COMMENT_CSS } from './styles/comment-styles.js';
 import { DATABASE_CSS } from './styles/database-styles.js';
 import { GRID_CSS } from './styles/grid-styles.js';
 import { OVERLAY_CSS } from './styles/overlay-styles.js';
@@ -15,6 +16,7 @@ export const SHELL_CSS =
   OVERLAY_CSS +
   APPEARANCE_CSS +
   TRASH_CSS +
+  COMMENT_CSS +
   DATABASE_CSS +
   GRID_CSS +
   ROW_CSS;
