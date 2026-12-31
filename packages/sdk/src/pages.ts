@@ -347,7 +347,7 @@ export function createPagesApi(send: SendRequest): PagesApi {
           `pageIds must be a list of 1 to ${MAX_BULK_MOVE_PAGES} IDs`,
         );
       }
-      const ids = pageIds.map((id) => checkedId('pageId', id));
+      const ids = Array.from(pageIds, (id) => checkedId('pageId', id));
       const parent = parentId === null ? null : checkedId('parentId', parentId);
       const workspace = checkedId('workspaceId', workspaceId);
       return write(

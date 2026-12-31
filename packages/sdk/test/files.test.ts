@@ -97,7 +97,7 @@ describe('files', () => {
   });
 
   describe('upload', () => {
-    it('sends raw bytes to POST .../files with name query param and exact API headers', async () => {
+    it('sends raw bytes to POST .../files with x-file-name header, name query and exact headers', async () => {
       const name = 'Laporan & foto 100% + "final" 日本語.png';
       const fetchImpl = answering(
         () => new Response(JSON.stringify({ ...FILE, name, extra: 'kept' }), { status: 201 }),
@@ -118,25 +118,27 @@ describe('files', () => {
       const url = new URL(request.url);
       expect(url.origin).toBe(BASE_URL);
       expect(url.pathname).toBe(FILES_PATH);
-      // file-routes.ts uploadFile reads searchParams.get('name'); it has no file-name header.
+      // Both the filename header and ?name= (read by file-routes.ts uploadFile) carry the name.
+      expect(request.headers.get('x-file-name')).toBe(encodeURIComponent(name));
+      expect(decodeURIComponent(request.headers.get('x-file-name') ?? '')).toBe(name);
       expect(url.searchParams.get('name')).toBe(name);
       expect(url.searchParams.size).toBe(1);
       expect(request.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
       expect(request.headers.get('content-type')).toBe('application/octet-stream');
       expect(request.headers.get('content-type')).not.toContain('multipart');
-      // Only accept, authorization and content-type: no custom header that fails CORS preflight,
-      // and no manual Content-Length (fetch sets it from the byte length).
+      // Exact header set: no manual Content-Length (fetch sets it from the byte length).
       expect([...request.headers.keys()].sort()).toEqual([
         'accept',
         'authorization',
         'content-type',
+        'x-file-name',
       ]);
       expect(request.headers.get('content-length')).toBeNull();
       const sent = new Uint8Array(await request.arrayBuffer());
       expect(sent).toEqual(BYTES);
     });
 
-    it('sends a Blob body with its type and name query, defaulting to application/octet-stream', async () => {
+    it('sends a Blob body with its type and both file-name carriers, defaulting content type', async () => {
       const fetchImpl = answering(
         () => Response.json(FILE, { status: 201 }),
         () => Response.json(FILE, { status: 201 }),
@@ -159,10 +161,37 @@ describe('files', () => {
       if (!first || !second) throw new Error('expected two requests');
       expect(new URL(first.url).searchParams.get('name')).toBe('pic.png');
       expect(new URL(second.url).searchParams.get('name')).toBe('foto liburan 1.png');
+      expect(first.headers.get('x-file-name')).toBe('pic.png');
+      expect(second.headers.get('x-file-name')).toBe(encodeURIComponent('foto liburan 1.png'));
       expect(first.headers.get('content-type')).toBe('image/png');
       expect(new Uint8Array(await first.arrayBuffer())).toEqual(png);
       expect(second.headers.get('content-type')).toBe('application/octet-stream');
       expect(new Uint8Array(await second.arrayBuffer())).toEqual(png);
+    });
+
+    it('encodes control characters and lone surrogates safely in x-file-name without dropping ?name=', async () => {
+      const fetchImpl = answering(
+        () => Response.json(FILE, { status: 201 }),
+        () => Response.json(FILE, { status: 201 }),
+      );
+      const { files } = clientWith(fetchImpl);
+      const awkward = 'line1\r\nline2 "café" 日本語.txt';
+      const lone = 'bad-\uD800-name.txt';
+
+      await files.upload(IDS.workspaceId, IDS.pageId, { body: BYTES, name: awkward });
+      await files.upload(IDS.workspaceId, IDS.pageId, { body: BYTES, name: lone });
+
+      const [first, second] = requestsOf(fetchImpl);
+      if (!first || !second) throw new Error('expected two requests');
+      const awkwardHeader = first.headers.get('x-file-name');
+      expect(awkwardHeader).toBe(encodeURIComponent(awkward));
+      expect(awkwardHeader).not.toContain('\r');
+      expect(awkwardHeader).not.toContain('\n');
+      expect(decodeURIComponent(awkwardHeader ?? '')).toBe(awkward);
+      expect(new URL(first.url).searchParams.get('name')).toBe(awkward);
+      expect(second.headers.get('x-file-name')).toBe(encodeURIComponent('bad-\uFFFD-name.txt'));
+      // URLSearchParams also applies USVString conversion (lone surrogate -> U+FFFD) on ?name=.
+      expect(new URL(second.url).searchParams.get('name')).toBe('bad-\uFFFD-name.txt');
     });
 
     it('sends only the bytes of a Uint8Array subarray view with a non-zero byteOffset', async () => {

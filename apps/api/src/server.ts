@@ -7,6 +7,7 @@ import { parseBulkMoveBody } from './bulk-move.js';
 import { limitBodyTime } from './body-time-limit.js';
 import {
   BulkItemError,
+  parseExportRowsQueryParams,
   parseListRowsQueryParams,
   parseRowCountBody,
   parseRowsQueryBody,
@@ -17,6 +18,7 @@ import {
   validateCreateDatabaseInput,
 } from './database-rows.js';
 import { isPlainObject, type DatabaseRowsStore } from './database-rows.js';
+import { CSV_MIME_TYPE, buildCsvExport, csvContentDisposition } from './csv-export.js';
 import { InvalidFormulaError } from './formulas.js';
 import { answerCommentRoute, matchCommentRoute, type CommentRoute } from './comment-routes.js';
 import { startFileCleanup } from './file-cleanup.js';
@@ -171,6 +173,7 @@ type RouteShape =
   | 'databaseGrants'
   | 'databaseGrant'
   | 'dataSourceRows'
+  | 'dataSourceRowsCsv'
   | 'dataSourceBulkRows'
   | 'dataSourceBulkUpdate'
   | 'dataSourceBulkDelete'
@@ -568,6 +571,21 @@ function matchRoute(pathname: string): MatchedRoute | null {
         secondParam: ds,
         allow: 'POST',
         methods: ['POST'],
+      };
+  }
+  // Exact literal CSV route, before the row collection and parameterized row routes.
+  const rowsCsvMatch = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows\.csv$/.exec(
+    pathname,
+  );
+  if (rowsCsvMatch !== null) {
+    const [, w, ds] = rowsCsvMatch;
+    if (w !== undefined && ds !== undefined)
+      return {
+        shape: 'dataSourceRowsCsv',
+        param: w,
+        secondParam: ds,
+        allow: 'GET',
+        methods: ['GET'],
       };
   }
   const rsm = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows$/.exec(pathname);
@@ -1086,6 +1104,21 @@ function sendJson(
   extraHeaders: Readonly<Record<string, string>> = {},
 ): void {
   sendJsonBody(response, status, JSON.stringify(value), extraHeaders);
+}
+
+function sendCsv(
+  response: ServerResponse,
+  body: string,
+  extraHeaders: Readonly<Record<string, string>>,
+): void {
+  response.statusCode = 200;
+  response.setHeader('content-type', CSV_MIME_TYPE);
+  response.setHeader('cache-control', 'no-store');
+  response.setHeader('content-length', Buffer.byteLength(body));
+  for (const [key, headerValue] of Object.entries(extraHeaders)) {
+    response.setHeader(key, headerValue);
+  }
+  response.end(body);
 }
 
 function sendNoContent(response: ServerResponse): void {
@@ -1630,6 +1663,31 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         response.statusCode = 204;
         response.setHeader('cache-control', 'no-store');
         response.end();
+        return;
+      }
+
+      if (route.shape === 'dataSourceRowsCsv') {
+        request.resume();
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const searchParams = new URL(request.url ?? '/', 'http://localhost').searchParams;
+        const { query, escape } = parseExportRowsQueryParams(searchParams);
+        const exportRows = databaseRowsStore.exportRows;
+        if (!exportRows) throw new NotNoteError('data_source_not_found', 'Not found');
+        const result = await exportRows.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          query,
+        );
+        const rows = result.rows.slice(0, query.limit);
+        const truncated = result.truncated || result.rows.length > query.limit;
+        const body = buildCsvExport(result.properties, rows, { escape });
+        sendCsv(response, body, {
+          'content-disposition': csvContentDisposition(result.title),
+          'x-truncated': truncated ? 'true' : 'false',
+        });
         return;
       }
 

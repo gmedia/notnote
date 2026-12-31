@@ -105,7 +105,20 @@ export { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js
 export type { PostgresPageUpdatesStoreOptions } from './postgres-page-updates-store.js';
 export { DATABASE_PROPERTY_TYPES, ROW_FILTER_OPS, buildListRowsSql } from './database-rows.js';
 export { isDatabasePropertyType, isPlainObject, isRowFilterOp } from './database-rows.js';
-export { parseListRowsQueryParams, validateCreateDatabaseInput } from './database-rows.js';
+export {
+  parseExportRowsQueryParams,
+  parseListRowsQueryParams,
+  validateCreateDatabaseInput,
+} from './database-rows.js';
+export { validateExportRowsQuery } from './database-rows.js';
+export {
+  CSV_MIME_TYPE,
+  buildCsvExport,
+  csvContentDisposition,
+  formatCsvValue,
+  orderCsvProperties,
+} from './csv-export.js';
+export type { ExportRowsQuery, ExportRowsResult } from './database-rows.js';
 export { validateListRowsQuery, validateRowValues } from './database-rows.js';
 export { isIsoCalendarDate, matchesValidatedFilter } from './database-rows.js';
 export type { CreateDatabaseInput, CreatedDatabaseDto, DatabaseGrantDto } from './database-rows.js';

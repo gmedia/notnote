@@ -272,6 +272,21 @@ describe('page actions', () => {
         pages.bulkMove({ pageIds: [IDS.pageId], parentId: null, workspaceId: '' }),
       );
       expect(badWorkspace.code).toBe('invalid_id');
+
+      const sparse = new Array<string>(2);
+      sparse[0] = IDS.pageId;
+      const sparseHole = await errorOf(
+        pages.bulkMove({ pageIds: sparse, parentId: null, workspaceId: IDS.workspaceId }),
+      );
+      expect(sparseHole.code).toBe('invalid_id');
+      const singleHole = await errorOf(
+        pages.bulkMove({
+          pageIds: new Array<string>(1),
+          parentId: null,
+          workspaceId: IDS.workspaceId,
+        }),
+      );
+      expect(singleHole.code).toBe('invalid_id');
       expect(fetchImpl).not.toHaveBeenCalled();
     });
 
