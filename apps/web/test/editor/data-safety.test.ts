@@ -125,7 +125,7 @@ describe('an edit', () => {
     editor.commands.undo();
     expect(page.getMap(SCHEMA_FIELD).size).toBe(0);
     typeAtEnd(editor, 'b');
-    expect(page.getMap(SCHEMA_FIELD).toJSON()).toEqual({ '2': true });
+    expect(page.getMap(SCHEMA_FIELD).toJSON()).toEqual({ '3': true });
   });
 
   it('survives saving and loading with all blocks', async () => {

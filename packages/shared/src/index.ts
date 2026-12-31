@@ -115,3 +115,6 @@ export class NotNoteError extends Error {
 export function assertNever(value: never, context: string): never {
   throw new NotNoteError('unreachable', `Unexpected value in ${context}: ${String(value)}`);
 }
+
+export { IMAGE_HEAD_BYTES, IMAGE_TYPES, detectImageType } from './image-type.js';
+export type { ImageType } from './image-type.js';

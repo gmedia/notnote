@@ -225,6 +225,18 @@ describe('migration runner with stateful fake pool', () => {
     expect(fake.state.tables.has('domain_0002')).toBe(true);
   });
 
+  it('accepts a gap, and applies the missing number when it is merged later', async () => {
+    const fake = new FakePool();
+    const m4 = makeMigration('0004');
+    const m5 = makeMigration('0005');
+    const apply = (...migrations: SqlMigration[]) => applyMigrations(fake.asPool(), { migrations });
+    expect(await apply(m1, m5)).toEqual(['0001', '0005']);
+    expect(await apply(m1, m4, m5)).toEqual(['0004']);
+    expect(await apply(m1, m4, m5)).toEqual([]);
+    const down = await rollbackMigrations(fake.asPool(), { migrations: [m1, m4, m5] });
+    expect(down).toEqual(['0005', '0004', '0001']);
+  });
+
   it('skips recorded versions on repeat apply and prefers injected migrations over migrationsDir', async () => {
     const fake = new FakePool();
     const options = {

@@ -86,6 +86,16 @@ When documents disagree, apply in order (highest first):
 - **Real-time collaboration (flow 4 target):** two users editing via `apps/collab` converge to identical state without manual reload and survive reconnect/reload. Belongs only to issues whose AC claims real-time sync; single-user save/reload PRs are not blocked for lacking WebSockets.
 - Full offline-first editing is a Non-goal (§5); transient network/save failures must not corrupt local editor state (mark dirty/error, allow retry).
 
+#### Images and files
+
+- An uploaded file belongs to exactly **one page** and has the access of that page: `read` to see it, `edit` to upload or delete it. On a page that is in the trash or closed to the caller it looks like a missing file. The §3.2 revocation bound applies: a file disappears from the screen with its page.
+- All bytes go through the API with the authentication of the user. No address of the storage and no token in an address ever reaches a client.
+- The server measures type, size and hash itself. Only PNG, JPEG, GIF, WebP and AVIF are shown; everything else is a download.
+- **Copying a block to another page** never opens the original to the readers of the target. The person who pastes gets a new, independent copy if they can read the original, and otherwise a block that says why there is no file. NotNote asks first, unless the block was just copied in the same tab from the page that has the file, because every reader of the target can open the copy. The question shows the real name of the file. A double click or a held key does not answer it.
+- During an upload the text can be edited, other people see a placeholder, and the upload goes on when its user opens another page. Closing the tab asks first. A failed upload stays visible until the user repeats or removes it.
+- Deleting a page for good deletes its files. Export to Markdown and HTML names uploaded files but does not contain them.
+- File storage is optional. Without it, images can only be inserted by address.
+
 ### 4.4 Databases, properties, rows, and views (flow 6)
 
 - `PROPERTY_TYPES` (21 in `packages/db-engine/src/index.ts`): `title`, `text`, `number`, `select`, `multi_select`, `status`, `date`, `checkbox`, `url`, `email`, `phone`, `people`, `files`, `relation`, `rollup`, `formula`, `created_time`, `created_by`, `last_edited_time`, `last_edited_by`, `unique_id`.

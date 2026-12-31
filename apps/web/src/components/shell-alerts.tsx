@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type { ShellState } from '../shell-state.js';
+import { FailedUploadsAlert } from './failed-uploads-alert.js';
 
 export function ShellAlerts(props: {
   readonly state: ShellState;
@@ -9,6 +10,7 @@ export function ShellAlerts(props: {
   const { state } = props;
   return (
     <>
+      <FailedUploadsAlert subject={state.subject} />
       {state.mutationError !== null && !props.isErrorInDialog ? (
         <div role="alert" data-state="mutation-error" className="nn-alert">
           {state.mutationError}

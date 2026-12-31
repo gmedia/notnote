@@ -16,6 +16,7 @@ const PATHS = {
   toggle: 'M3 5l3 3-3 3zM8.5 5H14M8.5 8H14M8.5 11H12',
   callout: 'M2.5 3.5h11v9h-11zM5 6.5v.01M5 8.5v1.5M7.5 7H11M7.5 9.5H11',
   image: 'M2.5 3.5h11v9h-11zM2.5 11l3-3 2.5 2.5L10 8.5l3.5 3M10.5 6h.01',
+  file: 'M4 2.5h5l3 3v8H4zM9 2.5v3h3',
   table: 'M2.5 3.5h11v9h-11zM2.5 6.5h11M2.5 9.5h11M6.2 6.5v6M9.8 6.5v6',
   bold: 'M5 3h3.5a2.4 2.4 0 0 1 0 5H5zM5 8h4.2a2.5 2.5 0 0 1 0 5H5z',
   italic: 'M7 3h4M5 13h4M9.5 3l-3 10',

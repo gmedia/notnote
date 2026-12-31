@@ -278,6 +278,44 @@ const CASES: readonly Case[] = [
   ],
 ];
 
+describe('uploaded images and files', () => {
+  const image = { type: 'image', attrs: { src: null, alt: 'A cat', name: 'cat.png', fileId: 'f' } };
+  const file = { type: 'file', attrs: { url: null, name: 'a.pdf', fileId: 'g', pageId: 'p' } };
+  const waiting = { type: 'file', attrs: { name: 'b.zip', uploadId: 'u' } };
+
+  it('leave their names and are counted, because their bytes are not in the document', () => {
+    const { blocks, unsupported } = read(image, file, waiting, {
+      type: 'image',
+      attrs: { fileId: 'x' },
+    });
+    expect(blocks).toStrictEqual([
+      { type: 'paragraph', text: [span('[image that is not in this export: cat.png]')] },
+      { type: 'paragraph', text: [span('[file that is not in this export: a.pdf]')] },
+      { type: 'paragraph', text: [span('[file that is not in this export: b.zip]')] },
+      { type: 'paragraph', text: [span('[image that is not in this export]')] },
+    ]);
+    expect([...unsupported]).toEqual([
+      ['image', 2],
+      ['file', 2],
+    ]);
+    // The writers do not count them again.
+    expect(blocksToHtml(blocks).unsupported.size).toBe(0);
+    expect(blocksToMarkdown(blocks).unsupported.size).toBe(0);
+  });
+
+  it('do the same in a table', () => {
+    const table = {
+      type: 'table',
+      content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: [image] }] }],
+    };
+    const { blocks, unsupported } = read(table);
+    expect(blocks[0]?.children?.[0]?.cells).toStrictEqual([
+      [span('[image that is not in this export: cat.png]')],
+    ]);
+    expect([...unsupported]).toEqual([['image', 1]]);
+  });
+});
+
 describe('documentToBlocks', () => {
   it.each(CASES)('reads %s', (_name, input, expected, unsupported = []) => {
     const result = read(input);

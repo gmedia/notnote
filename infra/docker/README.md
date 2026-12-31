@@ -46,6 +46,10 @@ Valkey keeps nothing on disk because the cache must be safe to lose (see [ADR-00
 | `S3_SECRET_ACCESS_KEY` | `notnote-local-only`                                          | Local placeholder                                  |
 | `S3_FORCE_PATH_STYLE`  | `true`                                                        | The bucket goes in the path, not in the host name  |
 
+The API uses the `S3_` variables for [uploaded files](../../apps/api/README.md#files). Without them it starts too, but refuses uploads. To check a storage with the client of the API, run `pnpm --filter @notnote/api test:integration:storage`.
+
+The end-to-end tests of `apps/web` start their own Postgres and their own storage. Their ports are `E2E_PG_PORT` (55432) and `E2E_S3_PORT` (48333).
+
 Nothing loads `.env` automatically. To use it in the current shell:
 
 ```bash

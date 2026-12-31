@@ -4,7 +4,10 @@ import type { Editor } from '@tiptap/core';
 import { deleteBlockCommand } from '../../editor/block-commands.js';
 import { selectedBlock } from '../../editor/block-tree.js';
 import { blockElement } from '../../editor/drop-target.js';
+import { fileBlockState, textOf } from '../../editor/file-blocks.js';
+import { chooseFiles, filesOf, insertFiles } from '../../editor/file-handling.js';
 import { imageUrl } from '../../editor/links.js';
+import { describeFileError } from '../../file-client.js';
 import { insertImage, selectedImage, updateImage } from '../../editor/slash-commands.js';
 import { AddressForm } from './address-form.js';
 import { textBox, useFloating } from './use-editor.js';
@@ -15,8 +18,6 @@ interface ImagePanelProps {
   readonly isInserting: boolean;
   readonly onInserted: () => void;
 }
-
-const stringOf = (value: unknown): string => (typeof value === 'string' ? value : '');
 
 /** Asks for the address and the description of an image, for a new one and for the selected one. */
 export function ImagePanel(props: ImagePanelProps): ReactElement | null {
@@ -41,17 +42,31 @@ export function ImagePanel(props: ImagePanelProps): ReactElement | null {
     onInserted();
     editor.view.focus();
   };
-  const save = (address: string, alt: string): boolean => {
+  const files = filesOf(editor);
+  const values = isInserting ? {} : (selected?.node.attrs ?? {});
+  const state = fileBlockState(values, files?.pageId ?? '');
+  const isUploaded = state.kind !== 'address' && state.kind !== 'empty';
+  const save = (address: string, text: string): boolean => {
     const src = imageUrl(address);
-    if (src === null) return false;
-    const attrs = { src, alt: alt.trim() === '' ? null : alt.trim() };
-    if (isInserting) insertImage(editor, attrs);
-    else updateImage(editor, attrs);
+    const alt = text.trim() === '' ? null : text.trim();
+    if (isUploaded) updateImage(editor, { alt });
+    else if (src === null) return false;
+    else if (isInserting) insertImage(editor, { src, alt });
+    else updateImage(editor, { src, alt });
     setEditedPos(null);
     onInserted();
     return true;
   };
-  const values = isInserting ? undefined : selected?.node.attrs;
+  const upload = (): void => {
+    close();
+    chooseFiles((chosen) => void insertFiles(editor, chosen), { imagesOnly: true });
+  };
+  const download = (): void => {
+    if (state.kind !== 'stored') return;
+    files?.download(state.fileId, textOf(values, 'name') || 'image').catch((error: unknown) => {
+      files.notify(`The image was not downloaded. ${describeFileError(error).message}`);
+    });
+  };
   return (
     <div ref={ref} className="nn-floating nn-panel" style={style}>
       {isInserting || isEditing ? (
@@ -59,26 +74,41 @@ export function ImagePanel(props: ImagePanelProps): ReactElement | null {
           key={isInserting ? 'new' : editedPos}
           label="Image"
           testId="image-form"
-          address={{
-            label: 'Image address',
-            value: stringOf(values?.['src']),
-            placeholder: 'https://example.com/photo.jpg',
-          }}
+          {...(isUploaded
+            ? {}
+            : {
+                address: {
+                  label: 'Image address',
+                  value: textOf(values, 'src'),
+                  placeholder: 'https://example.com/photo.jpg',
+                },
+              })}
           text={{
             label: 'Alternative text',
-            value: stringOf(values?.['alt']),
+            value: textOf(values, 'alt'),
             placeholder: 'What the image shows',
           }}
           submitLabel={isInserting ? 'Insert image' : 'Save image'}
           error="Enter an address that starts with https:// or http://."
           onSubmit={save}
           onClose={close}
-        />
+        >
+          {isInserting && files?.canUpload === true ? (
+            <button type="button" className="nn-upload-button" onClick={upload}>
+              Upload image…
+            </button>
+          ) : null}
+        </AddressForm>
       ) : (
         <div role="toolbar" aria-label="Image" data-testid="image-toolbar">
           <button type="button" onClick={() => setEditedPos(selected?.from ?? null)}>
             Edit image
           </button>
+          {state.kind === 'stored' ? (
+            <button type="button" onClick={download}>
+              Download image
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => {

@@ -129,6 +129,10 @@ describe('slash menu', () => {
     expect(editor.state.doc.child(0).attrs).toEqual({
       src: 'https://example.com/a.png',
       alt: 'A cat',
+      name: null,
+      fileId: null,
+      pageId: null,
+      uploadId: null,
     });
     expect(find('image-form')).toBeNull();
   });

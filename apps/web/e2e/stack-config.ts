@@ -20,6 +20,7 @@ export const pgPort = portFromEnv('E2E_PG_PORT', 55432);
 export const apiPort = portFromEnv('E2E_API_PORT', 40174);
 export const webPort = portFromEnv('E2E_WEB_PORT', 41732);
 export const collabPort = portFromEnv('E2E_COLLAB_PORT', 43177);
+export const s3Port = portFromEnv('E2E_S3_PORT', 48333);
 export const collabHttpOrigin = `http://127.0.0.1:${collabPort}`;
 export const collabWsBaseUrl = `ws://127.0.0.1:${collabPort}/collab`;
 export const collabMainJs = join(repoRoot, 'apps/collab/dist/server.js');
@@ -29,6 +30,18 @@ export const pgAdminUrl = `postgresql://notnote:notnote@127.0.0.1:${pgPort}/notn
 export const pgAppUrl = `postgresql://notnote_app:notnote_app@127.0.0.1:${pgPort}/notnote`;
 export const apiOrigin = `http://127.0.0.1:${apiPort}`;
 export const webOrigin = `http://127.0.0.1:${webPort}`;
+
+/** The storage of `infra/docker/compose.yml`. The secret only protects a container of one test run. */
+export const s3Env = {
+  S3_ENDPOINT: `http://127.0.0.1:${s3Port}`,
+  S3_REGION: 'us-east-1',
+  S3_BUCKET: 'notnote',
+  S3_ACCESS_KEY_ID: 'notnote',
+  S3_SECRET_ACCESS_KEY: 'notnote-local-only',
+  S3_FORCE_PATH_STYLE: 'true',
+} as const;
+/** Small, so that a test can go above it. */
+export const maxFileBytes = 300_000;
 
 export function mergeEnv(extra: Record<string, string>): Record<string, string> {
   const inherited = Object.fromEntries(

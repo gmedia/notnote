@@ -1,7 +1,11 @@
 const RELEASE_DELAY_MS = 1_000;
 
 export function downloadText(fileName: string, content: string, mediaType: string): void {
-  const url = URL.createObjectURL(new Blob([content], { type: `${mediaType};charset=utf-8` }));
+  downloadBlob(fileName, new Blob([content], { type: `${mediaType};charset=utf-8` }));
+}
+
+export function downloadBlob(fileName: string, content: Blob): void {
+  const url = URL.createObjectURL(content);
   try {
     const link = document.createElement('a');
     link.href = url;

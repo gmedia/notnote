@@ -5,6 +5,8 @@ import { parseSlashTrigger } from '../slash-menu.js';
 import type { SlashCommandId, SlashTrigger } from '../slash-menu.js';
 import { kindOf } from './block-kinds.js';
 import { selectedBlock } from './block-tree.js';
+import { chooseFiles, insertFiles } from './file-handling.js';
+import { insertBlocks } from './insert-blocks.js';
 import { turnIntoCommand } from './block-commands.js';
 
 const INACTIVE: SlashTrigger = { active: false, query: '', triggerLength: 0 };
@@ -25,18 +27,14 @@ function deleteTrigger(editor: Editor): void {
   editor.view.dispatch(editor.state.tr.delete(from - triggerLength, from));
 }
 
-/** Puts a block without text at the cursor, or below when the line has text. */
-export function insertImage(editor: Editor, attrs: { src: string; alt: string | null }): boolean {
+export interface ImageAttributes {
+  readonly src: string;
+  readonly alt: string | null;
+}
+
+export function insertImage(editor: Editor, attrs: ImageAttributes): boolean {
   const { image } = editor.schema.nodes;
-  if (image === undefined || !editor.isEditable) return false;
-  const { tr, selection } = editor.state;
-  const node = image.create(attrs);
-  const { $from } = selection;
-  if ($from.parent.isTextblock && $from.parent.content.size > 0) tr.insert($from.after(), node);
-  else tr.replaceSelectionWith(node);
-  editor.view.dispatch(tr.scrollIntoView());
-  editor.view.focus();
-  return true;
+  return image !== undefined && insertBlocks(editor, [image.create(attrs)]);
 }
 
 function insertTable(editor: Editor): void {
@@ -64,6 +62,9 @@ export function runSlashCommand(editor: Editor, id: SlashCommandId, askForImage:
     case 'image':
       askForImage();
       return;
+    case 'file':
+      chooseFiles((files) => void insertFiles(editor, files));
+      return;
     default: {
       const block = selectedBlock(editor.state, true);
       if (block === null) return;
@@ -82,7 +83,8 @@ export function selectedImage({ state }: Editor): NodeSelection | null {
     : null;
 }
 
-export function updateImage(editor: Editor, attrs: { src: string; alt: string | null }): boolean {
+/** Without `src`, the image stays the same and only its description changes. */
+export function updateImage(editor: Editor, attrs: Partial<ImageAttributes>): boolean {
   const selection = selectedImage(editor);
   if (selection === null || !editor.isEditable) return false;
   const { tr } = editor.state;

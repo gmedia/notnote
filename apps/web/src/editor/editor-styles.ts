@@ -54,7 +54,22 @@ export const EDITOR_CSS = `
 .ProseMirror .nn-image { margin: 6px 0; }
 .ProseMirror .nn-image img { display: block; max-width: 100%; height: auto; border-radius: 4px; }
 .ProseMirror .nn-image img[hidden] { display: none; }
-.nn-image-problem, .ProseMirror .nn-planned { padding: 8px 12px; border: 1px dashed var(--nn-border); border-radius: 6px; color: var(--nn-text-muted); overflow-wrap: anywhere; }
+.ProseMirror .nn-image img + .nn-file-box { margin-top: 4px; }
+.ProseMirror .nn-file { margin: 6px 0; }
+.nn-file-box { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 12px; border: 1px solid var(--nn-border); border-radius: 6px; overflow-wrap: anywhere; }
+.nn-file-box:not([data-state='stored']):not([data-state='address']) { border-style: dashed; }
+.nn-file-name { font-weight: 500; }
+.nn-file-name:empty { display: none; }
+.nn-file-note { flex: 1; min-width: 120px; color: var(--nn-text-muted); font-size: 0.9em; }
+.nn-file-box[data-state='failed'] .nn-file-note { color: var(--nn-danger); }
+.nn-file-box progress { width: 100%; height: 6px; accent-color: var(--nn-accent); }
+.nn-file-box progress[hidden] { display: none; }
+.nn-file-actions { display: flex; gap: 6px; }
+.ProseMirror .nn-file-actions button { margin: 0; padding: 3px 8px; border: 1px solid var(--nn-border); border-radius: 5px; background: none; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.ProseMirror .nn-file-actions button:hover:enabled { background: var(--nn-gray-background); }
+.nn-file-notice { display: flex; align-items: center; gap: 10px; margin-left: 32px; }
+.nn-file-notice > span { flex: 1; }
+.ProseMirror .nn-planned { padding: 8px 12px; border: 1px dashed var(--nn-border); border-radius: 6px; color: var(--nn-text-muted); overflow-wrap: anywhere; }
 .nn-planned[data-label] { color: var(--nn-text); }
 .nn-planned[data-label]::before { content: attr(data-label); display: block; color: var(--nn-text-muted); font-size: 12px; }
 .nn-mention { padding: 0 3px; border-radius: 4px; background: var(--nn-gray-background); color: var(--nn-text-muted); }
@@ -95,6 +110,7 @@ export const EDITOR_CSS = `
 .nn-editor-area .nn-address-form input { box-sizing: border-box; width: 100%; padding: 6px 8px; border: 1px solid var(--nn-border); border-radius: 4px; background: var(--nn-surface); color: var(--nn-text); font: inherit; font-size: 14px; }
 .nn-address-error { margin: 6px 0 0; color: var(--nn-danger); font-size: 12px; }
 .nn-address-actions { display: flex; gap: 6px; margin-top: 8px; }
+.nn-editor-area .nn-upload-button { width: 100%; margin: 0 0 6px; }
 
 .nn-editor-area .nn-block-handle { position: absolute; z-index: 10; display: flex; align-items: center; justify-content: center; width: 20px; height: 26px; margin: 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--nn-text-muted); cursor: grab; touch-action: none; opacity: 0.6; }
 .nn-editor-area .nn-block-handle:hover, .nn-editor-area .nn-block-handle:focus-visible, .nn-editor-area .nn-block-handle[aria-expanded='true'] { background: var(--nn-gray-background); opacity: 1; }

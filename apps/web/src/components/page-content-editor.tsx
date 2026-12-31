@@ -26,6 +26,9 @@ import { PageSaves } from '../page-saves.js';
 import { contentUnloadGuard } from '../unload-guard.js';
 import { Autosave } from '../autosave.js';
 import { createPageExit } from '../save-events.js';
+import { createFileClient } from '../file-client.js';
+import { PageFileAccess } from '../page-file-access.js';
+import { fileUploads } from '../page-uploads.js';
 import { useOnline } from '../use-online.js';
 import { EDITOR_CSS } from '../editor/editor-styles.js';
 import { createPageEditor } from '../editor/page-editor.js';
@@ -56,7 +59,11 @@ type Props = {
   readonly onExitStart?: () => void;
 };
 /** A page that this version must not edit, because a newer one wrote it. */
-type NewerPage = { readonly reason: Incompatibility; readonly fragment: XmlFragment };
+type NewerPage = {
+  readonly reason: Incompatibility;
+  readonly fragment: XmlFragment;
+  readonly files: PageFileAccess;
+};
 
 export function PageContentEditor({
   workspaceId,
@@ -112,13 +119,19 @@ export function PageContentEditor({
     // Declared before the stored updates are applied: items that a broken update detached would
     // otherwise keep the untyped root as parent, and every later save would fail.
     const fragment = ydoc.getXmlFragment(CONTENT_FIELD);
+    const target = { workspaceId, pageId, subject };
+    const files = new PageFileAccess({
+      target,
+      client: createFileClient({ workspaceId, subject }),
+      uploads: fileUploads,
+    });
     // The editor deletes what its schema does not know, so it is closed before it sees that.
     const guard = new SchemaGuard(ydoc, (reason) => {
       editor?.destroy();
       editor = undefined;
       if (cancelled) return;
       setPageEditor(null);
-      setNewerPage({ reason, fragment });
+      setNewerPage({ reason, fragment, files });
     });
     const exit = createPageExit();
     const client = createPageUpdatesClient({
@@ -147,7 +160,6 @@ export function PageContentEditor({
       onReadDenied: () => onReadDeniedRef.current?.(pageId),
     });
     const syncUnloadGuard = (): void => contentUnloadGuard.syncTracker(tracker, !cancelled);
-    const target = { workspaceId, pageId, subject };
     const saves = new PageSaves({ doc: ydoc, target, client, outbox: contentSaveOutbox });
     const captureSave = (): PendingContentSaveInput => saves.capture(tracker.currentRevision);
     const tracker = new ContentSaveTracker<PendingContentSaveInput>({
@@ -268,6 +280,7 @@ export function PageContentEditor({
           element: hostRef.current,
           doc: ydoc,
           editable,
+          files,
           onExitStart: () => onExitStartRef.current?.(),
         });
         const instance = editor;
@@ -338,6 +351,7 @@ export function PageContentEditor({
       guard.stop();
       setPageEditor(null);
       editor?.destroy();
+      files.close();
       ydoc.destroy();
     };
   }, [workspaceId, pageId, subject, collabTarget]);
