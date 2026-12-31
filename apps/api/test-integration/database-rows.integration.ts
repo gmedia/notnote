@@ -8,8 +8,6 @@ import { buildListRowsSql } from '../dist/database-rows.js';
 import { DATA_SOURCE_ID_SQL } from '../dist/postgres-database-rows-store.js';
 import { FORMULAS_SQL } from '../dist/postgres-formulas.js';
 import { ROLLUPS_SQL } from '../dist/postgres-rollups.js';
-const WS_SQL = 'INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)';
-const MEM_SQL = 'INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)';
 const CNT = 'SELECT count(*)::int AS c FROM ';
 const p = (name: string, type: string) => ({ name, type });
 const mkVal = (t: string, b: string, n: number, c: boolean) => ({
@@ -19,11 +17,12 @@ import { Pool, type PoolClient } from 'pg';
 import {
   DATABASE_PROPERTY_TYPES,
   createInMemoryDatabaseRowsStore,
-  createPostgresWorkspacePageStore,
   resolveStubUserId,
   runServer,
 } from '../dist/index.js';
 import type { DatabaseViewFilterDto } from '../dist/index.js';
+import { MEM_SQL, WS_SQL, countSql, withAccessServer, withDb } from './access-server.ts';
+import type { AccessReply, AccessUser } from './access-server.ts';
 import {
   DELETE_CASES,
   DELETE_PROPS,
@@ -56,6 +55,14 @@ import {
 } from '../test/rollup-cases.ts';
 import { COPY_INVALID, COPY_PROPS, COPY_TITLES, COPY_VALUES } from '../test/row-duplicate-cases.ts';
 import { QUERY_CASES, QUERY_PROPS, QUERY_ROWS } from '../test/row-query-cases.ts';
+import {
+  RELATIVE_BAD_FILTERS,
+  RELATIVE_CLOCKS,
+  RELATIVE_FILTERS,
+  RELATIVE_PROPS,
+  RELATIVE_ROWS,
+  relativeMatches,
+} from '../test/relative-date-cases.ts';
 import { FILTER_CASES } from '../test/row-filter-cases.ts';
 import {
   TIME_BAD_FILTERS,
@@ -79,9 +86,6 @@ const rowsOf = (j: unknown): RowDto[] => (j as { rows: RowDto[] }).rows;
 const dbP = (ws: string) => '/v1/workspaces/' + ws + '/databases';
 const rp = (ws: string, ds: string) => '/v1/workspaces/' + ws + '/data-sources/' + ds + '/rows';
 const pgCode = (want: string) => (e: unknown) => (e as { code?: string }).code === want;
-const withDb = (b: string, n: string) => b.replace(/\/[^/]*$/, '/' + n);
-const countSql = async (p: Pool, s: string, v: unknown[]) =>
-  Number((await p.query(s, v)).rows[0]?.c);
 
 test('database and row API on Postgres RLS', { timeout: 120_000 }, async (t) => {
   const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
@@ -6102,152 +6106,6 @@ test('database property delete over Postgres RLS', { timeout: 120_000 }, async (
   }
 });
 
-type AccessUser = 'owner' | 'guest';
-type AccessReply = { status: number; text: string; json: unknown; code: string | undefined };
-type AccessContext = {
-  readonly ws: string;
-  readonly uid: Readonly<Record<AccessUser, string>>;
-  readonly adminPool: Pool;
-  readonly pages: ReturnType<typeof createPostgresWorkspacePageStore>;
-  call(who: AccessUser, method: string, path: string, body?: unknown): Promise<AccessReply>;
-  /** Runs `change` while a request waits for the lock taken by `lock`, then lets it continue. */
-  readonly appPool: Pool;
-  /** Every statement that the running server has sent on its own `notnote_app` pool so far. */
-  readonly serverQueries: readonly string[];
-  duringLock(
-    lock: readonly [sql: string, params: readonly unknown[]],
-    requests: () => Promise<AccessReply>[],
-    change: (holder: PoolClient) => Promise<unknown>,
-  ): Promise<AccessReply[]>;
-};
-
-/**
- * A new temporary database with one workspace, a server on it, and the members `owner` and `guest`.
- * Every session on it has the time zone `timezone`, if there is one.
- */
-async function withAccessServer(
-  run: (context: AccessContext) => Promise<void>,
-  timezone?: string,
-): Promise<void> {
-  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
-  const appBase = process.env['DATABASE_URL'] ?? '';
-  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
-  const testDb = 'notnote_api_rowacc_it_' + randomBytes(6).toString('hex');
-  const env = {
-    API_PORT: '0',
-    DATABASE_URL: withDb(appBase, testDb),
-    DATABASE_ADMIN_URL: withDb(adminBase, testDb),
-  };
-  const maint = new Pool({ connectionString: adminBase, max: 1 });
-  const adminPool = new Pool({ connectionString: env.DATABASE_ADMIN_URL, max: 4 });
-  const appPool = new Pool({ connectionString: env.DATABASE_URL, max: 4 });
-  const poolErrors: Error[] = [];
-  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
-  const signals = new EventEmitter();
-  const [out, errs]: [string[], string[]] = [[], []];
-  const serverQueries: string[] = [];
-  let done: Promise<number> | undefined;
-  try {
-    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
-    // Before the first connection, because a session keeps the time zone that it started with.
-    if (timezone !== undefined)
-      await maint.query(`ALTER DATABASE "${testDb}" SET timezone TO '${timezone}'`);
-    await applyMigrations(adminPool);
-    const uid = {
-      owner: resolveStubUserId('rowacc-owner'),
-      guest: resolveStubUserId('rowacc-guest'),
-    };
-    const ws = randomUUID();
-    await adminPool.query(WS_SQL, [ws, 'RowAccessWS', 'itra-' + ws.slice(0, 8)]);
-    for (const [name, id] of Object.entries(uid)) {
-      await adminPool.query(
-        'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)',
-        [id, 'stub:rowacc-' + name, name],
-      );
-      await adminPool.query(MEM_SQL, [ws, id]);
-    }
-    done = runServer({
-      env,
-      signals,
-      stdout: { write: (s: string) => void out.push(s) },
-      stderr: { write: (s: string) => void errs.push(s) },
-      stopLimitMs: 2_000,
-      createPool: (config) => {
-        const pool = new Pool(config);
-        if (config.connectionString !== env.DATABASE_URL) return pool;
-        return pool.on('connect', (client) => {
-          client.query = new Proxy(client.query, {
-            apply: (query, self, args: unknown[]) => {
-              serverQueries.push(String(args[0]));
-              return Reflect.apply(query, self, args);
-            },
-          });
-        });
-      },
-    });
-    for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
-      await new Promise((r) => setTimeout(r, 25));
-    const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
-    assert.ok(url !== '', 'server listening URL not found');
-    const call: AccessContext['call'] = async (who, method, path, body) => {
-      const res = await fetch(url + path, {
-        method,
-        headers: {
-          authorization: 'Bearer stub:rowacc-' + who,
-          'content-type': 'application/json',
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-      const text = await res.text();
-      const json: unknown = text === '' ? undefined : JSON.parse(text);
-      const error = (json as { error?: { code?: string } | string } | undefined)?.error;
-      return {
-        status: res.status,
-        text,
-        json,
-        code: typeof error === 'string' ? error : error?.code,
-      };
-    };
-    const duringLock: AccessContext['duringLock'] = async ([sql, params], requests, change) => {
-      const waiting =
-        "SELECT count(*)::int AS c FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'";
-      const holder = await adminPool.connect();
-      try {
-        await holder.query('BEGIN');
-        await holder.query(sql, [...params]);
-        const running = requests();
-        let blocked = 0;
-        for (let i = 0; i < 200 && blocked !== running.length; i += 1) {
-          await new Promise((r) => setTimeout(r, 25));
-          blocked = await countSql(maint, waiting, [testDb]);
-        }
-        assert.equal(blocked, running.length, 'every request must wait for the lock');
-        await change(holder);
-        await holder.query('COMMIT');
-        return await Promise.all(running);
-      } finally {
-        await holder.query('ROLLBACK');
-        holder.release();
-      }
-    };
-    const pages = createPostgresWorkspacePageStore({ pool: appPool, adminPool });
-    await run({ ws, uid, adminPool, appPool, serverQueries, pages, call, duringLock });
-    signals.emit('SIGTERM');
-    assert.equal(await done, 0);
-    done = undefined;
-    assert.deepEqual(errs, []);
-    assert.deepEqual(poolErrors, []);
-  } finally {
-    if (done !== undefined) {
-      signals.emit('SIGTERM');
-      await done;
-    }
-    await Promise.all([appPool.end(), adminPool.end()]);
-    await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
-    await maint.end();
-  }
-}
-
 test('access to single row pages over Postgres RLS', { timeout: 180_000 }, async (t) => {
   await withAccessServer(async ({ ws, uid, adminPool, pages, call, duringLock }) => {
     const root = '/v1/workspaces/' + ws;
@@ -8777,4 +8635,128 @@ test('formula columns over Postgres RLS', { timeout: 180_000 }, async (t) => {
       await ok('DELETE', columnPath('F'));
     });
   }, 'Asia/Jakarta');
+});
+
+test('relative date filters over Postgres RLS', { timeout: 180_000 }, async (t) => {
+  const clock = { time: '2001-02-03T04:05:06.789Z', reads: 0 };
+  const now = (): Date => {
+    clock.reads += 1;
+    return new Date(clock.time);
+  };
+  // The time zone of the session must not change what a day is.
+  await withAccessServer(
+    async ({ ws, uid, adminPool, appPool, call }) => {
+      assert.deepEqual((await appPool.query('SHOW timezone')).rows, [{ TimeZone: 'Asia/Jakarta' }]);
+      const ok = async (method: string, path: string, body?: unknown) => {
+        const r = await call('owner', method, path, body);
+        assert.ok(r.status < 300, `${method} ${path} ${r.text}`);
+        return r.json;
+      };
+      const made = await ok('POST', dbP(ws), { title: 'Relative', properties: RELATIVE_PROPS });
+      const ds = (made as { dataSourceId: string }).dataSourceId;
+      const src = `/v1/workspaces/${ws}/data-sources/${ds}`;
+      for (let start = 0; start < RELATIVE_ROWS.length; start += 50) {
+        const items = RELATIVE_ROWS.slice(start, start + 50).map(({ Name, Day }) => ({
+          values: { Name, ...(Day === undefined ? {} : { Day }) },
+        }));
+        await ok('POST', src + '/bulk-rows', { items });
+      }
+      // Postgres stores microseconds, and the last one of a day still belongs to it.
+      for (const { Name, Created, Edited } of RELATIVE_ROWS)
+        await adminPool.query(
+          "UPDATE rows SET created_at = $3, updated_at = $4 WHERE data_source_id = $1 AND values ->> 'Name' = $2",
+          [ds, Name, Created, Edited.replace('.999Z', '.999999Z')],
+        );
+      const namesOf = (json: unknown) =>
+        rowsOf(json)
+          .map((row) => String(row.values['Name']))
+          .sort();
+      // Saved once, on a day that none of the cases is about.
+      const cases: { filter: (typeof RELATIVE_FILTERS)[number]; label: string; view: string }[] =
+        [];
+      for (const filter of RELATIVE_FILTERS) {
+        const label = Object.values(filter).join(' ');
+        const body = { name: label, config: { filters: [filter] } };
+        const { id } = (await ok('POST', src + '/views', body)) as { id: string };
+        cases.push({ filter, label, view: `${src}/views/${id}` });
+      }
+
+      for (const at of RELATIVE_CLOCKS)
+        await t.test(`selects the days of every range on ${at.title}`, async () => {
+          clock.time = at.now;
+          for (const { filter, label, view } of cases) {
+            const matches = relativeMatches(at, filter);
+            const filters = [filter];
+            const params = new URLSearchParams({ filterProp: filter.prop, ...filter }).toString();
+            for (const json of [
+              await ok('GET', `${src}/rows?${params}`),
+              await ok('POST', src + '/rows/query', { filters }),
+              await ok('GET', view + '/rows'),
+            ])
+              assert.deepEqual(namesOf(json), matches, label);
+            for (const json of [
+              await ok('POST', src + '/rows/count', { filters }),
+              await ok('GET', view + '/rows/count'),
+            ])
+              assert.deepEqual(json, { count: matches.length }, label);
+          }
+        });
+
+      await t.test('stores the relative date and not a day', async () => {
+        const stored = await adminPool.query<{ name: string; config: { filters: unknown } }>(
+          'SELECT name, config FROM views WHERE data_source_id = $1',
+          [ds],
+        );
+        assert.equal(stored.rows.length, cases.length);
+        for (const { filter, label } of cases) {
+          const found = stored.rows.find((row) => row.name === label);
+          assert.deepEqual(found?.config.filters, [filter]);
+        }
+      });
+
+      await t.test('reads the clock once for a page and hides hidden rows', async () => {
+        const [at] = RELATIVE_CLOCKS;
+        clock.time = at.now;
+        const found = cases.find(({ label }) => label === 'Day within this_month');
+        assert.ok(found);
+        const matches = relativeMatches(at, found.filter);
+        assert.ok(matches.length > 4);
+        const read: string[] = [];
+        for (let offset: number | null = 0; offset !== null;) {
+          clock.reads = 0;
+          const path: string = `${found.view}/rows?limit=2&offset=${String(offset)}`;
+          const json = (await ok('GET', path)) as { nextOffset: number | null };
+          assert.equal(clock.reads, 1);
+          read.push(...namesOf(json));
+          offset = json.nextOffset;
+        }
+        assert.deepEqual(read.sort(), matches);
+
+        await adminPool.query(
+          "INSERT INTO grants (workspace_id, page_id, user_id, level) SELECT workspace_id, page_id, $2, 'none' FROM rows WHERE data_source_id = $1 AND values ->> 'Name' = $3",
+          [ds, uid.guest, matches[0]],
+        );
+        const visible = matches.slice(1);
+        const rows = await call('guest', 'GET', found.view + '/rows');
+        assert.deepEqual(namesOf(rows.json), visible);
+        const count = await call('guest', 'GET', found.view + '/rows/count');
+        assert.deepEqual(count.json, { count: visible.length });
+      });
+
+      await t.test('refuses every other value and column', async () => {
+        for (const filter of RELATIVE_BAD_FILTERS) {
+          const label = JSON.stringify(filter);
+          const params = new URLSearchParams({ filterProp: filter.prop, ...filter }).toString();
+          const listed = await call('owner', 'GET', `${src}/rows?${params}`);
+          assert.deepEqual([listed.status, listed.code], [400, 'invalid_query'], label);
+          for (const path of ['/rows/query', '/rows/count']) {
+            const r = await call('owner', 'POST', src + path, { filters: [filter] });
+            assert.deepEqual([r.status, r.code], [400, 'invalid_body'], label);
+          }
+        }
+      });
+    },
+    'Asia/Jakarta',
+    now,
+  );
 });

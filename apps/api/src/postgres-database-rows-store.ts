@@ -236,7 +236,11 @@ export const LIST_DATABASE_GRANTS_SQL =
 export const DELETE_DATABASE_GRANT_SQL =
   'DELETE FROM grants WHERE workspace_id = $1 AND database_id = $2 AND user_id = $3';
 
-export type PostgresDatabaseRowsStoreOptions = { readonly pool: Pool };
+export type PostgresDatabaseRowsStoreOptions = {
+  readonly pool: Pool;
+  /** What day it is for relative dates in filters. Every request for rows or a count reads it once. */
+  readonly now?: () => Date;
+};
 type DbRow = {
   id?: unknown;
   page_id?: unknown;
@@ -418,6 +422,7 @@ export function createPostgresDatabaseRowsStore(
   options: PostgresDatabaseRowsStoreOptions,
 ): DatabaseRowsStore {
   const pool = options.pool;
+  const clock = options.now ?? (() => new Date());
 
   async function member(client: PoolClient, wsId: string, userId: string): Promise<void> {
     const res = await client.query(MEMBERSHIP_SQL, [wsId, userId]);
@@ -462,7 +467,7 @@ export function createPostgresDatabaseRowsStore(
   ): Promise<ValidatedViewRowsQuery> {
     const view = (await client.query<DbRow>(SELECT_VIEW_SQL, [ws, ds, viewId])).rows[0];
     if (view === undefined) throw new NotNoteError('view_not_found', 'View not found');
-    return validateStoredViewRowsQuery(types, view.config, page);
+    return validateStoredViewRowsQuery(types, view.config, page, clock());
   }
 
   /** Reads the rows of a view config without those whose page the caller may not see. */
@@ -926,7 +931,7 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
         const types = await dsProps(client, [ws, ds, userId], 'read');
-        const validated = validateListRowsQuery(types, query);
+        const validated = validateListRowsQuery(types, query, clock());
         const compiled = buildListRowsSql(ws, ds, validated, userId);
         const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
         return answerRows(client, [ws, ds, userId], types, res.rows, validated.page);
@@ -1043,7 +1048,8 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
         const types = await dsProps(client, [ws, ds, userId], 'read');
-        return readRows(client, [ws, ds, userId], types, validateRowsQuery(types, query));
+        const validated = validateRowsQuery(types, query, clock());
+        return readRows(client, [ws, ds, userId], types, validated);
       });
     },
 
@@ -1060,7 +1066,7 @@ export function createPostgresDatabaseRowsStore(
         const filters =
           'viewId' in wanted
             ? (await storedQuery(client, [ws, ds, wanted.viewId], types)).filters
-            : validateRowCountFilters(types, wanted.filters);
+            : validateRowCountFilters(types, wanted.filters, clock());
         const { sql, params } = buildRowCountSql(ws, ds, filters, userId);
         const count = (await client.query<{ count?: unknown }>(sql, [...params])).rows[0]?.count;
         if (typeof count !== 'number') throw new Error('Expected a row count');

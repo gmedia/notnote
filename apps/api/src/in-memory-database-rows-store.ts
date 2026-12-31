@@ -98,7 +98,7 @@ export type InMemoryDatabaseRowsStoreOptions = {
   checkMembership?: DatabaseRowsMembershipChecker;
   workspaces?: readonly { id: string; memberIds: readonly string[] }[];
   createId?: () => string;
-  /** Every request that changes rows reads it once, like the start of a transaction in Postgres. */
+  /** Every request that reads or changes rows reads it once, like the start of a transaction in Postgres. */
   now?: () => Date;
 };
 
@@ -344,7 +344,7 @@ export function createInMemoryDatabaseRowsStore(
     return computeRollup(rollup, types.get(rollup.property), links);
   }
 
-  /** Adds the formulas to the rows of one answer. `time` is that of the change, if there was one. */
+  /** Adds the formulas to the rows of one answer. `time` is that of the request, if it is known. */
   function computed(
     [ws, ds]: readonly [ws: string, ds: string],
     found: readonly DatabaseRowDto[],
@@ -559,20 +559,22 @@ export function createInMemoryDatabaseRowsStore(
   function readRows(
     target: readonly [userId: string, ws: string, ds: string],
     query: ValidatedViewRowsQuery,
+    time: Date,
   ): ListRowsResult {
     const [, ws, ds] = target;
     const result = cutPage(selectRows(target, query.filters, query.sorts), query.page);
-    return { ...result, rows: computed([ws, ds], result.rows) };
+    return { ...result, rows: computed([ws, ds], result.rows, time.toISOString()) };
   }
 
   function storedQuery(
     [ws, ds, viewId]: readonly [ws: string, ds: string, viewId: string],
+    time: Date,
     page?: ListRowsPage,
   ): ValidatedViewRowsQuery {
     const view = views.get(key(ws, viewId));
     if (view === undefined || view.workspaceId !== ws || view.dataSourceId !== ds)
       throw new NotNoteError('view_not_found', 'View not found');
-    return validateStoredViewRowsQuery(typeMap(ws, ds), view.config, page);
+    return validateStoredViewRowsQuery(typeMap(ws, ds), view.config, page, time);
   }
 
   function databaseDto(ws: string, d: DbRec): CreatedDatabaseDto | undefined {
@@ -762,9 +764,11 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
-      const { filter, sort, page } = validateListRowsQuery(typeMap(ws, ds), query);
+      const time = clock();
+      const { filter, sort, page } = validateListRowsQuery(typeMap(ws, ds), query, time);
       const wanted = { filters: filter ? [filter] : [], sorts: sort ? [sort] : [] };
-      return readRows([userId, ws, ds], { ...wanted, ...(page === undefined ? {} : { page }) });
+      const paged = { ...wanted, ...(page === undefined ? {} : { page }) };
+      return readRows([userId, ws, ds], paged, time);
     },
 
     async listDatabases(userId, wsId) {
@@ -858,8 +862,9 @@ export function createInMemoryDatabaseRowsStore(
       const vid = requireUuid(viewId, 'invalid_body', 'View ID');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
-      const query = storedQuery([ws, ds, vid], page);
-      const result = readRows([userId, ws, ds], query);
+      const time = clock();
+      const query = storedQuery([ws, ds, vid], time, page);
+      const result = readRows([userId, ws, ds], query, time);
       return query.page === undefined ? result.rows : result;
     },
 
@@ -868,7 +873,8 @@ export function createInMemoryDatabaseRowsStore(
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'read');
-      return readRows([userId, ws, ds], validateRowsQuery(typeMap(ws, ds), query));
+      const time = clock();
+      return readRows([userId, ws, ds], validateRowsQuery(typeMap(ws, ds), query, time), time);
     },
 
     async countRows(userId, wsId, dsId, source) {
@@ -882,8 +888,8 @@ export function createInMemoryDatabaseRowsStore(
       requireDs(userId, ws, ds, 'read');
       const filters =
         'viewId' in wanted
-          ? storedQuery([ws, ds, wanted.viewId]).filters
-          : validateRowCountFilters(typeMap(ws, ds), wanted.filters);
+          ? storedQuery([ws, ds, wanted.viewId], clock()).filters
+          : validateRowCountFilters(typeMap(ws, ds), wanted.filters, clock());
       return selectRows([userId, ws, ds], filters, []).length;
     },
 

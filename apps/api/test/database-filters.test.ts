@@ -47,6 +47,7 @@ const ALL_OPS = [
   'lte',
   'is_empty',
   'is_not_empty',
+  'within',
 ] as const;
 const PROPS = [
   { name: 'Name', type: 'title' },
@@ -101,11 +102,11 @@ const ALLOWED_NON_EMPTY: Record<DatabasePropertyType, readonly string[]> = {
   select: ['eq', 'neq'],
   status: ['eq', 'neq'],
   number: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte'],
-  date: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte'],
+  date: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'within'],
   checkbox: ['eq', 'neq'],
   multi_select: ['contains', 'not_contains'],
-  created_time: ['eq', 'gt', 'gte', 'lt', 'lte'],
-  last_edited_time: ['eq', 'gt', 'gte', 'lt', 'lte'],
+  created_time: ['eq', 'gt', 'gte', 'lt', 'lte', 'within'],
+  last_edited_time: ['eq', 'gt', 'gte', 'lt', 'lte', 'within'],
   relation: ['contains'],
   rollup: [],
   formula: [],
@@ -125,6 +126,7 @@ function expectCode(fn: () => unknown, code: string): void {
 
 const goodValueForOp = (type: DatabasePropertyType, op: string): string => {
   if (op === 'is_empty' || op === 'is_not_empty') return '';
+  if (op === 'within') return 'this_week';
   if (type === 'number') return '2';
   if (type === 'date' || isTime(type)) return '2026-01-15';
   if (type === 'checkbox') return 'true';
@@ -164,7 +166,7 @@ function expectDensePlaceholders(sql: string, params: readonly unknown[]): void 
 }
 
 describe('constants and row value validation (11 types)', () => {
-  it('exports exact 16 property types and 12 filter ops in order', () => {
+  it('exports exact 16 property types and 13 filter ops in order', () => {
     expect([...DATABASE_PROPERTY_TYPES]).toEqual([...ALL_TYPES]);
     expect([...ROW_FILTER_OPS]).toEqual([...ALL_OPS]);
   });
@@ -232,7 +234,7 @@ describe('constants and row value validation (11 types)', () => {
 });
 
 describe('filter/sort operator matrix and query param parsing', () => {
-  it('enforces exact 16x12 operator matrix and value rules with invalid_query', () => {
+  it('enforces exact 16x13 operator matrix and value rules with invalid_query', () => {
     for (const type of ALL_TYPES) {
       const prop = PROP_OF[type];
       for (const op of ALL_OPS) {

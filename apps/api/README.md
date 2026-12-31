@@ -48,10 +48,43 @@ The column types `created_time` and `last_edited_time` show when a row was creat
 - **What changes `last_edited_time`:** every request that writes the values of the row, even when they stay equal: a change of the row, a new title of its page, a rename or deletion of a column that the row has a value for, and a rename or removal of an option that it uses. All rows of one request get the same time, which is when its transaction began.
 - **What does not:** changing only the content of the page of a row does not change `last_edited_time`. Neither do its icon, cover, parent page, grants, and trash, nor changes of saved views, of the order of columns, or of time columns.
 - **Duplicate:** the copy gets its own times.
-- **Filters:** `eq`, `gt`, `gte`, `lt`, and `lte` with a calendar day (`YYYY-MM-DD`, from `0001-01-01`), in every endpoint that takes filters. The day is the whole day in UTC: `eq` matches from its first to its last moment, `gt` starts with the next day, and `lte` includes the day. Every other operator is refused, also `is_empty`, because these columns always have a value.
+- **Filters:** `eq`, `gt`, `gte`, `lt`, and `lte` with a calendar day (`YYYY-MM-DD`, from `0001-01-01`), and [relative dates](#relative-dates), in every endpoint that takes filters. The day is the whole day in UTC: `eq` matches from its first to its last moment, `gt` starts with the next day, and `lte` includes the day. Every other operator is refused, also `is_empty`, because these columns always have a value.
 - **Sorts:** by time, to the millisecond. Rows with the same time follow `r.id ASC`.
-- **Postgres:** filters and sorts compare `r.created_at` and `r.updated_at` and bind only the day. The times are selected only when the data source has such a column; otherwise every statement stays the same.
+- **Postgres:** filters and sorts compare `r.created_at` and `r.updated_at` and bind only the day, or the first and the last day for `within`. The times are selected only when the data source has such a column; otherwise every statement stays the same.
 - **In memory:** `createInMemoryDatabaseRowsStore` takes an optional clock `now`, like the store for pages.
+
+## Relative dates
+
+Filters on `date`, `created_time`, and `last_edited_time` columns can name days relative to today, so a view such as "due this week" stays right. They work in `GET .../rows`, `rows/query`, `rows/count`, and saved views.
+
+- **`within`** takes one of the values in the table: `{ "prop": "Due", "op": "within", "value": "this_week" }`.
+- **`eq`, `gt`, `gte`, `lt`, and `lte`** also take `today`, `yesterday`, and `tomorrow` instead of a day. `neq` does not.
+- Every other value, also one with capital letters or spaces, returns the same error as any other invalid filter value.
+
+Both borders belong to the range. The examples are for Thursday, `2026-12-31`.
+
+| Value          | First day                 | Last day                  | Example                    |
+| -------------- | ------------------------- | ------------------------- | -------------------------- |
+| `today`        | today                     | today                     | `2026-12-31`, `2026-12-31` |
+| `yesterday`    | the day before today      | the day before today      | `2026-12-30`, `2026-12-30` |
+| `tomorrow`     | the day after today       | the day after today       | `2027-01-01`, `2027-01-01` |
+| `this_week`    | Monday of this week       | Sunday of this week       | `2026-12-28`, `2027-01-03` |
+| `last_week`    | Monday of the week before | Sunday of the week before | `2026-12-21`, `2026-12-27` |
+| `next_week`    | Monday of the week after  | Sunday of the week after  | `2027-01-04`, `2027-01-10` |
+| `this_month`   | day 1 of this month       | last day of this month    | `2026-12-01`, `2026-12-31` |
+| `last_month`   | day 1 of the month before | last day of that month    | `2026-11-01`, `2026-11-30` |
+| `next_month`   | day 1 of the month after  | last day of that month    | `2027-01-01`, `2027-01-31` |
+| `this_year`    | January 1 of this year    | December 31 of this year  | `2026-01-01`, `2026-12-31` |
+| `past_7_days`  | 6 days before today       | today                     | `2026-12-25`, `2026-12-31` |
+| `next_7_days`  | today                     | 6 days after today        | `2026-12-31`, `2027-01-06` |
+| `past_30_days` | 29 days before today      | today                     | `2026-12-02`, `2026-12-31` |
+| `next_30_days` | today                     | 29 days after today       | `2026-12-31`, `2027-01-29` |
+
+- **Today** is the day in UTC when the rows are read, never when a view is saved. A view stores and answers the value itself, such as `this_week`. There are no other time zones: in Jakarta, the day changes at 07:00.
+- **One request, one day:** the clock is read once for each request, so all filters, the rows, and `nextOffset` use the same day. The next page is a new request; if a day in UTC begins in between, it is cut from the rows of the new day.
+- **Times:** for `created_time` and `last_edited_time` the range goes from the first moment of its first day to the last moment of its last one.
+- **Clock:** both `createInMemoryDatabaseRowsStore` and `createPostgresDatabaseRowsStore` take an optional `now`, by default the time of the API server. In Postgres, `today()` in a [formula](#formulas) still comes from the database server.
+- **Postgres:** the days are computed in the API and bound as parameters. A relative day has the same statement as a fixed one, and no other filter changes.
 
 ## Relations
 
@@ -443,12 +476,13 @@ Endpoints over schema v0 tables `databases`, `data_sources`, `properties`, `page
   | `title`, `text`, `url`, `email`, `phone` | `eq`, `neq`, `contains`, `not_contains`, `starts_with`, `ends_with`, `is_empty`, `is_not_empty` |
   | `select`, `status`                       | `eq`, `neq`, `is_empty`, `is_not_empty`                                                         |
   | `multi_select`                           | `contains`, `not_contains`, `is_empty`, `is_not_empty`                                          |
-  | `number`, `date`                         | `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `is_empty`, `is_not_empty`                               |
+  | `number`                                 | `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `is_empty`, `is_not_empty`                               |
+  | `date`                                   | `eq`, `neq`, `gt`, `gte`, `lt`, `lte`, `within`, `is_empty`, `is_not_empty`                     |
   | `checkbox`                               | `eq`, `neq`, `is_empty`, `is_not_empty`                                                         |
-  | `created_time`, `last_edited_time`       | `eq`, `gt`, `gte`, `lt`, `lte`                                                                  |
+  | `created_time`, `last_edited_time`       | `eq`, `gt`, `gte`, `lt`, `lte`, `within`                                                        |
   | `relation`                               | `contains`, `is_empty`, `is_not_empty`                                                          |
   | `rollup`, `formula`                      | none                                                                                            |
-  - A value is text of at most 2,000 characters without NUL. A `date` value is a calendar day in the form `YYYY-MM-DD`.
+  - A value is text of at most 2,000 characters without NUL. A `date` value is a calendar day in the form `YYYY-MM-DD` or a [relative date](#relative-dates).
   - **Text:** `eq` and `neq` compare exactly. `contains`, `not_contains`, `starts_with`, and `ends_with` ignore case, and `%`, `_`, and `\` have no special meaning. `starts_with` and `ends_with` refuse an empty value and never match a row without a value.
   - **`multi_select`:** the value is the name of one option, compared exactly and with case. `contains` matches the rows whose list has this option, and `not_contains` matches all other rows, also those without a value. A stored value that is not an array of strings contains nothing and never causes an error. One filter takes one option; use several filters to require several options.
 
