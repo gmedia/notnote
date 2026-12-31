@@ -18,6 +18,9 @@ export interface PageViewProps {
   readonly onEditorChange: (editor: Editor | null) => void;
   readonly onReadDenied: (pageId: string) => void;
   readonly onEditDenied: () => void;
+  /** For the page of a row: takes the title and the columns in place of the title field. */
+  readonly headSlotRef: ((element: HTMLDivElement | null) => void) | null;
+  readonly isTitleLocked: boolean;
 }
 
 /** The toolbar shows icons; the name appears as a tooltip when the pointer reaches a button. */
@@ -49,18 +52,27 @@ export function PageView(props: PageViewProps): ReactElement {
     field?.setSelectionRange(field.value.length, field.value.length);
   };
 
+  const hasHead = props.headSlotRef !== null;
+  useEffect(() => {
+    if (hasHead && props.focusRequest !== null) focusTitle();
+  }, [hasHead, props.focusRequest]);
+
   return (
     <section ref={sectionRef} aria-label="Page content" className="nn-page" hidden={props.isHidden}>
-      <PageTitle
-        key={contentKey}
-        draftKey={titleDraftKey({ subject, workspaceId, pageId })}
-        title={props.title}
-        readOnly={readOnlyKey === contentKey}
-        focusRequest={props.focusRequest}
-        onType={(title) => store.send({ type: 'rename/draft-changed', title })}
-        onRename={(title) => store.renamePage(pageId, title)}
-        onEnter={() => editorRef.current?.commands.focus('start')}
-      />
+      {props.headSlotRef !== null ? (
+        <div ref={props.headSlotRef} />
+      ) : (
+        <PageTitle
+          key={contentKey}
+          draftKey={titleDraftKey({ subject, workspaceId, pageId })}
+          title={props.title}
+          readOnly={props.isTitleLocked || readOnlyKey === contentKey}
+          focusRequest={props.focusRequest}
+          onType={(title) => store.send({ type: 'rename/draft-changed', title })}
+          onRename={(title) => store.renamePage(pageId, title)}
+          onEnter={() => editorRef.current?.commands.focus('start')}
+        />
+      )}
       <div className="nn-editor-frame" onPointerOver={nameOnHover}>
         <PageContentEditor
           key={contentKey}

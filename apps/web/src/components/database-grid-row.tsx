@@ -2,8 +2,10 @@ import { memo } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { rowLabel } from '../bulk-rows.js';
 import { ACTIONS_STOP, SELECTION_STOP, columnStop } from '../cell-grid.js';
+import { renderCellValue } from '../database-client.js';
 import type { DatabasePropertyDto, DatabaseRowDto } from '../database-client.js';
 import { CellContent } from './cell-content.js';
+import { Icon } from './icons.js';
 import { SelectRowHead } from './row-selection-cells.js';
 
 export interface GridRowProps {
@@ -19,6 +21,8 @@ export interface GridRowProps {
   readonly deleteDisabled: boolean;
   readonly onToggle: (rowId: string) => void;
   readonly onDelete: (rowId: string) => void;
+  /** Opens the row as a page. Without it, the title cell has no button for that. */
+  readonly onOpen: ((rowId: string) => void) | null;
 }
 
 /** Only rows that change are drawn again, because the focus moves with every arrow key. */
@@ -34,11 +38,13 @@ export const GridRow = memo(function GridRow({
   deleteDisabled,
   onToggle,
   onDelete,
+  onOpen,
 }: GridRowProps): ReactElement {
+  const label = rowLabel(row, columns);
   return (
     <tr data-row-id={row.id}>
       <SelectRowHead
-        label={rowLabel(row, columns)}
+        label={label}
         isTabStop={tabStop === SELECTION_STOP}
         selected={selected}
         disabled={selectionDisabled}
@@ -47,6 +53,8 @@ export const GridRow = memo(function GridRow({
       {columns.map(({ name, type }) => {
         const stop = columnStop(name);
         const isOpen = openColumn === name;
+        const hasOpenButton = type === 'title' && !isOpen && onOpen !== null;
+        const cellName = hasOpenButton ? renderCellValue(row.values[name]) || 'Untitled' : null;
         return (
           <td
             key={name}
@@ -56,8 +64,25 @@ export const GridRow = memo(function GridRow({
             data-type={type}
             tabIndex={tabStop === stop && !isOpen ? 0 : -1}
             {...(locked ? { 'aria-disabled': true } : {})}
+            // Otherwise the name of the button would become a part of the name of the cell.
+            {...(cellName === null ? {} : { 'aria-label': cellName })}
           >
             {isOpen ? editor : <CellContent name={name} type={type} value={row.values[name]} />}
+            {hasOpenButton ? (
+              // The style adds the visible word, so that the text of the cell stays its value.
+              <button
+                type="button"
+                className="nn-open-row"
+                data-open-row=""
+                tabIndex={-1}
+                aria-label={`Open ${label}`}
+                aria-keyshortcuts="Control+Enter"
+                title="Open (Ctrl+Enter)"
+                onClick={() => onOpen(row.id)}
+              >
+                <Icon name="expand" />
+              </button>
+            ) : null}
           </td>
         );
       })}

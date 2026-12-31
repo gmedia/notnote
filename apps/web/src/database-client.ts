@@ -86,6 +86,7 @@ export interface DatabaseClient {
   createDatabase(input: CreateDatabaseRequest): Promise<DatabaseItemDto>;
   renameDatabase(databaseId: string, title: string): Promise<DatabaseItemDto>;
   addRow(dataSourceId: string, values: RowValues): Promise<DatabaseRowDto>;
+  getRow(dataSourceId: string, rowId: string): Promise<DatabaseRowDto>;
   updateRow(dataSourceId: string, rowId: string, values: RowValues): Promise<DatabaseRowDto>;
   deleteRow(dataSourceId: string, rowId: string): Promise<void>;
   /** Changes all rows or none. The error of one row has its position as `index`. */
@@ -198,6 +199,15 @@ function isDatabaseItemDto(value: unknown): value is DatabaseItemDto {
     typeof value['dataSourceId'] === 'string' &&
     typeof value['title'] === 'string' &&
     Array.isArray(value['properties'])
+  );
+}
+
+function isRowDto(value: unknown): value is DatabaseRowDto {
+  return (
+    isRecord(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['pageId'] === 'string' &&
+    isRecord(value['values'])
   );
 }
 
@@ -405,6 +415,13 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     },
     addRow: (dataSourceId, values) =>
       requestJson<DatabaseRowDto>(rowsPath(dataSourceId), 'POST', { values }),
+    getRow: async (dataSourceId, rowId) => {
+      const row = await requestJson<unknown>(rowPath(dataSourceId, rowId), 'GET');
+      if (!isRowDto(row)) {
+        throw new ApiClientError('The API returned an invalid row', 200, 'invalid_response');
+      }
+      return row;
+    },
     updateRow: (dataSourceId, rowId, values) =>
       requestJson<DatabaseRowDto>(rowPath(dataSourceId, rowId), 'PATCH', { values }),
     deleteRow: (dataSourceId, rowId) => requestVoid(rowPath(dataSourceId, rowId), 'DELETE'),
