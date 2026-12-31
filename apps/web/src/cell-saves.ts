@@ -11,6 +11,8 @@ export interface CellChange {
   /** `null` removes the value. */
   readonly value: unknown;
   readonly draft: CellDraft;
+  /** Identifies the board or table action that started this change, for late failure scoping. */
+  readonly origin?: string;
 }
 
 export interface CellFailure extends Omit<CellChange, 'value'> {
@@ -27,16 +29,29 @@ export interface SourceSaves {
 export interface CellSavesState {
   /** Values by row and column that are newer than the loaded rows. */
   readonly values: ReadonlyMap<string, ReadonlyMap<string, unknown>>;
+  readonly valuesByOrigin?: ReadonlyMap<string, ReadonlyMap<string, ReadonlyMap<string, unknown>>>;
   readonly failures: readonly CellFailure[];
   readonly sources: ReadonlyMap<string, SourceSaves>;
+}
+
+interface WaitingCell {
+  readonly id: number;
+  readonly value: unknown;
+  readonly origin?: string;
+}
+
+interface SavedCell {
+  readonly at: number;
+  readonly value: unknown;
+  readonly origin?: string;
 }
 
 interface CellRecord {
   readonly dataSourceId: string;
   readonly rowId: string;
   readonly column: string;
-  readonly waiting: { readonly id: number; readonly value: unknown } | null;
-  readonly saved: { readonly at: number; readonly value: unknown } | null;
+  readonly waiting: WaitingCell | null;
+  readonly saved: SavedCell | null;
 }
 
 type SendCell = (dataSourceId: string, rowId: string, values: RowValues) => Promise<unknown>;
@@ -49,6 +64,12 @@ function cellKey(rowId: string, column: string): string {
 
 export function savesOf(state: CellSavesState, dataSourceId: string): SourceSaves {
   return state.sources.get(dataSourceId) ?? NO_SAVES;
+}
+
+const NO_NEWER_VALUES: CellSavesState['values'] = new Map();
+
+export function valuesForOrigin(state: CellSavesState, origin: string): CellSavesState['values'] {
+  return state.valuesByOrigin?.get(origin) ?? NO_NEWER_VALUES;
 }
 
 /** Puts values that are newer than the loaded rows into them. Other rows stay the same objects. */
@@ -93,13 +114,27 @@ export class CellSaves {
     const key = cellKey(rowId, column);
     const id = ++this.clock;
     const saved = this.cells.get(key)?.saved ?? null;
-    this.cells.set(key, { dataSourceId, rowId, column, saved, waiting: { id, value } });
+    this.cells.set(key, {
+      dataSourceId,
+      rowId,
+      column,
+      saved,
+      waiting: {
+        id,
+        value,
+        ...(change.origin === undefined ? {} : { origin: change.origin }),
+      },
+    });
     this.failures = this.failures.filter((failure) => !this.isSameCell(failure, change));
     this.count(dataSourceId, { running: 1, settled: 0 });
     const request = async (): Promise<void> => {
       try {
         await this.send(dataSourceId, rowId, Object.fromEntries([[column, value]]));
-        this.finish(key, id, { at: ++this.clock, value });
+        this.finish(key, id, {
+          at: ++this.clock,
+          value,
+          ...(change.origin === undefined ? {} : { origin: change.origin }),
+        });
       } catch (error) {
         this.fail(key, id, change, formatRequestError(error));
       }
@@ -195,11 +230,24 @@ export class CellSaves {
 
   private publish(): void {
     const values = new Map<string, Map<string, unknown>>();
+    const valuesByOrigin = new Map<string, Map<string, Map<string, unknown>>>();
+    const putOrigin = (origin: string, rowId: string, column: string, value: unknown): void => {
+      const rows = valuesByOrigin.get(origin) ?? new Map<string, Map<string, unknown>>();
+      valuesByOrigin.set(origin, rows);
+      const row = rows.get(rowId) ?? new Map<string, unknown>();
+      rows.set(rowId, row.set(column, value));
+    };
     for (const { rowId, column, waiting, saved } of this.cells.values()) {
       const row = values.get(rowId) ?? new Map<string, unknown>();
       values.set(rowId, row.set(column, (waiting ?? saved)?.value));
+      if (waiting?.origin !== undefined) {
+        putOrigin(waiting.origin, rowId, column, waiting.value);
+      }
+      if (saved !== null && saved.origin !== undefined && saved.origin !== waiting?.origin) {
+        putOrigin(saved.origin, rowId, column, saved.value);
+      }
     }
-    this.state = { values, failures: this.failures, sources: this.sources };
+    this.state = { values, failures: this.failures, sources: this.sources, valuesByOrigin };
     for (const listener of [...this.listeners]) listener();
   }
 }

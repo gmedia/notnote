@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { boardFailureScopesFor, tableSaveOrigin } from './board-failures.js';
 import { rowLabel } from './bulk-rows.js';
 import { ACTIONS_STOP, columnStop, stepCell } from './cell-grid.js';
 import type { GridStop } from './cell-grid.js';
@@ -46,6 +47,7 @@ export interface CellEditsOptions {
   readonly reloadRows: (isWanted: () => boolean) => Promise<RowsReload>;
   /** Called for every value that is sent. */
   readonly onChanged?: (row: DatabaseRowDto) => void;
+  readonly saveOrigin?: string;
 }
 
 /**
@@ -83,10 +85,19 @@ export function useCellEdits(options: CellEditsOptions) {
   const noteChange = (row: DatabaseRowDto): void => {
     changedRowsRef.current.set(row.id, labelOf(row));
   };
+  const noteSaveOrigin = <
+    T extends { readonly dataSourceId: string; readonly rowId: string; readonly column: string },
+  >(
+    target: T,
+  ): T & { readonly origin: string } =>
+    boardFailureScopesFor(latest.current.saves).noteSave(
+      target,
+      latest.current.saveOrigin ?? tableSaveOrigin(target.dataSourceId),
+    );
   const reportLost = (open: OpenCell, reason: string): void => {
     if (isSameDraft(open.draft, open.initial)) return;
     const { rowId, rowLabel: label, column, draft } = open;
-    saves.report({ dataSourceId, rowId, rowLabel: label, column, draft }, reason);
+    saves.report(noteSaveOrigin({ dataSourceId, rowId, rowLabel: label, column, draft }), reason);
   };
 
   /** Returns false when an invalid value keeps its cell open. */
@@ -111,7 +122,16 @@ export function useCellEdits(options: CellEditsOptions) {
   const save = (row: DatabaseRowDto, column: string, value: unknown, draft: CellDraft): void => {
     noteChange(row);
     latest.current.onChanged?.(row);
-    saves.save({ dataSourceId, rowId: row.id, rowLabel: labelOf(row), column, value, draft });
+    saves.save(
+      noteSaveOrigin({
+        dataSourceId,
+        rowId: row.id,
+        rowLabel: labelOf(row),
+        column,
+        value,
+        draft,
+      }),
+    );
   };
 
   const toggle = (row: DatabaseRowDto, name: string): void => {

@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { groupRowsForBoard, pickBoardGroupProperty } from '../src/board-model.js';
+import {
+  NO_VALUE_LABEL,
+  UNGROUPED_COLUMN_KEY,
+  boardCardItemForRow,
+  boardGroupSelection,
+  boardOptionNames,
+  boardValueForColumnKey,
+  buildBoardColumns,
+  groupRowsForBoard,
+  pickBoardGroupProperty,
+} from '../src/board-model.js';
 import type { BoardRowLike } from '../src/board-model.js';
 
 function row(id: string, values: Record<string, unknown>): BoardRowLike {
@@ -159,5 +169,149 @@ describe('pickBoardGroupProperty', () => {
       ]),
     ).toBe('');
     expect(pickBoardGroupProperty([])).toBe('');
+  });
+});
+
+describe('boardOptionNames', () => {
+  it('reads config option names in API order and dedupes them', () => {
+    const prop = {
+      name: 'Stage',
+      type: 'select',
+      config: {
+        options: [
+          { name: 'Doing', color: 'blue' },
+          { name: 'Todo', color: 'gray' },
+          { name: 'Doing', color: 'gray' },
+          { name: '', color: 'gray' },
+        ],
+      },
+    };
+    expect(boardOptionNames(prop, 'Stage')).toEqual(['Doing', 'Todo']);
+  });
+
+  it('returns checkbox values for checkbox and nothing for another column or missing config', () => {
+    expect(boardOptionNames({ name: 'Done', type: 'checkbox' }, 'Done')).toEqual(['false', 'true']);
+    expect(boardOptionNames({ name: 'Stage', type: 'select' }, 'Stage')).toEqual([]);
+    expect(boardOptionNames({ name: 'Stage', type: 'select', config: {} }, 'Stage')).toEqual([]);
+    expect(boardOptionNames(undefined, 'Stage')).toEqual([]);
+    expect(boardOptionNames({ name: 'Other', type: 'select' }, 'Stage')).toEqual([]);
+  });
+});
+
+describe('buildBoardColumns', () => {
+  it('orders option columns first even when empty, then other values, then No value last', () => {
+    const rows = [
+      row('r1', { Stage: 'Done' }),
+      row('r2', { Stage: 'Extra B' }),
+      row('r3', { Stage: '' }),
+      row('r4', { Stage: 'Todo' }),
+      row('r5', { Stage: 'Extra A' }),
+      row('r6', {}),
+    ];
+    const columns = buildBoardColumns(rows, 'Stage', { optionNames: ['Todo', 'Doing', 'Done'] });
+    expect(columns.map((c) => c.label)).toEqual([
+      'Todo',
+      'Doing',
+      'Done',
+      'Extra A',
+      'Extra B',
+      NO_VALUE_LABEL,
+    ]);
+    expect(columns.map((c) => c.key)).toEqual([
+      'v:Todo',
+      'v:Doing',
+      'v:Done',
+      'v:Extra A',
+      'v:Extra B',
+      UNGROUPED_COLUMN_KEY,
+    ]);
+    expect(columns[1]?.rows).toEqual([]);
+    expect(columns[2]?.rows.map((r) => r.id)).toEqual(['r1']);
+    expect(columns.at(-1)?.rows.map((r) => r.id)).toEqual(['r3', 'r6']);
+  });
+
+  it('keeps input order inside columns and never mutates frozen inputs', () => {
+    const rows = deepFreezeRows([
+      row('a', { Stage: 'Todo' }),
+      row('b', { Stage: 'Todo' }),
+      row('c', { Stage: 'Done' }),
+    ]);
+    const columns = buildBoardColumns(rows, 'Stage', { optionNames: ['Todo', 'Done'] });
+    expect(columns[0]?.rows.map((r) => r.id)).toEqual(['a', 'b']);
+    expect(columns[1]?.rows.map((r) => r.id)).toEqual(['c']);
+  });
+
+  it('omits an empty No value column when alwaysShowUngrouped is false and there are none', () => {
+    const columns = buildBoardColumns([row('a', { Stage: 'Todo' })], 'Stage', {
+      optionNames: ['Todo'],
+      alwaysShowUngrouped: false,
+    });
+    expect(columns.map((c) => c.label)).toEqual(['Todo']);
+  });
+
+  it('writes the right group value for named columns and No value', () => {
+    expect(boardValueForColumnKey('select', 'v:Doing')).toBe('Doing');
+    expect(boardValueForColumnKey('select', UNGROUPED_COLUMN_KEY)).toBeNull();
+    expect(boardValueForColumnKey('text', UNGROUPED_COLUMN_KEY)).toBeNull();
+    expect(boardValueForColumnKey('title', UNGROUPED_COLUMN_KEY)).toBe('');
+    expect(boardValueForColumnKey('checkbox', 'v:true')).toBe(true);
+    expect(boardValueForColumnKey('checkbox', 'v:false')).toBe(false);
+    expect(boardValueForColumnKey('checkbox', UNGROUPED_COLUMN_KEY)).toBe(false);
+  });
+
+  it('converts numeric group column keys back to finite numbers, never label strings or NaN', () => {
+    expect(boardValueForColumnKey('number', 'v:2')).toBe(2);
+    expect(typeof boardValueForColumnKey('number', 'v:2')).toBe('number');
+    expect(boardValueForColumnKey('number', 'v:-3.5')).toBe(-3.5);
+    expect(boardValueForColumnKey('number', 'v:0')).toBe(0);
+    expect(boardValueForColumnKey('number', UNGROUPED_COLUMN_KEY)).toBeNull();
+    expect(boardValueForColumnKey('number', 'v:not-a-number')).toBeNull();
+    expect(boardValueForColumnKey('number', 'v:')).toBeNull();
+  });
+});
+
+describe('boardGroupSelection and boardCardItemForRow', () => {
+  it('follows layout groupBy and falls back to select then status then text', () => {
+    const props = [
+      { name: 'Name', type: 'title' },
+      { name: 'Stage', type: 'select' },
+      { name: 'Owner', type: 'text' },
+    ];
+    expect(boardGroupSelection(props, [], undefined)).toEqual({
+      names: ['Name', 'Stage', 'Owner'],
+      groupBy: 'Stage',
+    });
+    expect(boardGroupSelection(props, [], 'Owner')).toEqual({
+      names: ['Name', 'Stage', 'Owner'],
+      groupBy: 'Owner',
+    });
+    expect(boardGroupSelection(props, [], 'Missing')).toEqual({
+      names: ['Name', 'Stage', 'Owner'],
+      groupBy: 'Stage',
+    });
+  });
+
+  it('shows the title and up to four non-empty values of visible columns, never hidden ones', () => {
+    const visible = [
+      { name: 'Name', type: 'title' },
+      { name: 'A', type: 'text' },
+      { name: 'Empty', type: 'text' },
+      { name: 'B', type: 'number' },
+      { name: 'C', type: 'select' },
+      { name: 'D', type: 'checkbox' },
+      { name: 'E', type: 'text' },
+    ];
+    const item = boardCardItemForRow(
+      row('r1', { Name: 'Card title', A: 'one', Empty: '', B: 2, C: 'three', D: false, E: 'five' }),
+      visible,
+      'Name',
+    );
+    expect(item.title).toBe('Card title');
+    expect(item.values).toEqual([
+      { column: 'A', text: 'one' },
+      { column: 'B', text: '2' },
+      { column: 'C', text: 'three' },
+      { column: 'D', text: 'false' },
+    ]);
   });
 });

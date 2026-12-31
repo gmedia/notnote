@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import { mountHarness, openBoardHarness, rerenderHarness } from './board-harness.ts';
+import { expectBoardColumnCardTitles } from './board-cards.ts';
 import { addViewTab, applyViewTab, openPlainTable } from './view-tabs.ts';
 import {
   chooseWorkspace,
@@ -628,7 +629,7 @@ test('database board scopes database metadata and title prop across delayed work
     await expect(boardStatus).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
     await expect(board.getByTestId('board-card')).toHaveCount(1);
     await expect(board.getByTestId('board-total-count')).toHaveText('1');
-    await expect(board.getByTestId('board-card')).toHaveText('B Workspace Card One');
+    await expectBoardColumnCardTitles(board, 'B Doing', ['B Workspace Card One']);
     await expect(board).not.toContainText('A Workspace Card One');
     await expect(groupSelect.locator('option')).toHaveText(['BTitle', 'BStage']);
     await groupSelect.selectOption('BStage');

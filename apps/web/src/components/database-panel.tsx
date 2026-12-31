@@ -34,8 +34,6 @@ import {
   keepOrFirstOperator,
   operatorNeedsValue,
 } from '../filter-operators.js';
-import { pickBoardGroupProperty } from '../board-model.js';
-import type { BoardRowLike } from '../board-model.js';
 import type { RowHost } from '../open-row-model.js';
 import { hasSort, keepRowOrder } from '../row-order.js';
 import {
@@ -57,7 +55,7 @@ import {
 import type { RowsSource } from '../rows-source.js';
 import type { RowsReload } from '../use-cell-edits.js';
 import { useColumnChange } from '../use-column-change.js';
-import { useBoardRows } from '../use-board-rows.js';
+import { useBoardSource } from '../use-board-rows.js';
 import { useViewTabs } from '../use-view-tabs.js';
 import type { PanelViewApply } from '../use-view-tabs.js';
 import { NO_LINES, linesStatus, sortLineColumns, viewConfigToLines } from '../view-lines.js';
@@ -66,8 +64,7 @@ import { ActiveViewStatus } from './active-view-status.js';
 import { BulkRowActions } from './bulk-row-actions.js';
 import { ChangeColumnForm } from './change-column-form.js';
 import { CellSaveFailures } from './cell-save-failures.js';
-import { DatabaseBoard } from './database-board.js';
-import type { BoardStatus } from './database-board.js';
+import { DatabaseBoardSection } from './database-board-section.js';
 import { DatabaseRows } from './database-rows.js';
 import { ExportCsvButton } from './export-csv-button.js';
 import { FilterValueInput } from './filter-value-input.js';
@@ -77,6 +74,9 @@ import { RowCountStatus } from './row-count-status.js';
 import { RowPageHead } from './row-page-head.js';
 import { ViewLayoutIssueNotice, ViewTabsBar } from './view-tabs.js';
 import { ViewTabDialogs } from './view-tab-dialogs.js';
+
+export { boardCandidatesFor } from '../board-model.js';
+export type { GroupCandidate } from '../board-model.js';
 
 type Props = {
   readonly workspaceId: string;
@@ -89,13 +89,6 @@ type FilterState = Required<RowFilterParams>;
 type OptionPair = readonly [string, string];
 type ViewMode = 'table' | 'board';
 type UpdateDatabase = (database: DatabaseItemDto) => DatabaseItemDto;
-export type GroupCandidate = { readonly name: string; readonly type: string };
-type BoardData = {
-  readonly scope: string;
-  readonly rows: readonly DatabaseRowDto[];
-  readonly status: BoardStatus;
-  readonly error: string | null;
-};
 type ScopedErrorState = {
   readonly key: string;
   readonly message: string;
@@ -112,7 +105,6 @@ type RowsLoadOptions = {
 };
 const INIT_FILTER = { filterProp: '', op: 'eq', value: '', sortProp: '', order: 'asc' as const };
 const INIT_COLUMN = { key: '', name: '', type: 'text', error: null as string | null };
-const BOARD_CANDIDATE_TYPES: ReadonlySet<string> = new Set(['select', 'status', 'text', 'title']);
 const pairOf = (vals: readonly string[]): OptionPair[] => vals.map((v) => [v, v] as const);
 const ORDER_OPTIONS = pairOf(['asc', 'desc']);
 
@@ -132,29 +124,6 @@ function selectElement(
       {options.map(([v, l]) => h('option', { key: v, value: v }, l))}
     </select>
   );
-}
-
-export function boardCandidatesFor(
-  props: readonly { readonly name: string; readonly type: string }[],
-  boardRows: readonly BoardRowLike[],
-): GroupCandidate[] {
-  const out: GroupCandidate[] = [];
-  const known = new Set<string>();
-  for (const p of props) {
-    if (known.has(p.name)) continue;
-    known.add(p.name);
-    if (BOARD_CANDIDATE_TYPES.has(p.type)) {
-      out.push({ name: p.name, type: p.type });
-    }
-  }
-  for (const row of boardRows) {
-    for (const key of Object.keys(row.values)) {
-      if (known.has(key)) continue;
-      known.add(key);
-      out.push({ name: key, type: 'text' });
-    }
-  }
-  return out;
 }
 
 function replaceDbUrlParam(dsId: string): void {
@@ -657,9 +626,11 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
     ['sort-order', 'Sort order', filter.order, ORDER_OPTIONS, setOrder],
   ] as const;
   const listDatabasesLoading = listDatabasesPending || databasesState.scope !== identity;
+  const { boardSource, boardSourceKey, setBoardSource } = useBoardSource(scopeKey);
   const handleApplyToPanel = (apply: PanelViewApply) => {
     setFilter(apply.filter);
     setLines(apply.lines);
+    setBoardSource(apply.source, scopeKey);
     if (apply.mode === 'load') return void runListRows(selectedDs, apply.source);
     rowsSeqRef.current += 1;
     if (apply.mode === 'clear') showFirstRows(NO_ROWS);
@@ -680,7 +651,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
     linesConfig: linesState.config,
     controlsError,
     pagingView: activeView,
-    getSource: () => rowsSourceRef.current,
+    getSource: () => (viewMode === 'board' ? boardSource : rowsSourceRef.current),
     onRunningChange: columnEdit.setViewsRunning,
     onApplyToPanel: handleApplyToPanel,
     onViewChange: handleViewChange,
@@ -697,41 +668,6 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
     layoutType === 'list' && layoutIssue === null
       ? visibleColumnsFor(orderedProps, viewTabs.layout.hidden)
       : undefined;
-  const { boardRows, boardStatus, boardError } = useBoardRows(
-    showBoard,
-    selectedDs,
-    scopeKey,
-    listDatabasesLoading,
-    boardRefreshSeq,
-    api,
-  );
-  const boardCandidates = boardCandidatesFor(orderedProps, boardRows);
-  const baseGroupNames = boardCandidates.map(({ name }) => name);
-  const layoutGroupBy = viewTabs.layout.groupBy;
-  const extraGroup = orderedProps.find((p) => p.name === layoutGroupBy);
-  const boardGroupNames =
-    extraGroup !== undefined && !baseGroupNames.includes(extraGroup.name)
-      ? [...baseGroupNames, extraGroup.name]
-      : baseGroupNames;
-  const pickedGroupProp = pickBoardGroupProperty(boardCandidates);
-  const fallbackGroupProp =
-    pickedGroupProp !== '' ? pickedGroupProp : (boardCandidates[0]?.name ?? '');
-  const effectiveGroupProp =
-    layoutGroupBy !== undefined && boardGroupNames.includes(layoutGroupBy)
-      ? layoutGroupBy
-      : fallbackGroupProp;
-  const boardView = (
-    <DatabaseBoard
-      rows={boardRows}
-      status={boardStatus}
-      error={boardError}
-      groupNames={boardGroupNames}
-      groupBy={effectiveGroupProp}
-      titleName={orderedProps.find((p) => p.type === 'title')?.name}
-      onGroupBy={viewTabs.setGroupBy}
-      onRefresh={() => setBoardRefreshSeq((n) => n + 1)}
-    />
-  );
   return (
     <section aria-label="Databases">
       {error !== null ? h('div', { role: 'alert', 'data-testid': 'db-error' }, error) : null}
@@ -770,7 +706,30 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
       {layoutIssue !== null ? (
         <ViewLayoutIssueNotice reason={layoutIssue} onOpenPlainTable={viewTabs.openPlainTable} />
       ) : null}
-      {viewMode === 'board' ? boardView : null}
+      {viewMode === 'board' ? (
+        <DatabaseBoardSection
+          client={api}
+          workspaceId={workspaceId}
+          subject={subject}
+          dataSourceId={selectedDs}
+          scopeKey={scopeKey}
+          source={boardSource}
+          sourceKey={boardSourceKey}
+          refreshSeq={boardRefreshSeq}
+          listDatabasesLoading={listDatabasesLoading}
+          columns={orderedProps}
+          hiddenColumns={viewTabs.layout.hidden}
+          layoutGroupBy={viewTabs.layout.groupBy}
+          saves={saves}
+          savesState={savesState}
+          columnChange={columnEdit.lastChange}
+          locked={locked}
+          rowHost={rowHost}
+          startAddingRow={startAddingRow}
+          onGroupBy={viewTabs.setGroupBy}
+          onRefresh={() => setBoardRefreshSeq((n) => n + 1)}
+        />
+      ) : null}
       {selectedDs === '' || showTable ? (
         <>
           <form aria-label="Create database" onSubmit={(e) => void handleCreateDatabase(e)}>
@@ -893,6 +852,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
           columnWidths={viewTabs.layout.widths}
           onResizeColumn={viewTabs.setColumnWidth}
           listColumns={listColumns}
+          hideFailures={viewMode === 'board'}
           onSelect={setSelection}
           onMoveColumn={(name, direction) => void moveColumn(name, direction)}
           onRunningChange={setRowPending}
