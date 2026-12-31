@@ -8760,3 +8760,694 @@ test('relative date filters over Postgres RLS', { timeout: 180_000 }, async (t) 
     now,
   );
 });
+
+test(
+  'database CSV export works on Postgres RLS and in-memory stores',
+  { timeout: 180_000 },
+  async (t) => {
+    const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+    const appBase = process.env['DATABASE_URL'] ?? '';
+    assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+    const testDb = 'notnote_csv_it_' + randomBytes(6).toString('hex');
+    const maint = new Pool({ connectionString: adminBase, max: 1 });
+    const adminPool = new Pool({ connectionString: withDb(adminBase, testDb), max: 4 });
+    const poolErrors: Error[] = [];
+    for (const pool of [maint, adminPool])
+      pool.on('error', (error: Error) => poolErrors.push(error));
+    const pgSignals = new EventEmitter();
+    const memSignals = new EventEmitter();
+    const rlsQueries: string[] = [];
+    const running: { sig: EventEmitter; done: Promise<number>; errs: string[] }[] = [];
+    let createdDb = false;
+
+    type CsvReply = {
+      status: number;
+      headers: Headers;
+      bytes: Uint8Array;
+      text: string;
+      json: unknown;
+    };
+    type Seed = {
+      wsA: string;
+      wsB: string;
+      dbId: string;
+      dsA: string;
+      dsB: string;
+      srcA: string;
+      srcB: string;
+    };
+
+    const request = async (
+      base: string,
+      user: string,
+      method: string,
+      path: string,
+      body?: unknown,
+    ): Promise<CsvReply> => {
+      const headers: Record<string, string> = { authorization: 'Bearer stub:csv-' + user };
+      if (body !== undefined) headers['content-type'] = 'application/json';
+      const res = await fetch(base + path, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      const text = new TextDecoder().decode(bytes);
+      const json =
+        text !== '' && (res.headers.get('content-type') ?? '').includes('application/json')
+          ? JSON.parse(text)
+          : undefined;
+      return { status: res.status, headers: res.headers, bytes, text, json };
+    };
+
+    const parseCsv = (text: string): string[][] => {
+      const out: string[][] = [];
+      let row: string[] = [];
+      let field = '';
+      let quoted = false;
+      let i = 0;
+      while (i < text.length) {
+        const ch = text.charAt(i);
+        if (quoted) {
+          if (ch === '"') {
+            if (text.charAt(i + 1) === '"') {
+              field += '"';
+              i += 2;
+              continue;
+            }
+            quoted = false;
+            i += 1;
+            continue;
+          }
+          field += ch;
+          i += 1;
+          continue;
+        }
+        if (ch === '"' && field === '') {
+          quoted = true;
+          i += 1;
+          continue;
+        }
+        if (ch === ',') {
+          row.push(field);
+          field = '';
+          i += 1;
+          continue;
+        }
+        if (ch === '\r' && text.charAt(i + 1) === '\n') {
+          row.push(field);
+          out.push(row);
+          row = [];
+          field = '';
+          i += 2;
+          continue;
+        }
+        if (ch === '\n' || ch === '\r') throw new Error('Bare line break outside quotes');
+        field += ch;
+        i += 1;
+      }
+      if (quoted || row.length !== 0 || field !== '') throw new Error('Missing final CRLF');
+      return out;
+    };
+
+    const csvNames = (text: string): string[] => {
+      const rows = parseCsv(text);
+      const at = (rows[0] ?? []).indexOf('Name');
+      assert.ok(at >= 0);
+      return rows.slice(1).map((row) => row[at] ?? '');
+    };
+    const csvNamesFromJson = (json: unknown): string[] =>
+      (json as { rows: { values: Record<string, unknown> }[] }).rows.map((row) =>
+        typeof row.values['Name'] === 'string' ? row.values['Name'] : '',
+      );
+
+    const waitUrl = async (out: string[]): Promise<string> => {
+      for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
+        await new Promise((r) => setTimeout(r, 25));
+      const url = /Listening on (http:\/\/[^\s]+)/.exec(out.join(''))?.[1] ?? '';
+      assert.ok(url !== '', 'server listening URL not found');
+      return url;
+    };
+
+    const seedServer = async (base: string): Promise<Seed> => {
+      const suffix = randomBytes(4).toString('hex');
+      const makeWs = async (user: string, label: string) => {
+        const r = await request(base, user, 'POST', '/v1/workspaces', {
+          name: label,
+          slug: label.toLowerCase().replaceAll(' ', '-') + '-' + suffix,
+        });
+        assert.equal(r.status, 201, r.text);
+        return (r.json as { id: string }).id;
+      };
+      const wsA = await makeWs('alice', 'CSV WS A');
+      const wsB = await makeWs('bob', 'CSV WS B');
+      const bobId = resolveStubUserId('csv-bob');
+      const addedMember = await request(base, 'alice', 'POST', `/v1/workspaces/${wsA}/members`, {
+        userId: bobId,
+      });
+      assert.ok(addedMember.status === 201 || addedMember.status === 200, addedMember.text);
+
+      const db = await request(base, 'alice', 'POST', `/v1/workspaces/${wsA}/databases`, {
+        title: 'Café "Timur"/\nData',
+        properties: [
+          { name: 'Notes', type: 'text' },
+          { name: 'Name', type: 'title' },
+          { name: 'Qty', type: 'number' },
+          { name: 'Done', type: 'checkbox' },
+          { name: 'Tag', type: 'select' },
+          { name: 'Tags', type: 'multi_select' },
+          { name: 'Stage', type: 'status' },
+          { name: 'Due', type: 'date' },
+          { name: 'Link', type: 'url' },
+          { name: 'Mail', type: 'email' },
+          { name: 'Tel', type: 'phone' },
+        ],
+      });
+      assert.equal(db.status, 201, db.text);
+      const { id: dbId, dataSourceId: dsA } = db.json as { id: string; dataSourceId: string };
+      const srcA = `/v1/workspaces/${wsA}/data-sources/${dsA}`;
+      const rows = [
+        {
+          Name: 'Alpha',
+          Notes: 'say "hi",\r\nline',
+          Qty: 10,
+          Done: true,
+          Tag: '=Urgent',
+          Tags: ['red', 'blue'],
+          Stage: 'Doing',
+          Due: '2026-03-01',
+          Link: 'https://example.com/a',
+          Mail: 'a@example.com',
+          Tel: '+62 812 3456 7890',
+        },
+        {
+          Name: 'Beta',
+          Notes: '=SUM(A1)',
+          Qty: 2,
+          Done: false,
+          Tag: 'Normal',
+          Tags: ['x'],
+          Stage: 'Todo',
+          Due: '2026-03-02',
+          Link: 'https://example.com/b',
+          Mail: 'b@example.com',
+          Tel: '08123456789',
+        },
+        {
+          Name: 'Gamma',
+          Qty: -5,
+          Done: true,
+          Tag: '@Tag',
+          Tags: [],
+          Stage: 'Doing',
+          Link: 'https://example.com/c',
+          Mail: 'c@example.com',
+          Tel: '08123456780',
+        },
+        {
+          Name: 'Delta',
+          Qty: 0.1,
+          Done: false,
+          Tag: '-dash',
+          Tags: ['=x'],
+          Stage: 'Done',
+          Due: '2026-03-04',
+          Link: 'https://example.com/d',
+          Mail: 'd@example.com',
+          Tel: '08123456781',
+        },
+      ];
+      for (const values of rows) {
+        const added = await request(base, 'alice', 'POST', srcA + '/rows', { values });
+        assert.equal(added.status, 201, added.text);
+      }
+      const dbB = await request(base, 'bob', 'POST', `/v1/workspaces/${wsB}/databases`, {
+        title: 'Other Tenant Table',
+        properties: [{ name: 'Name', type: 'title' }],
+      });
+      assert.equal(dbB.status, 201, dbB.text);
+      const dsB = (dbB.json as { dataSourceId: string }).dataSourceId;
+      const srcB = `/v1/workspaces/${wsB}/data-sources/${dsB}`;
+      const rowB = await request(base, 'bob', 'POST', srcB + '/rows', {
+        values: { Name: 'Bob Row' },
+      });
+      assert.equal(rowB.status, 201, rowB.text);
+      return { wsA, wsB, dbId, dsA, dsB, srcA, srcB };
+    };
+
+    const verifyContract = async (base: string, seed: Seed): Promise<string> => {
+      const csvPath = seed.srcA + '/rows.csv';
+      const query = 'sortProp=Name&order=asc';
+      const first = await request(base, 'alice', 'GET', `${csvPath}?${query}`);
+      assert.equal(first.status, 200, first.text);
+      assert.equal(first.headers.get('content-type'), 'text/csv; charset=utf-8');
+      assert.equal(first.headers.get('x-truncated'), 'false');
+      const cd = first.headers.get('content-disposition') ?? '';
+      assert.ok(cd.startsWith('attachment; filename="'));
+      assert.match(cd, /^[\x20-\x7e]+$/);
+      const encodedName = cd.split(`filename*=UTF-8''`)[1] ?? '';
+      assert.equal(decodeURIComponent(encodedName), 'Café TimurData.csv');
+      const repeat = await request(base, 'alice', 'GET', `${csvPath}?${query}`);
+      assert.equal(Buffer.compare(Buffer.from(first.bytes), Buffer.from(repeat.bytes)), 0);
+
+      const records = parseCsv(first.text);
+      const header = records[0] ?? [];
+      assert.deepEqual(header, [
+        'Name',
+        'Notes',
+        'Qty',
+        'Done',
+        'Tag',
+        'Tags',
+        'Stage',
+        'Due',
+        'Link',
+        'Mail',
+        'Tel',
+      ]);
+      assert.deepEqual(csvNames(first.text), ['Alpha', 'Beta', 'Delta', 'Gamma']);
+      assert.equal(records.length, 5);
+      const byName = new Map(records.slice(1).map((row) => [row[0] ?? '', row]));
+      const alpha = byName.get('Alpha') ?? [];
+      const beta = byName.get('Beta') ?? [];
+      const gamma = byName.get('Gamma') ?? [];
+      assert.equal(alpha[1], 'say "hi",\r\nline');
+      assert.equal(alpha[3], 'TRUE');
+      assert.equal(alpha[4], "'=Urgent");
+      assert.equal(alpha[5], 'red, blue');
+      assert.equal(alpha[10], "'+62 812 3456 7890");
+      assert.equal(beta[1], "'=SUM(A1)");
+      assert.equal(beta[3], 'FALSE');
+      assert.equal(gamma[2], '-5');
+      assert.equal(gamma[1], '');
+
+      const unescaped = await request(base, 'alice', 'GET', `${csvPath}?${query}&escape=none`);
+      const unescapedByName = new Map(
+        parseCsv(unescaped.text)
+          .slice(1)
+          .map((row) => [row[0] ?? '', row]),
+      );
+      assert.equal((unescapedByName.get('Beta') ?? [])[1], '=SUM(A1)');
+      assert.equal((unescapedByName.get('Alpha') ?? [])[4], '=Urgent');
+
+      for (const qs of [
+        'filterProp=Qty&op=gte&value=2&sortProp=Qty&order=desc',
+        'filterProp=Stage&op=eq&value=Doing&sortProp=Name&order=desc',
+        'filterProp=Done&op=eq&value=false&sortProp=Name&order=asc',
+        'sortProp=Qty&order=desc',
+      ]) {
+        const listed = await request(base, 'alice', 'GET', `${seed.srcA}/rows?${qs}`);
+        const exported = await request(base, 'alice', 'GET', `${csvPath}?${qs}`);
+        assert.equal(exported.status, 200);
+        const listNames = (listed.json as { rows: { values: Record<string, unknown> }[] }).rows.map(
+          (row) => row.values['Name'],
+        );
+        assert.deepEqual(csvNames(exported.text), listNames, qs);
+      }
+
+      for (const qs of [
+        'filterProp=Qty&op=contains&value=1',
+        'sortProp=Tags',
+        'filterProp=Qty&op=eq&value=abc',
+        'order=sideways',
+        'filterProp=Name',
+      ]) {
+        const listed = await request(base, 'alice', 'GET', `${seed.srcA}/rows?${qs}`);
+        const exported = await request(base, 'alice', 'GET', `${csvPath}?${qs}`);
+        assert.equal(exported.status, 400);
+        assert.equal(exported.status, listed.status);
+        assert.equal(exported.text, listed.text);
+        assert.equal(exported.headers.get('content-disposition'), null);
+        assert.equal(exported.headers.get('x-truncated'), null);
+      }
+
+      const pages: [string, number, string][] = [
+        ['limit=2', 2, 'true'],
+        ['limit=2&offset=2', 2, 'false'],
+        ['limit=2&offset=4', 0, 'false'],
+        ['offset=3', 1, 'false'],
+        ['limit=50000', 4, 'false'],
+      ];
+      const sortedNames = ['Alpha', 'Beta', 'Delta', 'Gamma'];
+      for (const [suffix, count, truncated] of pages) {
+        const page = await request(
+          base,
+          'alice',
+          'GET',
+          `${csvPath}?sortProp=Name&order=asc&${suffix}`,
+        );
+        assert.equal(page.status, 200);
+        assert.equal(page.headers.get('x-truncated'), truncated);
+        const params = new URLSearchParams(suffix);
+        const start = Number(params.get('offset') ?? '0');
+        assert.deepEqual(csvNames(page.text), sortedNames.slice(start, start + count));
+      }
+      for (const bad of ['limit=0', 'limit=50001', 'limit=1.5', 'offset=-1', 'offset=1000001']) {
+        const badPage = await request(base, 'alice', 'GET', `${csvPath}?${bad}`);
+        assert.equal(badPage.status, 400);
+        assert.equal((badPage.json as { error: { code: string } }).error.code, 'invalid_query');
+      }
+
+      const list = await request(base, 'alice', 'GET', seed.srcA + '/rows');
+      assert.equal(list.status, 200);
+      assert.match(list.headers.get('content-type') ?? '', /application\/json/);
+      const rowId = (list.json as { rows: { id: string }[] }).rows[0]?.id ?? '';
+      const item = await request(base, 'alice', 'GET', `${seed.srcA}/rows/${rowId}`);
+      assert.equal(item.status, 200);
+      assert.match(item.headers.get('content-type') ?? '', /application\/json/);
+      const wrongMethod = await request(base, 'alice', 'POST', csvPath, {});
+      assert.equal(wrongMethod.status, 405);
+      assert.equal(wrongMethod.headers.get('allow'), 'GET');
+      const queryRoute = await request(base, 'alice', 'POST', `${seed.srcA}/rows/query`, {});
+      assert.equal(queryRoute.status, 200);
+      return first.text;
+    };
+
+    try {
+      await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+      createdDb = true;
+      await applyMigrations(adminPool);
+      const pgOut: string[] = [];
+      const pgErrs: string[] = [];
+      const pgEnv = {
+        API_PORT: '0',
+        DATABASE_URL: withDb(appBase, testDb),
+        DATABASE_ADMIN_URL: withDb(adminBase, testDb),
+      };
+      const pgServerDone = runServer({
+        env: pgEnv,
+        signals: pgSignals,
+        stdout: { write: (s: string) => void pgOut.push(s) },
+        stderr: { write: (s: string) => void pgErrs.push(s) },
+        stopLimitMs: 2_000,
+        createPool: (config) => {
+          const pool = new Pool(config);
+          if (config.connectionString !== pgEnv.DATABASE_URL) return pool;
+          return pool.on('connect', (client) => {
+            client.query = new Proxy(client.query, {
+              apply: (query, self, args: unknown[]) => {
+                rlsQueries.push(String(args[0]));
+                return Reflect.apply(query, self, args);
+              },
+            });
+          });
+        },
+      });
+      running.push({ sig: pgSignals, done: pgServerDone, errs: pgErrs });
+      const pgUrl = await waitUrl(pgOut);
+
+      const memOut: string[] = [];
+      const memErrs: string[] = [];
+      const memServerDone = runServer({
+        env: { API_PORT: '0' },
+        signals: memSignals,
+        stdout: { write: (s: string) => void memOut.push(s) },
+        stderr: { write: (s: string) => void memErrs.push(s) },
+        stopLimitMs: 2_000,
+      });
+      running.push({ sig: memSignals, done: memServerDone, errs: memErrs });
+      const memUrl = await waitUrl(memOut);
+
+      const pgSeed = await seedServer(pgUrl);
+      const memSeed = await seedServer(memUrl);
+
+      await t.test('Postgres CSV HTTP contract', async () => {
+        await verifyContract(pgUrl, pgSeed);
+      });
+      await t.test('in-memory CSV HTTP contract', async () => {
+        await verifyContract(memUrl, memSeed);
+      });
+      await t.test('Postgres and in-memory CSV bytes are identical for the same rows', async () => {
+        const a = await request(
+          pgUrl,
+          'alice',
+          'GET',
+          pgSeed.srcA + '/rows.csv?sortProp=Name&order=asc',
+        );
+        const b = await request(
+          memUrl,
+          'alice',
+          'GET',
+          memSeed.srcA + '/rows.csv?sortProp=Name&order=asc',
+        );
+        assert.equal(Buffer.compare(Buffer.from(a.bytes), Buffer.from(b.bytes)), 0);
+      });
+
+      await t.test(
+        'access refusal matches list rows on both stores without title leaks',
+        async () => {
+          const bobId = resolveStubUserId('csv-bob');
+          for (const [base, seed] of [
+            [pgUrl, pgSeed],
+            [memUrl, memSeed],
+          ] as const) {
+            const missingRoot = `/v1/workspaces/${seed.wsA}/data-sources/00000000-0000-4000-8000-000000000099`;
+            const pairs: [string, string, string, number, string][] = [
+              ['carol', seed.srcA + '/rows.csv', seed.srcA + '/rows', 404, 'workspace_not_found'],
+              [
+                'alice',
+                missingRoot + '/rows.csv',
+                missingRoot + '/rows',
+                404,
+                'data_source_not_found',
+              ],
+              [
+                'alice',
+                `/v1/workspaces/${seed.wsA}/data-sources/${seed.dsB}/rows.csv`,
+                `/v1/workspaces/${seed.wsA}/data-sources/${seed.dsB}/rows`,
+                404,
+                'data_source_not_found',
+              ],
+              [
+                'alice',
+                `/v1/workspaces/${seed.wsB}/data-sources/${seed.dsA}/rows.csv`,
+                `/v1/workspaces/${seed.wsB}/data-sources/${seed.dsA}/rows`,
+                404,
+                'workspace_not_found',
+              ],
+            ];
+            for (const [tokenUser, csvPath, listPath, status, code] of pairs) {
+              const csv = await request(base, tokenUser, 'GET', csvPath);
+              const list = await request(base, tokenUser, 'GET', listPath);
+              assert.equal(csv.status, status, csvPath);
+              assert.equal(csv.status, list.status, csvPath);
+              assert.equal(csv.text, list.text, csvPath);
+              assert.equal((csv.json as { error: { code: string } }).error.code, code);
+              assert.equal(csv.headers.get('content-disposition'), null);
+              assert.equal(csv.headers.get('x-truncated'), null);
+            }
+
+            const granted = await request(
+              base,
+              'alice',
+              'PUT',
+              `/v1/workspaces/${seed.wsA}/databases/${seed.dbId}/grants/${bobId}`,
+              { level: 'none' },
+            );
+            assert.equal(granted.status, 200, granted.text);
+            rlsQueries.length = 0;
+            const denied = await request(
+              base,
+              'bob',
+              'GET',
+              seed.srcA + '/rows.csv?sortProp=Name&order=asc',
+            );
+            const listed = await request(
+              base,
+              'bob',
+              'GET',
+              seed.srcA + '/rows?sortProp=Name&order=asc',
+            );
+            assert.equal(denied.status, 404);
+            assert.equal(denied.status, listed.status);
+            assert.equal(denied.text, listed.text);
+            assert.equal(denied.headers.get('content-disposition'), null);
+            for (const value of denied.headers.values())
+              assert.equal(value.includes('Timur'), false);
+            assert.equal(
+              rlsQueries.some((q) => q.includes('SELECT d.title FROM data_sources')),
+              false,
+              'title SQL must not run before access is allowed',
+            );
+            assert.equal(
+              rlsQueries.some((q) => q.startsWith('SELECT r.id, r.page_id, r.values FROM rows r')),
+              false,
+              'row SQL must not run before access is allowed',
+            );
+
+            const readGrant = await request(
+              base,
+              'alice',
+              'PUT',
+              `/v1/workspaces/${seed.wsA}/databases/${seed.dbId}/grants/${bobId}`,
+              { level: 'read' },
+            );
+            assert.equal(readGrant.status, 200);
+            const allowed = await request(base, 'bob', 'GET', seed.srcA + '/rows.csv');
+            assert.equal(allowed.status, 200);
+            assert.equal(allowed.headers.get('x-truncated'), 'false');
+          }
+        },
+      );
+
+      await t.test(
+        'Postgres row grants and trashed subtrees match row listing and restore',
+        async () => {
+          const bobId = resolveStubUserId('csv-bob');
+          const listed = await request(
+            pgUrl,
+            'alice',
+            'GET',
+            pgSeed.srcA + '/rows?sortProp=Name&order=asc',
+          );
+          const rows = (
+            listed.json as {
+              rows: { id: string; pageId: string; values: Record<string, unknown> }[];
+            }
+          ).rows;
+          const alphaRow = rows.find((row) => row.values['Name'] === 'Alpha');
+          const gammaRow = rows.find((row) => row.values['Name'] === 'Gamma');
+          assert.ok(alphaRow && gammaRow);
+
+          const pageGrants = `/v1/workspaces/${pgSeed.wsA}/pages/${alphaRow.pageId}/grants/${bobId}`;
+          const denyPage = await request(pgUrl, 'alice', 'PUT', pageGrants, { level: 'none' });
+          assert.equal(denyPage.status, 200, denyPage.text);
+          const bobCsv = await request(
+            pgUrl,
+            'bob',
+            'GET',
+            pgSeed.srcA + '/rows.csv?sortProp=Name&order=asc',
+          );
+          const bobList = await request(
+            pgUrl,
+            'bob',
+            'GET',
+            pgSeed.srcA + '/rows?sortProp=Name&order=asc',
+          );
+          assert.equal(bobCsv.status, 200);
+          assert.deepEqual(csvNames(bobCsv.text), csvNamesFromJson(bobList.json));
+          assert.equal(csvNames(bobCsv.text).includes('Alpha'), false);
+          const clearPageGrant = await request(pgUrl, 'alice', 'DELETE', pageGrants);
+          assert.equal(clearPageGrant.status, 204);
+
+          const parent = await request(
+            pgUrl,
+            'alice',
+            'POST',
+            `/v1/workspaces/${pgSeed.wsA}/pages`,
+            {
+              title: 'CSV Parent',
+            },
+          );
+          assert.equal(parent.status, 201, parent.text);
+          const parentId = (parent.json as { id: string }).id;
+          for (const row of [alphaRow, gammaRow]) {
+            const moved = await request(pgUrl, 'alice', 'PATCH', `/v1/pages/${row.pageId}`, {
+              parentId,
+            });
+            assert.equal(moved.status, 200, moved.text);
+          }
+          const trashed = await request(pgUrl, 'alice', 'POST', `/v1/pages/${parentId}/trash`);
+          assert.equal(trashed.status, 204, trashed.text);
+          const duringCsv = await request(
+            pgUrl,
+            'alice',
+            'GET',
+            pgSeed.srcA + '/rows.csv?sortProp=Name&order=asc',
+          );
+          const duringList = await request(
+            pgUrl,
+            'alice',
+            'GET',
+            pgSeed.srcA + '/rows?sortProp=Name&order=asc',
+          );
+          assert.equal(duringCsv.status, duringList.status);
+          assert.equal(duringCsv.status, 200);
+          assert.deepEqual(csvNames(duringCsv.text), csvNamesFromJson(duringList.json));
+          assert.deepEqual(csvNames(duringCsv.text), ['Beta', 'Delta']);
+
+          const restored = await request(pgUrl, 'alice', 'POST', `/v1/pages/${parentId}/restore`);
+          assert.equal(restored.status, 200, restored.text);
+          const afterCsv = await request(
+            pgUrl,
+            'alice',
+            'GET',
+            pgSeed.srcA + '/rows.csv?sortProp=Name&order=asc',
+          );
+          assert.deepEqual(csvNames(afterCsv.text), ['Alpha', 'Beta', 'Delta', 'Gamma']);
+        },
+      );
+
+      await t.test(
+        'Postgres exports beyond 200 rows with one row SELECT and pages past 200',
+        async () => {
+          const bigDb = await request(
+            pgUrl,
+            'alice',
+            'POST',
+            `/v1/workspaces/${pgSeed.wsA}/databases`,
+            {
+              title: 'Big CSV Table',
+              properties: [
+                { name: 'Name', type: 'title' },
+                { name: 'N', type: 'number' },
+              ],
+            },
+          );
+          assert.equal(bigDb.status, 201);
+          const bigDs = (bigDb.json as { dataSourceId: string }).dataSourceId;
+          const bigSrc = `/v1/workspaces/${pgSeed.wsA}/data-sources/${bigDs}`;
+          for (let start = 0; start < 205; start += 50) {
+            const items = Array.from({ length: Math.min(50, 205 - start) }, (_, k) => ({
+              values: { Name: `Row ${String(start + k).padStart(4, '0')}`, N: start + k },
+            }));
+            const added = await request(pgUrl, 'alice', 'POST', bigSrc + '/bulk-rows', { items });
+            assert.equal(added.status, 201, added.text);
+          }
+
+          rlsQueries.length = 0;
+          const capped = await request(pgUrl, 'alice', 'GET', bigSrc + '/rows.csv?limit=201');
+          assert.equal(capped.status, 200);
+          assert.equal(capped.headers.get('x-truncated'), 'true');
+          assert.equal(parseCsv(capped.text).length, 202);
+          const rowSelects = rlsQueries.filter((q) =>
+            q.startsWith('SELECT r.id, r.page_id, r.values FROM rows r'),
+          );
+          assert.equal(rowSelects.length, 1, 'CSV export must issue one row SELECT');
+
+          const defaults = await request(pgUrl, 'alice', 'GET', bigSrc + '/rows.csv');
+          assert.equal(parseCsv(defaults.text).length, 206);
+          assert.equal(defaults.headers.get('x-truncated'), 'false');
+          const last = await request(
+            pgUrl,
+            'alice',
+            'GET',
+            bigSrc + '/rows.csv?limit=5&offset=204',
+          );
+          assert.equal(parseCsv(last.text).length, 2);
+          assert.equal(last.headers.get('x-truncated'), 'false');
+          const mid = await request(pgUrl, 'alice', 'GET', bigSrc + '/rows.csv?limit=5&offset=199');
+          assert.equal(parseCsv(mid.text).length, 6);
+          assert.equal(mid.headers.get('x-truncated'), 'true');
+          const end = await request(pgUrl, 'alice', 'GET', bigSrc + '/rows.csv?limit=5&offset=200');
+          assert.equal(parseCsv(end.text).length, 6);
+          assert.equal(end.headers.get('x-truncated'), 'false');
+        },
+      );
+
+      pgSignals.emit('SIGTERM');
+      assert.equal(await pgServerDone, 0);
+      memSignals.emit('SIGTERM');
+      assert.equal(await memServerDone, 0);
+      assert.deepEqual(pgErrs, []);
+      assert.deepEqual(memErrs, []);
+      assert.deepEqual(poolErrors, []);
+    } finally {
+      for (const entry of running) entry.sig.emit('SIGTERM');
+      for (const entry of running) await entry.done.catch(() => undefined);
+      await adminPool.end();
+      if (createdDb) await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+      await maint.end();
+    }
+  },
+);
