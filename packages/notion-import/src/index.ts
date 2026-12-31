@@ -233,8 +233,10 @@ export type {
   EditorList,
   EditorListItem,
   EditorMark,
+  EditorMention,
   EditorNode,
   EditorParagraph,
+  EditorSyncedBlock,
   EditorTable,
   EditorTableCell,
   EditorTableRow,
@@ -267,6 +269,13 @@ export type {
   MarkdownExportPlan,
   MarkdownExportRow,
 } from './markdown-export.js';
+export { importMarkdownExport } from './markdown-export-import.js';
+export type {
+  MarkdownExportImportFailure,
+  MarkdownExportImportLoss,
+  MarkdownExportImportOptions,
+  MarkdownExportImportResult,
+} from './markdown-export-import.js';
 export { IMPORT_ISSUE_STEPS, runImport } from './run-import.js';
 export type {
   CreatedImportObject,

@@ -14,7 +14,16 @@ export interface EditorText {
   readonly marks?: readonly EditorMark[];
 }
 
-export type EditorInline = EditorText | { readonly type: 'hardBreak' };
+export interface EditorMention {
+  readonly type: 'mention';
+  readonly attrs: {
+    readonly id: string | null;
+    readonly kind: string | null;
+    readonly label: string | null;
+  };
+}
+
+export type EditorInline = EditorText | EditorMention | { readonly type: 'hardBreak' };
 
 export interface EditorParagraph {
   readonly type: 'paragraph';
@@ -126,6 +135,12 @@ export interface EditorChildPage {
   readonly attrs: { readonly pageId: string | null; readonly title: string | null };
 }
 
+export interface EditorSyncedBlock {
+  readonly type: 'syncedBlock';
+  readonly attrs: { readonly sourceId: string | null };
+  readonly content: readonly EditorNode[];
+}
+
 /** A node that can stand at the top level and in every node that contains blocks. */
 export type EditorNode =
   | EditorParagraph
@@ -142,6 +157,7 @@ export type EditorNode =
   | EditorFile
   | EditorBookmark
   | EditorChildPage
+  | EditorSyncedBlock
   | { readonly type: 'horizontalRule' };
 
 /** The JSON of a TipTap document that uses only nodes and marks of the schema of the web app. */
