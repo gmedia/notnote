@@ -20,7 +20,7 @@ import {
 } from './editor-harness.ts';
 import type { SeededPage } from './editor-harness.ts';
 import { STORAGE_CONTAINER_VARIABLE, askStorage } from './global-setup.ts';
-import { deleteOpenPage, switchStubUser } from './shell-helpers.ts';
+import { switchStubUser, trashOpenPage } from './shell-helpers.ts';
 import { maxFileBytes, pgAdminUrl } from './stack-config.ts';
 
 /** 1 by 1 pixel, with bytes behind the end that make every image different. */
@@ -648,7 +648,13 @@ test('deleting a page for good removes its files from the database and the stora
     expect(objects()).toHaveLength(2);
 
     await expectImage(await openEditor(page, seed));
-    await deleteOpenPage(page);
+    await trashOpenPage(page);
+    expect(await count('files')).toBe(2);
+    await page.getByRole('button', { name: 'Trash', exact: true }).click();
+    const remove = { name: 'Delete permanently', exact: true };
+    await page.locator(`[data-trash-id="${seed.pageId}"]`).getByRole('button', remove).click();
+    await page.getByRole('alertdialog').getByRole('button', remove).click();
+    await expect(page.getByTestId('trash-empty')).toBeVisible();
     await expect.poll(() => count('files')).toBe(0);
     await expect.poll(objects).toEqual([]);
     await expect.poll(() => count('file_deletions')).toBe(0);

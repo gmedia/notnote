@@ -177,13 +177,8 @@ export async function moveOpenPage(page: Page, parentId: string | null): Promise
   await expect(page.locator('dialog[open]')).toHaveCount(0);
 }
 
-export async function askToDeleteOpenPage(page: Page): Promise<void> {
-  await choosePageOption(page, 'Delete…');
-  await expect(page.getByRole('alertdialog')).toBeVisible();
-}
-
-export async function deleteOpenPage(page: Page): Promise<void> {
-  await askToDeleteOpenPage(page);
-  await page.getByRole('button', { name: 'Delete page', exact: true }).click();
-  await expect(page.locator('dialog[open]')).toHaveCount(0);
+/** Moves the open page to the trash. There is no question first, only the offer to undo. */
+export async function trashOpenPage(page: Page): Promise<void> {
+  await choosePageOption(page, 'Move to trash');
+  await expect(page.getByTestId('trash-toast')).toContainText('was moved to the trash');
 }

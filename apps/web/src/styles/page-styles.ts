@@ -10,6 +10,7 @@ export const PAGE_CSS = `
 .nn-status-slot { flex: none; min-width: 0; }
 .nn-page-controls { display: flex; flex: none; align-items: center; gap: ${spacing[1]}; }
 .nn-shell .nn-share-trigger { width: 56px; min-height: 28px; }
+.nn-shell .nn-favorite-toggle[data-favorite] { color: var(--nn-yellow-text); }
 .nn-save-status { display: flex; align-items: center; gap: ${spacing[2]}; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; white-space: nowrap; }
 .nn-save-status [data-testid='content-status'] { overflow: hidden; text-overflow: ellipsis; }
 .nn-save-status [data-testid='content-status'][data-state='error'] { color: var(--nn-danger); }
@@ -30,7 +31,6 @@ export const PAGE_CSS = `
 .nn-scroll > [role='alert'] { max-width: 720px; margin: ${spacing[2]} auto; }
 .nn-scroll > [role='alert'] p { margin-bottom: ${spacing[1]}; }
 .nn-page { max-width: 720px; margin: 0 auto; }
-.nn-title { margin: 56px 0 ${spacing[3]}; }
 .nn-title textarea {
   display: block;
   width: 100%;
@@ -100,7 +100,6 @@ export const PAGE_CSS = `
   [data-testid='page-breadcrumbs'] li:not([aria-current])::before { content: '‹'; flex: none; padding: 0 2px; }
   .nn-shell [data-testid='page-breadcrumbs'] button { min-width: 40px; min-height: 40px; margin: -10px 0; padding: 0 ${spacing[1]}; }
   .nn-scroll { padding: 0 ${spacing[4]} 96px; scroll-padding-bottom: 64px; }
-  .nn-title { margin-top: ${spacing[4]}; }
   .nn-title textarea { font-size: ${fontSizes.xxl}; }
   .nn-shell form button, .nn-shell .nn-button, .nn-shell section button:not(.nn-block-handle), .nn-shell .nn-menu-item, .nn-shell .nn-option { min-height: 40px; }
   .nn-shell input:not([type='checkbox']), .nn-shell select { height: 40px; }

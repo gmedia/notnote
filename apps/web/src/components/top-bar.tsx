@@ -1,9 +1,15 @@
 import type { ReactElement, ReactNode, RefObject } from 'react';
+import type { PageExportSource } from '../page-export.js';
 import { Icon } from './icons.js';
+import { PageExport } from './page-export.js';
 import { PageMenu } from './page-menu.js';
 import type { PageMenuProps } from './page-menu.js';
 
-export interface PageControls extends PageMenuProps {
+export interface PageControls extends Omit<PageMenuProps, 'exports'> {
+  /** Another page starts without the export message of the last one. */
+  readonly pageKey: string;
+  readonly title: string;
+  readonly exportSource: PageExportSource | null;
   readonly shareRef: RefObject<HTMLButtonElement | null>;
   readonly isSharing: boolean;
   readonly onToggleShare: () => void;
@@ -44,6 +50,16 @@ export function TopBar(props: TopBarProps): ReactElement {
       {page !== null ? (
         <div className="nn-page-controls">
           <button
+            type="button"
+            className="nn-icon-button nn-favorite-toggle"
+            data-favorite={page.isFavorite ? '' : undefined}
+            aria-label={page.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+            title={page.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+            onClick={page.onToggleFavorite}
+          >
+            <Icon name={page.isFavorite ? 'starFilled' : 'star'} />
+          </button>
+          <button
             ref={page.shareRef}
             type="button"
             className="nn-quiet-button nn-share-trigger"
@@ -54,12 +70,19 @@ export function TopBar(props: TopBarProps): ReactElement {
           >
             Share
           </button>
-          <PageMenu
-            editor={page.editor}
-            onRename={page.onRename}
-            onMove={page.onMove}
-            onDelete={page.onDelete}
-          />
+          <PageExport key={page.pageKey} title={page.title} source={page.exportSource}>
+            {(exports) => (
+              <PageMenu
+                editor={page.editor}
+                isFavorite={page.isFavorite}
+                onToggleFavorite={page.onToggleFavorite}
+                onRename={page.onRename}
+                onMove={page.onMove}
+                onTrash={page.onTrash}
+                exports={exports}
+              />
+            )}
+          </PageExport>
         </div>
       ) : null}
     </div>

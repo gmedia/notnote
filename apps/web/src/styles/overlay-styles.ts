@@ -6,6 +6,8 @@ export const OVERLAY_CSS = `
 .nn-shell .nn-menu-item:hover, .nn-shell .nn-menu-item:focus-visible { background: var(--nn-hover); outline: none; }
 .nn-shell .nn-menu-item:focus-visible { box-shadow: inset 0 0 0 2px var(--nn-accent); }
 .nn-shell .nn-menu-item[data-tone='danger'] { color: var(--nn-danger); }
+.nn-shell .nn-menu-item[data-group-start] { position: relative; margin-top: 9px; }
+.nn-menu-item[data-group-start]::before { position: absolute; top: -5px; right: 0; left: 0; border-top: 1px solid var(--nn-line); content: ''; }
 
 .nn-modal { width: min(440px, calc(100vw - 32px)); max-height: min(640px, calc(100dvh - 48px)); margin: 14vh auto auto; padding: 0; overflow: auto; border: 0; border-radius: ${radii.lg}; background: var(--nn-background); box-shadow: var(--nn-shadow); color: var(--nn-text); text-align: left; }
 .nn-modal::backdrop { background: rgb(0 0 0 / 0.36); }
@@ -24,7 +26,8 @@ export const OVERLAY_CSS = `
 .nn-modal form[aria-label='Rename workspace'] input { flex: 1; }
 .nn-shell .nn-input { width: 100%; }
 .nn-dialog-actions { display: flex; justify-content: flex-end; gap: ${spacing[2]}; }
-.nn-shell .nn-confirm form button { border-color: var(--nn-danger); background: var(--nn-danger); color: var(--nn-background); }
+.nn-shell .nn-button-destructive { min-height: 30px; padding: ${spacing[1]} ${spacing[3]}; border: 1px solid var(--nn-danger); border-radius: ${radii.sm}; background: var(--nn-danger); color: var(--nn-background); }
+.nn-shell .nn-button-destructive:not(:disabled):hover { background: color-mix(in srgb, var(--nn-danger) 86%, var(--nn-text)); }
 .nn-options { max-height: 300px; overflow: auto; }
 .nn-option { display: flex; align-items: center; gap: ${spacing[2]}; min-height: 32px; padding: ${spacing[1]} ${spacing[2]}; border-radius: ${radii.sm}; cursor: pointer; }
 .nn-option[aria-selected='true'] { background: var(--nn-active); }
@@ -43,6 +46,7 @@ export const OVERLAY_CSS = `
 .nn-palette [data-testid='page-search-results']:not(:empty) { margin-top: ${spacing[1]}; padding-top: ${spacing[1]}; }
 .nn-palette [data-testid='page-search-results']:empty { border: 0; }
 .nn-palette li { color: var(--nn-text-muted); }
+.nn-shell .nn-palette li button { display: flex; align-items: center; gap: ${spacing[2]}; }
 .nn-palette li:not(:has(button)) { padding: ${spacing[2]} ${spacing[3]}; }
 .nn-shell .nn-palette li button { width: 100%; min-height: 34px; border: 0; color: var(--nn-text); overflow: hidden; text-align: left; text-overflow: ellipsis; }
 .nn-shell .nn-palette li button:focus-visible { background: var(--nn-hover); outline-offset: -2px; }

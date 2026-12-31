@@ -18,7 +18,8 @@ export function ShellAlerts(props: {
       ) : null}
       {state.accessEndedNotice ? (
         <div role="alert" data-state="page-access-ended" className="nn-alert">
-          The page you had open was closed. It was deleted, or you no longer have access to it.
+          The page you had open was closed. It was moved to the trash or deleted, or you no longer
+          have access to it.
         </div>
       ) : null}
     </>

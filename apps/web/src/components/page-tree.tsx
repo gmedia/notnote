@@ -10,13 +10,9 @@ import type { VisibleTreeNode } from '../tree-model.js';
 import type { PageDto } from '../types.js';
 import { Icon } from './icons.js';
 import { Menu } from './menu.js';
-
-export interface PageTreeActions {
-  readonly createChild: (pageId: string) => void;
-  readonly rename: (pageId: string) => void;
-  readonly move: (pageId: string) => void;
-  readonly remove: (pageId: string) => void;
-}
+import { PageGlyph } from './page-glyph.js';
+import { pageRowItems } from './page-menu-items.js';
+import type { PageRowActions } from './page-menu-items.js';
 
 export interface PageTreeProps {
   readonly pages: readonly PageDto[];
@@ -28,7 +24,7 @@ export interface PageTreeProps {
   readonly onToggleNode: (pageId: string) => void;
   readonly onFocusNode: (pageId: string) => void;
   /** Without actions the rows have no buttons. */
-  readonly actions?: PageTreeActions;
+  readonly actions?: PageRowActions;
 }
 
 interface Cursor {
@@ -61,7 +57,7 @@ interface MenuOpening {
 
 function RowActions(props: {
   readonly pageId: string;
-  readonly actions: PageTreeActions;
+  readonly actions: PageRowActions;
   readonly isFocusRow: boolean;
   readonly openRequest: number;
 }): ReactElement {
@@ -78,39 +74,7 @@ function RowActions(props: {
         triggerProps={{ tabIndex }}
         openRequest={props.openRequest}
         trigger={<Icon name="more" />}
-        items={[
-          {
-            id: 'rename',
-            label: (
-              <>
-                <Icon name="pencil" />
-                Rename
-              </>
-            ),
-            onSelect: () => actions.rename(pageId),
-          },
-          {
-            id: 'move',
-            label: (
-              <>
-                <Icon name="move" />
-                Move to…
-              </>
-            ),
-            onSelect: () => actions.move(pageId),
-          },
-          {
-            id: 'delete',
-            tone: 'danger',
-            label: (
-              <>
-                <Icon name="trash" />
-                Delete…
-              </>
-            ),
-            onSelect: () => actions.remove(pageId),
-          },
-        ]}
+        items={pageRowItems(pageId, actions)}
       />
       <button
         type="button"
@@ -170,6 +134,7 @@ function renderLevel(
             <button
               type="button"
               className="nn-row-button nn-row-toggle"
+              data-has-icon={node.page.icon ? '' : undefined}
               tabIndex={-1}
               aria-label={node.isExpanded ? 'Collapse node' : 'Expand node'}
               onClick={(event) => {
@@ -177,11 +142,12 @@ function renderLevel(
                 props.onToggleNode(node.id);
               }}
             >
+              {node.page.icon ? <PageGlyph icon={node.page.icon} /> : null}
               <Icon name="chevronRight" />
             </button>
           ) : (
             <span className="nn-row-glyph">
-              <Icon name="page" />
+              <PageGlyph icon={node.page.icon} />
             </span>
           )}
           <span className="nn-page-label" id={`treeitem-label-${node.id}`}>

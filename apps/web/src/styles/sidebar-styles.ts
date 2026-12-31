@@ -68,8 +68,30 @@ export const SIDEBAR_CSS = `
 .nn-treeitem-row:hover .nn-row-actions, .nn-treeitem-row:focus-within .nn-row-actions,
 [role='treeitem']:focus-visible > .nn-treeitem-row .nn-row-actions,
 .nn-treeitem-row:has([aria-expanded='true']) .nn-row-actions { width: auto; overflow: visible; opacity: 1; }
+.nn-row-toggle .nn-page-emoji + .nn-icon { display: none; }
+.nn-treeitem-row:hover .nn-row-toggle .nn-page-emoji, [role='treeitem']:focus-visible > .nn-treeitem-row .nn-row-toggle .nn-page-emoji { display: none; }
+.nn-treeitem-row:hover .nn-row-toggle .nn-page-emoji + .nn-icon, [role='treeitem']:focus-visible > .nn-treeitem-row .nn-row-toggle .nn-page-emoji + .nn-icon { display: block; }
+.nn-favorites { display: flex; flex-direction: column; }
+.nn-favorite-row { position: relative; display: flex; align-items: center; height: 30px; padding-right: 2px; border-radius: ${radii.sm}; color: var(--nn-text-muted); }
+.nn-favorite-row:hover { background: var(--nn-hover); }
+.nn-favorite-row:has([aria-current='page']) { background: var(--nn-active); color: var(--nn-text); font-weight: 600; }
+.nn-favorite-row[data-drop='before']::before, .nn-favorite-row[data-drop='after']::after { position: absolute; right: ${spacing[2]}; left: ${spacing[2]}; height: 2px; background: var(--nn-accent); content: ''; }
+.nn-favorite-row[data-drop='before']::before { top: -1px; }
+.nn-favorite-row[data-drop='after']::after { bottom: -1px; }
+.nn-shell .nn-favorite-row .nn-favorite-open { display: flex; flex: 1; align-items: center; gap: ${spacing[2]}; min-width: 0; height: 100%; min-height: 0; padding: 0 0 0 ${spacing[2]}; border: 0; border-radius: ${radii.sm}; background: transparent; text-align: left; }
+.nn-shell .nn-favorite-row .nn-favorite-open:hover { background: transparent; }
+.nn-shell .nn-favorite-row .nn-favorite-open:focus-visible { outline-offset: -2px; }
+.nn-shell .nn-favorite-row .nn-row-button { width: 20px; height: 22px; }
+.nn-favorite-row:hover .nn-row-actions, .nn-favorite-row:focus-within .nn-row-actions, .nn-favorite-row:has([aria-expanded='true']) .nn-row-actions { width: auto; overflow: visible; opacity: 1; }
 .nn-backdrop { position: fixed; inset: 0; z-index: 20; background: rgb(0 0 0 / 0.36); }
-@media (hover: none) { .nn-row-actions { width: auto; overflow: visible; opacity: 1; } }
+@media (hover: none) {
+  .nn-row-actions { width: auto; overflow: visible; opacity: 1; }
+  /* Without a pointer that rests on a row, both are shown: the arrow starts in the indent. */
+  .nn-shell .nn-treeitem-row .nn-row-toggle[data-has-icon] { display: inline-flex; align-items: center; justify-content: flex-start; gap: 0; width: 40px; margin: 0 -12px 0 -8px; }
+  .nn-row-toggle[data-has-icon] .nn-icon { width: 12px; height: 12px; }
+  .nn-treeitem-row .nn-row-toggle .nn-page-emoji, .nn-treeitem-row:hover .nn-row-toggle .nn-page-emoji { display: inline-grid; }
+  .nn-row-toggle .nn-page-emoji + .nn-icon { display: block; order: -1; }
+}
 @media (max-width: 768px) {
   .nn-shell .nn-sidebar {
     position: fixed;
@@ -85,6 +107,8 @@ export const SIDEBAR_CSS = `
   .nn-treeitem-row { height: 40px; }
   .nn-shell .nn-treeitem-row .nn-row-button { width: 40px; height: 40px; }
   .nn-shell .nn-treeitem-row .nn-row-toggle { margin: 0 -12px; }
+  .nn-favorite-row { height: 40px; }
+  .nn-shell .nn-favorite-row .nn-row-button { width: 40px; height: 40px; }
   .nn-shell .nn-nav-row, .nn-shell .nn-workspace-trigger { height: 40px; min-height: 40px; }
   .nn-tools kbd { display: none; }
 }

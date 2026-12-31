@@ -31,6 +31,9 @@ export interface ShellState {
   /** Counts pages closed because access ended. Views that may show such a page restart with it. */
   readonly accessEndings: number;
   readonly accessEndedNotice: boolean;
+  /** Order of the favorites. The rows themselves come from `pages`, so they never go stale alone. */
+  readonly favoriteIds: readonly string[];
+  readonly favoritesError: string | null;
 }
 
 export function createInitialShellState(subject: string): ShellState {
@@ -57,6 +60,8 @@ export function createInitialShellState(subject: string): ShellState {
     keepOpenPage: false,
     accessEndings: 0,
     accessEndedNotice: false,
+    favoriteIds: [],
+    favoritesError: null,
   };
 }
 
@@ -117,10 +122,34 @@ export type ShellEvent =
       readonly page: PageDto;
     }
   | {
-      readonly type: 'page/deleted';
+      readonly type: 'page/trashed';
       readonly mutationId: number;
       readonly workspaceId: string;
       readonly pageId: string;
+    }
+  | {
+      readonly type: 'page/updated';
+      readonly workspaceId: string;
+      readonly subject: string;
+      readonly page: PageDto;
+    }
+  | {
+      readonly type: 'favorites/loaded';
+      readonly workspaceId: string;
+      readonly subject: string;
+      readonly pageIds: readonly string[];
+    }
+  | {
+      readonly type: 'favorites/failed';
+      readonly workspaceId: string;
+      readonly subject: string;
+      readonly message: string;
+    }
+  | {
+      readonly type: 'action/failed';
+      readonly workspaceId: string;
+      readonly subject: string;
+      readonly message: string;
     }
   | {
       readonly type: 'page/access-ended';
@@ -155,6 +184,8 @@ function resetTreeSelection(): Partial<ShellState> {
     renameDraft: '',
     mutationError: null,
     accessEndedNotice: false,
+    favoriteIds: [],
+    favoritesError: null,
   };
 }
 
@@ -188,6 +219,14 @@ function upsertWorkspace(
               ? 1
               : 0,
     );
+}
+
+/** An answer for another workspace or user changes nothing. */
+function isCurrent(
+  state: ShellState,
+  event: { readonly workspaceId: string; readonly subject: string },
+): boolean {
+  return event.workspaceId === state.selectedWorkspaceId && event.subject === state.subject;
 }
 
 export function transition(state: ShellState, event: ShellEvent): ShellState {
@@ -402,7 +441,7 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
             : next.expandedIds,
       };
     }
-    case 'page/deleted': {
+    case 'page/trashed': {
       if (event.mutationId !== state.activeMutationId) return state;
       const settled: ShellState = {
         ...state,
@@ -411,20 +450,39 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
         mutationError: null,
       };
       if (event.workspaceId !== state.selectedWorkspaceId) return settled;
-      const wasSelected = state.selectedId === event.pageId;
-      const pages = state.pages.filter((p) => p.id !== event.pageId);
-      if (!wasSelected) {
-        // An access check can see the deletion before this event arrives.
-        return { ...settled, pages, accessEndedNotice: false };
-      }
+      // Everything inside goes to the trash with the page.
+      const gone = new Set([event.pageId, ...collectDescendantIds(state.pages, event.pageId)]);
+      const keep = (id: string | null): string | null => (id !== null && gone.has(id) ? null : id);
+      const wasSelected = state.selectedId !== null && gone.has(state.selectedId);
+      // The database panel may still show a row that went along, so it starts again then.
+      const hidesRows = state.pages.some(
+        (page) => gone.has(page.id) && page.kind === 'database_row',
+      );
       return {
         ...settled,
-        pages,
-        selectedId: null,
-        focusedId: null,
-        renameDraft: '',
+        pages: state.pages.filter((page) => !gone.has(page.id)),
+        expandedIds: state.expandedIds.filter((id) => !gone.has(id)),
+        selectedId: keep(state.selectedId),
+        focusedId: keep(state.focusedId),
+        createParentId: keep(state.createParentId),
+        renameDraft: wasSelected ? '' : state.renameDraft,
+        accessEndings: state.accessEndings + (hidesRows ? 1 : 0),
+        // An access check can see the trash before this event arrives.
+        accessEndedNotice: false,
       };
     }
+    case 'page/updated':
+      if (!isCurrent(state, event) || !state.pages.some((page) => page.id === event.page.id)) {
+        return state;
+      }
+      return { ...state, pages: upsertPage(state.pages, event.page) };
+    case 'favorites/loaded':
+      if (!isCurrent(state, event)) return state;
+      return { ...state, favoriteIds: event.pageIds, favoritesError: null };
+    case 'favorites/failed':
+      return isCurrent(state, event) ? { ...state, favoritesError: event.message } : state;
+    case 'action/failed':
+      return isCurrent(state, event) ? { ...state, mutationError: event.message } : state;
     case 'page/access-ended': {
       if (event.workspaceId !== state.selectedWorkspaceId || event.subject !== state.subject) {
         return state;

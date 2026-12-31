@@ -39,14 +39,13 @@ export type { PagesScope, ShellStore, ShellStoreOptions } from './shell-store.js
 export { SHELL_CSS } from './shell-styles.js';
 export { SLASH_COMMANDS, filterSlashCommands, parseSlashTrigger } from './slash-menu.js';
 export type { SlashCommand, SlashCommandId, SlashTrigger } from './slash-menu.js';
-export type { PageDto, PageKind, WorkspaceDto } from './types.js';
+export type { PageAppearance, PageDto, PageKind, TrashedPageDto, WorkspaceDto } from './types.js';
 export { App } from './app.js';
 export { focusTreeItem, PageTree } from './components/page-tree.js';
 export type { PageTreeProps } from './components/page-tree.js';
 export { WorkspaceSwitcher } from './components/workspace-switcher.js';
 export { RenameWorkspaceForm } from './components/rename-workspace-form.js';
 export type { RenameWorkspaceFormProps } from './components/rename-workspace-form.js';
-export { DeletePageForm } from './components/page-actions.js';
 export { ADD_COLUMN_TYPES, validateNewColumnDraft } from './add-column-model.js';
 export type { AddColumnType, NewColumnDraftResult } from './add-column-model.js';
 export { buildCreateDatabaseInput, buildRowsQuery } from './database-client.js';

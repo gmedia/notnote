@@ -1,16 +1,19 @@
-import { formatRequestError, isValidStubSubject } from './api.js';
+import { formatRequestError, isAccessDenied, isValidStubSubject } from './api.js';
 import type { WorkspacePageApi } from './api.js';
 import type { ContentSaveTarget } from './content-save-outbox.js';
+import type { Outcome, PagesScope, ShellContext } from './shell-context.js';
+import { createFavoriteCommands } from './shell-favorites.js';
+import type { FavoriteCommands } from './shell-favorites.js';
 import { createInitialShellState, opensCreatedItem, transition } from './shell-state.js';
 import type { ShellEvent, ShellState } from './shell-state.js';
-import type { PageDto } from './types.js';
+import { createTrashCommands } from './shell-trash.js';
+import type { TrashCommands, TrashOptions } from './shell-trash.js';
+import type { TitleRenameResult } from './title-drafts.js';
+import type { PageAppearance, PageDto } from './types.js';
 
-export interface PagesScope {
-  readonly workspaceId: string;
-  readonly subject: string;
-}
+export type { PagesScope } from './shell-context.js';
 
-export interface ShellStore {
+export interface ShellStore extends TrashCommands, Omit<FavoriteCommands, 'loadFavorites'> {
   getState(): ShellState;
   subscribe(listener: () => void): () => void;
   send(event: ShellEvent): void;
@@ -25,18 +28,18 @@ export interface ShellStore {
     readonly parentId: string | null;
   }): Promise<string | null>;
   /** Resolves with `false` if the change was refused or could not be sent. */
-  renamePage(pageId: string, title: string): Promise<boolean>;
+  renamePage(pageId: string, title: string, base?: string): Promise<TitleRenameResult>;
   movePage(pageId: string, parentId: string | null): Promise<void>;
-  deletePage(pageId: string): Promise<void>;
+  /** Sets or removes the icon or cover. */
+  updateAppearance(pageId: string, appearance: PageAppearance): Promise<Outcome<PageDto>>;
   /** Closes a page that this user may no longer read, and reloads the page list. */
   endPageAccess(target: ContentSaveTarget): Promise<void>;
   changeSubject(nextSubject: string): Promise<void>;
 }
 
-export interface ShellStoreOptions {
+export interface ShellStoreOptions extends TrashOptions {
   readonly createApi: (subject: string) => WorkspacePageApi;
   readonly subject?: string;
-  readonly onPageDeleted?: (target: ContentSaveTarget) => void;
 }
 
 export function createShellStore(options: ShellStoreOptions): ShellStore {
@@ -93,13 +96,21 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
   const loadPagesFor = async (workspaceId: string | null): Promise<void> => {
     const requestId = nextSeq();
     send({ type: 'workspace/selected', workspaceId, requestId });
-    if (workspaceId !== null) await fetchPages(workspaceId, requestId);
+    if (workspaceId === null) return;
+    const { subject } = getState();
+    await Promise.all([
+      fetchPages(workspaceId, requestId),
+      favorites.loadFavorites({ workspaceId, subject }),
+    ]);
   };
 
   const refreshPages = async ({ workspaceId, subject }: PagesScope): Promise<void> => {
     const requestId = nextSeq();
     send({ type: 'pages/refresh-started', workspaceId, subject, requestId });
-    await fetchPages(workspaceId, requestId);
+    await Promise.all([
+      fetchPages(workspaceId, requestId),
+      favorites.loadFavorites({ workspaceId, subject }),
+    ]);
   };
 
   const loadWorkspaces = async (): Promise<void> => {
@@ -176,27 +187,59 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
     });
   };
 
-  const deletePage = (pageId: string): Promise<void> => {
+  const renamePage = async (
+    pageId: string,
+    title: string,
+    base?: string,
+  ): Promise<TitleRenameResult> => {
+    let storedTitle: string | undefined;
+    const page = await runPageMutation('rename', async (api, workspaceId) => {
+      if (base !== undefined) {
+        const stored = (await api.listPages(workspaceId)).find((item) => item.id === pageId);
+        if (stored === undefined) throw new Error('The page is not in the page list.');
+        if (stored.title !== base && stored.title !== title) {
+          // Nothing is sent, and the page list takes the stored title.
+          storedTitle = stored.title;
+          return stored;
+        }
+      }
+      return api.renamePage(pageId, title);
+    });
+    return storedTitle === undefined ? page !== null : { storedTitle };
+  };
+
+  const context: ShellContext = {
+    getState,
+    send,
+    api: () => activeApi,
+    currentSender,
+    enqueue,
+    nextSeq,
+  };
+  const favorites = createFavoriteCommands(context);
+  const trash = createTrashCommands(context, options, refreshPages);
+
+  const updateAppearance = (
+    pageId: string,
+    appearance: PageAppearance,
+  ): Promise<Outcome<PageDto>> => {
     const { selectedWorkspaceId: workspaceId, subject } = getState();
-    if (workspaceId === null) return Promise.resolve();
     const api = activeApi;
     const sendIfCurrent = currentSender();
-
-    return enqueue(workspaceId, async () => {
-      const mutationId = nextSeq();
-      sendIfCurrent({ type: 'mutation/started', mutationId, workspaceId });
+    if (workspaceId === null || api.updatePageAppearance === undefined) {
+      return Promise.resolve({ ok: false, message: 'This server cannot do that.' });
+    }
+    const update = api.updatePageAppearance.bind(api);
+    return enqueue<Outcome<PageDto>>(workspaceId, async () => {
       try {
-        if (api.deletePage === undefined) throw new Error('Delete is not supported');
-        await api.deletePage(pageId);
-        options.onPageDeleted?.({ workspaceId, pageId, subject });
-        sendIfCurrent({ type: 'page/deleted', mutationId, workspaceId, pageId });
+        const page = await update(pageId, appearance);
+        sendIfCurrent({ type: 'page/updated', workspaceId, subject, page });
+        return { ok: true, value: page };
       } catch (error) {
-        sendIfCurrent({
-          type: 'mutation/failed',
-          mutationId,
-          workspaceId,
-          message: formatRequestError(error),
-        });
+        const message = isAccessDenied(error)
+          ? 'You cannot change this page. It needs edit access.'
+          : formatRequestError(error);
+        return { ok: false, message };
       }
     });
   };
@@ -271,12 +314,14 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
       );
       return page !== null && getState().selectedId === page.id ? page.id : null;
     },
-    renamePage: async (pageId, title) =>
-      (await runPageMutation('rename', (api) => api.renamePage(pageId, title))) !== null,
+    renamePage,
     movePage: async (pageId, parentId) => {
       await runPageMutation('move', (api) => api.movePage(pageId, parentId));
     },
-    deletePage,
+    updateAppearance,
+    ...trash,
+    setFavorite: favorites.setFavorite,
+    orderFavorites: favorites.orderFavorites,
     endPageAccess: async ({ workspaceId, pageId, subject }) => {
       send({ type: 'page/access-ended', workspaceId, pageId, subject });
       await refreshPages({ workspaceId, subject });

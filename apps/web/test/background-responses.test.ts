@@ -34,7 +34,7 @@ async function openStore(overrides: Partial<WorkspacePageApi> = {}): Promise<She
     createPage: (_workspaceId, input) => Promise.resolve(pg('created', input.parentId)),
     renamePage: (pageId, title) => Promise.resolve({ ...pg(pageId), title }),
     movePage: (pageId, parentId) => Promise.resolve(pg(pageId, parentId)),
-    deletePage: () => Promise.resolve(),
+    trashPage: () => Promise.resolve(),
     ...overrides,
   };
   const store = createShellStore({ createApi: () => api });

@@ -5,6 +5,7 @@ import { nextListIndex } from '../src/list-keys.js';
 import { readSidebarCollapsed, writeSidebarCollapsed } from '../src/sidebar-preference.js';
 import { createShellStore } from '../src/shell-store.js';
 import { TitleDrafts, titleDraftKey } from '../src/title-drafts.js';
+import type { TitleRename } from '../src/title-drafts.js';
 import type { PageDto } from '../src/types.js';
 import { searchWithView, viewFromSearch } from '../src/view-route.js';
 import type { WorkspacePageApi } from '../src/api.js';
@@ -101,7 +102,12 @@ describe('title drafts', () => {
     const drafts = new TitleDrafts(held);
     drafts.edit(key, 'New', 'Old');
     await drafts.save(key, () => Promise.resolve(false));
-    expect(drafts.get(key)).toEqual({ text: 'New', status: 'failed' });
+    expect(drafts.get(key)).toEqual({
+      text: 'New',
+      status: 'failed',
+      base: 'Old',
+      hasFailed: true,
+    });
     expect(held).toHaveBeenLastCalledWith(true);
     await drafts.save(key, () => Promise.resolve(true));
     expect(drafts.get(key)).toBeUndefined();
@@ -124,7 +130,76 @@ describe('title drafts', () => {
     drafts.edit(key, 'Old', 'Old');
     answer.resolve(true);
     await saving;
-    expect(drafts.get(key)).toEqual({ text: 'Old', status: 'editing' });
+    // The first save is stored, so the newer text now starts from it.
+    expect(drafts.get(key)).toEqual({ text: 'Old', status: 'editing', base: 'New' });
+  });
+
+  it('keeps a title that failed when its page goes, and reports it until the page is back', async () => {
+    const drafts = new TitleDrafts();
+    const scope = { subject: 'alice', workspaceId: 'w' };
+    drafts.edit(key, 'New', 'Old');
+    await drafts.save(key, () => Promise.resolve(false));
+    drafts.retain(scope, new Set());
+    expect(drafts.getKept()).toEqual([{ key, subject: 'alice', workspaceId: 'w', text: 'New' }]);
+    drafts.retain(scope, new Set(['p']));
+    expect(drafts.getKept()).toEqual([]);
+    expect(drafts.get(key)).toEqual({
+      text: 'New',
+      status: 'failed',
+      base: 'Old',
+      hasFailed: true,
+    });
+  });
+
+  it('shows a changed stored title before it sends over it', async () => {
+    const drafts = new TitleDrafts();
+    drafts.edit(key, 'Mine', 'Old');
+    const rename = vi
+      .fn<TitleRename>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce({ storedTitle: 'Theirs' })
+      .mockResolvedValue(true);
+    await drafts.save(key, rename);
+    await drafts.save(key, rename);
+    expect(drafts.get(key)).toMatchObject({ text: 'Mine', base: 'Theirs', conflict: true });
+    // Leaving the field or `Enter` does not choose.
+    drafts.edit(key, 'Mine too', 'Theirs');
+    await drafts.save(key, rename);
+    expect(drafts.get(key)).toMatchObject({ status: 'failed', conflict: true });
+    await drafts.replace(key, rename);
+    expect(rename.mock.calls).toEqual([
+      ['Mine', undefined],
+      ['Mine', 'Old'],
+      ['Mine too', 'Theirs'],
+    ]);
+    expect(drafts.get(key)).toBeUndefined();
+  });
+
+  it('still compares after a failed title was typed back to the old one', async () => {
+    const drafts = new TitleDrafts();
+    const rename = vi
+      .fn<TitleRename>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue({ storedTitle: 'Theirs' });
+    drafts.edit(key, 'Draft 2', 'Draft');
+    await drafts.save(key, rename);
+    drafts.edit(key, 'Draft', 'Draft');
+    drafts.edit(key, 'Draft 3', 'Draft');
+    await drafts.save(key, rename);
+    expect(rename).toHaveBeenLastCalledWith('Draft 3', 'Draft');
+    expect(drafts.get(key)).toMatchObject({ text: 'Draft 3', base: 'Theirs', conflict: true });
+    // The stored title was shown, so typing it means to keep it.
+    drafts.edit(key, 'Theirs', 'Theirs');
+    expect(drafts.get(key)).toBeUndefined();
+  });
+
+  it('keeps a failed title that is edited again when its page goes', async () => {
+    const drafts = new TitleDrafts();
+    drafts.edit(key, 'New', 'Old');
+    await drafts.save(key, () => Promise.resolve(false));
+    drafts.edit(key, 'Newer', 'Old');
+    drafts.retain({ subject: 'alice', workspaceId: 'w' }, new Set());
+    expect(drafts.getKept()).toEqual([{ key, subject: 'alice', workspaceId: 'w', text: 'Newer' }]);
   });
 
   it('keeps the drafts of other users and workspaces when pages are gone', () => {

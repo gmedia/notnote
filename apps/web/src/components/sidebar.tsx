@@ -9,6 +9,8 @@ export interface SidebarProps {
   /** `null` without a workspace, because there is nothing to search then. */
   readonly onSearch: (() => void) | null;
   readonly onSettings: () => void;
+  /** `null` without a workspace. */
+  readonly onTrash: (() => void) | null;
   readonly switcher: ReactNode;
   readonly children: ReactNode;
 }
@@ -73,6 +75,18 @@ export function Sidebar(props: SidebarProps): ReactElement {
             <Icon name="settings" />
             <span className="nn-page-label">Settings &amp; import</span>
           </button>
+          {props.onTrash !== null ? (
+            <button
+              type="button"
+              className="nn-nav-row"
+              aria-haspopup="dialog"
+              data-testid="open-trash"
+              onClick={props.onTrash}
+            >
+              <Icon name="trash" />
+              <span className="nn-page-label">Trash</span>
+            </button>
+          ) : null}
         </nav>
         <div className="nn-sidebar-scroll">{props.children}</div>
       </aside>

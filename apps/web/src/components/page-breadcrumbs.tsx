@@ -5,6 +5,7 @@ import { pageDisplayTitle } from '../tree-model.js';
 export interface PageBreadcrumbsProps {
   readonly ancestors: readonly BreadcrumbItem[];
   readonly currentTitle: string;
+  readonly currentIcon?: string | null;
   readonly status: 'loading' | 'ready' | 'error';
   readonly errorMessage: string | null;
   readonly onSelectAncestor: (pageId: string) => void;
@@ -12,9 +13,18 @@ export interface PageBreadcrumbsProps {
   readonly database?: { readonly title: string; readonly onOpen: () => void } | null;
 }
 
+function CrumbIcon({ icon }: { readonly icon: string | null | undefined }): ReactElement | null {
+  return icon ? (
+    <span className="nn-crumb-emoji" aria-hidden="true">
+      {icon}
+    </span>
+  ) : null;
+}
+
 export function PageBreadcrumbs({
   ancestors,
   currentTitle,
+  currentIcon = null,
   status,
   errorMessage,
   onSelectAncestor,
@@ -46,12 +56,14 @@ export function PageBreadcrumbs({
                 data-page-id={ancestor.id}
                 onClick={() => onSelectAncestor(ancestor.id)}
               >
+                <CrumbIcon icon={ancestor.icon} />
                 {pageDisplayTitle(ancestor.title)}
               </button>
               <span aria-hidden="true"> / </span>
             </li>
           ))}
           <li aria-current="page" data-testid="breadcrumb-current">
+            <CrumbIcon icon={currentIcon} />
             {pageDisplayTitle(currentTitle)}
           </li>
         </ol>

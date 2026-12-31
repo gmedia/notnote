@@ -15,6 +15,7 @@ import {
   storeDoc,
 } from './editor-harness.ts';
 import type { SeededPage } from './editor-harness.ts';
+import { choosePageOption, expectPageOptionDisabled, pageOption } from './shell-helpers.ts';
 
 /** The open page asks every 4 seconds whether it may still be read. */
 const ACCESS_CHECK = 'afterSeq=9223372036854775807';
@@ -27,13 +28,11 @@ test.beforeEach(async ({ request }) => {
 });
 test.afterEach(() => removeWorkspace(seed));
 
-const exportButton = (page: Page, format: (typeof FORMATS)[number]) =>
-  page.getByRole('button', { name: `Export as ${format}`, exact: true });
 const exportStatus = (page: Page) => page.getByTestId('page-export-status');
 
 async function exportFile(page: Page, format: (typeof FORMATS)[number]) {
   const started = page.waitForEvent('download');
-  await exportButton(page, format).click();
+  await choosePageOption(page, `Export as ${format}`);
   const download = await started;
   const text = await readFile(await download.path(), 'utf8');
   return { name: download.suggestedFilename(), text };
@@ -187,7 +186,7 @@ test('waits for the content, and works for a member who may only read', async ({
   );
   await openSeeded(page, { ...seed, owner: member.subject });
   await expect(statusOf(page)).toHaveAttribute('data-state', 'loading');
-  for (const format of FORMATS) await expect(exportButton(page, format)).toBeDisabled();
+  for (const format of FORMATS) await expectPageOptionDisabled(page, `Export as ${format}`);
   release();
   await expect(editorOf(page)).toHaveText('shared');
   await expect(page.getByTestId('content-read-only')).toBeVisible();
@@ -231,9 +230,10 @@ test('waits for the stored content when a page is opened again with queued text'
   isReopened = true;
   await page.locator(`#treeitem-${seed.pageId}`).click();
   await expect(editor).toHaveText('stored queued');
-  for (const format of FORMATS) await expect(exportButton(page, format)).toBeDisabled();
+  for (const format of FORMATS) await expectPageOptionDisabled(page, `Export as ${format}`);
   release();
-  await expect(exportButton(page, 'Markdown')).toBeEnabled();
+  await expect(await pageOption(page, 'Export as Markdown')).toBeEnabled();
+  await page.keyboard.press('Escape');
   expect((await exportFile(page, 'Markdown')).text).toBe('# Blocks\n\nstored queued\n');
 });
 
