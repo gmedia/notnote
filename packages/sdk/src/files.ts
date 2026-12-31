@@ -28,10 +28,9 @@ export interface UploadFileInput {
   /** Raw file bytes as a `Blob` or `Uint8Array`. Sent as the request body, never multipart or JSON. */
   readonly body: Blob | Uint8Array;
   /**
-   * Sent both in the `x-file-name` header (as `encodeURIComponent(name)` so any Unicode name is a
-   * valid header value) and in the `?name=` query parameter that `uploadFile` in
-   * `apps/api/src/file-routes.ts` reads on `main` (`searchParams.get('name')`). Cleaned to <=200 chars
-   * by the API. Note: CORS preflight in `server.ts` currently allows `authorization, content-type`.
+   * Sent in the `?name=` query parameter, which `uploadFile` in `apps/api/src/file-routes.ts` reads
+   * (`searchParams.get('name')`, as does the web `file-client.ts`). No custom file-name header is
+   * sent, so cross-origin CORS preflight (`authorization, content-type` only) passes. Cleaned by API.
    */
   readonly name: string;
 }
@@ -57,13 +56,12 @@ export interface DownloadedFile {
  */
 export interface FilesApi {
   /**
-   * Uploads a file with `POST .../files?name=...` and raw bytes as body, sending the name in both the
-   * `x-file-name` header (`encodeURIComponent(name)`) and `?name=`. `file-routes.ts` on `main` reads
-   * `?name=`; sending both keeps that name round-trip exact and satisfies header-based callers. For
-   * cross-origin browser calls, `server.ts` CORS preflight currently allows `authorization,
-   * content-type`, so an origin policy allowing `x-file-name` is needed there. `Uint8Array` bodies
-   * (and converted `Blob` bytes) let fetch set `Content-Length` itself (the API requires it); a sent
-   * `Content-Type` is ignored by the API, which detects the type from the bytes. Never retried.
+   * Uploads a file with `POST .../files?name=...` and raw bytes as body. `file-routes.ts` `uploadFile`
+   * reads the name from the `?name=` query parameter and the bytes from the raw request body, so no
+   * custom file-name header is sent (keeping cross-origin CORS preflight to `authorization,
+   * content-type` only). `Uint8Array` bodies (and converted `Blob` bytes) let fetch set
+   * `Content-Length` itself (the API requires it); a sent `Content-Type` is ignored by the API,
+   * which detects the type from the bytes. Never retried.
    */
   readonly upload: (
     workspaceId: string,
@@ -119,7 +117,7 @@ export function createFilesApi(send: SendRequest, exchange: ExchangeRequest): Fi
           name: 'files.upload',
           path,
           body: bytes,
-          headers: { 'content-type': contentType, 'x-file-name': encodedFileName(name) },
+          headers: { 'content-type': contentType },
           query: { name },
           accepts: isPageFile,
         },
@@ -171,15 +169,6 @@ export function createFilesApi(send: SendRequest, exchange: ExchangeRequest): Fi
       );
     },
   };
-}
-
-/** Percent-encodes a UTF-8 file name so `Headers` accepts it; lone surrogates become U+FFFD. */
-function encodedFileName(name: string): string {
-  try {
-    return encodeURIComponent(name);
-  } catch {
-    return encodeURIComponent(name.replace(/[\uD800-\uDFFF]/g, '\uFFFD'));
-  }
 }
 
 function filesPath(workspaceId: string, pageId: string): string {
