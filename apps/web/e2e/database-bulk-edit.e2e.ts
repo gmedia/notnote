@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import { chooseWorkspace, openDatabases, switchStubUser } from './shell-helpers.ts';
+import { applyViewTab } from './view-tabs.ts';
 
 const BULK_LIMIT = 50;
 const PROPERTIES = [
@@ -403,8 +404,7 @@ test('another filter or view clears the selection, and a reload uses the active 
   await ui.openWorkspace();
   await expect(ui.count).toHaveText('6');
   await ui.all.check();
-  await ui.control('Saved view').selectOption({ label: 'Later' });
-  await ui.button('Apply view').click();
+  await applyViewTab(page, 'Later');
   await expect(ui.count).toHaveText('5');
   await expect(ui.status).toHaveText('');
 });

@@ -11,6 +11,7 @@ import {
   switchStubUser,
   workspaceOption,
 } from './shell-helpers.ts';
+import { addViewTab, applyViewTab, openPlainTable } from './view-tabs.ts';
 
 const ROW_COUNT = 205;
 const BULK_LIMIT = 50;
@@ -248,19 +249,21 @@ test('shows the progress, also on the board, and creates no file after a cancel'
   page,
 }) => {
   const ui = await openSeededTable(page);
-  const { panel, alert, cancel, exportButton, progress } = ui;
+  const { alert, cancel, exportButton, progress } = ui;
+  await addViewTab(page, { name: 'Board tab', layout: 'board', groupBy: 'Done' });
+  await openPlainTable(page);
   const release = await holdSecondPage(page, ui);
   await exportButton.click();
   await expect(progress).toHaveText('Exporting: 200 rows loaded');
   await expect(exportButton).toBeDisabled();
-  await panel.getByRole('button', { name: 'Board view', exact: true }).click();
+  await applyViewTab(page, 'Board tab');
   await expect(exportButton).toHaveCount(0);
   await expect(progress).toBeVisible();
 
   await cancel.click();
   await expect(progress).toHaveCount(0);
   await expect(cancel).toHaveCount(0);
-  await panel.getByRole('button', { name: 'Table view', exact: true }).click();
+  await openPlainTable(page);
   await expect(exportButton).toBeEnabled();
   await release();
   await expectNoFile(page, ui);

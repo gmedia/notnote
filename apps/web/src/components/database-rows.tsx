@@ -17,6 +17,8 @@ import { useCellEdits } from '../use-cell-edits.js';
 import type { RowsReload } from '../use-cell-edits.js';
 import { CellSaveFailures } from './cell-save-failures.js';
 import { DatabaseGrid } from './database-grid.js';
+import { DatabaseListLayout } from './database-list-layout.js';
+import type { NamedColumn } from '../view-tabs-model.js';
 import { RowPanel } from './row-panel.js';
 
 export interface DatabaseRowsProps {
@@ -48,6 +50,10 @@ export interface DatabaseRowsProps {
   readonly reloadAfterDelete: () => Promise<void>;
   /** Without it, rows cannot be opened as pages. */
   readonly rowHost: RowHost | undefined;
+  hiddenColumns?: readonly string[] | undefined;
+  columnWidths?: Readonly<Record<string, number>> | undefined;
+  onResizeColumn?: ((name: string, width: number) => void) | undefined;
+  listColumns?: readonly NamedColumn[] | undefined;
 }
 
 const ROW_GONE = 'The open row was closed. It was deleted, or you no longer have access to it.';
@@ -158,7 +164,8 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
   };
   const openIndex = rows.findIndex(({ id }) => id === openRow?.id);
   if (openIndex !== -1) openPlaceRef.current = openIndex;
-  const sideSlot = props.visible ? (rowHost?.sideSlot ?? null) : null;
+  const listView = props.listColumns !== undefined;
+  const sideSlot = props.visible || listView ? (rowHost?.sideSlot ?? null) : null;
   const shownRow = sideSlot === null ? null : openRow;
 
   const rowOf = ({
@@ -212,6 +219,9 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
                 : (rowId) => showRow(rows.find(({ id }) => id === rowId) ?? null)
             }
             onMoveColumn={props.onMoveColumn}
+            hiddenColumns={props.hiddenColumns}
+            columnWidths={props.columnWidths}
+            onResizeColumn={props.onResizeColumn}
           />
           <button
             type="button"
@@ -253,6 +263,14 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
             </div>
           ) : null}
         </>
+      ) : null}
+      {props.listColumns !== undefined ? (
+        <DatabaseListLayout
+          rows={rows}
+          columns={props.listColumns}
+          notice={openNotice}
+          onOpen={rowHost === undefined ? null : showRow}
+        />
       ) : null}
       {sideSlot !== null && shownRow !== null && rowHost !== undefined
         ? createPortal(

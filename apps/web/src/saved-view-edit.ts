@@ -49,13 +49,15 @@ function viewGone(): ApiClientError {
   );
 }
 
+type ViewLayoutOption = { readonly layout?: DatabaseViewConfigDto['layout'] };
+
 /** Reads the view again first, so a newer name or a second filter of another user is not lost. */
 export async function updateStoredView(
   client: UpdateViewClient,
   dataSourceId: string,
   viewId: string,
   controls: ViewControls,
-  { lines = null, refusal }: ViewReplacement = {},
+  { lines = null, refusal, layout }: ViewReplacement & ViewLayoutOption = {},
 ): Promise<ViewUpdateResult> {
   const views = await client.listViews(dataSourceId);
   const stored = views.find((view) => view.id === viewId);
@@ -66,7 +68,10 @@ export async function updateStoredView(
   const updated = await client
     .updateView(dataSourceId, viewId, {
       name: stored.name,
-      config: lines ?? controlsToViewConfig(controls),
+      config: {
+        ...(lines ?? controlsToViewConfig(controls)),
+        ...(layout === undefined ? {} : { layout }),
+      },
     })
     .catch((err: unknown) => {
       throw isViewNotFound(err) ? viewGone() : err;

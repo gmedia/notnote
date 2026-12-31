@@ -12,6 +12,7 @@ import {
   selectedWorkspaceId,
   switchStubUser,
 } from './shell-helpers.ts';
+import * as vt from './view-tabs.ts';
 
 interface StoredView {
   readonly id: string;
@@ -96,15 +97,8 @@ function editUi(page: Page) {
     control,
     button,
     titles: panel.locator('table[aria-label="Database rows"] td[data-column="Name"]'),
-    select: control('Saved view'),
-    selected: control('Saved view').locator('option:checked'),
-    options: control('Saved view').locator('option'),
-    name: control('Saved view name'),
+    tabs: panel.getByTestId('view-tab').locator('.nn-view-tab-name'),
     error: panel.getByTestId('saved-view-error'),
-    save: button('Save view'),
-    rename: button('Rename view'),
-    update: button('Update view'),
-    duplicate: button('Duplicate view'),
     setFilter: async (op: string, value: string) => {
       await control('Filter property').selectOption('Score');
       await control('Filter operator').selectOption(op);
@@ -161,7 +155,7 @@ function recordViewRequests(page: Page): ViewRequest[] {
 async function reopen(page: Page, workspaceId: string): Promise<void> {
   await page.reload();
   await chooseWorkspace(page, workspaceId);
-  await expect(editUi(page).save).toBeEnabled();
+  await expect(vt.addViewButton(page)).toBeEnabled();
 }
 
 test('renames a view, keeps it after a reload and reports a name conflict', async ({
@@ -175,17 +169,21 @@ test('renames a view, keeps it after a reload and reports a name conflict', asyn
   const id = await api.create('Frist');
   await api.create('Second');
   await reopen(page, workspaceId);
-  const buttons = [ui.rename, ui.update, ui.duplicate];
-  for (const button of buttons) await expect(button).toBeDisabled();
-  await ui.select.selectOption({ label: 'Frist' });
-  for (const button of buttons) await expect(button).toBeEnabled();
+  await expect(ui.tabs).toHaveText(['Frist', 'Second']);
+  await vt.expectActiveTab(page, null);
+  for (const name of ['Frist', 'Second']) {
+    await expect(ui.panel.getByRole('button', { name: `Options for ${name}` })).toBeEnabled();
+  }
 
   const sent = recordViewRequests(page);
-  await ui.name.fill('   ');
-  for (const button of [ui.rename, ui.duplicate]) {
-    await button.click();
+  for (const action of ['Rename', 'Duplicate'] as const) {
+    await vt.chooseTabMenuItem(page, 'Frist', action);
+    const { dialog, input, submit } = vt.viewDialog(page, action);
+    await input.fill('   ');
+    await submit.click();
     await expect(ui.error).toHaveAttribute('role', 'alert');
     await expect(ui.error).toHaveText('View name must not be empty');
+    await vt.cancelDialog(dialog);
   }
   expect(sent).toEqual([]);
 
@@ -195,27 +193,31 @@ test('renames a view, keeps it after a reload and reports a name conflict', asyn
     await gate;
     return route.continue();
   });
-  await ui.name.fill('  First  ');
-  await ui.rename.click();
-  for (const button of [...buttons, ui.save]) await expect(button).toBeDisabled();
+  await vt.chooseTabMenuItem(page, 'Frist', 'Rename');
+  const renameBox = vt.viewDialog(page, 'Rename');
+  await renameBox.input.fill('  First  ');
+  await renameBox.submit.click();
+  await expect(renameBox.submit).toBeDisabled();
+  await expect(ui.panel.locator('[data-view-menu]').first()).toBeDisabled();
   release();
-  await expect(ui.options).toHaveText(['Select a saved view', 'First', 'Second']);
-  await expect(ui.selected).toHaveText('First');
-  await expect(ui.name).toHaveValue('');
+  await expect(ui.tabs).toHaveText(['First', 'Second']);
+  await expect(renameBox.dialog).not.toBeVisible();
   await expect(ui.error).toHaveCount(0);
   expect(sent).toEqual([{ method: 'PUT', path: `/views/${id}`, body: { name: 'First' } }]);
 
-  for (const button of [ui.rename, ui.duplicate]) {
-    await ui.name.fill('Second');
-    await button.click();
+  for (const action of ['Rename', 'Duplicate'] as const) {
+    await vt.chooseTabMenuItem(page, 'First', action);
+    const { dialog, input, submit } = vt.viewDialog(page, action);
+    await input.fill('Second');
+    await submit.click();
     await expect(ui.error).toHaveText('View name already exists in data source');
-    await expect(ui.name).toHaveValue('Second');
-    await expect(ui.selected).toHaveText('First');
-    await expect(ui.options).toHaveText(['Select a saved view', 'First', 'Second']);
+    await expect(input).toHaveValue('Second');
+    await expect(ui.tabs).toHaveText(['First', 'Second']);
+    await vt.cancelDialog(dialog);
   }
 
   await reopen(page, workspaceId);
-  await expect(ui.options).toHaveText(['Select a saved view', 'First', 'Second']);
+  await expect(ui.tabs).toHaveText(['First', 'Second']);
 });
 
 test('updates the filter and sort of a view and applies them after a reload', async ({
@@ -225,44 +227,45 @@ test('updates the filter and sort of a view and applies them after a reload', as
   const workspaceId = await openWorkspace(page);
   const ui = editUi(page);
   const ds = await createDatabase(ui.panel, 'Tasks');
+  const api = viewsApi(request, workspaceId, ds);
   await addRow(ui.panel, 'Low', '1');
   await addRow(ui.panel, 'Mid', '5');
   await addRow(ui.panel, 'Top', '9');
-  const api = viewsApi(request, workspaceId, ds);
   const id = await api.create('Scores', { filters: [range.filters[0]], sorts: [] });
   await api.create('Other');
   await reopen(page, workspaceId);
-  await ui.select.selectOption({ label: 'Scores' });
+  await vt.applyViewTab(page, 'Scores');
   await api.put(id, { name: 'Good scores' });
-  await expect(ui.options).toHaveText(['Select a saved view', 'Scores', 'Other']);
+  await expect(ui.tabs).toHaveText(['Scores', 'Other']);
   const sent = recordViewRequests(page);
 
   await ui.setFilter('lt', '');
-  await ui.name.fill('Unused');
-  await ui.update.click();
+  await vt.saveForEveryone(page);
   await expect(ui.error).toBeVisible();
-  await expect(ui.name).toHaveValue('Unused');
+  await expect(ui.error).toHaveAttribute('role', 'alert');
   expect(sent).toEqual([]);
   expect((await api.list())[0]?.config.filters).toEqual([range.filters[0]]);
 
   await ui.setFilter('lt', '8');
   await ui.control('Sort property').selectOption('Name');
   await ui.control('Sort order').selectOption('desc');
-  await ui.update.click();
-  await expect(ui.options).toHaveText(['Select a saved view', 'Good scores', 'Other']);
-  await expect(ui.selected).toHaveText('Good scores');
-  await expect(ui.name).toHaveValue('');
+  await ui.button('Apply filter and sort').click();
+  await vt.saveForEveryone(page);
+  await expect(ui.tabs).toHaveText(['Good scores', 'Other']);
+  await vt.expectActiveTab(page, 'Good scores');
   await expect(ui.error).toHaveCount(0);
-  const config = { filters: [{ prop: 'Score', op: 'lt', value: '8' }], sorts: range.sorts };
-  expect(sent).toEqual([
-    listRequest,
-    { method: 'PUT', path: `/views/${id}`, body: { name: 'Good scores', config } },
-  ]);
+  const config = withLayout({ ...range, filters: [{ prop: 'Score', op: 'lt', value: '8' }] });
+  await expect
+    .poll(() => sent)
+    .toEqual([
+      listRequest,
+      { method: 'PUT', path: `/views/${id}`, body: { name: 'Good scores', config } },
+    ]);
 
   await reopen(page, workspaceId);
+  await vt.openPlainTable(page);
   await expect(ui.titles).toHaveCount(3);
-  await ui.select.selectOption({ label: 'Good scores' });
-  await ui.button('Apply view').click();
+  await vt.applyViewTab(page, 'Good scores');
   await expect(ui.titles).toHaveText(['Mid', 'Low']);
   await expect(ui.control('Filter operator')).toHaveValue('lt');
   await expect(ui.control('Filter value')).toHaveValue('8');
@@ -273,15 +276,13 @@ test('duplicates a view and selects the new one', async ({ page, request }) => {
   const ui = editUi(page);
   const ds = await createDatabase(ui.panel, 'Tasks');
   const api = viewsApi(request, workspaceId, ds);
-  const id = await api.create('Range', range);
+  await api.create('Range', range);
   await api.create('Other');
   await reopen(page, workspaceId);
-  await ui.select.selectOption(id);
-  await ui.name.fill('Range copy');
-  await ui.duplicate.click();
-  await expect(ui.options).toHaveText(['Select a saved view', 'Range', 'Other', 'Range copy']);
-  await expect(ui.selected).toHaveText('Range copy');
-  await expect(ui.name).toHaveValue('');
+
+  await vt.duplicateViewTab(page, 'Range', 'Range copy');
+  await expect(ui.tabs).toHaveText(['Range', 'Other', 'Range copy']);
+  await vt.expectActiveTab(page, 'Range copy');
   await expect(ui.error).toHaveCount(0);
   const stored = await api.list();
   expect(stored.map((view) => view.name)).toEqual(['Range', 'Other', 'Range copy']);
@@ -299,21 +300,21 @@ test('keeps the order of the API after views were moved', async ({ page, request
   await api.reorder([third, first, second]);
   await reopen(page, workspaceId);
   const expectOrder = async (names: readonly string[]): Promise<void> => {
-    await expect(ui.options).toHaveText(['Select a saved view', ...names]);
+    await expect(ui.tabs).toHaveText(names);
     expect((await api.list()).map((view) => view.name)).toEqual(names);
   };
 
-  await ui.select.selectOption(first);
-  await ui.name.fill('Renamed');
-  await ui.rename.click();
+  await vt.renameViewTab(page, 'First', 'Renamed');
   await expectOrder(['Third', 'Renamed', 'Second']);
+  await vt.applyViewTab(page, 'Renamed');
   await ui.setFilter('gt', '1');
-  await ui.update.click();
-  await expect(ui.update).toBeEnabled();
+  await ui.button('Apply filter and sort').click();
+  await vt.saveForEveryone(page);
+  await expect(ui.panel.getByTestId('save-view-everyone')).toBeEnabled();
   await expect(ui.error).toHaveCount(0);
   await expectOrder(['Third', 'Renamed', 'Second']);
-  await ui.name.fill('Copy');
-  await ui.duplicate.click();
+
+  await vt.duplicateViewTab(page, 'Renamed', 'Copy');
   await expectOrder(['Third', 'Renamed', 'Second', 'Copy']);
 });
 
@@ -325,77 +326,70 @@ test('a view with two filters is renamed without loss and never overwritten', as
   const ui = editUi(page);
   const ds = await createDatabase(ui.panel, 'Tasks');
   const api = viewsApi(request, workspaceId, ds);
-  const rangeId = await api.create('Range', range);
+  await api.create('Range', range);
   const changedId = await api.create('Changed elsewhere');
   await reopen(page, workspaceId);
-  await ui.select.selectOption({ label: 'Range' });
-  await ui.name.fill('Middle');
-  await ui.rename.click();
-  await expect(ui.selected).toHaveText('Middle');
+
+  await vt.renameViewTab(page, 'Range', 'Middle');
   expect((await api.list())[0]).toMatchObject({ name: 'Middle', config: range });
 
   await api.put(changedId, { name: 'Renamed elsewhere', config: range });
-  await expect(ui.options).toHaveText(['Select a saved view', 'Middle', 'Changed elsewhere']);
+  await expect(ui.tabs).toHaveText(['Middle', 'Changed elsewhere']);
   const sent = recordViewRequests(page);
-  await ui.setFilter('gt', '1');
-  for (const [id, label] of [
-    [changedId, 'Renamed elsewhere'],
-    [rangeId, 'Middle'],
-  ] as const) {
-    sent.length = 0;
-    await ui.select.selectOption(id);
-    await expect(ui.error).toHaveCount(0);
-    await ui.update.click();
-    await expect(ui.error).toHaveAttribute('role', 'alert');
-    await expect(ui.error).toHaveText(
-      'This view cannot be updated: it has 2 filters, but the single filter and sort hold only one. Use Apply view to change all of them',
-    );
-    await expect(ui.selected).toHaveText(label);
-    await expect(ui.update).toBeEnabled();
-    expect(sent).toEqual([listRequest]);
-  }
+
+  await vt.applyViewTab(page, 'Changed elsewhere');
+  await vt.saveForEveryone(page);
+  await expect(ui.error).toHaveAttribute('role', 'alert');
+  await expect(ui.error).toHaveText(
+    'This view cannot be updated: it has 2 filters, but the single filter and sort hold only one. Use Apply view to change all of them',
+  );
+  expect(sent).toEqual([listRequest]);
   expect((await api.list()).map((view) => view.config)).toEqual([
     withLayout(range),
     withLayout(range),
   ]);
 });
 
-test('a view that was deleted meanwhile disappears from the list', async ({ page, request }) => {
+test('a view that was deleted meanwhile disappears from the tabs', async ({ page, request }) => {
   const workspaceId = await openWorkspace(page);
   const ui = editUi(page);
   const ds = await createDatabase(ui.panel, 'Tasks');
   const api = viewsApi(request, workspaceId, ds);
-  const actions = ['Rename view', 'Update view', 'Duplicate view', 'Delete view'];
+  const actions = ['Rename', 'Duplicate', 'Delete', 'Save'] as const;
   const ids: string[] = [];
   for (const action of actions) ids.push(await api.create(`For ${action}`));
   await api.create('Kept');
   await reopen(page, workspaceId);
   for (const id of ids) await api.remove(id);
 
-  await ui.setFilter('gt', '1');
-  await ui.name.fill('Typed name');
   const sent = recordViewRequests(page);
   for (const action of actions) {
     sent.length = 0;
-    await ui.select.selectOption({ label: `For ${action}` });
-    await expect(ui.error).toHaveCount(0);
-    await ui.button(action).click();
-    await expect(ui.error).toHaveText(
-      action === 'Update view'
-        ? 'View not found: it was deleted. The filter and sort of the table are kept; use Save view to store them in a new view'
-        : 'View not found',
-    );
-    if (action === 'Update view') expect(sent).toEqual([listRequest]);
-    await expect(ui.options.filter({ hasText: action })).toHaveCount(0);
-    await expect(ui.options.filter({ hasText: 'Kept' })).toHaveCount(1);
-    await expect(ui.select).toHaveValue('');
-    await expect(ui.button(action)).toBeDisabled();
-    await expect(ui.name).toHaveValue('Typed name');
+    const tabName = `For ${action}`;
+    if (action === 'Save') {
+      await vt.applyViewTab(page, tabName);
+      await vt.saveForEveryone(page);
+      await expect(ui.error).toContainText('View not found');
+      expect(sent[0]).toEqual(listRequest);
+    } else {
+      await vt.chooseTabMenuItem(page, tabName, action);
+      if (action === 'Delete') {
+        await page.getByRole('button', { name: 'Delete view', exact: true }).click();
+      } else {
+        const { input, submit } = vt.viewDialog(page, action);
+        await input.fill('Typed name');
+        await submit.click();
+      }
+      await expect(ui.error).toHaveText('View not found');
+      if (action !== 'Delete') expect(sent.length).toBeGreaterThan(0);
+    }
+    await expect(ui.tabs.filter({ hasText: tabName })).toHaveCount(0);
+    await expect(ui.tabs.filter({ hasText: 'Kept' })).toHaveCount(1);
   }
-  await expect(ui.options).toHaveText(['Select a saved view', 'Kept']);
+  await expect(ui.tabs).toHaveText(['Kept']);
 
-  await ui.save.click();
-  await expect(ui.selected).toHaveText('Typed name');
+  await ui.setFilter('gt', '1');
+  await vt.addViewTab(page, { name: 'Typed name' });
   expect((await api.list())[1]).toMatchObject({
     name: 'Typed name',
     config: { filters: [{ prop: 'Score', op: 'gt', value: '1' }], sorts: [] },

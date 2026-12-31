@@ -135,9 +135,36 @@ function changeQuery(
   return next.filters.length + next.sorts.length === 0 ? undefined : next;
 }
 
+function changeLayoutName(layout: DatabaseViewDto['config']['layout'], { from, to }: ColumnChange) {
+  if (layout === undefined || to === null) return layout;
+  const rename = (name: string) => (name === from ? [to] : name === to ? [] : [name]);
+  const widths = layout.widths;
+  return {
+    ...layout,
+    groupBy: layout.groupBy === from ? to : layout.groupBy,
+    ...(layout.hidden === undefined ? {} : { hidden: layout.hidden.flatMap(rename) }),
+    ...(widths === undefined
+      ? {}
+      : {
+          widths: Object.fromEntries(
+            Object.entries(widths).flatMap(([k, w]) => rename(k).map((n) => [n, w] as const)),
+          ),
+        }),
+  };
+}
+
 /** The server never changes a view when a column is deleted, so only a new name is applied. */
 export function changeView(view: DatabaseViewDto, change: ColumnChange): DatabaseViewDto {
-  return change.to === null ? view : { ...view, config: changeItemsOf(view.config, change) };
+  if (change.to === null) return view;
+  return {
+    ...view,
+    config: {
+      ...changeItemsOf(view.config, change),
+      ...(view.config.layout === undefined
+        ? {}
+        : { layout: changeLayoutName(view.config.layout, change) }),
+    },
+  };
 }
 
 export function changeViews(

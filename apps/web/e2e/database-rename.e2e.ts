@@ -12,6 +12,7 @@ import {
   selectedWorkspaceId,
   switchStubUser,
 } from './shell-helpers.ts';
+import { addViewTab, openPlainTable } from './view-tabs.ts';
 
 let workspaceToClean = '';
 
@@ -85,6 +86,12 @@ test('renames the open database and keeps rows, controls and the title after rel
   const ds = await createDatabase(panel, 'Tasks');
   await addRow(panel, 'Keep me');
   await addRow(panel, 'Hide me');
+  await panel.getByTestId('add-existing-column-name').fill('Stage');
+  await panel.getByTestId('add-existing-column-type').selectOption('select');
+  await panel.getByTestId('add-existing-column-submit').click();
+  await expect(panel.getByRole('columnheader', { name: 'Stage', exact: true })).toBeVisible();
+  await addViewTab(page, { name: 'Tasks board', layout: 'board', groupBy: 'Stage' });
+  await openPlainTable(page);
   await panel.getByLabel('Filter property').selectOption('Name');
   await panel.getByLabel('Filter value').fill('Keep me');
   await panel.getByLabel('Sort property').selectOption('Name');
@@ -128,18 +135,19 @@ test('renames the open database and keeps rows, controls and the title after rel
   await expect(panel.getByLabel('Sort order')).toHaveValue('desc');
   expect(sent).toEqual(['PATCH']);
 
-  const boardView = panel.getByRole('button', { name: 'Board view', exact: true });
-  await boardView.click();
+  const boardTab = panel.getByRole('tab', { name: 'Tasks board', exact: true });
+  await boardTab.click();
   await expect(panel.getByTestId('board-total-count')).toHaveText('2');
   await title.fill('Plan');
   await submit.click();
   await expect(option(ds)).toHaveText('Plan');
-  await expect(boardView).toHaveAttribute('aria-pressed', 'true');
+  await expect(boardTab).toHaveAttribute('aria-selected', 'true');
   await expect(panel.getByTestId('board-total-count')).toHaveText('2');
   expect(sent).toEqual(['PATCH', 'GET', 'PATCH']);
 
   await page.reload();
   await chooseWorkspace(page, workspaceId);
+  await openPlainTable(page);
   await expect(select).toHaveValue(ds);
   await expect(option(ds)).toHaveText('Plan');
   await expect(title).toHaveValue('Plan');

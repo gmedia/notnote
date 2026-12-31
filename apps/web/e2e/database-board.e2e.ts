@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import { mountHarness, openBoardHarness, rerenderHarness } from './board-harness.ts';
+import { addViewTab, applyViewTab, openPlainTable } from './view-tabs.ts';
 import {
   chooseWorkspace,
   expectWorkspace,
@@ -97,7 +98,7 @@ async function mountBoardOnDatabase(
   await expect(dbSelect.locator(`option[value="${dsId}"]`)).toHaveCount(1);
   await dbSelect.selectOption(dsId);
   await expect(dbSelect).toHaveValue(dsId);
-  await page.getByRole('button', { name: 'Board view', exact: true }).click();
+  await addViewTab(page, { name: 'Board tab', layout: 'board' });
   await expect(page.getByTestId('board-status')).toHaveAttribute('data-state', 'ready', {
     timeout: 15_000,
   });
@@ -189,7 +190,7 @@ test('database board view groups seeded select rows and switches cleanly with ta
   await expect(rowsTable).toContainText('Task A');
   await expect(page.getByTestId('db-error')).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Board view', exact: true }).click();
+  await addViewTab(page, { name: 'Board tab', layout: 'board', groupBy: 'Stage' });
   const board = page.locator('[data-testid="database-board"]');
   await expect(board).toBeVisible();
   await expect(board.getByTestId('board-status')).toHaveAttribute('data-state', 'ready', {
@@ -223,12 +224,12 @@ test('database board view groups seeded select rows and switches cleanly with ta
   await expect(doneCol.getByTestId('board-column-count')).toHaveText('1');
   await expect(board.getByTestId('board-card')).toHaveCount(3);
 
-  await page.getByRole('button', { name: 'Table view', exact: true }).click();
+  await openPlainTable(page);
   await expect(rowsTable).toBeVisible();
   await expect(rowsTable).toContainText('Task A');
   await expect(board).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Board view', exact: true }).click();
+  await applyViewTab(page, 'Board tab');
   await expect(board).toBeVisible();
   await expect(board.getByTestId('board-status')).toHaveAttribute('data-state', 'ready', {
     timeout: 15_000,
@@ -329,18 +330,20 @@ test('database board never shows prior database cards and excludes number/checkb
   await dbSelect.selectOption(dsA);
   await expect(dbSelect).toHaveValue(dsA);
   await expect(rowsTable).toContainText(`Alpha One ${runId}`);
-  await page.getByRole('button', { name: 'Board view', exact: true }).click();
+  await addViewTab(page, { name: 'Board tab', layout: 'board', groupBy: 'Stage' });
   await expect(boardStatus).toHaveAttribute('data-state', 'ready', { timeout: 15_000 });
   await expect(board.getByTestId('board-total-count')).toHaveText('2');
   await expect(board.getByTestId('board-card')).toHaveCount(2);
   await expect(board).toContainText(`Alpha One ${runId}`);
   await expect(groupSelect.locator('option[value="Stage"]')).toHaveCount(1);
 
-  await page.getByRole('button', { name: 'Table view', exact: true }).click();
+  await openPlainTable(page);
   await expect(rowsTable).toBeVisible();
   await dbSelect.selectOption(dsB);
   await expect(dbSelect).toHaveValue(dsB);
   await expect(rowsTable).toContainText(`Numeric Only ${runId}`);
+  await addViewTab(page, { name: 'Board B tab', layout: 'board', groupBy: 'Done' });
+  await openPlainTable(page);
 
   const rowsBPath = `/v1/workspaces/${encWs}/data-sources/${encodeURIComponent(dsB)}/rows`;
   let releaseRowsB!: () => void;
@@ -356,14 +359,14 @@ test('database board never shows prior database cards and excludes number/checkb
     (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === rowsBPath,
   );
   try {
-    await page.getByRole('button', { name: 'Board view', exact: true }).click();
+    await applyViewTab(page, 'Board B tab');
     await expect(board).toBeVisible();
     await expect(boardStatus).toHaveAttribute('data-state', 'loading');
     await expect(board.getByTestId('board-card')).toHaveCount(0);
     await expect(board.getByTestId('board-total-count')).toHaveText('0');
     await expect(board).not.toContainText(`Alpha One ${runId}`);
     await expect(board).not.toContainText(`Alpha Two ${runId}`);
-    await expect(groupSelect.locator('option')).toHaveText(['Name']);
+    await expect(groupSelect.locator('option')).toHaveText(['Name', 'Done']);
   } finally {
     releaseRowsB();
   }
@@ -373,9 +376,9 @@ test('database board never shows prior database cards and excludes number/checkb
   await expect(board.getByTestId('board-card')).toHaveCount(1);
   await expect(board).toContainText(`Numeric Only ${runId}`);
   await expect(board).not.toContainText(`Alpha One ${runId}`);
-  await expect(groupSelect.locator('option')).toHaveText(['Name']);
+  await expect(groupSelect.locator('option')).toHaveText(['Name', 'Done']);
   await expect(groupSelect.locator('option[value="Score"]')).toHaveCount(0);
-  await expect(groupSelect.locator('option[value="Done"]')).toHaveCount(0);
+  await expect(groupSelect.locator('option[value="Done"]')).toHaveCount(1);
   await page.unroute(`**${rowsBPath}`);
 
   await dbSelect.selectOption(dsA);

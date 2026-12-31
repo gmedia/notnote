@@ -49,9 +49,17 @@ export interface DatabaseViewSortDto {
   readonly prop: string;
   readonly order: 'asc' | 'desc';
 }
+export interface DatabaseViewLayoutDto {
+  type: string;
+  groupBy?: string | undefined;
+  hidden?: readonly string[] | undefined;
+  widths?: Readonly<Record<string, number>> | undefined;
+  wrap?: boolean | undefined;
+}
 export interface DatabaseViewConfigDto {
   readonly filters: readonly DatabaseViewFilterDto[];
   readonly sorts: readonly DatabaseViewSortDto[];
+  layout?: DatabaseViewLayoutDto | undefined;
 }
 export interface DatabaseViewDto {
   readonly id: string;
@@ -139,6 +147,7 @@ export interface DatabaseClient {
   ): Promise<DatabaseViewDto>;
   duplicateView(dataSourceId: string, viewId: string, name: string): Promise<DatabaseViewDto>;
   deleteView(dataSourceId: string, viewId: string): Promise<void>;
+  reorderViews?(ds: string, ids: readonly string[]): Promise<readonly DatabaseViewDto[]>;
 }
 
 export function buildRowsQuery(params?: RowFilterParams): string {
@@ -243,7 +252,8 @@ function isViewConfigDto(value: unknown): value is DatabaseViewConfigDto {
     Array.isArray(value['filters']) &&
     value['filters'].every(isViewFilterDto) &&
     Array.isArray(value['sorts']) &&
-    value['sorts'].every(isViewSortDto)
+    value['sorts'].every(isViewSortDto) &&
+    (value['layout'] === undefined || isRecord(value['layout']))
   );
 }
 
@@ -492,5 +502,14 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     duplicateView: (dataSourceId, viewId, name) =>
       requestView(`${viewPath(dataSourceId, viewId)}/duplicate`, 'POST', { name }),
     deleteView: (dataSourceId, viewId) => requestVoid(viewPath(dataSourceId, viewId), 'DELETE'),
+    reorderViews: async (dataSourceId, viewIds) => {
+      const body = await requestJson(`${viewsPath(dataSourceId)}-order`, 'PUT', {
+        viewIds,
+      });
+      const views = isRecord(body) ? body['views'] : undefined;
+      if (!Array.isArray(views) || !views.every(isViewDto))
+        throw new ApiClientError('The API returned invalid views', 200, 'invalid_response');
+      return views;
+    },
   };
 }

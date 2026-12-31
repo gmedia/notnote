@@ -8,6 +8,7 @@ import { PAGE_CSS } from './styles/page-styles.js';
 import { ROW_CSS } from './styles/row-styles.js';
 import { SIDEBAR_CSS } from './styles/sidebar-styles.js';
 import { TRASH_CSS } from './styles/trash-styles.js';
+import { VIEW_TABS_CSS } from './styles/view-styles.js';
 
 export const SHELL_CSS =
   BASE_CSS +
@@ -19,4 +20,5 @@ export const SHELL_CSS =
   COMMENT_CSS +
   DATABASE_CSS +
   GRID_CSS +
-  ROW_CSS;
+  ROW_CSS +
+  VIEW_TABS_CSS;

@@ -19,6 +19,7 @@ import { isCellLeft } from './cell-editor-events.js';
 import { ColumnHeads } from './column-heads.js';
 import { GridRow } from './database-grid-row.js';
 import { SelectAllRowsHead } from './row-selection-cells.js';
+import { columnWidthStyle, visibleColumnsFor } from '../view-tabs-model.js';
 
 export interface DatabaseGridProps {
   readonly rows: readonly DatabaseRowDto[];
@@ -36,10 +37,13 @@ export interface DatabaseGridProps {
   readonly onDeleteRow: (rowId: string) => void;
   readonly onOpenRow: ((rowId: string) => void) | null;
   readonly onMoveColumn: (name: string, direction: ColumnMoveDirection) => void;
+  hiddenColumns?: readonly string[] | undefined;
+  columnWidths?: Readonly<Record<string, number>> | undefined;
+  onResizeColumn?: ((name: string, width: number) => void) | undefined;
 }
 
 const NO_LABELS: readonly string[] = [];
-const WIDGETS = 'button:not(:disabled), input:not(:disabled)';
+const WIDGETS = 'button:not(:disabled), input:not(:disabled), [role="separator"]';
 
 function stopOf(target: EventTarget): { readonly cell: HTMLElement; readonly at: GridStop } | null {
   const cell = target instanceof Element ? target.closest<HTMLElement>('[data-stop]') : null;
@@ -66,7 +70,7 @@ function focusStop(table: HTMLElement, { rowId, stop }: GridStop): void {
 /** A table with the keyboard of a grid: arrow keys move, Enter edits, and Tab leaves it. */
 export function DatabaseGrid({
   rows,
-  columns,
+  columns: allColumns,
   edits,
   selection,
   locked,
@@ -79,7 +83,14 @@ export function DatabaseGrid({
   onDeleteRow,
   onOpenRow,
   onMoveColumn,
+  hiddenColumns,
+  columnWidths,
+  onResizeColumn,
 }: DatabaseGridProps): ReactElement {
+  const columns = useMemo(
+    () => visibleColumnsFor(allColumns, hiddenColumns ?? []),
+    [allColumns, hiddenColumns],
+  );
   const tableRef = useRef<HTMLTableElement>(null);
   const hasFocusRef = useRef(false);
   const [active, setActive] = useState<{ readonly at: GridStop; readonly index: number } | null>(
@@ -224,7 +235,15 @@ export function DatabaseGrid({
         onFocus={handleFocus}
         onBlur={handleBlur}
       >
+        <colgroup>
+          <col />
+          {columns.map(({ name }) => (
+            <col key={name} style={columnWidthStyle(columnWidths?.[name])} />
+          ))}
+        </colgroup>
         <ColumnHeads
+          widths={columnWidths}
+          onResize={onResizeColumn}
           leading={
             <SelectAllRowsHead
               rows={rows}

@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import { addRow, cellIn, editCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import { chooseWorkspace, openDatabases, switchStubUser } from './shell-helpers.ts';
+import { applyViewTab, openPlainTable } from './view-tabs.ts';
 
 const ROW_COUNT = 205;
 const BULK_LIMIT = 50;
@@ -132,14 +133,13 @@ test('shows the total of 205 rows, of a filter and of a view with two filters', 
   await page.reload();
   await openDatabases(page);
   await expect(total).toHaveText('Showing 200 of 205 rows');
-  await control('Saved view').selectOption({ label: 'Range' });
-  await button('Apply view').click();
+  await applyViewTab(page, 'Range');
   await expect(total).toHaveText('Showing 200 of 202 rows');
   expect(counts.at(-1)).toBe(`/views/${id}/rows/count`);
   const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
   expect(stored).not.toContain('202');
 
-  await button('Clear view').click();
+  await openPlainTable(page);
   await expect(total).toHaveText('Showing 200 of 205 rows');
 });
 
