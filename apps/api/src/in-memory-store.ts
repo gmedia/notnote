@@ -6,6 +6,12 @@ import {
   validateAddMemberUserId,
   validateRenameWorkspaceName,
 } from './database-rows.js';
+import {
+  executeBulkMove,
+  normalizeBulkMoveIds,
+  normalizeBulkMoveParent,
+  planBulkMove,
+} from './bulk-move.js';
 import { createInMemoryComments } from './in-memory-comments.js';
 import {
   createInMemoryPageFavorites,
@@ -37,6 +43,8 @@ import {
   isValidWorkspaceInput,
   sortByCreatedThenId,
   type AddWorkspaceMemberResult,
+  type BulkMovePagesInput,
+  type BulkMovePagesResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
   type DuplicatePageOptions,
@@ -45,6 +53,7 @@ import {
   type PageGrantDto,
   type PageKind,
   type UpdatePageInput,
+  type UpdatePageOptions,
   type WorkspaceDto,
   type WorkspaceMemberDto,
   type WorkspacePageStore,
@@ -317,7 +326,7 @@ export function createInMemoryWorkspacePageStore(
     removePage,
   });
 
-  return {
+  const store: WorkspacePageStore = {
     ...favoriteMethods,
     ...trashMethods,
     comments,
@@ -651,7 +660,12 @@ export function createInMemoryWorkspacePageStore(
       };
     },
 
-    async updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto> {
+    async updatePage(
+      userId: string,
+      pageId: string,
+      patch: UpdatePageInput,
+      updateOptions?: UpdatePageOptions,
+    ): Promise<PageDto> {
       if (!isUuid(pageId)) {
         throw new NotNoteError('invalid_page_id', 'Page ID must be a valid UUID');
       }
@@ -673,8 +687,9 @@ export function createInMemoryWorkspacePageStore(
       }
       const nextParent = hasParent ? normalizePageParent(patch.parentId) : page.parentId;
       const beforeMap = workspaceParentMap(page.workspaceId);
+      const parentChanged = nextParent !== page.parentId;
       // A move replaces the parent chain and with it the access of every member.
-      const required = nextParent === page.parentId ? 'edit' : 'manage';
+      const required = parentChanged ? 'manage' : 'edit';
       assertPageLevel(page.workspaceId, beforeMap, normalizedPageId, userId, required);
       if (nextParent !== null && !beforeMap.has(nextParent)) {
         throw new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
@@ -694,7 +709,7 @@ export function createInMemoryWorkspacePageStore(
         throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
       }
 
-      if (nextParent !== page.parentId)
+      if (parentChanged)
         requireManagerKept(pageLevel(page.workspaceId, afterMap, normalizedPageId, userId));
 
       page.title = patch.title ?? page.title;
@@ -704,7 +719,40 @@ export function createInMemoryWorkspacePageStore(
       const chain = pageChainFromParents(afterMap, normalizedPageId);
       const grants = grantsForWorkspace(page.workspaceId);
       const dto = toPageDto(page);
+      updateOptions?.onParentChanged?.(parentChanged);
       return isParentHidden(grants, chain, userId.toLowerCase()) ? { ...dto, parentId: null } : dto;
+    },
+
+    async bulkMovePages(
+      userId: string,
+      workspaceId: string,
+      input: BulkMovePagesInput,
+    ): Promise<BulkMovePagesResult> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      const ws = workspaceId.toLowerCase();
+      const pageIds = normalizeBulkMoveIds(input?.pageIds);
+      const parentId = normalizeBulkMoveParent(input?.parentId);
+      requireMembership(userId, ws);
+      const allParents = parentMap(ws, () => true);
+      const liveParents = workspaceParentMap(ws);
+      const readableIds = visiblePageIds(grantsForWorkspace(ws), liveParents, userId.toLowerCase());
+      const plan = planBulkMove(pageIds, parentId, allParents, liveParents, readableIds);
+      return executeBulkMove(plan, pageIds.length, async (id) => {
+        let parentChanged = true;
+        await store.updatePage(
+          userId,
+          id,
+          { parentId },
+          {
+            onParentChanged: (changed) => {
+              parentChanged = changed;
+            },
+          },
+        );
+        return parentChanged;
+      });
     },
 
     async deletePage(userId: string, pageId: string): Promise<void> {
@@ -797,4 +845,5 @@ export function createInMemoryWorkspacePageStore(
       }
     },
   };
+  return store;
 }
