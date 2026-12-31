@@ -1,4 +1,5 @@
-import type { CsvColumnType, EditorMark, EditorNode } from '@notnote/editor';
+import { documentToBlocks } from '@notnote/editor';
+import type { CsvColumnType, EditorDocument, EditorMark, EditorNode } from '@notnote/editor';
 import { NotNoteError } from '@notnote/shared';
 import { describe, expect, it } from 'vitest';
 import { importMarkdownExport, planMarkdownExport } from '../src/index.js';
@@ -48,6 +49,12 @@ function createFakeTarget() {
   const documentByPage = new Map<string, WrittenDocument>();
   const writeCounts = new Map<string, number>();
   const createPageInputs: { key: string; parentId: string | null; title: string }[] = [];
+  const createDatabaseInputs: {
+    key: string;
+    parentId: string | null;
+    title: string;
+    titleColumn: string;
+  }[] = [];
   const addPropertyInputs: { databaseId: string; name: string; type: DatabaseColumnType }[] = [];
   const addRowKeys: string[] = [];
   const urlOfCalls: { kind: 'page' | 'database'; id: string }[] = [];
@@ -78,6 +85,12 @@ function createFakeTarget() {
       return { id };
     },
     async createDatabase(input) {
+      createDatabaseInputs.push({
+        key: input.key,
+        parentId: input.parentId,
+        title: input.title,
+        titleColumn: input.titleColumn,
+      });
       hooks.before('createDatabase', input.key);
       const existingId = databaseIdByKey.get(input.key);
       if (existingId !== undefined) return { id: existingId };
@@ -178,6 +191,7 @@ function createFakeTarget() {
     documentByPage,
     writeCounts,
     createPageInputs,
+    createDatabaseInputs,
     addPropertyInputs,
     addRowKeys,
     urlOfCalls,
@@ -315,7 +329,16 @@ describe('importMarkdownExport', () => {
     expect(result.failures).toEqual([]);
     expect(result.losses).toEqual([]);
     expect(fake.databaseByKey(DB).titleColumn).toBe('Name');
+    expect(fake.createDatabaseInputs).toEqual([
+      {
+        key: DB,
+        parentId: fake.pageTargetId(P1),
+        title: 'Tasks',
+        titleColumn: 'Name',
+      },
+    ]);
     expect(fake.addPropertyInputs).toEqual([
+      { databaseId: fake.databaseTargetId(DB), name: 'Name', type: 'title' },
       { databaseId: fake.databaseTargetId(DB), name: 'Points', type: 'number' },
       { databaseId: fake.databaseTargetId(DB), name: 'Done', type: 'checkbox' },
       { databaseId: fake.databaseTargetId(DB), name: 'Due', type: 'date' },
@@ -501,6 +524,7 @@ describe('importMarkdownExport', () => {
 
     expect(result.failures).toEqual([]);
     expect(fake.addPropertyInputs).toEqual([
+      { databaseId: fake.databaseTargetId(DB), name: 'Name', type: 'title' },
       { databaseId: fake.databaseTargetId(DB), name: 'Points', type: 'text' },
     ]);
     const [row] = singleDatabase(base).rows;
@@ -599,7 +623,13 @@ describe('importMarkdownExport', () => {
         reason: 'no Points column',
       },
     ]);
-    expect(fake.addPropertyInputs.map(({ name }) => name)).toEqual(['Points', 'Done', 'Note']);
+    expect(fake.addPropertyInputs.map(({ name }) => name)).toEqual([
+      'Name',
+      'Points',
+      'Done',
+      'Name',
+      'Note',
+    ]);
     expect(fake.databaseByKey(DB).columns.has('Points')).toBe(false);
     expect(fake.databaseByKey(DB).columns.has('Done')).toBe(true);
     expect(Object.fromEntries(fake.rowByKey(failedRow.id).values)).toEqual({
@@ -734,5 +764,295 @@ describe('importMarkdownExport', () => {
     for (const count of fake.writeCounts.values()) {
       expect(count).toBe(1);
     }
+  });
+
+  it('calls addProperty for a one-column title database and dedupes by column name across runs', async () => {
+    const plan = planMarkdownExport([file(`Only ${DB}.csv`, 'Name', 'First', 'Second')]);
+    expect(singleDatabase(plan).columns.map(({ name, type }) => [name, type])).toEqual([
+      ['Name', 'title'],
+    ]);
+
+    const fake = createFakeTarget();
+    const first = await importMarkdownExport(plan, fake.target);
+
+    expect(first).toEqual({
+      createdPages: 0,
+      createdDatabases: 1,
+      createdRows: 2,
+      failures: [],
+      losses: [],
+    });
+    expect(fake.createDatabaseInputs).toEqual([
+      { key: DB, parentId: null, title: 'Only', titleColumn: 'Name' },
+    ]);
+    expect(fake.addPropertyInputs).toEqual([
+      { databaseId: fake.databaseTargetId(DB), name: 'Name', type: 'title' },
+    ]);
+    expect(fake.databaseByKey(DB).columns.size).toBe(1);
+    expect([...fake.rows.values()].map((row) => Object.fromEntries(row.values))).toEqual([
+      { Name: 'First' },
+      { Name: 'Second' },
+    ]);
+
+    const sizeAfterFirst = fake.stateSize();
+    const second = await importMarkdownExport(plan, fake.target);
+    expect(second).toEqual(first);
+    expect(fake.stateSize()).toEqual(sizeAfterFirst);
+    expect(fake.databaseByKey(DB).columns.size).toBe(1);
+  });
+
+  it('resolves only the direct plan parent and uses null when that parent failed', async () => {
+    const plan = planMarkdownExport([
+      file(`A ${P1}.md`, '# A'),
+      file(`A ${P1}/B ${P2}.md`, '# B'),
+      file(`A ${P1}/B ${P2}/C ${P3}.md`, '# C'),
+      file(`A ${P1}/B ${P2}/Tasks ${DB}.csv`, 'Name', 'Row one'),
+    ]);
+    const child = plan.pages.find(({ id }) => id === P3);
+    const nestedDb = plan.databases.find(({ id }) => id === DB);
+    if (child === undefined || nestedDb === undefined)
+      throw new Error('Expected child and database');
+    expect(child.parentId).toBe(P2);
+    expect(nestedDb.parentId).toBe(P2);
+
+    const fake = createFakeTarget();
+    fake.hooks.before = (method, subject) => {
+      if (method === 'createPage' && subject === P2) throw new Error('B failed');
+    };
+    const result = await importMarkdownExport(plan, fake.target);
+
+    expect(result.failures).toEqual([
+      { id: P2, step: 'create', kind: 'failed', part: null, reason: 'B failed' },
+    ]);
+    expect(fake.createPageInputs).toEqual([
+      { key: P1, parentId: null, title: 'A' },
+      { key: P2, parentId: fake.pageTargetId(P1), title: 'B' },
+      { key: P3, parentId: null, title: 'C' },
+    ]);
+    expect(fake.createDatabaseInputs).toEqual([
+      { key: DB, parentId: null, title: 'Tasks', titleColumn: 'Name' },
+    ]);
+    expect(fake.pageTargetId(P3)).toBeDefined();
+    expect(fake.databaseTargetId(DB)).toBeDefined();
+    expect(result.losses).toEqual([
+      {
+        id: P3,
+        step: 'create',
+        kind: 'simplified',
+        part: P2,
+        reason: 'not_in_its_parent',
+      },
+      {
+        id: DB,
+        step: 'create',
+        kind: 'simplified',
+        part: P2,
+        reason: 'not_in_its_parent',
+      },
+    ]);
+  });
+
+  it('preserves null row cells as null without conversion losses', async () => {
+    const base = planMarkdownExport([
+      file(`Db ${DB}.csv`, 'Name,Points,Due,Note', 'First,3,2026-05-01,hello'),
+    ]);
+    const row = singleDatabase(base).rows[0];
+    if (row === undefined) throw new Error('Expected a row');
+    const values = { ...row.values };
+    Reflect.set(values, 'Points', null);
+    Reflect.set(values, 'Due', null);
+    Reflect.set(values, 'Note', null);
+    const plan: MarkdownExportPlan = {
+      ...base,
+      databases: base.databases.map((database) => ({
+        ...database,
+        rows: database.rows.map((item) => (item.id === row.id ? { ...item, values } : item)),
+      })),
+    };
+
+    const fake = createFakeTarget();
+    const result = await importMarkdownExport(plan, fake.target);
+
+    expect(result.failures).toEqual([]);
+    expect(result.losses).toEqual([]);
+    expect(result.createdRows).toBe(1);
+    expect(Object.fromEntries(fake.rowByKey(row.id).values)).toEqual({
+      Name: 'First',
+      Points: null,
+      Due: null,
+      Note: null,
+    });
+  });
+
+  it('preserves supported syncedBlock and mention nodes with their attributes', async () => {
+    const base = planMarkdownExport([file(`Doc ${P1}.md`, '# Doc', '', 'Original')]);
+    const document: EditorDocument = {
+      type: 'doc',
+      content: [
+        {
+          type: 'syncedBlock',
+          attrs: { sourceId: 'source-9' },
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Synced body' }] }],
+        },
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Hi ' },
+            { type: 'mention', attrs: { id: 'user-1', kind: 'user', label: 'Budi' } },
+            { type: 'text', text: '!' },
+          ],
+        },
+        { type: 'syncedBlock', attrs: {}, content: [] },
+      ],
+    };
+    const plan: MarkdownExportPlan = {
+      ...base,
+      pages: base.pages.map((page) => (page.id === P1 ? { ...page, document } : page)),
+    };
+
+    const fake = createFakeTarget();
+    const result = await importMarkdownExport(plan, fake.target);
+
+    expect(result.failures).toEqual([]);
+    expect(result.losses).toEqual([]);
+    expect(fake.documentByPage.get(fake.pageTargetId(P1))).toEqual({
+      type: 'doc',
+      content: [
+        {
+          type: 'syncedBlock',
+          attrs: { sourceId: 'source-9' },
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Synced body' }] }],
+        },
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Hi ' },
+            { type: 'mention', attrs: { id: 'user-1', kind: 'user', label: 'Budi' } },
+            { type: 'text', text: '!' },
+          ],
+        },
+        {
+          type: 'syncedBlock',
+          attrs: { sourceId: null },
+          content: [{ type: 'paragraph' }],
+        },
+      ],
+    });
+  });
+
+  it('emits explicit placeholders with type and attributes and reports losses for unsupported nodes', async () => {
+    const base = planMarkdownExport([file(`Doc ${P1}.md`, '# Doc', '', 'Original')]);
+    const document: EditorDocument = {
+      type: 'doc',
+      content: [
+        { type: 'unsupported', attrs: { blockType: 'equation', expression: 'x^2' } },
+        { type: 'unsupported', attrs: { blockType: 'unsupported' } },
+        {
+          type: 'mysteryBlock',
+          attrs: { label: 'custom', meta: { size: 2 } },
+          content: [{ type: 'text', text: 'inner words' }],
+        },
+      ],
+    };
+    const plan: MarkdownExportPlan = {
+      ...base,
+      pages: base.pages.map((page) => (page.id === P1 ? { ...page, document } : page)),
+    };
+
+    const fake = createFakeTarget();
+    const result = await importMarkdownExport(plan, fake.target);
+
+    expect(result.failures).toEqual([]);
+    expect(result.losses).toEqual([
+      {
+        id: P1,
+        step: 'contents',
+        kind: 'simplified',
+        part: 'unsupported',
+        reason: 'no_editor_node',
+      },
+      {
+        id: P1,
+        step: 'contents',
+        kind: 'simplified',
+        part: 'mysteryBlock',
+        reason: 'no_editor_node',
+      },
+    ]);
+    const written = fake.documentByPage.get(fake.pageTargetId(P1));
+    expect(written).toEqual({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: '[unsupported] blockType=equation expression=x^2' }],
+        },
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: '[unsupported] blockType=unsupported' }],
+        },
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: '[mysteryBlock] label=custom meta={"size":2} inner words' },
+          ],
+        },
+      ],
+    });
+    const reread = documentToBlocks(written);
+    expect(reread.unsupported.size).toBe(0);
+    expect(reread.blocks.map(({ type }) => type)).toEqual(['paragraph', 'paragraph', 'paragraph']);
+  });
+
+  it('keeps safe external links and turns unsafe external link addresses into reported text', async () => {
+    const base = planMarkdownExport([
+      file(
+        `Start ${P1}.md`,
+        '# Start',
+        '',
+        `[Mail](mailto:team@example.com) [Web](https://example.com/ok)`,
+      ),
+    ]);
+    const injectUnsafeHref = (node: EditorNode): EditorNode => {
+      const marks = (node.marks ?? []).map((mark: EditorMark): EditorMark =>
+        mark.type === 'link' && mark.attrs?.['href'] === 'https://example.com/ok'
+          ? { ...mark, attrs: { href: 'javascript:alert(1)' } }
+          : mark,
+      );
+      return {
+        ...node,
+        ...(node.marks === undefined ? {} : { marks }),
+        ...(node.content === undefined ? {} : { content: node.content.map(injectUnsafeHref) }),
+      };
+    };
+    const plan: MarkdownExportPlan = {
+      ...base,
+      pages: base.pages.map((page) =>
+        page.id === P1
+          ? {
+              ...page,
+              document: { ...page.document, content: page.document.content.map(injectUnsafeHref) },
+            }
+          : page,
+      ),
+    };
+
+    const fake = createFakeTarget();
+    const result = await importMarkdownExport(plan, fake.target);
+
+    expect(result.failures).toEqual([]);
+    expect(result.losses).toEqual([
+      {
+        id: P1,
+        step: 'links',
+        kind: 'left_out',
+        part: 'javascript:alert(1)',
+        reason: 'link_not_allowed',
+      },
+    ]);
+    expect(textList(fake.documentByPage.get(fake.pageTargetId(P1)))).toEqual([
+      { text: 'Mail', hrefs: ['mailto:team@example.com'] },
+      { text: ' Web', hrefs: [] },
+    ]);
   });
 });

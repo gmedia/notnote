@@ -1,4 +1,5 @@
-import type { CsvValue, EditorDocument, EditorNode } from '@notnote/editor';
+import { isSafeLink } from '@notnote/editor';
+import type { EditorDocument, EditorNode } from '@notnote/editor';
 import { NOTION_COLUMN_TYPE_MAP, isNotionColumnType } from './database-schema.js';
 import type { DatabaseColumnType } from './database-schema.js';
 import type {
@@ -84,6 +85,7 @@ interface LinkContext {
   readonly referenceIds: ReadonlySet<string>;
   readonly resolveRef: (refId: string) => LinkAnswer;
   readonly reportLost: (refId: string, reason: string) => void;
+  readonly reportUnsupported: (nodeType: string) => void;
 }
 
 const STOPPING_STATUSES: readonly number[] = [401, 429, 503];
@@ -138,10 +140,6 @@ export async function importMarkdownExport(
       if (!rowById.has(row.id)) rowById.set(row.id, { database, row });
     }
   }
-  const parentOf = new Map<string, string | null>();
-  for (const page of plan.pages) parentOf.set(page.id, page.parentId);
-  for (const database of plan.databases) parentOf.set(database.id, database.parentId);
-
   const referenceIds = new Set<string>([
     ...pageById.keys(),
     ...databaseById.keys(),
@@ -173,19 +171,10 @@ export async function importMarkdownExport(
     if (stopsImport(error)) stopped = true;
   };
 
-  /** The nearest created page (or page of a row) at or above `planParentId`, or `null`. */
-  const placeOf = (planParentId: string | null): string | null => {
-    let current = planParentId;
-    while (current !== null) {
-      const found = createdPageIds.get(current);
-      if (found !== undefined) return found;
-      current = parentOf.get(current) ?? null;
-    }
-    return null;
-  };
   const parentFor = (id: string, planParentId: string | null): string | null => {
-    const place = placeOf(planParentId);
-    if (planParentId !== null && createdPageIds.get(planParentId) === undefined) {
+    if (planParentId === null) return null;
+    const place = createdPageIds.get(planParentId) ?? null;
+    if (place === null) {
       losses.push({
         id,
         step: 'create',
@@ -250,13 +239,8 @@ export async function importMarkdownExport(
       }
       if (databaseId === undefined) continue;
 
-      // `createDatabase` creates the title column from `titleColumn`, so `addProperty` gets the rest.
       const usable = new Map<string, DatabaseColumnType>();
-      for (const [index, column] of columns.entries()) {
-        if (index === 0) {
-          usable.set(column.name, column.type);
-          continue;
-        }
+      for (const column of columns) {
         if (stopped || aborted()) break;
         try {
           await target.addProperty({ databaseId, name: column.name, type: column.type });
@@ -281,8 +265,12 @@ export async function importMarkdownExport(
     for (const column of entry.database.columns) {
       const type = usable.get(column.name);
       if (type === undefined || !Object.hasOwn(entry.row.values, column.name)) continue;
-      const raw: CsvValue | undefined = entry.row.values[column.name];
+      const raw: unknown = entry.row.values[column.name];
       if (raw === undefined) continue;
+      if (raw === null) {
+        values.set(column.name, null);
+        continue;
+      }
       const converted = convertValue(type, raw);
       values.set(column.name, converted.value);
       if (converted.reason !== null) {
@@ -341,6 +329,18 @@ export async function importMarkdownExport(
             kind: 'left_out',
             part: refId,
             reason,
+          });
+        },
+        reportUnsupported: (nodeType) => {
+          const key = `block:${nodeType}`;
+          if (reported.has(key)) return;
+          reported.add(key);
+          losses.push({
+            id: item.ownerId,
+            step: 'contents',
+            kind: 'simplified',
+            part: nodeType,
+            reason: 'no_editor_node',
           });
         },
       };
@@ -451,7 +451,7 @@ function normalizedText(input: NotionPropertyInput): string | null {
   return result.ok && typeof result.value === 'string' ? result.value : null;
 }
 
-function convertValue(type: DatabaseColumnType, raw: CsvValue): ValueConversion {
+function convertValue(type: DatabaseColumnType, raw: unknown): ValueConversion {
   const fallback = (reason: string): ValueConversion => ({ value: textOfValue(raw), reason });
   switch (type) {
     case 'title': {
@@ -555,7 +555,11 @@ function marksOf(node: EditorNode, context: LinkContext): { readonly marks?: Imp
       const exported = exportReferenceId(href);
       const refId = exported !== null ? exported : context.referenceIds.has(href) ? href : null;
       if (refId === null) {
-        marks.push({ type: 'link', attrs: { href } });
+        if (isSafeLink(href)) {
+          marks.push({ type: 'link', attrs: { href } });
+        } else {
+          context.reportLost(href, 'link_not_allowed');
+        }
         continue;
       }
       const { url, reason } = context.resolveRef(refId);
@@ -586,6 +590,17 @@ function marksOf(node: EditorNode, context: LinkContext): { readonly marks?: Imp
 
 function toInline(node: EditorNode, context: LinkContext): EditorInline {
   if (node.type === 'hardBreak') return { type: 'hardBreak' };
+  if (node.type === 'mention') {
+    return {
+      type: 'mention',
+      attrs: {
+        id: nullableAttr(node.attrs, 'id'),
+        kind: nullableAttr(node.attrs, 'kind'),
+        label: stringAttr(node.attrs, 'label') ?? node.text ?? null,
+      },
+    };
+  }
+  if (node.type !== 'text') context.reportUnsupported(node.type);
   return {
     type: 'text',
     text: node.text ?? plainTextOf(node),
@@ -628,6 +643,7 @@ function inlineList(
   const out: EditorInline[] = [];
   for (const node of nodes ?? []) {
     const inline = toInline(node, context);
+    if (inline.type === 'text' && inline.text === '') continue;
     const last = out.at(-1);
     if (
       inline.type === 'text' &&
@@ -749,6 +765,14 @@ function toBlock(node: EditorNode, context: LinkContext): ImportEditorNode {
       return { type: 'columns', content: (node.content ?? []).map((n) => toColumn(n, context)) };
     case 'column':
       return { type: 'columns', content: [toColumn(node, context)] };
+    case 'syncedBlock': {
+      const content = blockList(node.content, context);
+      return {
+        type: 'syncedBlock',
+        attrs: { sourceId: nullableAttr(node.attrs, 'sourceId') },
+        content: content.length === 0 ? [{ type: 'paragraph' }] : content,
+      };
+    }
     case 'image':
       return {
         type: 'image',
@@ -779,6 +803,33 @@ function toBlock(node: EditorNode, context: LinkContext): ImportEditorNode {
     case 'horizontalRule':
       return { type: 'horizontalRule' };
     default:
-      return { type: 'paragraph', content: [{ type: 'text', text: plainTextOf(node) }] };
+      return unsupportedPlaceholder(node, context);
   }
+}
+
+function describeAttr(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (value === null || typeof value === 'object') {
+    try {
+      return JSON.stringify(value) ?? '';
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function unsupportedPlaceholder(node: EditorNode, context: LinkContext): ImportEditorNode {
+  context.reportUnsupported(node.type);
+  const attributes = Object.keys(node.attrs ?? {})
+    .sort()
+    .flatMap((key) => {
+      const text = describeAttr(node.attrs?.[key]);
+      return text === '' ? [] : [`${key}=${text}`];
+    });
+  const prefix = [`[${node.type}]`, ...attributes].join(' ');
+  const text = plainTextOf(node);
+  const label = cleanText(text === '' ? prefix : `${prefix} ${text}`);
+  return { type: 'paragraph', content: [{ type: 'text', text: label }] };
 }
