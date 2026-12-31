@@ -18,8 +18,19 @@ export type {
   ThreadListDto,
   ThreadWithCommentsDto,
 } from './comments.js';
+export {
+  MAX_BULK_MOVE_PAGES,
+  executeBulkMove,
+  normalizeBulkMoveIds,
+  normalizeBulkMoveParent,
+  parseBulkMoveBody,
+  planBulkMove,
+  type BulkMovePlan,
+} from './bulk-move.js';
 export type {
   AddWorkspaceMemberResult,
+  BulkMovePagesInput,
+  BulkMovePagesResult,
   CreatePageInput,
   CreateWorkspaceInput,
   DuplicatePageOptions,

@@ -12,6 +12,7 @@ import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import {
   createApiServer,
+  createInMemoryWorkspacePageStore,
   createPostgresPageUpdatesStore,
   createPostgresSyntheticImportService,
   createPostgresWorkspacePageStore,
@@ -28,6 +29,11 @@ import {
   type DupCall,
   type DupUsers,
 } from '../test/page-duplicate-cases.ts';
+import {
+  bulkMoveHttpCases,
+  type BulkMoveCaseEnv,
+  type BulkMoveCaseReply,
+} from '../test/bulk-move-cases.ts';
 
 const ALICE_UUID = 'fb197f7b-e3bd-8f8a-a050-9efd778686b4';
 const CORS_ORIGIN = 'http://web.local.test';
@@ -2836,3 +2842,275 @@ test(
     }
   },
 );
+
+test('bulk move pages over Postgres RLS and in-memory store', { timeout: 300_000 }, async (t) => {
+  const baseAppUrl = requireEnv('DATABASE_URL');
+  const baseAdminUrl = requireEnv('DATABASE_ADMIN_URL');
+  const testDb = `notnote_api_bulk_it_${randomBytes(6).toString('hex')}`;
+  const maintenancePool = new Pool({ connectionString: baseAdminUrl, max: 1 });
+  const adminPool = new Pool({ connectionString: withDatabaseName(baseAdminUrl, testDb), max: 4 });
+  const appPool = new Pool({ connectionString: withDatabaseName(baseAppUrl, testDb), max: 30 });
+  const poolErrors: Error[] = [];
+  for (const p of [maintenancePool, adminPool, appPool])
+    p.on('error', (err: Error) => poolErrors.push(err));
+  let createdDb = false;
+  let server: Server | undefined;
+
+  const makeCall =
+    (origin: string): BulkMoveCaseEnv['call'] =>
+    async (user, method, path, body, rawBody) => {
+      const payload =
+        rawBody !== undefined ? rawBody : body === undefined ? undefined : JSON.stringify(body);
+      const res = await fetch(`${origin}${path}`, {
+        method,
+        headers: {
+          ...(user === null ? {} : { authorization: `Bearer stub:${user}` }),
+          ...(payload === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        ...(payload === undefined ? {} : { body: payload }),
+      });
+      const text = await res.text();
+      return {
+        status: res.status,
+        json: text === '' ? null : (JSON.parse(text) as unknown),
+        allow: res.headers.get('allow'),
+      };
+    };
+
+  try {
+    await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+    createdDb = true;
+    const applied = await applyMigrations(adminPool);
+    assert.ok(applied.includes('0001'), '0001 schema migration applied');
+
+    const pgStore = createPostgresWorkspacePageStore({ pool: appPool, adminPool });
+    server = createApiServer({ store: pgStore });
+    const call = makeCall(await listenOnLoopback(server));
+
+    const pgEnv: BulkMoveCaseEnv = {
+      freshUser: () => randomUUID(),
+      createWorkspace: async (memberIds) => {
+        for (const uid of memberIds) {
+          await adminPool.query(
+            'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING',
+            [uid, `stub:${uid}`, `Bulk ${uid.slice(0, 8)}`],
+          );
+        }
+        const ws = randomUUID();
+        const slug = `bulk-${ws.slice(0, 8)}-${randomBytes(2).toString('hex')}`;
+        await seedWorkspace(adminPool, ws, 'Bulk WS', slug, memberIds);
+        return ws;
+      },
+      createPage: (userId, ws, input) => pgStore.createPage(userId, ws, input),
+      trash: (userId, pageId) => pgStore.trashPage!(userId, pageId),
+      grant: async (actorId, ws, pageId, targetId, level) => {
+        await pgStore.putPageGrant!(actorId, ws, pageId, targetId, level);
+      },
+      listPages: (userId, ws) => pgStore.listPages(userId, ws),
+      call,
+    };
+
+    await t.test('shared bulk-move HTTP cases on Postgres store over RLS', async (t2) => {
+      for (const [name, run] of bulkMoveHttpCases) await t2.test(name, () => run(pgEnv));
+    });
+
+    await t.test('in-memory and Postgres store bulkMovePages agree directly', async () => {
+      const owner = randomUUID();
+      const wsId = randomUUID();
+      const destId = randomUUID();
+      const aId = randomUUID();
+      const seedPages = [
+        { id: destId, workspaceId: wsId, title: 'D', kind: 'page' as const },
+        { id: aId, workspaceId: wsId, title: 'A', kind: 'page' as const },
+      ];
+      const memStore = createInMemoryWorkspacePageStore({
+        workspaces: [
+          {
+            id: wsId,
+            name: 'Mem',
+            slug: `m-${randomBytes(4).toString('hex')}`,
+            memberIds: [owner],
+          },
+        ],
+        pages: seedPages,
+      });
+      const pgWs = await pgEnv.createWorkspace([owner]);
+      const pgDest = await pgStore.createPage(owner, pgWs, { title: 'D' });
+      const pgA = await pgStore.createPage(owner, pgWs, { title: 'A' });
+
+      const memFirst = await memStore.bulkMovePages!(owner, wsId, {
+        pageIds: [aId, aId],
+        parentId: destId,
+      });
+      const pgFirst = await pgStore.bulkMovePages!(owner, pgWs, {
+        pageIds: [pgA.id, pgA.id],
+        parentId: pgDest.id,
+      });
+      assert.deepEqual(memFirst, { moved: [aId], skipped: 0 });
+      assert.deepEqual(pgFirst, { moved: [pgA.id], skipped: 0 });
+      const memRepeat = await memStore.bulkMovePages!(owner, wsId, {
+        pageIds: [aId],
+        parentId: destId,
+      });
+      const pgRepeat = await pgStore.bulkMovePages!(owner, pgWs, {
+        pageIds: [pgA.id],
+        parentId: pgDest.id,
+      });
+      assert.deepEqual(memRepeat, { moved: [], skipped: 1 });
+      assert.deepEqual(pgRepeat, memRepeat);
+    });
+
+    await t.test(
+      'each moved page runs store updatePage, bumps only its updated_at, and matches single-move closure and fields',
+      async () => {
+        const owner = randomUUID();
+        const ws = await pgEnv.createWorkspace([owner]);
+        const r1 = await pgStore.createPage(owner, ws, { title: 'R1' });
+        const dest = await pgStore.createPage(owner, ws, { title: 'Dest' });
+        const p1 = await pgStore.createPage(owner, ws, {
+          title: 'KeepTitle',
+          parentId: r1.id,
+          icon: '🌟',
+          cover: 'https://example.com/bulk.png',
+        });
+        const kid = await pgStore.createPage(owner, ws, { title: 'Kid', parentId: p1.id });
+        const p2 = await pgStore.createPage(owner, ws, { title: 'Two', parentId: r1.id });
+
+        const ids = [p1.id, p2.id, kid.id];
+        const readTimes = async () => {
+          const r = await adminPool.query<{ id: string; updated_at: Date }>(
+            'SELECT id, updated_at FROM pages WHERE workspace_id = $1 AND id = ANY($2::uuid[])',
+            [ws, ids],
+          );
+          return new Map(r.rows.map((row) => [row.id.toLowerCase(), row.updated_at.getTime()]));
+        };
+        const beforeTimes = await readTimes();
+        await new Promise((resolve) => setTimeout(resolve, 15));
+
+        const savedUpdate = pgStore.updatePage;
+        const updateArgs: unknown[] = [];
+        pgStore.updatePage = async (u, id, patch) => {
+          updateArgs.push([u, id, patch]);
+          return savedUpdate.call(pgStore, u, id, patch);
+        };
+        let reply: BulkMoveCaseReply;
+        try {
+          reply = await call(owner, 'POST', `/v1/workspaces/${ws}/pages/bulk-move`, {
+            pageIds: [p1.id, p2.id],
+            parentId: dest.id,
+          });
+        } finally {
+          pgStore.updatePage = savedUpdate;
+        }
+        assert.equal(reply.status, 200, JSON.stringify(reply.json));
+        assert.deepEqual(reply.json, { moved: [p1.id, p2.id], skipped: 0 });
+        assert.deepEqual(updateArgs, [
+          [owner, p1.id, { parentId: dest.id }],
+          [owner, p2.id, { parentId: dest.id }],
+        ]);
+
+        const afterTimes = await readTimes();
+        assert.ok(afterTimes.get(p1.id)! > beforeTimes.get(p1.id)!, 'p1 updated_at bumped');
+        assert.ok(afterTimes.get(p2.id)! > beforeTimes.get(p2.id)!, 'p2 updated_at bumped');
+        assert.equal(afterTimes.get(kid.id), beforeTimes.get(kid.id), 'child timestamp untouched');
+
+        const p1After = await adminPool.query(
+          'SELECT title, icon, cover, parent_id FROM pages WHERE workspace_id = $1 AND id = $2',
+          [ws, p1.id],
+        );
+        assert.deepEqual(p1After.rows[0], {
+          title: 'KeepTitle',
+          icon: '🌟',
+          cover: 'https://example.com/bulk.png',
+          parent_id: dest.id,
+        });
+        const p1Anc = await adminPool.query(
+          'SELECT ancestor_id, depth FROM page_ancestors WHERE workspace_id = $1 AND page_id = $2 ORDER BY depth',
+          [ws, p1.id],
+        );
+        assert.deepEqual(p1Anc.rows, [{ ancestor_id: dest.id, depth: 1 }]);
+        const kidAnc = await adminPool.query(
+          'SELECT ancestor_id, depth FROM page_ancestors WHERE workspace_id = $1 AND page_id = $2 ORDER BY depth',
+          [ws, kid.id],
+        );
+        assert.deepEqual(kidAnc.rows, [
+          { ancestor_id: p1.id, depth: 1 },
+          { ancestor_id: dest.id, depth: 2 },
+        ]);
+        const closure = await auditWorkspaceClosure(appPool, ws);
+        assert.ok(closure.isConsistent, JSON.stringify(closure));
+      },
+    );
+
+    await t.test(
+      'concurrent overlapping bulk moves and single moves never deadlock and closure stays exact',
+      async () => {
+        const owner = randomUUID();
+        const ws = await pgEnv.createWorkspace([owner]);
+        const t1 = await pgStore.createPage(owner, ws, { title: 'T1' });
+        const t2 = await pgStore.createPage(owner, ws, { title: 'T2' });
+        const leaves: string[] = [];
+        for (let i = 0; i < 20; i += 1) {
+          const parentId = i === 1 ? leaves[0]! : i === 6 ? leaves[5]! : null;
+          const p = await pgStore.createPage(owner, ws, {
+            title: `Leaf${i}`,
+            parentId,
+          });
+          leaves.push(p.id);
+        }
+
+        const tasks: Promise<{ status: number; json: unknown }>[] = [];
+        const targets = [t1.id, t2.id, null];
+        for (let k = 0; k < 16; k += 1) {
+          const pageIds = [0, 1, 2, 3, 4, 5].map((j) => leaves[(k * 3 + j) % leaves.length]!);
+          const uniqueCount = new Set(pageIds).size;
+          tasks.push(
+            call(owner, 'POST', `/v1/workspaces/${ws}/pages/bulk-move`, {
+              pageIds,
+              parentId: targets[k % targets.length],
+            }).then((r) => {
+              if (r.status === 200) {
+                const body = r.json as { moved: string[]; skipped: number };
+                assert.equal(body.moved.length + body['skipped'], uniqueCount);
+              }
+              return { status: r.status, json: r.json };
+            }),
+          );
+        }
+        for (let k = 0; k < 4; k += 1) {
+          tasks.push(
+            call(owner, 'PATCH', `/v1/pages/${leaves[(k * 5 + 2) % leaves.length]}`, {
+              parentId: k % 2 === 0 ? t1.id : t2.id,
+            }).then((r) => ({ status: r.status, json: r.json })),
+          );
+        }
+        const settled = await Promise.all(tasks);
+        for (const r of settled) assert.equal(r.status, 200, JSON.stringify(r.json));
+
+        const all = await adminPool.query<{ id: string; parent_id: string | null }>(
+          'SELECT id, parent_id FROM pages WHERE workspace_id = $1',
+          [ws],
+        );
+        const parents = new Map(
+          all.rows.map((row) => [
+            row.id.toLowerCase(),
+            row.parent_id === null ? null : row.parent_id.toLowerCase(),
+          ]),
+        );
+        assertGraphAcyclic(parents, 'concurrent bulk moves');
+        const closure = await auditWorkspaceClosure(appPool, ws);
+        assert.ok(closure.isConsistent, JSON.stringify(closure));
+      },
+    );
+
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    if (server !== undefined) await closeHttpServer(server);
+    await appPool.end();
+    await adminPool.end();
+    if (createdDb) {
+      await maintenancePool.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+    }
+    await maintenancePool.end();
+  }
+});

@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { withWorkspaceTransaction } from '@notnote/db-engine';
 import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
+import {
+  executeBulkMove,
+  normalizeBulkMoveIds,
+  normalizeBulkMoveParent,
+  planBulkMove,
+} from './bulk-move.js';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -47,6 +53,8 @@ import {
   isValidWorkspaceInput,
   sortByCreatedThenId,
   type AddWorkspaceMemberResult,
+  type BulkMovePagesInput,
+  type BulkMovePagesResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
   type DuplicatePageOptions,
@@ -260,7 +268,7 @@ export function createPostgresWorkspacePageStore(
     return [...candidates].sort();
   }
 
-  return {
+  const store: WorkspacePageStore = {
     ...createPostgresPageFavorites(pool, options.enforcePageGrants),
     ...createPostgresPageTrash(pool, findPageWorkspaceCandidates),
     comments: { ...createPostgresComments(pool), ...createPostgresInbox(pool) },
@@ -819,6 +827,41 @@ export function createPostgresWorkspacePageStore(
       throw new NotNoteError('page_not_found', 'Page not found');
     },
 
+    async bulkMovePages(
+      userId: string,
+      workspaceId: string,
+      input: BulkMovePagesInput,
+    ): Promise<BulkMovePagesResult> {
+      const ws = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const pageIds = normalizeBulkMoveIds(input?.pageIds);
+      const parentId = normalizeBulkMoveParent(input?.parentId);
+      const snapshot = await withWorkspaceTransaction(pool, ws, async (client) => {
+        if (!(await hasMembership(client, ws, userId))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        // Same workspace lock order as single moves; the plain SELECTs below hold no page row locks.
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const readable = await listVisible(client, ws, userId);
+        const live = await client.query<PageRow>(ALL_PAGES_SQL, [ws]);
+        const allParents = await loadPageTree(client, ws);
+        return {
+          liveParents: parentMapOf(live.rows),
+          allParents,
+          readableIds: new Set(readable.map((row) => row.id.toLowerCase())),
+        };
+      });
+      const plan = planBulkMove(
+        pageIds,
+        parentId,
+        snapshot.allParents,
+        snapshot.liveParents,
+        snapshot.readableIds,
+      );
+      return executeBulkMove(plan, pageIds.length, (id) =>
+        store.updatePage(userId, id, { parentId }),
+      );
+    },
+
     async deletePage(userId: string, pageId: string): Promise<void> {
       const normalizedPageId = requireUuid(pageId, 'invalid_page_id', 'Page ID');
       const candidates = await findPageWorkspaceCandidates(normalizedPageId);
@@ -944,4 +987,5 @@ export function createPostgresWorkspacePageStore(
       });
     },
   };
+  return store;
 }

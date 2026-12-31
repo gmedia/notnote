@@ -3,6 +3,7 @@ import { isIPv6 } from 'node:net';
 import { NotNoteError } from '@notnote/shared';
 import { Pool } from 'pg';
 import { parseStubSubject, resolveStubUserId } from './auth.js';
+import { parseBulkMoveBody } from './bulk-move.js';
 import { limitBodyTime } from './body-time-limit.js';
 import {
   BulkItemError,
@@ -147,6 +148,7 @@ type RouteShape =
   | 'workspaceDetail'
   | 'workspaceMembers'
   | 'workspacePages'
+  | 'workspaceBulkMovePages'
   | 'search'
   | 'pageUpdates'
   | 'pageDuplicate'
@@ -364,6 +366,15 @@ function matchRoute(pathname: string): MatchedRoute | null {
       param: membersMatch[1],
       allow: 'GET, POST',
       methods: ['GET', 'POST'],
+    };
+  }
+  const bulkMovePagesMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/bulk-move$/.exec(pathname);
+  if (bulkMovePagesMatch?.[1] !== undefined) {
+    return {
+      shape: 'workspaceBulkMovePages',
+      param: bulkMovePagesMatch[1],
+      allow: 'POST',
+      methods: ['POST'],
     };
   }
   const pagesMatch = /^\/v1\/workspaces\/([^/]+)\/pages$/.exec(pathname);
@@ -1292,6 +1303,19 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         const body = await readJsonObject(request);
         const created = await store.createPage(userId, workspaceId, parseCreatePageBody(body));
         sendJson(response, 201, created);
+        return;
+      }
+
+      if (route.shape === 'workspaceBulkMovePages') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const body = await readJsonObject(request);
+        const input = parseBulkMoveBody(body);
+        const bulkMovePages = store.bulkMovePages;
+        if (bulkMovePages === undefined) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const result = await bulkMovePages.call(store, userId, workspaceId, input);
+        sendJson(response, 200, result);
         return;
       }
 

@@ -6,6 +6,12 @@ import {
   validateAddMemberUserId,
   validateRenameWorkspaceName,
 } from './database-rows.js';
+import {
+  executeBulkMove,
+  normalizeBulkMoveIds,
+  normalizeBulkMoveParent,
+  planBulkMove,
+} from './bulk-move.js';
 import { createInMemoryComments } from './in-memory-comments.js';
 import {
   createInMemoryPageFavorites,
@@ -37,6 +43,8 @@ import {
   isValidWorkspaceInput,
   sortByCreatedThenId,
   type AddWorkspaceMemberResult,
+  type BulkMovePagesInput,
+  type BulkMovePagesResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
   type DuplicatePageOptions,
@@ -317,7 +325,7 @@ export function createInMemoryWorkspacePageStore(
     removePage,
   });
 
-  return {
+  const store: WorkspacePageStore = {
     ...favoriteMethods,
     ...trashMethods,
     comments,
@@ -707,6 +715,27 @@ export function createInMemoryWorkspacePageStore(
       return isParentHidden(grants, chain, userId.toLowerCase()) ? { ...dto, parentId: null } : dto;
     },
 
+    async bulkMovePages(
+      userId: string,
+      workspaceId: string,
+      input: BulkMovePagesInput,
+    ): Promise<BulkMovePagesResult> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      const ws = workspaceId.toLowerCase();
+      const pageIds = normalizeBulkMoveIds(input?.pageIds);
+      const parentId = normalizeBulkMoveParent(input?.parentId);
+      requireMembership(userId, ws);
+      const allParents = parentMap(ws, () => true);
+      const liveParents = workspaceParentMap(ws);
+      const readableIds = visiblePageIds(grantsForWorkspace(ws), liveParents, userId.toLowerCase());
+      const plan = planBulkMove(pageIds, parentId, allParents, liveParents, readableIds);
+      return executeBulkMove(plan, pageIds.length, (id) =>
+        store.updatePage(userId, id, { parentId }),
+      );
+    },
+
     async deletePage(userId: string, pageId: string): Promise<void> {
       if (!isUuid(pageId)) {
         throw new NotNoteError('invalid_page_id', 'Page ID must be a valid UUID');
@@ -797,4 +826,5 @@ export function createInMemoryWorkspacePageStore(
       }
     },
   };
+  return store;
 }
