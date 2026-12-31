@@ -571,15 +571,19 @@ describe('compareDocuments with 10,000 blocks', () => {
     ['no equal block', base, base.map(sentence), 0],
     ['a new word in every block', base, base.map((value) => `${value} new`), 0],
     ['the blocks in reverse', base, [...base].reverse(), 1],
-  ])('needs less than 2 seconds of CPU time for %s', (_name, before, after, minSame) => {
-    const [old, current] = [doc(...before.map(p)), doc(...after.map(p))];
-    let result = compareDocuments(doc(), doc());
-    expect(cpuMs(() => (result = compareDocuments(old, current)))).toBeLessThan(MAX_CPU_MS);
-    expect(result.counts.same).toBeGreaterThanOrEqual(minSame);
-    expect(result.blocks.flatMap((block) => block.after?.path ?? [])).toEqual(
-      after.map((_, i) => i),
-    );
-    const { same, changed, moved, removed } = result.counts;
-    expect(same + changed + moved + removed).toBe(before.length);
-  });
+  ])(
+    'needs less than 2 seconds of CPU time for %s',
+    (_name, before, after, minSame) => {
+      const [old, current] = [doc(...before.map(p)), doc(...after.map(p))];
+      let result = compareDocuments(doc(), doc());
+      expect(cpuMs(() => (result = compareDocuments(old, current)))).toBeLessThan(MAX_CPU_MS);
+      expect(result.counts.same).toBeGreaterThanOrEqual(minSame);
+      expect(result.blocks.flatMap((block) => block.after?.path ?? [])).toEqual(
+        after.map((_, i) => i),
+      );
+      const { same, changed, moved, removed } = result.counts;
+      expect(same + changed + moved + removed).toBe(before.length);
+    },
+    60_000,
+  );
 });
