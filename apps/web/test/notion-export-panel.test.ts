@@ -372,6 +372,72 @@ describe('ImportPanel Notion export section', () => {
     expect(query('[data-testid="notion-export-warnings-more"]').textContent).toBe('+ 6 more');
   });
 
+  it('uploads referenced zip attachments and shows Files uploaded in the summary', async () => {
+    const fake = fakeFetchRecorder();
+    const png = Uint8Array.from(
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+        'base64',
+      ),
+    );
+    const zip = buildZip([
+      { path: `Pics ${PAGE_A}.md`, data: '# Pics\n\n![cat](cat.png)\n' },
+      { path: 'cat.png', data: png },
+    ]);
+    const fileUploads: Array<{ path: string; name: string | null }> = [];
+    const fetchWithFiles: typeof fetch = async (input, init) => {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const url = new URL(raw, 'http://localhost');
+      if (url.pathname === '/v1/file-settings') {
+        return new Response(JSON.stringify({ uploads: true, maxBytes: 300_000 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (init?.method === 'POST' && /\/pages\/[^/]+\/files$/.test(url.pathname)) {
+        fileUploads.push({
+          path: url.pathname,
+          name: url.searchParams.get('name'),
+        });
+        const pageId = url.pathname.split('/')[5] ?? '';
+        return new Response(
+          JSON.stringify({
+            id: `stored-${fileUploads.length}`,
+            pageId,
+            name: url.searchParams.get('name') ?? 'file',
+            type: 'image/png',
+            size: png.byteLength,
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return fake.fetchImpl(input, init);
+    };
+
+    act(() => {
+      must(root).render(
+        h(ImportPanel, {
+          workspaceId: 'ws-1',
+          subject: 'alice',
+          onImported: () => {},
+          fetchImpl: fetchWithFiles,
+        }),
+      );
+    });
+    act(() =>
+      setFiles(query<HTMLInputElement>('[data-testid="notion-export-file-input"]'), [
+        new File([zip], 'pics.zip', { type: 'application/zip' }),
+      ]),
+    );
+    act(() => query<HTMLButtonElement>('[data-testid="notion-export-import-button"]').click());
+    await flushUntil(() => host?.querySelector('[data-testid="notion-export-summary"]') !== null);
+
+    expect(query('[data-testid="notion-export-files-uploaded"]').textContent).toBe('1');
+    expect(query('[data-testid="notion-export-files-skipped"]').textContent).toBe('0');
+    expect(host?.querySelector('[data-testid="notion-export-warnings"]')).toBeNull();
+    expect(fileUploads).toEqual([{ path: '/v1/workspaces/ws-1/pages/p-1/files', name: 'cat.png' }]);
+  });
+
   it('imports loose .md and .csv files and rejects mixed or unsupported picks before requests', async () => {
     const fake = fakeFetchRecorder();
     act(() => {

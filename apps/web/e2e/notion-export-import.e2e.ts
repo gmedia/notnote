@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test';
-import type { Locator, Page } from '@playwright/test';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
+import * as Y from 'yjs';
 import { cellIn, gridOf } from './database-cells.ts';
 import {
   closeDialog,
@@ -282,4 +284,197 @@ test('imports a Notion Markdown and CSV zip into pages, a database and rows with
     rowText.locator('a[href]').filter({ hasText: 'Other Page' }).first(),
     otherPageId,
   );
+});
+
+const ATT_GALLERY_ID = '33333333333333333333333333333333';
+const ATT_SECOND_ID = '44444444444444444444444444444444';
+const ATT_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+const ATT_PDF = Buffer.from(
+  '%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n',
+  'latin1',
+);
+const ATT_SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
+
+async function storedFileIdsByName(
+  request: APIRequestContext,
+  workspaceId: string,
+  pageId: string,
+  subject: string,
+): Promise<Map<string, string>> {
+  const auth = { authorization: `Bearer stub:${subject}` };
+  const response = await request.get(
+    `${apiOrigin}/v1/workspaces/${workspaceId}/pages/${pageId}/updates?limit=500`,
+    { headers: auth },
+  );
+  expect(response.status()).toBe(200);
+  const { updates } = (await response.json()) as { updates: { update: string }[] };
+  const doc = new Y.Doc();
+  for (const { update } of updates) Y.applyUpdate(doc, Buffer.from(update, 'base64'));
+  const xml = doc.getXmlFragment('content').toString();
+  doc.destroy();
+  return new Map(
+    [...xml.matchAll(/<(?:image|file) ([^>]*)>/g)].map(([, attributes = '']) => [
+      /name="([^"]*)"/.exec(attributes)?.[1] ?? '',
+      /fileId="([^"]*)"/.exec(attributes)?.[1] ?? '',
+    ]),
+  );
+}
+
+test('uploads zip image and file attachments to S3 and places them on their own pages', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(120_000);
+  const runId = randomBytes(4).toString('hex');
+  const subject = `notion-att-${runId}`;
+  const slug = `ws-notion-att-${runId}`;
+  const auth = { authorization: `Bearer stub:${subject}` };
+
+  const wsResponse = await request.post(`${apiOrigin}/v1/workspaces`, {
+    headers: auth,
+    data: { name: slug, slug },
+  });
+  expect(wsResponse.status()).toBe(201);
+  const { id: wsId } = (await wsResponse.json()) as { id: string };
+  workspacesToClean.push(wsId);
+
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'NotNote', exact: true })).toBeVisible();
+  await switchStubUser(page, subject);
+  await expect(workspaceOption(page, wsId)).toHaveCount(1);
+  await chooseWorkspace(page, wsId);
+  await expect(page.locator('[data-state="pages-loading"]')).toHaveCount(0);
+
+  await openSettings(page);
+  const exportSection = page.locator(
+    'section[aria-label="Import a Notion export (Markdown and CSV)"]',
+  );
+  await expect(exportSection).toBeVisible();
+  const zip = buildZip([
+    {
+      path: `Gallery ${ATT_GALLERY_ID}.md`,
+      data: [
+        '# Gallery',
+        '',
+        'Cat photo below:',
+        '',
+        '![cat](img/cat.png)',
+        '',
+        '[Manual PDF](docs/manual%20guide.pdf)',
+        '',
+        '![vector](img/logo.svg)',
+      ].join('\n'),
+    },
+    {
+      path: `Second ${ATT_SECOND_ID}.md`,
+      data: '# Second\n\n![cat on second](img/cat.png)\n',
+    },
+    { path: 'img/cat.png', method: 8, data: ATT_PNG },
+    { path: 'docs/manual guide.pdf', method: 8, data: ATT_PDF },
+    { path: 'img/logo.svg', method: 0, data: ATT_SVG },
+  ]);
+
+  await exportSection.getByTestId('notion-export-file-input').setInputFiles({
+    name: 'attachments-export.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from(zip),
+  });
+  await exportSection.getByTestId('notion-export-import-button').click();
+
+  const summary = page.getByTestId('notion-export-summary');
+  await expect(summary).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId('notion-export-error')).toHaveCount(0);
+  await expect(page.getByTestId('notion-export-status')).toHaveAttribute('data-state', 'done');
+  await expect(page.getByTestId('notion-export-pages-created')).toHaveText('2');
+  await expect(page.getByTestId('notion-export-files-uploaded')).toHaveText('4');
+  await expect(page.getByTestId('notion-export-files-skipped')).toHaveText('0');
+  await expect(page.getByTestId('notion-export-warnings')).toHaveCount(0);
+
+  await closeDialog(page);
+
+  const galleryItem = treeItem(page, 'Gallery');
+  await expect(galleryItem).toHaveCount(1, { timeout: 15_000 });
+  const galleryId = await pageIdOfTreeItem(galleryItem);
+  await galleryItem.locator('.nn-page-label').click();
+  await expect(galleryItem).toHaveAttribute('aria-selected', 'true');
+
+  const mainEditor = page.locator('section[aria-label="Page content"] .ProseMirror');
+  await expect(mainEditor).toBeVisible();
+  await expect(mainEditor).toContainText('Cat photo below:');
+
+  const catImage = mainEditor.locator('.nn-image img[alt="cat"]');
+  await expect(catImage).toHaveAttribute('src', /^blob:/);
+  await expect
+    .poll(() => catImage.evaluate((img) => (img as HTMLImageElement).naturalWidth))
+    .toBe(1);
+  await expect(mainEditor.locator('.nn-image')).toHaveCount(1);
+
+  const pdfBox = mainEditor.locator('.nn-file-box').filter({ hasText: 'manual guide.pdf' });
+  await expect(pdfBox).toHaveAttribute('data-state', 'stored');
+  const svgBox = mainEditor.locator('.nn-file-box').filter({ hasText: 'logo.svg' });
+  await expect(svgBox).toHaveAttribute('data-state', 'stored');
+
+  const downloadButton = mainEditor.getByRole('button', {
+    name: 'Download manual guide.pdf',
+    exact: true,
+  });
+  const [download] = await Promise.all([page.waitForEvent('download'), downloadButton.click()]);
+  expect(download.suggestedFilename()).toBe('manual guide.pdf');
+  const downloaded = await readFile(await download.path());
+  expect(downloaded.equals(ATT_PDF)).toBe(true);
+
+  const galleryFiles = await storedFileIdsByName(request, wsId, galleryId, subject);
+  const catFileId = galleryFiles.get('cat.png') ?? '';
+  const pdfFileId = galleryFiles.get('manual guide.pdf') ?? '';
+  const svgFileId = galleryFiles.get('logo.svg') ?? '';
+  expect(catFileId).not.toBe('');
+  expect(pdfFileId).not.toBe('');
+  expect(svgFileId).not.toBe('');
+
+  const filesBase = `${apiOrigin}/v1/workspaces/${wsId}/pages/${galleryId}/files`;
+  const catResponse = await request.get(`${filesBase}/${catFileId}`, { headers: auth });
+  expect(catResponse.status()).toBe(200);
+  expect(catResponse.headers()['content-type']).toBe('image/png');
+  expect((await catResponse.body()).equals(ATT_PNG)).toBe(true);
+
+  for (const [fileId, bytes] of [
+    [pdfFileId, ATT_PDF],
+    [svgFileId, ATT_SVG],
+  ] as const) {
+    const fileResponse = await request.get(`${filesBase}/${fileId}`, { headers: auth });
+    expect(fileResponse.status()).toBe(200);
+    expect(fileResponse.headers()['content-type']).toBe('application/octet-stream');
+    expect(fileResponse.headers()['content-disposition']).toMatch(/^attachment;/);
+    expect((await fileResponse.body()).equals(bytes)).toBe(true);
+  }
+
+  const secondItem = treeItem(page, 'Second');
+  await expect(secondItem).toHaveCount(1);
+  const secondId = await pageIdOfTreeItem(secondItem);
+  await secondItem.locator('.nn-page-label').click();
+  await expect(secondItem).toHaveAttribute('aria-selected', 'true');
+  const secondImage = mainEditor.locator('.nn-image img[alt="cat on second"]');
+  await expect(secondImage).toHaveAttribute('src', /^blob:/);
+  await expect
+    .poll(() => secondImage.evaluate((img) => (img as HTMLImageElement).naturalWidth))
+    .toBe(1);
+
+  const secondFiles = await storedFileIdsByName(request, wsId, secondId, subject);
+  const secondCatId = secondFiles.get('cat.png') ?? '';
+  expect(secondCatId).not.toBe('');
+  expect(secondCatId).not.toBe(catFileId);
+
+  const ownCopy = await request.get(
+    `${apiOrigin}/v1/workspaces/${wsId}/pages/${secondId}/files/${secondCatId}`,
+    { headers: auth },
+  );
+  expect(ownCopy.status()).toBe(200);
+  const crossPage = await request.get(
+    `${apiOrigin}/v1/workspaces/${wsId}/pages/${secondId}/files/${catFileId}`,
+    { headers: auth },
+  );
+  expect(crossPage.status()).toBe(404);
 });
