@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { withWorkspaceTransaction } from '@notnote/db-engine';
 import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
+import {
+  executeBulkMove,
+  normalizeBulkMoveIds,
+  normalizeBulkMoveParent,
+  planBulkMove,
+} from './bulk-move.js';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -47,6 +53,8 @@ import {
   isValidWorkspaceInput,
   sortByCreatedThenId,
   type AddWorkspaceMemberResult,
+  type BulkMovePagesInput,
+  type BulkMovePagesResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
   type DuplicatePageOptions,
@@ -54,6 +62,7 @@ import {
   type PageDto,
   type PageGrantDto,
   type UpdatePageInput,
+  type UpdatePageOptions,
   type WorkspaceDto,
   type WorkspaceMemberDto,
   type WorkspacePageStore,
@@ -260,7 +269,7 @@ export function createPostgresWorkspacePageStore(
     return [...candidates].sort();
   }
 
-  return {
+  const store: WorkspacePageStore = {
     ...createPostgresPageFavorites(pool, options.enforcePageGrants),
     ...createPostgresPageTrash(pool, findPageWorkspaceCandidates),
     comments: { ...createPostgresComments(pool), ...createPostgresInbox(pool) },
@@ -686,7 +695,12 @@ export function createPostgresWorkspacePageStore(
       }
     },
 
-    async updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto> {
+    async updatePage(
+      userId: string,
+      pageId: string,
+      patch: UpdatePageInput,
+      updateOptions?: UpdatePageOptions,
+    ): Promise<PageDto> {
       const normalizedPageId = requireUuid(pageId, 'invalid_page_id', 'Page ID');
       const hasTitle = patch?.title !== undefined;
       const hasParent = patch?.parentId !== undefined;
@@ -705,7 +719,11 @@ export function createPostgresWorkspacePageStore(
           const outcome = await withWorkspaceTransaction(
             pool,
             workspaceId,
-            async (client): Promise<{ found: false } | { found: true; value: PageDto }> => {
+            async (
+              client,
+            ): Promise<
+              { found: false } | { found: true; value: PageDto; parentChanged: boolean }
+            > => {
               if (!(await hasMembership(client, workspaceId, userId))) {
                 return { found: false };
               }
@@ -799,10 +817,15 @@ export function createPostgresWorkspacePageStore(
                 access !== undefined &&
                 nextParent === currentParent &&
                 isParentHidden(access.grantsByPageId, access.pageIdChain, userId);
-              return { found: true, value: parentHidden ? { ...value, parentId: null } : value };
+              return {
+                found: true,
+                parentChanged: nextParent !== currentParent,
+                value: parentHidden ? { ...value, parentId: null } : value,
+              };
             },
           );
           if (outcome.found) {
+            updateOptions?.onParentChanged?.(outcome.parentChanged);
             return outcome.value;
           }
         }
@@ -817,6 +840,52 @@ export function createPostgresWorkspacePageStore(
       }
 
       throw new NotNoteError('page_not_found', 'Page not found');
+    },
+
+    async bulkMovePages(
+      userId: string,
+      workspaceId: string,
+      input: BulkMovePagesInput,
+    ): Promise<BulkMovePagesResult> {
+      const ws = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const pageIds = normalizeBulkMoveIds(input?.pageIds);
+      const parentId = normalizeBulkMoveParent(input?.parentId);
+      const snapshot = await withWorkspaceTransaction(pool, ws, async (client) => {
+        if (!(await hasMembership(client, ws, userId))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        // Same workspace lock order as single moves; the plain SELECTs below hold no page row locks.
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const readable = await listVisible(client, ws, userId);
+        const live = await client.query<PageRow>(ALL_PAGES_SQL, [ws]);
+        const allParents = await loadPageTree(client, ws);
+        return {
+          liveParents: parentMapOf(live.rows),
+          allParents,
+          readableIds: new Set(readable.map((row) => row.id.toLowerCase())),
+        };
+      });
+      const plan = planBulkMove(
+        pageIds,
+        parentId,
+        snapshot.allParents,
+        snapshot.liveParents,
+        snapshot.readableIds,
+      );
+      return executeBulkMove(plan, pageIds.length, async (id) => {
+        let parentChanged = true;
+        await store.updatePage(
+          userId,
+          id,
+          { parentId },
+          {
+            onParentChanged: (changed) => {
+              parentChanged = changed;
+            },
+          },
+        );
+        return parentChanged;
+      });
     },
 
     async deletePage(userId: string, pageId: string): Promise<void> {
@@ -944,4 +1013,5 @@ export function createPostgresWorkspacePageStore(
       });
     },
   };
+  return store;
 }

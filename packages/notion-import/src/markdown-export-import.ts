@@ -241,6 +241,8 @@ export async function importMarkdownExport(
       if (databaseId === undefined) continue;
 
       const usable = new Map<string, DatabaseColumnType>();
+      const titleColumn = columns[0];
+      if (titleColumn !== undefined) usable.set(titleColumn.name, 'title');
       for (const column of columns) {
         if (stopped || aborted()) break;
         try {
@@ -264,10 +266,20 @@ export async function importMarkdownExport(
     const usable = usableColumns.get(entry.database.id) ?? new Map<string, DatabaseColumnType>();
     const values = new Map<string, PagePropertyValue | null>();
     for (const column of entry.database.columns) {
-      const type = usable.get(column.name);
-      if (type === undefined || !Object.hasOwn(entry.row.values, column.name)) continue;
+      if (!Object.hasOwn(entry.row.values, column.name)) continue;
       const raw: unknown = entry.row.values[column.name];
       if (raw === undefined) continue;
+      const type = usable.get(column.name);
+      if (type === undefined) {
+        losses.push({
+          id: entry.row.id,
+          step: 'rows',
+          kind: 'left_out',
+          part: column.name,
+          reason: 'column_unavailable',
+        });
+        continue;
+      }
       if (raw === null) {
         values.set(column.name, null);
         continue;
@@ -450,7 +462,7 @@ function isCleanLabel(value: unknown): value is string {
 }
 
 function cleanText(value: string): string {
-  return value.replaceAll(UNSAFE_TEXT_CHARS, '').slice(0, MAX_TEXT_LENGTH);
+  return value.slice(0, MAX_TEXT_LENGTH).replaceAll(UNSAFE_TEXT_CHARS, '');
 }
 
 function textOfValue(raw: unknown): string {

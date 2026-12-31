@@ -55,6 +55,16 @@ export interface EmptyTrashResult {
   readonly skipped: number;
 }
 
+export interface BulkMovePagesInput {
+  readonly pageIds: readonly string[];
+  readonly parentId: string | null;
+}
+
+export interface BulkMovePagesResult {
+  readonly moved: readonly string[];
+  readonly skipped: number;
+}
+
 export interface CreateWorkspaceInput {
   readonly name: string;
   readonly slug: string;
@@ -72,6 +82,15 @@ export interface UpdatePageInput {
   readonly parentId?: string | null;
   readonly icon?: string | null;
   readonly cover?: string | null;
+}
+
+export interface UpdatePageOptions {
+  /**
+   * Called once before a successful return with whether this `updatePage` changed `parentId`,
+   * decided atomically inside the update under its lock. Lets `bulkMovePages` tell a concurrent
+   * same-parent no-op (whose `updatePage` still resolves) apart from a real move.
+   */
+  readonly onParentChanged?: (parentChanged: boolean) => void;
 }
 
 export interface DuplicatePageOptions {
@@ -144,7 +163,26 @@ export interface WorkspacePageStore {
     pageId: string,
     options: DuplicatePageOptions,
   ): Promise<PageCopyBatch>;
-  updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto>;
+  updatePage(
+    userId: string,
+    pageId: string,
+    patch: UpdatePageInput,
+    options?: UpdatePageOptions,
+  ): Promise<PageDto>;
+  /**
+   * Moves each listed page that the caller may move under `parentId` (or to the root when null).
+   * `moved` lists only pages this call changed to `parentId`, in deduplicated request order; every
+   * other unique listed ID is counted once in `skipped`, including pages already at `parentId` (also
+   * when an overlapping call moved them there between snapshot and this call's update), so repeating
+   * the same call gives `moved: []`. Target `parentId` that is missing gives `invalid_parent` and a
+   * live `parentId` outside the caller's readable pages gives `forbidden`; a trashed `parentId` skips
+   * every page instead of failing.
+   */
+  bulkMovePages?(
+    userId: string,
+    workspaceId: string,
+    input: BulkMovePagesInput,
+  ): Promise<BulkMovePagesResult>;
   /** Deletes a page without children that is not in the trash. */
   deletePage(userId: string, pageId: string): Promise<void>;
   trashPage?(userId: string, pageId: string): Promise<void>;

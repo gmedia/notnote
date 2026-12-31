@@ -38,7 +38,7 @@ interface FakeRow {
 }
 
 /** A recording `ImportTarget` that honours the interface's idempotency by `key` and column name. */
-function createFakeTarget(options: { readonly createOnlyRows?: boolean } = {}) {
+function createFakeTarget() {
   const pages = new Map<string, FakePage>();
   const pageIdByKey = new Map<string, string>();
   const databases = new Map<string, FakeDatabase>();
@@ -131,7 +131,7 @@ function createFakeTarget(options: { readonly createOnlyRows?: boolean } = {}) {
       const existingId = rowIdByKey.get(input.key);
       const existing = existingId === undefined ? undefined : rows.get(existingId);
       if (existing !== undefined) {
-        if (options.createOnlyRows !== true) existing.values = new Map(input.values);
+        existing.values = new Map(input.values);
         return { id: existing.id, pageId: existing.pageId };
       }
       const id = `row-${newRows + 1}`;
@@ -647,6 +647,15 @@ describe('importMarkdownExport', () => {
       Name: 'One',
       Done: true,
     });
+    expect(first.losses).toEqual([
+      {
+        id: failedRow.id,
+        step: 'rows',
+        kind: 'left_out',
+        part: 'Points',
+        reason: 'column_unavailable',
+      },
+    ]);
 
     const secondFake = createFakeTarget();
     secondFake.hooks.before = (method, subject) => {
@@ -1254,13 +1263,52 @@ describe('importMarkdownExport', () => {
     });
   });
 
-  it('recovers from an addProperty failure on a create-only target without updateRow or duplicate rows', async () => {
+  it('keeps row titles when the title column addProperty fails non-stoppingly', async () => {
     const plan = planMarkdownExport([file(`Db ${DB}.csv`, 'Name,Points', 'One,5', 'Two,7')]);
     const database = singleDatabase(plan);
     const [firstRow, secondRow] = database.rows;
     if (firstRow === undefined || secondRow === undefined) throw new Error('Expected two rows');
 
-    const fake = createFakeTarget({ createOnlyRows: true });
+    const fake = createFakeTarget();
+    fake.hooks.before = (method, subject) => {
+      if (method === 'addProperty' && subject.endsWith(':Name')) {
+        throw new Error('title addProperty refused');
+      }
+    };
+    const result = await importMarkdownExport(plan, fake.target);
+
+    expect(result.createdDatabases).toBe(1);
+    expect(result.createdRows).toBe(2);
+    expect(result.failures).toEqual([
+      {
+        id: DB,
+        step: 'columns',
+        kind: 'failed',
+        part: 'Name',
+        reason: 'title addProperty refused',
+      },
+    ]);
+    expect(result.losses).toEqual([]);
+    expect(fake.databaseByKey(DB).columns.get('Name')).toBe('title');
+    expect(fake.rowByKey(firstRow.id).values.get('Name')).toBe('One');
+    expect(fake.rowByKey(secondRow.id).values.get('Name')).toBe('Two');
+    expect(Object.fromEntries(fake.rowByKey(firstRow.id).values)).toEqual({
+      Name: 'One',
+      Points: 5,
+    });
+    expect(Object.fromEntries(fake.rowByKey(secondRow.id).values)).toEqual({
+      Name: 'Two',
+      Points: 7,
+    });
+  });
+
+  it('recovers from an addProperty failure through idempotent addRow applying values without updateRow or duplicate rows', async () => {
+    const plan = planMarkdownExport([file(`Db ${DB}.csv`, 'Name,Points', 'One,5', 'Two,7')]);
+    const database = singleDatabase(plan);
+    const [firstRow, secondRow] = database.rows;
+    if (firstRow === undefined || secondRow === undefined) throw new Error('Expected two rows');
+
+    const fake = createFakeTarget();
     let failPoints = true;
     fake.hooks.before = (method, subject) => {
       if (failPoints && method === 'addProperty' && subject.endsWith(':Points')) {
@@ -1277,6 +1325,22 @@ describe('importMarkdownExport', () => {
         kind: 'failed',
         part: 'Points',
         reason: 'Points column unavailable',
+      },
+    ]);
+    expect(first.losses).toEqual([
+      {
+        id: firstRow.id,
+        step: 'rows',
+        kind: 'left_out',
+        part: 'Points',
+        reason: 'column_unavailable',
+      },
+      {
+        id: secondRow.id,
+        step: 'rows',
+        kind: 'left_out',
+        part: 'Points',
+        reason: 'column_unavailable',
       },
     ]);
     expect(Object.fromEntries(fake.rowByKey(firstRow.id).values)).toEqual({ Name: 'One' });
@@ -1300,7 +1364,118 @@ describe('importMarkdownExport', () => {
       { Name: 'One', Points: 5 },
       { Name: 'Two', Points: 7 },
     ]);
-    expect(Object.fromEntries(fake.rowByKey(firstRow.id).values)).toEqual({ Name: 'One' });
-    expect(Object.fromEntries(fake.rowByKey(secondRow.id).values)).toEqual({ Name: 'Two' });
+    expect(Object.fromEntries(fake.rowByKey(firstRow.id).values)).toEqual({
+      Name: 'One',
+      Points: 5,
+    });
+    expect(Object.fromEntries(fake.rowByKey(secondRow.id).values)).toEqual({
+      Name: 'Two',
+      Points: 7,
+    });
+  });
+
+  it('keeps row fallback text free of split surrogates at the 20,000-unit boundary', async () => {
+    const base = planMarkdownExport([
+      file(`Db ${DB}.csv`, 'Name,Points', 'One,1', 'Two,2', 'Three,3'),
+    ]);
+    const [firstRow, secondRow, thirdRow] = singleDatabase(base).rows;
+    if (firstRow === undefined || secondRow === undefined || thirdRow === undefined) {
+      throw new Error('Expected three rows');
+    }
+    const crossBoundary = `${'a'.repeat(19_999)}😀tail`;
+    const fitBoundary = `${'b'.repeat(19_998)}😀tail`;
+    const withUnsafe = `\0\ud800${'c'.repeat(19_999)}`;
+    const valueById = new Map([
+      [firstRow.id, crossBoundary],
+      [secondRow.id, fitBoundary],
+      [thirdRow.id, withUnsafe],
+    ]);
+    const plan: MarkdownExportPlan = {
+      ...base,
+      databases: base.databases.map((database) => ({
+        ...database,
+        rows: database.rows.map((item) => {
+          const value = valueById.get(item.id);
+          return value === undefined
+            ? item
+            : { ...item, values: { ...item.values, Points: value } };
+        }),
+      })),
+    };
+
+    const fake = createFakeTarget();
+    const result = await importMarkdownExport(plan, fake.target);
+
+    expect(result.failures).toEqual([]);
+    const firstValue = fake.rowByKey(firstRow.id).values.get('Points');
+    const secondValue = fake.rowByKey(secondRow.id).values.get('Points');
+    const thirdValue = fake.rowByKey(thirdRow.id).values.get('Points');
+    expect(firstValue).toBe('a'.repeat(19_999));
+    expect(secondValue).toBe(`${'b'.repeat(19_998)}😀`);
+    expect(thirdValue).toBe('c'.repeat(19_998));
+    const loneSurrogate = /\p{Surrogate}/u;
+    for (const value of [firstValue, secondValue, thirdValue]) {
+      if (typeof value !== 'string') throw new Error('Expected text fallback');
+      expect(value.length).toBeLessThanOrEqual(20_000);
+      expect(loneSurrogate.test(value)).toBe(false);
+      expect(value.includes('\0')).toBe(false);
+    }
+    expect(result.losses).toEqual([
+      {
+        id: firstRow.id,
+        step: 'rows',
+        kind: 'simplified',
+        part: 'Points',
+        reason: 'invalid_value: number',
+      },
+      {
+        id: secondRow.id,
+        step: 'rows',
+        kind: 'simplified',
+        part: 'Points',
+        reason: 'invalid_value: number',
+      },
+      {
+        id: thirdRow.id,
+        step: 'rows',
+        kind: 'simplified',
+        part: 'Points',
+        reason: 'invalid_value: number',
+      },
+    ]);
+  });
+
+  it('keeps placeholder document text free of split surrogates at the 20,000-unit boundary', async () => {
+    const base = planMarkdownExport([file(`Doc ${P1}.md`, '# Doc', '', 'Original')]);
+    const longText = `${'a'.repeat(19_985)}😀tail`;
+    const document: EditorDocument = {
+      type: 'doc',
+      content: [{ type: 'unsupported', text: longText }],
+    };
+    const plan: MarkdownExportPlan = {
+      ...base,
+      pages: base.pages.map((page) => (page.id === P1 ? { ...page, document } : page)),
+    };
+
+    const fake = createFakeTarget();
+    const result = await importMarkdownExport(plan, fake.target);
+
+    expect(result.failures).toEqual([]);
+    expect(result.losses).toEqual([
+      {
+        id: P1,
+        step: 'contents',
+        kind: 'simplified',
+        part: 'unsupported',
+        reason: 'no_editor_node',
+      },
+    ]);
+    const expected = `[unsupported] ${'a'.repeat(19_985)}`;
+    expect(expected.length).toBe(19_999);
+    expect(fake.documentByPage.get(fake.pageTargetId(P1))).toEqual({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: expected }] }],
+    });
+    expect(/\p{Surrogate}/u.test(expected)).toBe(false);
   });
 });
