@@ -289,6 +289,21 @@ Any member may list the members of a workspace. A member without restrictions ma
   - If reading or writing content fails for one page, that page's content transaction rolls back (or nothing is appended), so the page is left with no content, it adds `1` to `skipped`, and the rest of the copy still finishes with `201`. Page rows that were already created stay created.
 - **Store seam:** optional `WorkspacePageStore.createPageCopies?(userId, workspaceId, pageId, { includeChildren })` returning `{ copies: [{ sourceId, page }], skippedUnreadable }` (`copies[0]` is the root copy), implemented by both built-in stores; custom `store` fakes without it get `404 page_not_found`. Optional `PageUpdatesStore.appendAll?(userId, workspaceId, pageId, updates: readonly Buffer[])` is implemented by both built-in updates stores.
 
+Example `201` body when duplicating a page that has one readable child (copied) and one unreadable child (skipped and counted once):
+
+```json
+{
+  "id": "<new-root-id>",
+  "title": "Plan",
+  "parentId": "<original-parent-id>",
+  "kind": "page",
+  "icon": "🚀",
+  "cover": null,
+  "copiedPageIds": ["<new-root-id>", "<new-child-id>"],
+  "skipped": 1
+}
+```
+
 ## Icons and covers
 
 - `icon` is one emoji: one grapheme of at most 32 bytes in UTF-8. Flags, keycaps, skin tones and joined emoji count as one. The few joined emoji above 32 bytes, such as a kiss with two skin tones, are refused.
