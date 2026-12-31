@@ -134,20 +134,35 @@ describe('page actions', () => {
       expect(result).toEqual(older);
     });
 
-    it('never retries on 500 or network failure and keeps API error codes readable', async () => {
+    it('never retries on 500, 503 or network failure and keeps API error codes readable', async () => {
       vi.useFakeTimers();
       try {
-        const failing = answering(() => new Response('{}', { status: 500 }));
         const opts = { maxRetries: 3, timeoutMs: 10_000 };
-        const { pages } = clientWith(failing, { maxRetries: 3 });
-        const promise = pages.duplicate(IDS.pageId, {
-          workspaceId: IDS.workspaceId,
-          ...opts,
+        for (const status of [500, 503]) {
+          const failing = answering(() => new Response('{}', { status }));
+          const { pages } = clientWith(failing, { maxRetries: 3 });
+          const promise = pages.duplicate(IDS.pageId, {
+            workspaceId: IDS.workspaceId,
+            ...opts,
+          });
+          const checked = errorOf(promise);
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(await checked).toMatchObject({ code: 'http_error', status });
+          expect(failing).toHaveBeenCalledTimes(1);
+        }
+
+        const lost = vi.fn<typeof fetch>(async () => {
+          throw new TypeError('network down');
         });
-        const checked = errorOf(promise);
-        await vi.advanceTimersByTimeAsync(20_000);
-        expect((await checked).code).toBe('http_error');
-        expect(failing).toHaveBeenCalledTimes(1);
+        const networkOpts = { maxRetries: 4, timeoutMs: 10_000 };
+        const networkPromise = clientWith(lost, { maxRetries: 4 }).pages.duplicate(IDS.pageId, {
+          workspaceId: IDS.workspaceId,
+          ...networkOpts,
+        });
+        const networkChecked = errorOf(networkPromise);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect((await networkChecked).code).toBe('network_error');
+        expect(lost).toHaveBeenCalledTimes(1);
       } finally {
         vi.useRealTimers();
       }
@@ -163,6 +178,7 @@ describe('page actions', () => {
         clientWith(limit).pages.duplicate(IDS.pageId, { workspaceId: IDS.workspaceId }),
       );
       expect(await errorBody(error)).toEqual({ error: { code: 'duplicate_limit_exceeded' } });
+      expect(limit).toHaveBeenCalledTimes(1);
     });
 
     it('rejects non-boolean includeChildren and bad IDs before sending', async () => {
@@ -259,7 +275,43 @@ describe('page actions', () => {
       expect(fetchImpl).not.toHaveBeenCalled();
     });
 
-    it('never retries and keeps bulk-move API error codes readable', async () => {
+    it('never retries on 500, 503 or network failure and keeps bulk-move API error codes readable', async () => {
+      vi.useFakeTimers();
+      try {
+        const opts = { maxRetries: 5, timeoutMs: 10_000 };
+        for (const status of [500, 503]) {
+          const failing = answering(() => new Response('{}', { status }));
+          const { pages } = clientWith(failing, { maxRetries: 5 });
+          const promise = pages.bulkMove({
+            pageIds: [IDS.pageId],
+            parentId: IDS.parentId,
+            workspaceId: IDS.workspaceId,
+            ...opts,
+          });
+          const checked = errorOf(promise);
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(await checked).toMatchObject({ code: 'http_error', status });
+          expect(failing).toHaveBeenCalledTimes(1);
+        }
+
+        const lost = vi.fn<typeof fetch>(async () => {
+          throw new TypeError('connection reset');
+        });
+        const { pages } = clientWith(lost, { maxRetries: 5 });
+        const networkPromise = pages.bulkMove({
+          pageIds: [IDS.pageId],
+          parentId: IDS.parentId,
+          workspaceId: IDS.workspaceId,
+          ...opts,
+        });
+        const networkChecked = errorOf(networkPromise);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect((await networkChecked).code).toBe('network_error');
+        expect(lost).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+
       const fetchImpl = answering(
         () =>
           new Response('{"error":{"code":"invalid_parent"}}', {
@@ -296,28 +348,48 @@ describe('page actions', () => {
       expect(await request?.text()).toBe('');
     });
 
-    it('never retries on network failure and keeps API error codes readable', async () => {
-      const lost = vi.fn<typeof fetch>(async () => {
-        throw new TypeError('network down');
-      });
-      const { pages } = clientWith(lost, { maxRetries: 4 });
-      const error = await errorOf(pages.emptyTrash({ workspaceId: IDS.workspaceId }));
-      expect(error.code).toBe('network_error');
-      expect(lost).toHaveBeenCalledTimes(1);
+    it('never retries on 500, 503 or network failure and keeps API error codes readable', async () => {
+      vi.useFakeTimers();
+      try {
+        const opts = { maxRetries: 4, timeoutMs: 10_000 };
+        const lost = vi.fn<typeof fetch>(async () => {
+          throw new TypeError('network down');
+        });
+        const lostClient = clientWith(lost, { maxRetries: 4 });
+        const netPromise = lostClient.pages.emptyTrash({
+          workspaceId: IDS.workspaceId,
+          ...opts,
+        });
+        const netChecked = errorOf(netPromise);
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect((await netChecked).code).toBe('network_error');
+        expect(lost).toHaveBeenCalledTimes(1);
 
-      const failed = answering(
-        () =>
-          new Response('{"error":{"code":"trash_empty_failed"}}', {
-            status: 500,
-            headers: { 'content-type': 'application/json' },
-          }),
-      );
-      const httpError = await errorOf(
-        clientWith(failed, { maxRetries: 4 }).pages.emptyTrash({ workspaceId: IDS.workspaceId }),
-      );
-      expect(httpError).toMatchObject({ code: 'http_error', status: 500 });
-      expect(await errorBody(httpError)).toEqual({ error: { code: 'trash_empty_failed' } });
-      expect(failed).toHaveBeenCalledTimes(1);
+        for (const status of [500, 503]) {
+          const failed = answering(
+            () =>
+              new Response('{"error":{"code":"trash_empty_failed"}}', {
+                status,
+                headers: { 'content-type': 'application/json' },
+              }),
+          );
+          const httpClient = clientWith(failed, { maxRetries: 4 });
+          const httpPromise = httpClient.pages.emptyTrash({
+            workspaceId: IDS.workspaceId,
+            ...opts,
+          });
+          const httpChecked = errorOf(httpPromise);
+          await vi.advanceTimersByTimeAsync(30_000);
+          const httpError = await httpChecked;
+          expect(httpError).toMatchObject({ code: 'http_error', status });
+          expect(await errorBody(httpError)).toEqual({
+            error: { code: 'trash_empty_failed' },
+          });
+          expect(failed).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

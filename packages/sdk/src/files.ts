@@ -27,7 +27,11 @@ export interface PageFile {
 export interface UploadFileInput {
   /** Raw file bytes as a `Blob` or `Uint8Array`. Sent as the request body, never multipart or JSON. */
   readonly body: Blob | Uint8Array;
-  /** Sent in the `name` query parameter. The server cleans it and caps it at 200 characters. */
+  /**
+   * Sent in the `name` query parameter, which `uploadFile` in `apps/api/src/file-routes.ts` reads
+   * (`searchParams.get('name')`, as does the web `file-client.ts`). The API has no file-name request
+   * header and its CORS preflight allows only `authorization, content-type`. Cleaned to <=200 chars.
+   */
   readonly name: string;
 }
 
@@ -35,7 +39,10 @@ export interface DownloadedFile {
   readonly bytes: Uint8Array;
   /** Value of the `Content-Type` header, or `null` when the response had none. */
   readonly contentType: string | null;
-  /** File name from `Content-Disposition` (`filename*` preferred), or `null` when absent. */
+  /**
+   * File name from `Content-Disposition` (`filename*` with UTF-8 charset preferred, matched without
+   * case, then quoted or unquoted `filename`), or `null` when absent.
+   */
   readonly name: string | null;
   /** Value of the `ETag` header (the quoted SHA-256 on this API), or `null` when absent. */
   readonly etag: string | null;
@@ -48,9 +55,11 @@ export interface DownloadedFile {
  */
 export interface FilesApi {
   /**
-   * Uploads a file with `POST .../files?name=...` and raw bytes as body. `Uint8Array` and `Blob`
-   * bodies let fetch set `Content-Length` itself (the API requires it); a sent `Content-Type` is
-   * ignored by the API, which detects the type from the bytes. Never repeated automatically.
+   * Uploads a file with `POST .../files?name=...` and raw bytes as body. `file-routes.ts` `uploadFile`
+   * reads the name from the `?name=` query parameter and the bytes from the raw request body, not
+   * from a file-name header. `Uint8Array` bodies (and converted `Blob` bytes) let fetch set
+   * `Content-Length` itself (the API requires it); a sent `Content-Type` is ignored by the API,
+   * which detects the type from the bytes. Never repeated automatically.
    */
   readonly upload: (
     workspaceId: string,
@@ -184,25 +193,59 @@ function isPageFile(value: unknown): value is PageFile {
   );
 }
 
-/** Reads the name from a `Content-Disposition` value such as `attachment; filename="a"; filename*=UTF-8''b`. */
+/**
+ * Reads the name from a `Content-Disposition` value such as `attachment; filename="a"; filename*=UTF-8''b`.
+ * Parameter keys and the `filename*` charset match without case, and `filename` may be quoted or unquoted.
+ */
 function fileNameOfDisposition(disposition: string | null): string | null {
   if (disposition === null) return null;
-  const encodedKey = "filename*=UTF-8''";
-  const encodedStart = disposition.indexOf(encodedKey);
-  if (encodedStart !== -1) {
-    const start = encodedStart + encodedKey.length;
-    const semicolon = disposition.indexOf(';', start);
-    const raw = disposition.slice(start, semicolon === -1 ? disposition.length : semicolon).trim();
-    try {
-      return decodeURIComponent(raw);
-    } catch {
-      // Fall through to the plain ASCII filename when the encoded one is malformed.
+  let encoded: string | undefined;
+  let plain: string | undefined;
+  for (const segment of dispositionSegments(disposition).slice(1)) {
+    const equals = segment.indexOf('=');
+    if (equals === -1) continue;
+    const key = segment.slice(0, equals).trim().toLowerCase();
+    const value = segment.slice(equals + 1).trim();
+    if (key === 'filename*' && encoded === undefined) {
+      encoded = value;
+    } else if (key === 'filename' && plain === undefined) {
+      plain = value;
     }
   }
-  const plainKey = 'filename="';
-  const plainStart = disposition.indexOf(plainKey);
-  if (plainStart === -1) return null;
-  const start = plainStart + plainKey.length;
-  const end = disposition.indexOf('"', start);
-  return end === -1 ? null : disposition.slice(start, end);
+  if (encoded !== undefined) {
+    const value = unquoteDispositionValue(encoded);
+    if (value.slice(0, 7).toLowerCase() === "utf-8''") {
+      try {
+        return decodeURIComponent(value.slice(7));
+      } catch {
+        // Fall through to the plain filename when the encoded one is malformed.
+      }
+    }
+  }
+  return plain === undefined ? null : unquoteDispositionValue(plain);
+}
+
+/** Splits a `Content-Disposition` on semicolons outside quotes (first segment is the type). */
+function dispositionSegments(disposition: string): string[] {
+  const segments: string[] = [];
+  let start = 0;
+  let quoted = false;
+  for (let index = 0; index < disposition.length; index += 1) {
+    const char = disposition[index];
+    if (char === '"') {
+      quoted = !quoted;
+    } else if (char === ';' && !quoted) {
+      segments.push(disposition.slice(start, index));
+      start = index + 1;
+    }
+  }
+  segments.push(disposition.slice(start));
+  return segments;
+}
+
+function unquoteDispositionValue(value: string): string {
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    return value.slice(1, -1);
+  }
+  return value;
 }
