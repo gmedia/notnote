@@ -320,9 +320,76 @@ await client.views.create(workspace.id, customers, {
 - An `update` with a `config` without `layout` keeps the layout. With one, it replaces the whole layout.
 - `rows.query` takes no layout, so pass it only the `filters` and `sorts` of a view.
 
+## Comments
+
+`listThreads`, `createThread`, `reply`, `edit`, `delete`, `resolve`, `reopen` and the async iterator `allThreads`. Comment routes live below a workspace, so `workspaceId` goes in the options of every method; `pageId` is the first argument.
+
+```ts
+import { commentText, isKnownCommentPart } from '@notnote/sdk';
+
+const thread = await client.comments.createThread(
+  page.id,
+  {
+    parts: [
+      { type: 'text', text: 'Can you check this, ' },
+      { type: 'mention', userId: budiId },
+    ],
+    // anchor: { id: 'mark-1', quote: 'the marked text' } names a text mark; omit it for the whole page
+  },
+  { workspaceId: workspace.id },
+);
+const first = thread.comments[0];
+if (first) console.log(commentText(first)); // 'Can you check this, @Budi' (from displayName)
+
+const { threads, nextCursor } = await client.comments.listThreads(page.id, {
+  workspaceId: workspace.id,
+  state: 'open', // 'open' (default on the API), 'resolved' or 'all'
+  limit: 100, // comments per answer, 1 to 100
+});
+for (const thread of threads) {
+  for (const comment of thread.comments) {
+    if (comment.deleted) continue; // empty place left by a deleted first comment: author null, parts []
+    console.log(commentText(comment.parts, { [budiId]: 'Budi' })); // names by user ID also work
+  }
+}
+for await (const whole of client.comments.allThreads(page.id, { workspaceId: workspace.id })) {
+  console.log(whole.id, whole.commentCount, whole.comments.length);
+}
+```
+
+- `commentText(body, names)` takes `names` as a `Record` or `Map` by user ID, or any iterable of `{ userId, displayName }` (such as `members` from `client.members.list`). Without a matching name it uses the mention's `displayName`, then `'@'`. A mention of a person who left without writing here has `displayName: null`.
+- `reply(pageId, threadId, parts, options)` returns the new `Comment`; `edit(pageId, threadId, commentId, parts, options)` replaces its parts; `delete(pageId, threadId, commentId, options)` returns `void`.
+- `resolve` and `reopen` return `CommentThread` without `comments`. Replying to a resolved thread fails with `409 thread_resolved`.
+- `listThreads` returns `nextCursor` of the API (`string | null`) to pass as `cursor`. `limit` counts comments, so one long thread can span two answers. `allThreads(pageId, options)` reads every answer (starting at `options.cursor` when given), yields each thread once with the comments of all answers that held it, and stops on `nextCursor: null` or a repeated cursor. Pages are not a snapshot, and the options apply to each request.
+
+## Inbox
+
+`list`, `unreadCount`, `markRead`, `markAllRead` and the async iterator `allEntries`. Each member has their own inbox per workspace.
+
+```ts
+const unread = await client.inbox.unreadCount({ workspaceId: workspace.id }); // { count }
+const { entries, nextCursor } = await client.inbox.list({
+  workspaceId: workspace.id,
+  limit: 50,
+});
+for (const entry of entries) {
+  // entry.kind is 'mention' | 'reply' (or another string from a newer API)
+  console.log(entry.kind, entry.page.title, commentText(entry.comment), entry.readAt);
+  await client.inbox.markRead(entry.id, { workspaceId: workspace.id });
+}
+for await (const entry of client.inbox.allEntries({ workspaceId: workspace.id })) {
+  console.log(entry.id);
+}
+await client.inbox.markAllRead({ workspaceId: workspace.id }); // visible entries only
+```
+
+- Entries are newest first, and `unreadCount` returns `{ count }` of the unread entries the caller may see now. Entries on a page in the trash or denied to the caller are left out.
+- `isKnownCommentPart(part)` narrows a part to `text` or `mention`; a part of an unknown kind is allowed and its other fields are `unknown`. `isKnownInboxEntry(entry)` narrows `entry.kind` to `'mention' | 'reply'`; any other string kind is allowed (`UnknownInboxEntry`, whose other fields are typed `unknown`).
+- `allEntries` walks all answers with `nextCursor` and stops on `nextCursor: null` or a repeated cursor, like `allThreads`.
+
 ## Options
 
-The last argument of every method is optional and takes `signal` and `timeoutMs`. Reading methods also take `maxRetries`:
+Methods take options with `signal` and `timeoutMs` as their last argument (optional on earlier groups, required with `workspaceId` on `comments` and `inbox`). Reading methods also take `maxRetries`:
 
 ```ts
 await client.pages.list(workspace.id, { timeoutMs: 5_000, maxRetries: 2 });
@@ -344,6 +411,8 @@ A failed call rejects with a `NotNoteError`, which has a stable `code`. When the
 | `http_error`            | The API answered with an error. The error is a `NotNoteHttpError` with `status`, and with `index` when one item of a bulk change failed.  |
 | `timeout`               | The call did not finish within `timeoutMs`.                                                                                               |
 | `network_error`         | The request could not be sent, or the connection was lost.                                                                                |
+
+`http_error` never hides the error code of the API: `error.cause` is the `Response` with its body unread, so `await error.cause.json()` gives `{ error: { code, message } }` (such as `thread_resolved`, `thread_not_found`, `comment_not_found`, `thread_limit_reached`, `notification_not_found` or `mention_not_allowed`), or `{ error: 'forbidden' }` for `403`. Also `state` or `limit` outside what the comments and inbox routes accept fails with `invalid_query` before a request.
 
 `client.request()` sends any other request. It does not check the shape of the response.
 
