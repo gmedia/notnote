@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import type { ReactElement } from 'react';
 import type { Editor } from '@tiptap/core';
 import { isToolbarActionActive, runToolbarAction } from '../../format-toolbar.js';
+import { hasSelectedText } from '../../editor/slash-commands.js';
 import { FormatToolbar } from '../format-toolbar.js';
 import { HistoryButtons } from './history-buttons.js';
 import { Icon } from './icons.js';
@@ -12,6 +13,8 @@ interface CompactToolbarProps {
   readonly editor: Editor;
   /** Opens the menu of the block with the cursor. */
   readonly onBlockActions: () => void;
+  /** Comments on the selected text; missing when the user may not comment. */
+  readonly onComment: (() => void) | undefined;
 }
 
 /**
@@ -21,6 +24,7 @@ interface CompactToolbarProps {
 export function CompactToolbar({
   editor,
   onBlockActions,
+  onComment,
 }: CompactToolbarProps): ReactElement | null {
   const ref = useRef<HTMLDivElement>(null);
   const hasFocus = useFocusWithin(editor, ref);
@@ -43,6 +47,16 @@ export function CompactToolbar({
       >
         <Icon name="handle" />
       </button>
+      {onComment !== undefined && hasSelectedText(editor) ? (
+        <button
+          type="button"
+          aria-label="Comment"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onComment}
+        >
+          <Icon name="comment" />
+        </button>
+      ) : null}
       <FormatToolbar
         disabled={false}
         isActionActive={(id) => isToolbarActionActive(editor, id)}

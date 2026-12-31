@@ -33,7 +33,7 @@ ${TITLE_CELL} .nn-open-row:hover { background: var(--nn-surface); color: var(--n
 
 @media (min-width: 1100px) {
   .nn-row-panel { width: min(560px, 50%); box-shadow: none; }
-  .nn-shell > main:has(.nn-row-panel) > .nn-scroll { margin-right: min(560px, 50%); }
+  .nn-shell > main:has(.nn-row-panel) > .nn-stage { margin-right: min(560px, 50%); }
 }
 @media (max-width: 768px) {
   .nn-row-panel { width: 100%; border: 0; }
@@ -41,6 +41,6 @@ ${TITLE_CELL} .nn-open-row:hover { background: var(--nn-surface); color: var(--n
   .nn-row-properties th { width: 40%; }
   .nn-row-properties td { height: 40px; }
   /* The panel covers these, so the keyboard must not reach them. */
-  .nn-shell > main:has(.nn-row-panel) > :is(.nn-topbar, .nn-scroll) { visibility: hidden; }
+  .nn-shell > main:has(.nn-row-panel) > :is(.nn-topbar, .nn-stage) { visibility: hidden; }
 }
 `;

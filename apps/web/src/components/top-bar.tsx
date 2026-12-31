@@ -13,6 +13,8 @@ export interface PageControls extends Omit<PageMenuProps, 'exports'> {
   readonly shareRef: RefObject<HTMLButtonElement | null>;
   readonly isSharing: boolean;
   readonly onToggleShare: () => void;
+  /** The button that opens the comments of the page. */
+  readonly comments: ReactNode;
 }
 
 export interface TopBarProps {
@@ -59,6 +61,7 @@ export function TopBar(props: TopBarProps): ReactElement {
           >
             <Icon name={page.isFavorite ? 'starFilled' : 'star'} />
           </button>
+          {page.comments}
           <button
             ref={page.shareRef}
             type="button"

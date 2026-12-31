@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Editor } from '@tiptap/core';
 import { themeCss } from '@notnote/ui';
+import { CommentsButton } from './components/comments/comments-button.js';
+import { CommentsPanel } from './components/comments/comments-panel.js';
+import { UnsentComments } from './components/comments/unsent-comments.js';
 import { DatabaseList } from './components/database-list.js';
 import { DatabaseView } from './components/database-view.js';
 import type { DatabaseRequest } from './components/database-view.js';
+import { useCompactScreen } from './components/editor/use-compact-screen.js';
 import { EmptyMain } from './components/empty-main.js';
+import { InboxDialog } from './components/inbox-dialog.js';
 import { LostDatabaseChangeAlert } from './components/lost-database-change-alert.js';
 import { PageBreadcrumbs } from './components/page-breadcrumbs.js';
 import { PageDialogs } from './components/page-dialogs.js';
@@ -32,7 +37,9 @@ import { titleDrafts } from './title-drafts.js';
 import { useBreadcrumbs } from './use-breadcrumbs.js';
 import { useDatabaseNav } from './use-database-nav.js';
 import { useDocumentTitle } from './use-document-title.js';
+import { useInbox } from './use-inbox.js';
 import { usePageCommands } from './use-page-commands.js';
+import { usePageComments } from './use-page-comments.js';
 import { useRowPage } from './use-row-page.js';
 import { useSearchShortcut } from './use-search-shortcut.js';
 import { useSidebar } from './use-sidebar.js';
@@ -86,6 +93,24 @@ export function App({ store }: { readonly store: ShellStore }) {
   const panelScope = `database:${workspaceId}:${subject}:${state.accessEndings}`;
   const databases = useDatabaseNav(databaseRef, panelScope);
   const isDrawerOpen = sidebar.isDrawer && sidebar.isVisible;
+  const isNarrow = useCompactScreen();
+  const inbox = useInbox(workspaceId, subject, state.accessEndings);
+  const { page: comments, showOn: showCommentsOn } = usePageComments({
+    workspaceId,
+    pageId: selectedId,
+    subject,
+    parentIds:
+      selectedId === null
+        ? []
+        : ancestorPages(state.pages, selectedId)
+            .map((page) => page.id)
+            .reverse(),
+    accessEndings: state.accessEndings,
+    isNarrow,
+  });
+  const panel = isPageView && comments?.isOpen === true ? comments : null;
+  /** On a narrow screen the comments cover the page, which is inert then. */
+  const isCovered = isDrawerOpen || (isNarrow && panel !== null);
 
   const openDatabase = (dataSourceId: string): void => {
     setDatabaseRequest({ scope: panelScope, dataSourceId });
@@ -177,6 +202,8 @@ export function App({ store }: { readonly store: ShellStore }) {
         }}
         onSearch={workspaceId === null ? null : () => setIsSearching(true)}
         onSettings={() => setIsSettingsOpen(true)}
+        onInbox={workspaceId === null ? null : inbox.open}
+        unreadCount={inbox.unread}
         onTrash={workspaceId === null ? null : () => setIsTrashOpen(true)}
         switcher={
           <WorkspaceSwitcher
@@ -225,7 +252,20 @@ export function App({ store }: { readonly store: ShellStore }) {
               ? {
                   shareRef,
                   isSharing,
-                  onToggleShare: () => setIsSharing((open) => !open),
+                  onToggleShare: () => {
+                    // The popover belongs to the page, which the comments cover on a narrow screen.
+                    if (isNarrow && panel !== null) panel.hide();
+                    setIsSharing((open) => !open);
+                  },
+                  comments:
+                    comments === null ? null : (
+                      <CommentsButton
+                        comments={comments.comments}
+                        buttonRef={comments.buttonRef}
+                        isOpen={comments.isOpen}
+                        onToggle={comments.toggle}
+                      />
+                    ),
                   onRename: () => commands.rename(selectedId),
                   onMove: () => commands.askMove(selectedId),
                   onTrash: () => trash.moveToTrash(selectedId),
@@ -267,65 +307,92 @@ export function App({ store }: { readonly store: ShellStore }) {
             </span>
           ) : null}
         </TopBar>
-        <div className="nn-scroll" {...(isDrawerOpen ? { inert: true } : {})}>
-          <PendingContentSaveAlert subject={subject} />
-          <KeptTitleAlert subject={subject} workspaceId={workspaceId} />
-          <ShellAlerts state={state} isErrorInDialog={workspaceDialog !== null} />
-          <LostDatabaseChangeAlert panelKey={panelScope} />
-          {hasPage && (isPageView || !rowPage.isRow) ? (
-            <PageView
-              store={store}
-              workspaceId={workspaceId}
-              pageId={selectedId}
+        <div className="nn-stage">
+          <div className="nn-scroll" {...(isCovered ? { inert: true } : {})}>
+            <PendingContentSaveAlert subject={subject} />
+            <KeptTitleAlert subject={subject} workspaceId={workspaceId} />
+            <ShellAlerts state={state} isErrorInDialog={workspaceDialog !== null} />
+            <LostDatabaseChangeAlert panelKey={panelScope} />
+            <UnsentComments
               subject={subject}
-              title={selectedPage?.title ?? ''}
-              icon={selectedPage?.icon ?? null}
-              cover={selectedPage?.cover ?? null}
-              onExportSourceChange={setExportSource}
-              isHidden={!isPageView}
-              statusSlot={isPageView ? statusSlot : null}
-              onEditorChange={setPageEditor}
-              focusRequest={
-                commands.titleFocus?.pageId === selectedId ? commands.titleFocus.count : null
-              }
-              onReadDenied={closePage}
-              onEditDenied={() => {
-                setEditDenials((count) => count + 1);
-                rowPage.denyEdits();
+              workspaceId={workspaceId}
+              shownPageId={panel === null ? null : selectedId}
+              pages={state.pages}
+              onShow={(pageId) => {
+                if (pageId !== selectedId || !isPageView) openPage(pageId);
+                showCommentsOn(pageId, null);
               }}
-              headSlotRef={rowPage.headSlotRef}
-              isTitleLocked={rowPage.isLocating}
             />
-          ) : isPageView ? (
-            <EmptyMain
-              state={state}
-              isSidebarVisible={sidebar.isVisible}
-              isCreating={commands.isCreating}
-              onNewPage={() => commands.create(null)}
-              onNewWorkspace={() => setWorkspaceDialog('create')}
-            />
-          ) : null}
-          {hasPage ? (
-            <SharePopover
-              isOpen={isSharing && isPageView}
-              triggerRef={shareRef}
-              onClose={() => setIsSharing(false)}
-            >
-              <PageSharingPanel
-                key={`${workspaceId}:${selectedId}:${subject}:${editDenials}`}
+            {hasPage && (isPageView || !rowPage.isRow) ? (
+              <PageView
+                store={store}
                 workspaceId={workspaceId}
                 pageId={selectedId}
                 subject={subject}
+                title={selectedPage?.title ?? ''}
+                icon={selectedPage?.icon ?? null}
+                cover={selectedPage?.cover ?? null}
+                onExportSourceChange={setExportSource}
+                isHidden={!isPageView}
+                statusSlot={isPageView ? statusSlot : null}
+                onEditorChange={setPageEditor}
+                focusRequest={
+                  commands.titleFocus?.pageId === selectedId ? commands.titleFocus.count : null
+                }
+                comments={comments?.surface}
+                onReadDenied={closePage}
+                onEditDenied={() => {
+                  setEditDenials((count) => count + 1);
+                  rowPage.denyEdits();
+                }}
+                headSlotRef={rowPage.headSlotRef}
+                isTitleLocked={rowPage.isLocating}
               />
-            </SharePopover>
-          ) : null}
-          <DatabaseView
-            rootRef={databaseRef}
-            isHidden={isPageView}
-            panel={workspaceId === null ? null : { scope: panelScope, workspaceId, subject }}
-            request={databaseRequest}
-            rowHost={rowPage.host}
-          />
+            ) : isPageView ? (
+              <EmptyMain
+                state={state}
+                isSidebarVisible={sidebar.isVisible}
+                isCreating={commands.isCreating}
+                onNewPage={() => commands.create(null)}
+                onNewWorkspace={() => setWorkspaceDialog('create')}
+              />
+            ) : null}
+            {hasPage ? (
+              <SharePopover
+                isOpen={isSharing && isPageView}
+                triggerRef={shareRef}
+                onClose={() => setIsSharing(false)}
+              >
+                <PageSharingPanel
+                  key={`${workspaceId}:${selectedId}:${subject}:${editDenials}`}
+                  workspaceId={workspaceId}
+                  pageId={selectedId}
+                  subject={subject}
+                />
+              </SharePopover>
+            ) : null}
+            <DatabaseView
+              rootRef={databaseRef}
+              isHidden={isPageView}
+              panel={workspaceId === null ? null : { scope: panelScope, workspaceId, subject }}
+              request={databaseRequest}
+              rowHost={rowPage.host}
+            />
+          </div>
+          {panel === null ? null : (
+            <CommentsPanel
+              key={JSON.stringify(panel.scope)}
+              comments={panel.comments}
+              scope={panel.scope}
+              userId={panel.userId}
+              activeThreadId={panel.activeThreadId}
+              goneThreadIds={panel.goneThreadIds}
+              focus={panel.focus}
+              onActivate={panel.activate}
+              onShowInPage={panel.showInPage}
+              onClose={panel.close}
+            />
+          )}
         </div>
         {/* A row that is open beside its table. It hides itself with the table. */}
         <div ref={rowPage.sideSlotRef} {...(isDrawerOpen ? { inert: true } : {})} />
@@ -346,6 +413,20 @@ export function App({ store }: { readonly store: ShellStore }) {
           onClose={() => setIsSettingsOpen(false)}
         />
         <PageDialogs state={state} commands={commands} />
+        {inbox.inbox === null ? null : (
+          <InboxDialog
+            key={`${workspaceId}:${subject}`}
+            inbox={inbox.inbox}
+            isOpen={inbox.isOpen}
+            onOpenEntry={(entry) => {
+              inbox.choose(entry);
+              closeDrawer();
+              openPage(entry.page.id);
+              showCommentsOn(entry.page.id, entry.threadId);
+            }}
+            onClose={inbox.close}
+          />
+        )}
         <TrashDialog
           isOpen={isTrashOpen && workspaceId !== null}
           scopeKey={`${workspaceId}:${subject}`}

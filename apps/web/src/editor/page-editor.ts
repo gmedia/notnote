@@ -6,6 +6,7 @@ import type * as Y from 'yjs';
 import { CONTENT_FIELD } from '../page-content-sync.js';
 import type { PageFileAccess } from '../page-file-access.js';
 import { BlockKeys } from './block-keys.js';
+import { CommentHighlights } from './comment-highlights.js';
 import { FileHandling } from './file-handling.js';
 import { PasteStructure } from './paste.js';
 import { PlaceholderText } from './placeholder.js';
@@ -76,6 +77,7 @@ export function createPageEditor(options: PageEditorOptions): Editor {
       FileHandling.configure({ files }),
       PasteStructure,
       BlockKeys,
+      CommentHighlights,
       ReadOnlyControls,
       ...(onExitStart === undefined ? [] : [TitleExit.configure({ onExit: onExitStart })]),
     ],

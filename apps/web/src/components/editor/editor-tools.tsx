@@ -15,13 +15,15 @@ interface EditorToolsProps {
   readonly editor: Editor;
   /** The element around the editor, which all tools are placed in. */
   readonly area: RefObject<HTMLElement | null>;
+  /** Comments on the selected text; missing when the user may not comment. */
+  readonly onComment: (() => void) | undefined;
 }
 
 /**
  * Everything that floats over the text. A page that is read-only shows none of it. The parent has to
  * render it again after every change of the editor.
  */
-export function EditorTools({ editor, area }: EditorToolsProps): ReactElement | null {
+export function EditorTools({ editor, area, onComment }: EditorToolsProps): ReactElement | null {
   const [isInsertingImage, setInsertingImage] = useState(false);
   // Before the first click the cursor is at the start, but the user did not put it there.
   const [wasFocused, setWasFocused] = useState(false);
@@ -44,10 +46,12 @@ export function EditorTools({ editor, area }: EditorToolsProps): ReactElement | 
         <CompactToolbar
           editor={editor}
           onBlockActions={() => setBlockMenuRequest((count) => count + 1)}
+          onComment={onComment}
         />
       ) : null}
       {wasFocused ? <TableToolbar editor={editor} /> : null}
-      <BubbleToolbar editor={editor} />
+      {/* On a narrow screen the comment button is in the bar below, so that this one keeps one line. */}
+      <BubbleToolbar editor={editor} onComment={isCompact ? undefined : onComment} />
       <ImagePanel
         editor={editor}
         isInserting={isInsertingImage}

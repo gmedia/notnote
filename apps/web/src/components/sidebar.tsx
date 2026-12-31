@@ -10,6 +10,9 @@ export interface SidebarProps {
   readonly onSearch: (() => void) | null;
   readonly onSettings: () => void;
   /** `null` without a workspace. */
+  readonly onInbox: (() => void) | null;
+  readonly unreadCount: number;
+  /** `null` without a workspace. */
   readonly onTrash: (() => void) | null;
   readonly switcher: ReactNode;
   readonly children: ReactNode;
@@ -69,6 +72,24 @@ export function Sidebar(props: SidebarProps): ReactElement {
               <Icon name="search" />
               <span className="nn-page-label">Search</span>
               <kbd aria-hidden="true">{SEARCH_KEYS}</kbd>
+            </button>
+          ) : null}
+          {props.onInbox !== null ? (
+            <button
+              type="button"
+              className="nn-nav-row"
+              aria-haspopup="dialog"
+              aria-label={props.unreadCount === 0 ? 'Inbox' : `Inbox, ${props.unreadCount} unread`}
+              data-testid="open-inbox"
+              onClick={props.onInbox}
+            >
+              <Icon name="inbox" />
+              <span className="nn-page-label">Inbox</span>
+              {props.unreadCount === 0 ? null : (
+                <span className="nn-count" aria-hidden="true">
+                  {props.unreadCount > 99 ? '99+' : props.unreadCount}
+                </span>
+              )}
             </button>
           ) : null}
           <button type="button" className="nn-nav-row" onClick={props.onSettings}>

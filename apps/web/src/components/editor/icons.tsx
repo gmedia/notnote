@@ -33,6 +33,7 @@ const PATHS = {
   delete: 'M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.5 8.5h6l.5-8.5',
   undo: 'M5.5 3 2.5 6l3 3M2.5 6H10a3.5 3.5 0 0 1 0 7H7',
   redo: 'M10.5 3l3 3-3 3M13.5 6H6a3.5 3.5 0 0 0 0 7h3',
+  comment: 'M14 7.5A5.5 5.5 0 0 1 8.5 13H2.5l1.3-2.2A5.5 5.5 0 1 1 14 7.5z',
 } as const;
 
 export type IconName = keyof typeof PATHS;

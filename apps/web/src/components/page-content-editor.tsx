@@ -34,6 +34,8 @@ import { EDITOR_CSS } from '../editor/editor-styles.js';
 import { createPageEditor } from '../editor/page-editor.js';
 import { SchemaGuard } from '../editor/schema-guard.js';
 import type { Incompatibility } from '../editor/schema-guard.js';
+import { SelectionCommentButton, useCommentSurface } from './editor/comment-surface.js';
+import type { CommentSurface } from './editor/comment-surface.js';
 import { EditorTools } from './editor/editor-tools.js';
 import { PageReader } from './editor/page-reader.js';
 import { useEditorChanges } from './editor/use-editor.js';
@@ -59,6 +61,7 @@ type Props = {
   readonly onEditorChange?: (editor: Editor | null) => void;
   /** The user moved up from the first line of the text. */
   readonly onExitStart?: () => void;
+  readonly comments?: CommentSurface | undefined;
 };
 /** A page that this version must not edit, because a newer one wrote it. */
 type NewerPage = {
@@ -79,6 +82,7 @@ export function PageContentEditor({
   statusSlot = null,
   onEditorChange,
   onExitStart,
+  comments,
 }: Props): ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
@@ -102,7 +106,9 @@ export function PageContentEditor({
   const [logRead, setLogRead] = useState(false);
   const [pageEditor, setPageEditor] = useState<Editor | null>(null);
   const [newerPage, setNewerPage] = useState<NewerPage | null>(null);
+  const fragmentRef = useRef<XmlFragment | null>(null);
   useEditorChanges(pageEditor);
+  const comment = useCommentSurface(pageEditor, fragmentRef, comments);
   useEffect(() => {
     onEditorChange?.(pageEditor);
     return () => onEditorChange?.(null);
@@ -126,6 +132,7 @@ export function PageContentEditor({
     // Declared before the stored updates are applied: items that a broken update detached would
     // otherwise keep the untyped root as parent, and every later save would fail.
     const fragment = ydoc.getXmlFragment(CONTENT_FIELD);
+    fragmentRef.current = fragment;
     const target = { workspaceId, pageId, subject };
     const files = new PageFileAccess({
       target,
@@ -391,7 +398,12 @@ export function PageContentEditor({
       {newerPage !== null ? <PageReader {...newerPage} /> : null}
       <div className="nn-editor-area" ref={areaRef} hidden={newerPage !== null}>
         <div data-testid="content-editor" ref={hostRef} />
-        {pageEditor !== null ? <EditorTools editor={pageEditor} area={areaRef} /> : null}
+        {pageEditor !== null ? (
+          <EditorTools editor={pageEditor} area={areaRef} onComment={comment} />
+        ) : null}
+        {pageEditor !== null && !pageEditor.isEditable && comment !== undefined ? (
+          <SelectionCommentButton editor={pageEditor} onComment={comment} />
+        ) : null}
       </div>
     </>
   );
