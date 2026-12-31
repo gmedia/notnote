@@ -3,6 +3,12 @@ import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
+  CSV_IMPORT_MAX_ROWS,
+  parseCsvCells,
+  planCsvImport,
+  toCsvImportResult,
+} from './csv-import.js';
+import {
   FORMULA_IN_USE_MESSAGE,
   formulaUses,
   renameInFormula,
@@ -62,6 +68,7 @@ import {
 import type {
   CreateDatabasePropertyInput,
   CreatedDatabaseDto,
+  CsvImportOptions,
   DatabaseGrantDto,
   DatabasePropertyDto,
   DatabaseRowDto,
@@ -514,6 +521,52 @@ export function createInMemoryDatabaseRowsStore(
     return computedRow(answered(userId, row), time);
   }
 
+  function insertValidatedRows(
+    userId: string,
+    ws: string,
+    ds: string,
+    validatedItems: readonly ValidatedRowValues[],
+  ): DatabaseRowDto[] {
+    const empty = { workspaceId: ws, dataSourceId: ds, links: new Map() };
+    const newLinks = validatedItems.map(({ links }) => changedLinks(userId, empty, links));
+    const staged: { row: RowRec; page: PageRec }[] = [];
+    const time = now();
+    const reservedIds = new Set<string>();
+    for (const [index, vi] of validatedItems.entries()) {
+      const pageId = nextId((x) => pages.has(key(ws, x)) || reservedIds.has(x));
+      reservedIds.add(pageId);
+      const id = nextId((x) => x === pageId || rows.has(key(ws, x)) || reservedIds.has(x));
+      reservedIds.add(id);
+      staged.push({
+        page: {
+          id: pageId,
+          workspaceId: ws,
+          title: vi.pageTitle,
+          parentId: null,
+          kind: 'database_row',
+        },
+        row: {
+          id,
+          workspaceId: ws,
+          dataSourceId: ds,
+          pageId,
+          values: structuredClone(vi.values),
+          times: { created_time: time, last_edited_time: time },
+          links: newLinks[index] ?? new Map(),
+        },
+      });
+    }
+    const newValues = validatedItems.map((item) => item.values);
+    storeNewOptions(ws, ds, newValues);
+    const created: DatabaseRowDto[] = [];
+    for (const { page, row } of staged) {
+      pages.set(key(ws, page.id), page);
+      rows.set(key(ws, row.id), row);
+      created.push(toRowDto(answered(userId, row)));
+    }
+    return computed([ws, ds], created, time);
+  }
+
   /** `row` has its new links already, because they are checked before anything is stored. */
   function storeRowChange(row: RowRec, change: RowChange, time: string): RowRec {
     const pageKey = key(row.workspaceId, row.pageId);
@@ -644,44 +697,7 @@ export function createInMemoryDatabaseRowsStore(
       await requireMembership(userId, ws);
       requireDs(userId, ws, ds, 'edit');
       const validatedItems = validateBulkRowItems(body, typeMap(ws, ds));
-      const empty = { workspaceId: ws, dataSourceId: ds, links: new Map() };
-      const newLinks = validatedItems.map(({ links }) => changedLinks(userId, empty, links));
-      const staged: { row: RowRec; page: PageRec }[] = [];
-      const time = now();
-      const reservedIds = new Set<string>();
-      for (const [index, vi] of validatedItems.entries()) {
-        const pageId = nextId((x) => pages.has(key(ws, x)) || reservedIds.has(x));
-        reservedIds.add(pageId);
-        const id = nextId((x) => x === pageId || rows.has(key(ws, x)) || reservedIds.has(x));
-        reservedIds.add(id);
-        staged.push({
-          page: {
-            id: pageId,
-            workspaceId: ws,
-            title: vi.pageTitle,
-            parentId: null,
-            kind: 'database_row',
-          },
-          row: {
-            id,
-            workspaceId: ws,
-            dataSourceId: ds,
-            pageId,
-            values: structuredClone(vi.values),
-            times: { created_time: time, last_edited_time: time },
-            links: newLinks[index] ?? new Map(),
-          },
-        });
-      }
-      const newValues = validatedItems.map((item) => item.values);
-      storeNewOptions(ws, ds, newValues);
-      const created: DatabaseRowDto[] = [];
-      for (const { page, row } of staged) {
-        pages.set(key(ws, page.id), page);
-        rows.set(key(ws, row.id), row);
-        created.push(toRowDto(answered(userId, row)));
-      }
-      return computed([ws, ds], created, time);
+      return insertValidatedRows(userId, ws, ds, validatedItems);
     },
 
     async updateRow(userId, wsId, dsId, rowId, body: unknown) {
@@ -801,6 +817,22 @@ export function createInMemoryDatabaseRowsStore(
         rows: result,
         truncated: window.length > page.limit,
       };
+    },
+
+    async importCsvRows(userId, wsId, dsId, csv: string, options: CsvImportOptions) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      if (typeof csv !== 'string') throw new NotNoteError('invalid_csv', 'CSV body must be text');
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'edit');
+      const properties = (propsByDs.get(key(ws, ds)) ?? []).map(
+        ({ name, type, position }): DatabasePropertyDto => ({ name, type, position }),
+      );
+      const records = parseCsvCells(csv, CSV_IMPORT_MAX_ROWS + 1);
+      const plan = planCsvImport(properties, records, options);
+      const result = toCsvImportResult(plan, options.atomic);
+      if (result.created > 0) insertValidatedRows(userId, ws, ds, plan.validItems);
+      return result;
     },
 
     async listDatabases(userId, wsId) {

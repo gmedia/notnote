@@ -181,6 +181,18 @@ export type ExportRowsResult = {
   rows: readonly DatabaseRowDto[];
   truncated: boolean;
 };
+export type CsvImportOptions = {
+  readonly titleColumn?: string;
+  readonly atomic: boolean;
+};
+export type CsvImportFailure = { readonly row: number; readonly reason: string };
+export type CsvImportResult = {
+  readonly created: number;
+  readonly failed: number;
+  readonly skippedColumns: readonly string[];
+  readonly failures: readonly CsvImportFailure[];
+  readonly warnings: readonly string[];
+};
 export type DatabaseViewFilterDto = {
   readonly prop: string;
   readonly op: RowFilterOp;
@@ -279,6 +291,14 @@ export interface DatabaseRowsStore {
     ds: string,
     query: ExportRowsQuery,
   ): Promise<ExportRowsResult>;
+  /** Checks `edit` first, then parses and imports valid CSV data rows in one batch. */
+  importCsvRows?(
+    userId: string,
+    ws: string,
+    ds: string,
+    csv: string,
+    options: CsvImportOptions,
+  ): Promise<CsvImportResult>;
   listDatabases?(userId: string, ws: string): Promise<readonly CreatedDatabaseDto[]>;
   getDatabase?(userId: string, ws: string, databaseId: string): Promise<CreatedDatabaseDto>;
   renameDatabase?(

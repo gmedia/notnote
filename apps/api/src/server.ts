@@ -19,6 +19,7 @@ import {
 } from './database-rows.js';
 import { isPlainObject, type DatabaseRowsStore } from './database-rows.js';
 import { CSV_MIME_TYPE, buildCsvExport, csvContentDisposition } from './csv-export.js';
+import { CSV_IMPORT_MAX_BYTES, CsvParseError, isCsvContentType } from './csv-import.js';
 import { InvalidFormulaError } from './formulas.js';
 import { answerCommentRoute, matchCommentRoute, type CommentRoute } from './comment-routes.js';
 import { startFileCleanup } from './file-cleanup.js';
@@ -100,7 +101,11 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   invalid_body: 400,
   invalid_json: 400,
   invalid_query: 400,
+  invalid_csv: 400,
+  unsupported_media_type: 415,
   payload_too_large: 413,
+  too_many_rows: 413,
+  too_many_fields: 413,
   method_not_allowed: 405,
   workspace_not_found: 404,
   page_not_found: 404,
@@ -584,8 +589,8 @@ function matchRoute(pathname: string): MatchedRoute | null {
         shape: 'dataSourceRowsCsv',
         param: w,
         secondParam: ds,
-        allow: 'GET',
-        methods: ['GET'],
+        allow: 'GET, POST',
+        methods: ['GET', 'POST'],
       };
   }
   const rsm = /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows$/.exec(pathname);
@@ -961,6 +966,54 @@ function readJsonObject(
   });
 }
 
+function readCsvText(request: IncomingMessage, maxBytes = CSV_IMPORT_MAX_BYTES): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let overLimit = false;
+    let settled = false;
+
+    const contentLength = Number(request.headers['content-length'] ?? '0');
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      overLimit = true;
+    }
+
+    request.on('data', (chunk: Buffer | string) => {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buffer.length;
+      if (totalBytes > maxBytes) {
+        overLimit = true;
+      }
+      if (!overLimit) {
+        chunks.push(buffer);
+      }
+    });
+    request.on('end', () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (overLimit) {
+        reject(new NotNoteError('payload_too_large', 'CSV body exceeds the 5 MiB byte limit'));
+        return;
+      }
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    request.on('error', (error) => {
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+    });
+    request.on('aborted', () => {
+      if (!settled) {
+        settled = true;
+        reject(new NotNoteError('invalid_csv', 'Request body was aborted'));
+      }
+    });
+  });
+}
+
 function parseWorkspaceBody(body: Record<string, unknown>): CreateWorkspaceInput {
   if (!isValidWorkspaceInput(body)) {
     throw new NotNoteError('invalid_body', INVALID_WORKSPACE_MESSAGE);
@@ -1165,6 +1218,11 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
       if (status !== undefined && error instanceof InvalidFormulaError) {
         const { code, message, issues } = error;
         sendJson(response, status, { error: { code, message, issues } });
+        return;
+      }
+      if (status !== undefined && error instanceof CsvParseError) {
+        const { code, message, line } = error;
+        sendJson(response, status, { error: { code, message, line } });
         return;
       }
       if (status !== undefined) {
@@ -1667,28 +1725,82 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
       }
 
       if (route.shape === 'dataSourceRowsCsv') {
-        request.resume();
         const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
         const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
         const searchParams = new URL(request.url ?? '/', 'http://localhost').searchParams;
-        const { query, escape } = parseExportRowsQueryParams(searchParams);
-        const exportRows = databaseRowsStore.exportRows;
-        if (!exportRows) throw new NotNoteError('data_source_not_found', 'Not found');
-        const result = await exportRows.call(
-          databaseRowsStore,
-          userId,
-          workspaceId,
-          dataSourceId,
-          query,
-        );
-        const rows = result.rows.slice(0, query.limit);
-        const truncated = result.truncated || result.rows.length > query.limit;
-        const body = buildCsvExport(result.properties, rows, { escape });
-        sendCsv(response, body, {
-          'content-disposition': csvContentDisposition(result.title),
-          'x-truncated': truncated ? 'true' : 'false',
-        });
-        return;
+        if (method === 'GET') {
+          request.resume();
+          const { query, escape } = parseExportRowsQueryParams(searchParams);
+          const exportRows = databaseRowsStore.exportRows;
+          if (!exportRows) throw new NotNoteError('data_source_not_found', 'Not found');
+          const result = await exportRows.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            dataSourceId,
+            query,
+          );
+          const rows = result.rows.slice(0, query.limit);
+          const truncated = result.truncated || result.rows.length > query.limit;
+          const body = buildCsvExport(result.properties, rows, { escape });
+          sendCsv(response, body, {
+            'content-disposition': csvContentDisposition(result.title),
+            'x-truncated': truncated ? 'true' : 'false',
+          });
+          return;
+        }
+
+        try {
+          if (!isCsvContentType(request.headers['content-type'])) {
+            throw new NotNoteError(
+              'unsupported_media_type',
+              'Content-Type must be text/csv or text/csv; charset=utf-8',
+            );
+          }
+          const rawAtomic = searchParams.get('atomic');
+          if (rawAtomic !== null && rawAtomic !== 'true' && rawAtomic !== 'false') {
+            throw new NotNoteError(
+              'invalid_query',
+              "atomic must be 'true' or 'false' when present",
+            );
+          }
+          const atomic = rawAtomic === 'true';
+          const titleColumn = searchParams.get('titleColumn');
+          const csv = await readCsvText(request);
+          const importCsvRows = databaseRowsStore.importCsvRows;
+          if (!importCsvRows) throw new NotNoteError('data_source_not_found', 'Not found');
+          const result = await importCsvRows.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            dataSourceId,
+            csv,
+            { ...(titleColumn !== null ? { titleColumn } : {}), atomic },
+          );
+          if (atomic && result.failed > 0) {
+            const { failed, skippedColumns, failures, warnings } = result;
+            sendJson(response, 400, {
+              error: {
+                code: 'invalid_csv_rows',
+                message: `${failed} CSV row(s) failed validation; no rows were created`,
+              },
+              created: 0,
+              failed,
+              skippedColumns,
+              failures,
+              warnings,
+            });
+            return;
+          }
+          sendJson(response, result.created > 0 ? 201 : 200, result);
+          return;
+        } catch (error) {
+          if (!request.complete) {
+            response.setHeader('connection', 'close');
+            request.resume();
+          }
+          throw error;
+        }
       }
 
       if (route.shape === 'dataSourceRows') {
