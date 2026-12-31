@@ -329,7 +329,10 @@ export function createClient(options: SdkOptions): NotNoteClient {
         callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
 
         const headers = new Headers(init.headers);
-        headers.set('accept', 'application/json');
+        headers.set(
+          'accept',
+          responseType === 'bytes' ? 'application/octet-stream' : 'application/json',
+        );
         if (token) {
           headers.set('authorization', `Bearer ${token}`);
         }

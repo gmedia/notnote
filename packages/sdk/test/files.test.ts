@@ -165,6 +165,26 @@ describe('files', () => {
       expect(new Uint8Array(await second.arrayBuffer())).toEqual(png);
     });
 
+    it('sends only the bytes of a Uint8Array subarray view with a non-zero byteOffset', async () => {
+      const fetchImpl = answering(() => Response.json(FILE, { status: 201 }));
+      const backing = new Uint8Array(BYTES.length + 4);
+      backing.set([0xde, 0xad], 0);
+      backing.set(BYTES, 2);
+      backing.set([0xbe, 0xef], BYTES.length + 2);
+      const view = backing.subarray(2, 2 + BYTES.length);
+
+      await clientWith(fetchImpl).files.upload(IDS.workspaceId, IDS.pageId, {
+        body: view,
+        name: 'slice.bin',
+      });
+
+      const requests = requestsOf(fetchImpl);
+      expect(requests).toHaveLength(1);
+      const request = requests[0];
+      if (!request) throw new Error('expected one request');
+      expect(new Uint8Array(await request.arrayBuffer())).toEqual(BYTES);
+    });
+
     it('never retries uploads on 500, 503 or network failure even when maxRetries is set', async () => {
       vi.useFakeTimers();
       try {
@@ -349,6 +369,11 @@ describe('files', () => {
       expect(request?.method).toBe('GET');
       expect(request?.url).toBe(`${BASE_URL}${FILE_PATH}`);
       expect(request?.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+      expect(request?.headers.get('accept')).toBe('application/octet-stream');
+      expect(request ? [...request.headers.keys()].sort() : []).toEqual([
+        'accept',
+        'authorization',
+      ]);
     });
 
     it('falls back to plain filename, tolerates malformed filename* and null headers, and empty files', async () => {
@@ -487,6 +512,104 @@ describe('files', () => {
         'plain-fallback.txt',
         null,
       ]);
+    });
+
+    it('decodes language-tagged filename*, unescapes quoted strings and falls back safely', async () => {
+      const bytes = new Uint8Array([1]);
+      const fetchImpl = answering(
+        () =>
+          downloadResponse(bytes, {
+            'content-disposition': `attachment; filename="fallback.pdf"; filename*=UTF-8'en'${encodeURIComponent('レポート 2026.pdf')}`,
+          }),
+        () =>
+          downloadResponse(bytes, {
+            'content-disposition': `attachment; filename="fallback.pdf"; Filename*=Utf-8'id'${encodeURIComponent('Laporan café.pdf')}`,
+          }),
+        () =>
+          downloadResponse(bytes, {
+            'content-disposition':
+              'attachment; filename="latin.pdf"; filename*=ISO-8859-1\'\'caf%E9.pdf',
+          }),
+        () =>
+          downloadResponse(bytes, { 'content-disposition': 'attachment; filename="a\\";b.txt"' }),
+        () =>
+          downloadResponse(bytes, {
+            'content-disposition': 'attachment; filename="back\\\\slash.txt"',
+          }),
+        () =>
+          downloadResponse(bytes, {
+            'content-disposition': 'attachment; filename="plain-fallback.txt"; filename*=UTF-8\'\'',
+          }),
+      );
+      const { files } = clientWith(fetchImpl);
+      const names = [];
+      for (let index = 0; index < 6; index += 1) {
+        names.push((await files.download(IDS.workspaceId, IDS.pageId, IDS.fileId)).name);
+      }
+      expect(names).toEqual([
+        'レポート 2026.pdf',
+        'Laporan café.pdf',
+        'latin.pdf',
+        'a";b.txt',
+        'back\\slash.txt',
+        'plain-fallback.txt',
+      ]);
+    });
+
+    it('retries a failed binary body stream read and surfaces network_error when not retried', async () => {
+      const brokenStreamResponse = () => {
+        let pulls = 0;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulls += 1;
+              if (pulls === 1) {
+                controller.enqueue(new Uint8Array([1, 2]));
+              } else {
+                controller.error(new Error('socket reset mid-body'));
+              }
+            },
+          }),
+          { status: 200 },
+        );
+      };
+
+      vi.useFakeTimers();
+      try {
+        const flaky = answering(brokenStreamResponse, () =>
+          downloadResponse(new Uint8Array([9, 8, 7]), {
+            'content-disposition': 'attachment; filename="ok.bin"',
+          }),
+        );
+        const promise = clientWith(flaky).files.download(IDS.workspaceId, IDS.pageId, IDS.fileId, {
+          maxRetries: 1,
+        });
+        await vi.advanceTimersByTimeAsync(600);
+        await expect(promise).resolves.toMatchObject({ bytes: new Uint8Array([9, 8, 7]) });
+        expect(flaky).toHaveBeenCalledTimes(2);
+
+        const noRetryFetch = answering(brokenStreamResponse);
+        const noRetryOutcome = errorOf(
+          clientWith(noRetryFetch).files.download(IDS.workspaceId, IDS.pageId, IDS.fileId),
+        );
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect((await noRetryOutcome).code).toBe('network_error');
+        expect(noRetryFetch).toHaveBeenCalledTimes(1);
+
+        const exhaustedFetch = answering(brokenStreamResponse);
+        const exhaustedOutcome = errorOf(
+          clientWith(exhaustedFetch, { maxRetries: 2 }).files.download(
+            IDS.workspaceId,
+            IDS.pageId,
+            IDS.fileId,
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect((await exhaustedOutcome).code).toBe('network_error');
+        expect(exhaustedFetch).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('refuses non-200 successful statuses with invalid_response without cause', async () => {

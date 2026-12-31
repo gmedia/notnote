@@ -40,8 +40,9 @@ export interface DownloadedFile {
   /** Value of the `Content-Type` header, or `null` when the response had none. */
   readonly contentType: string | null;
   /**
-   * File name from `Content-Disposition` (`filename*` with UTF-8 charset preferred, matched without
-   * case, then quoted or unquoted `filename`), or `null` when absent.
+   * File name from `Content-Disposition` (`filename*` with UTF-8 charset and optional language tag
+   * preferred, matched without case, then quoted or unquoted `filename` with `\` escapes decoded),
+   * or `null` when absent.
    */
   readonly name: string | null;
   /** Value of the `ETag` header (the quoted SHA-256 on this API), or `null` when absent. */
@@ -195,7 +196,9 @@ function isPageFile(value: unknown): value is PageFile {
 
 /**
  * Reads the name from a `Content-Disposition` value such as `attachment; filename="a"; filename*=UTF-8''b`.
- * Parameter keys and the `filename*` charset match without case, and `filename` may be quoted or unquoted.
+ * Parameter keys and the `filename*` charset match without case, an RFC 5987 language tag between the
+ * quotes is accepted, and `filename` may be quoted (with `\"`/`\\` escapes) or unquoted. Malformed or
+ * non-UTF-8 `filename*` values (and an empty extended value beside a plain one) fall back to `filename`.
  */
 function fileNameOfDisposition(disposition: string | null): string | null {
   if (disposition === null) return null;
@@ -213,16 +216,27 @@ function fileNameOfDisposition(disposition: string | null): string | null {
     }
   }
   if (encoded !== undefined) {
-    const value = unquoteDispositionValue(encoded);
-    if (value.slice(0, 7).toLowerCase() === "utf-8''") {
-      try {
-        return decodeURIComponent(value.slice(7));
-      } catch {
-        // Fall through to the plain filename when the encoded one is malformed.
-      }
+    const decoded = decodeExtendedFilename(unquoteDispositionValue(encoded));
+    if (decoded !== undefined && (decoded !== '' || plain === undefined)) {
+      return decoded;
     }
   }
   return plain === undefined ? null : unquoteDispositionValue(plain);
+}
+
+/** Decodes `UTF-8'<language>'<percent-encoded>`; returns `undefined` so the caller uses `filename`. */
+function decodeExtendedFilename(value: string): string | undefined {
+  const firstQuote = value.indexOf("'");
+  if (firstQuote === -1 || value.slice(0, firstQuote).toLowerCase() !== 'utf-8') {
+    return undefined;
+  }
+  const secondQuote = value.indexOf("'", firstQuote + 1);
+  if (secondQuote === -1) return undefined;
+  try {
+    return decodeURIComponent(value.slice(secondQuote + 1));
+  } catch {
+    return undefined;
+  }
 }
 
 /** Splits a `Content-Disposition` on semicolons outside quotes (first segment is the type). */
@@ -231,8 +245,10 @@ function dispositionSegments(disposition: string): string[] {
   let start = 0;
   let quoted = false;
   for (let index = 0; index < disposition.length; index += 1) {
-    const char = disposition[index];
-    if (char === '"') {
+    const char = disposition.charAt(index);
+    if (quoted && char === '\\' && index + 1 < disposition.length) {
+      index += 1;
+    } else if (char === '"') {
       quoted = !quoted;
     } else if (char === ';' && !quoted) {
       segments.push(disposition.slice(start, index));
@@ -245,7 +261,18 @@ function dispositionSegments(disposition: string): string[] {
 
 function unquoteDispositionValue(value: string): string {
   if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-    return value.slice(1, -1);
+    const inner = value.slice(1, -1);
+    let unquoted = '';
+    for (let index = 0; index < inner.length; index += 1) {
+      const char = inner.charAt(index);
+      if (char === '\\' && index + 1 < inner.length) {
+        index += 1;
+        unquoted += inner.charAt(index);
+      } else {
+        unquoted += char;
+      }
+    }
+    return unquoted;
   }
   return value;
 }
