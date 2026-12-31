@@ -36,7 +36,7 @@ export interface MarkdownExportImportFailure {
   readonly id: string;
   readonly step: ImportIssueStep;
   readonly kind: 'failed';
-  /** The column name for a column that failed, else `null`. */
+  /** The column name for a column that failed, the link target ID for a `urlOf` failure, else `null`. */
   readonly part: string | null;
   readonly reason: string;
 }
@@ -86,6 +86,7 @@ interface LinkContext {
   readonly resolveRef: (refId: string) => LinkAnswer;
   readonly reportLost: (refId: string, reason: string) => void;
   readonly reportUnsupported: (nodeType: string) => void;
+  readonly reportSimplified: (part: string, reason: string) => void;
 }
 
 const STOPPING_STATUSES: readonly number[] = [401, 429, 503];
@@ -303,13 +304,6 @@ export async function importMarkdownExport(
 
   if (!stopped && !aborted()) {
     const urlCache = new Map<string, LinkAnswer>();
-    const resolveRef = (refId: string): LinkAnswer => {
-      const cached = urlCache.get(refId);
-      if (cached !== undefined) return cached;
-      const answer = linkAnswerOf(refId, createdPageIds, createdDatabaseIds, target);
-      urlCache.set(refId, answer);
-      return answer;
-    };
 
     for (const item of pending) {
       if (stopped || aborted()) break;
@@ -318,7 +312,19 @@ export async function importMarkdownExport(
       const reported = new Set<string>();
       const context: LinkContext = {
         referenceIds,
-        resolveRef,
+        resolveRef: (refId) => {
+          const cached = urlCache.get(refId);
+          if (cached !== undefined) return cached;
+          try {
+            const answer = linkAnswerOf(refId, createdPageIds, createdDatabaseIds, target);
+            urlCache.set(refId, answer);
+            return answer;
+          } catch (error) {
+            // Only stopping `urlOf` errors leave `linkAnswerOf`; record once and unwind.
+            failError(item.ownerId, 'links', refId, error);
+            throw error;
+          }
+        },
         reportLost: (refId, reason) => {
           const key = `${reason}:${refId}`;
           if (reported.has(key)) return;
@@ -343,12 +349,24 @@ export async function importMarkdownExport(
             reason: 'no_editor_node',
           });
         },
+        reportSimplified: (part, reason) => {
+          const key = `simplified:${reason}:${part}`;
+          if (reported.has(key)) return;
+          reported.add(key);
+          losses.push({
+            id: item.ownerId,
+            step: 'contents',
+            kind: 'simplified',
+            part,
+            reason,
+          });
+        },
       };
       try {
         const document = rewriteDocument(item.document, context);
         await target.writePageDocument({ pageId: item.pageId, document });
       } catch (error) {
-        failError(item.ownerId, 'contents', null, error);
+        if (!stopped) failError(item.ownerId, 'contents', null, error);
       }
     }
   }
@@ -378,7 +396,8 @@ function linkAnswerOf(
     return isSafeRichTextHref(url)
       ? { url, reason: '' }
       : { url: null, reason: 'link_url_invalid' };
-  } catch {
+  } catch (error) {
+    if (stopsImport(error)) throw error;
     return { url: null, reason: 'link_url_failed' };
   }
 }
@@ -608,8 +627,15 @@ function toInline(node: EditorNode, context: LinkContext): EditorInline {
   };
 }
 
-function toCodeText(node: EditorNode): EditorText {
-  return { type: 'text', text: node.text ?? plainTextOf(node) };
+/** The code block schema allows no marks (`marks: ''`), so every mark on code text is reported. */
+function toCodeText(node: EditorNode, context: LinkContext): EditorText {
+  const text = node.text ?? plainTextOf(node);
+  if (text !== '') {
+    for (const mark of node.marks ?? []) {
+      context.reportSimplified(mark.type, 'formatting');
+    }
+  }
+  return { type: 'text', text };
 }
 
 function sameImportMark(left: ImportEditorMark, right: ImportEditorMark): boolean {
@@ -721,6 +747,20 @@ function nullableAttr(
   return stringAttr(attrs, key) ?? null;
 }
 
+function safeNodeUrl(
+  attrs: Readonly<Record<string, unknown>> | undefined,
+  key: string,
+  isSafe: (url: string) => boolean,
+  nodeType: string,
+  context: LinkContext,
+): string {
+  const value = attrs?.[key];
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value === 'string' && isSafe(value)) return value;
+  context.reportSimplified(nodeType, 'unsafe_url');
+  return '';
+}
+
 function toBlock(node: EditorNode, context: LinkContext): ImportEditorNode {
   switch (node.type) {
     case 'text':
@@ -740,7 +780,7 @@ function toBlock(node: EditorNode, context: LinkContext): ImportEditorNode {
       return {
         type: 'codeBlock',
         attrs: { language: stringAttr(node.attrs, 'language') ?? null },
-        content: (node.content ?? []).map(toCodeText),
+        content: (node.content ?? []).map((n) => toCodeText(n, context)),
       };
     case 'blockquote':
       return { type: 'blockquote', content: blockList(node.content, context) };
@@ -776,18 +816,24 @@ function toBlock(node: EditorNode, context: LinkContext): ImportEditorNode {
     case 'image':
       return {
         type: 'image',
-        attrs: { src: textAttr(node.attrs, 'src'), alt: nullableAttr(node.attrs, 'alt') },
+        attrs: {
+          src: safeNodeUrl(node.attrs, 'src', isSafeRichTextHref, node.type, context),
+          alt: nullableAttr(node.attrs, 'alt'),
+        },
       };
     case 'file':
       return {
         type: 'file',
-        attrs: { url: textAttr(node.attrs, 'url'), name: nullableAttr(node.attrs, 'name') },
+        attrs: {
+          url: safeNodeUrl(node.attrs, 'url', isSafeLink, node.type, context),
+          name: nullableAttr(node.attrs, 'name'),
+        },
       };
     case 'bookmark':
       return {
         type: 'bookmark',
         attrs: {
-          url: textAttr(node.attrs, 'url'),
+          url: safeNodeUrl(node.attrs, 'url', isSafeLink, node.type, context),
           title: nullableAttr(node.attrs, 'title'),
           description: nullableAttr(node.attrs, 'description'),
         },

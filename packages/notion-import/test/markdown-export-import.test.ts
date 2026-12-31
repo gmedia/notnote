@@ -38,7 +38,7 @@ interface FakeRow {
 }
 
 /** A recording `ImportTarget` that honours the interface's idempotency by `key` and column name. */
-function createFakeTarget() {
+function createFakeTarget(options: { readonly createOnlyRows?: boolean } = {}) {
   const pages = new Map<string, FakePage>();
   const pageIdByKey = new Map<string, string>();
   const databases = new Map<string, FakeDatabase>();
@@ -57,6 +57,11 @@ function createFakeTarget() {
   }[] = [];
   const addPropertyInputs: { databaseId: string; name: string; type: DatabaseColumnType }[] = [];
   const addRowKeys: string[] = [];
+  const addRowInputs: {
+    key: string;
+    databaseId: string;
+    values: Map<string, PagePropertyValue | null>;
+  }[] = [];
   const urlOfCalls: { kind: 'page' | 'database'; id: string }[] = [];
   let newPages = 0;
   let newDatabases = 0;
@@ -117,11 +122,16 @@ function createFakeTarget() {
     },
     async addRow(input) {
       addRowKeys.push(input.key);
+      addRowInputs.push({
+        key: input.key,
+        databaseId: input.databaseId,
+        values: new Map(input.values),
+      });
       hooks.before('addRow', input.key);
       const existingId = rowIdByKey.get(input.key);
       const existing = existingId === undefined ? undefined : rows.get(existingId);
       if (existing !== undefined) {
-        existing.values = new Map(input.values);
+        if (options.createOnlyRows !== true) existing.values = new Map(input.values);
         return { id: existing.id, pageId: existing.pageId };
       }
       const id = `row-${newRows + 1}`;
@@ -194,6 +204,7 @@ function createFakeTarget() {
     createDatabaseInputs,
     addPropertyInputs,
     addRowKeys,
+    addRowInputs,
     urlOfCalls,
     hooks,
     pageTargetId,
@@ -1054,5 +1065,242 @@ describe('importMarkdownExport', () => {
       { text: 'Mail', hrefs: ['mailto:team@example.com'] },
       { text: ' Web', hrefs: [] },
     ]);
+  });
+
+  it.each([
+    ['status 401', Object.assign(new Error('url 401'), { status: 401 })],
+    ['status 429', Object.assign(new Error('url 429'), { status: 429 })],
+    ['status 503', Object.assign(new Error('url 503'), { status: 503 })],
+    ['code target_unreachable', new NotNoteError('target_unreachable', 'url unreachable')],
+    ['code network_error', new NotNoteError('network_error', 'url offline')],
+  ])(
+    'stops on a stopping urlOf error and records a failure instead of a loss: %s',
+    async (_label, failure) => {
+      const plan = planMarkdownExport([
+        file(`A ${P1}.md`, '# A', '', `[One](B%20${P2}.md) [Two](C%20${P3}.md)`),
+        file(`B ${P2}.md`, '# B'),
+        file(`C ${P3}.md`, '# C'),
+      ]);
+      const fake = createFakeTarget();
+      const urlCalls: { kind: 'page' | 'database'; id: string }[] = [];
+      const target: ImportTarget = {
+        ...fake.target,
+        urlOf(object) {
+          urlCalls.push({ ...object });
+          throw failure;
+        },
+      };
+
+      const result = await importMarkdownExport(plan, target);
+
+      expect(result.createdPages).toBe(3);
+      expect(result.failures).toEqual([
+        { id: P1, step: 'links', kind: 'failed', part: P2, reason: failure.message },
+      ]);
+      expect(result.losses).toEqual([]);
+      expect(urlCalls).toEqual([{ kind: 'page', id: fake.pageTargetId(P2) }]);
+      expect(fake.documents).toEqual([]);
+    },
+  );
+
+  it('turns non-stopping urlOf failures into link losses and keeps writing documents', async () => {
+    const plan = planMarkdownExport([
+      file(`A ${P1}.md`, '# A', '', `[One](B%20${P2}.md) [Two](C%20${P3}.md)`),
+      file(`B ${P2}.md`, '# B', '', `[Back](C%20${P3}.md)`),
+      file(`C ${P3}.md`, '# C'),
+    ]);
+    const fake = createFakeTarget();
+    const target: ImportTarget = {
+      ...fake.target,
+      urlOf(object) {
+        if (object.kind === 'page' && object.id === fake.pageTargetId(P2)) {
+          throw Object.assign(new Error('url lookup down'), { status: 500 });
+        }
+        return fake.target.urlOf(object);
+      },
+    };
+
+    const result = await importMarkdownExport(plan, target);
+
+    expect(result.failures).toEqual([]);
+    expect(result.losses).toEqual([
+      { id: P1, step: 'links', kind: 'left_out', part: P2, reason: 'link_url_failed' },
+    ]);
+    expect(fake.documents).toHaveLength(3);
+    expect(textList(fake.documentByPage.get(fake.pageTargetId(P1)))).toEqual([
+      { text: 'One ', hrefs: [] },
+      { text: 'Two', hrefs: [`https://notnote.example/page/${fake.pageTargetId(P3)}`] },
+    ]);
+    expect(textList(fake.documentByPage.get(fake.pageTargetId(P2)))).toEqual([
+      { text: 'Back', hrefs: [`https://notnote.example/page/${fake.pageTargetId(P3)}`] },
+    ]);
+  });
+
+  it('strips unsafe node URL attributes from image, file and bookmark and reports them', async () => {
+    const base = planMarkdownExport([file(`Doc ${P1}.md`, '# Doc', '', 'Original')]);
+    const document: EditorDocument = {
+      type: 'doc',
+      content: [
+        { type: 'image', attrs: { src: 'https://example.com/ok.png', alt: 'ok' } },
+        { type: 'image', attrs: { src: 'javascript:alert(1)', alt: 'bad image' } },
+        {
+          type: 'bookmark',
+          attrs: { url: 'javascript:alert(1)', title: 'Bad bookmark', description: 'keep me' },
+        },
+        {
+          type: 'bookmark',
+          attrs: {
+            url: 'https://example.com/page',
+            title: 'Good bookmark',
+            description: null,
+          },
+        },
+        { type: 'file', attrs: { url: 'data:text/html,hello', name: 'bad.html' } },
+        { type: 'file', attrs: { url: 'mailto:files@example.com', name: 'mail' } },
+      ],
+    };
+    const plan: MarkdownExportPlan = {
+      ...base,
+      pages: base.pages.map((page) => (page.id === P1 ? { ...page, document } : page)),
+    };
+
+    const fake = createFakeTarget();
+    const result = await importMarkdownExport(plan, fake.target);
+
+    expect(result.failures).toEqual([]);
+    expect(result.losses).toEqual([
+      { id: P1, step: 'contents', kind: 'simplified', part: 'image', reason: 'unsafe_url' },
+      { id: P1, step: 'contents', kind: 'simplified', part: 'bookmark', reason: 'unsafe_url' },
+      { id: P1, step: 'contents', kind: 'simplified', part: 'file', reason: 'unsafe_url' },
+    ]);
+    const written = fake.documentByPage.get(fake.pageTargetId(P1));
+    expect(written).toEqual({
+      type: 'doc',
+      content: [
+        { type: 'image', attrs: { src: 'https://example.com/ok.png', alt: 'ok' } },
+        { type: 'image', attrs: { src: '', alt: 'bad image' } },
+        { type: 'bookmark', attrs: { url: '', title: 'Bad bookmark', description: 'keep me' } },
+        {
+          type: 'bookmark',
+          attrs: { url: 'https://example.com/page', title: 'Good bookmark', description: null },
+        },
+        { type: 'file', attrs: { url: '', name: 'bad.html' } },
+        { type: 'file', attrs: { url: 'mailto:files@example.com', name: 'mail' } },
+      ],
+    });
+    expect(JSON.stringify(written)).not.toContain('javascript:');
+    expect(JSON.stringify(written)).not.toContain('data:');
+  });
+
+  it('reports formatting losses for marks dropped in code blocks and leaves unmarked code clean', async () => {
+    const base = planMarkdownExport([file(`Doc ${P1}.md`, '# Doc', '', 'Original')]);
+    const document: EditorDocument = {
+      type: 'doc',
+      content: [
+        {
+          type: 'codeBlock',
+          attrs: { language: 'ts' },
+          content: [
+            { type: 'text', text: 'const a = 1;', marks: [{ type: 'bold' }] },
+            {
+              type: 'text',
+              text: ' link',
+              marks: [{ type: 'link', attrs: { href: 'https://example.com' } }, { type: 'italic' }],
+            },
+            { type: 'text', text: '', marks: [{ type: 'strike' }] },
+            { type: 'text', text: ' plain' },
+          ],
+        },
+        {
+          type: 'codeBlock',
+          attrs: { language: null },
+          content: [{ type: 'text', text: 'const b = 2;', marks: [{ type: 'bold' }] }],
+        },
+      ],
+    };
+    const plan: MarkdownExportPlan = {
+      ...base,
+      pages: base.pages.map((page) => (page.id === P1 ? { ...page, document } : page)),
+    };
+
+    const fake = createFakeTarget();
+    const result = await importMarkdownExport(plan, fake.target);
+
+    expect(result.failures).toEqual([]);
+    expect(result.losses).toEqual([
+      { id: P1, step: 'contents', kind: 'simplified', part: 'bold', reason: 'formatting' },
+      { id: P1, step: 'contents', kind: 'simplified', part: 'link', reason: 'formatting' },
+      { id: P1, step: 'contents', kind: 'simplified', part: 'italic', reason: 'formatting' },
+    ]);
+    expect(fake.documentByPage.get(fake.pageTargetId(P1))).toEqual({
+      type: 'doc',
+      content: [
+        {
+          type: 'codeBlock',
+          attrs: { language: 'ts' },
+          content: [
+            { type: 'text', text: 'const a = 1;' },
+            { type: 'text', text: ' link' },
+            { type: 'text', text: '' },
+            { type: 'text', text: ' plain' },
+          ],
+        },
+        {
+          type: 'codeBlock',
+          attrs: { language: null },
+          content: [{ type: 'text', text: 'const b = 2;' }],
+        },
+      ],
+    });
+  });
+
+  it('recovers from an addProperty failure on a create-only target without updateRow or duplicate rows', async () => {
+    const plan = planMarkdownExport([file(`Db ${DB}.csv`, 'Name,Points', 'One,5', 'Two,7')]);
+    const database = singleDatabase(plan);
+    const [firstRow, secondRow] = database.rows;
+    if (firstRow === undefined || secondRow === undefined) throw new Error('Expected two rows');
+
+    const fake = createFakeTarget({ createOnlyRows: true });
+    let failPoints = true;
+    fake.hooks.before = (method, subject) => {
+      if (failPoints && method === 'addProperty' && subject.endsWith(':Points')) {
+        throw new Error('Points column unavailable');
+      }
+    };
+
+    const first = await importMarkdownExport(plan, fake.target);
+    expect(first.createdRows).toBe(2);
+    expect(first.failures).toEqual([
+      {
+        id: DB,
+        step: 'columns',
+        kind: 'failed',
+        part: 'Points',
+        reason: 'Points column unavailable',
+      },
+    ]);
+    expect(Object.fromEntries(fake.rowByKey(firstRow.id).values)).toEqual({ Name: 'One' });
+    expect(Object.fromEntries(fake.rowByKey(secondRow.id).values)).toEqual({ Name: 'Two' });
+
+    failPoints = false;
+    const rowsAfterFirst = [...fake.rows.keys()];
+    const second = await importMarkdownExport(plan, fake.target);
+
+    expect(second).toEqual({
+      createdPages: 0,
+      createdDatabases: 1,
+      createdRows: 2,
+      failures: [],
+      losses: [],
+    });
+    expect(fake.databaseByKey(DB).columns.get('Points')).toBe('number');
+    expect([...fake.rows.keys()]).toEqual(rowsAfterFirst);
+    expect(fake.totals().newRows).toBe(2);
+    expect(fake.addRowInputs.slice(2).map((input) => Object.fromEntries(input.values))).toEqual([
+      { Name: 'One', Points: 5 },
+      { Name: 'Two', Points: 7 },
+    ]);
+    expect(Object.fromEntries(fake.rowByKey(firstRow.id).values)).toEqual({ Name: 'One' });
+    expect(Object.fromEntries(fake.rowByKey(secondRow.id).values)).toEqual({ Name: 'Two' });
   });
 });

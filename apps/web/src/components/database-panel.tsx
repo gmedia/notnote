@@ -389,6 +389,17 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
     };
   }, [api]);
   useEffect(() => {
+    return databaseChanges.subscribeListRefresh((scope) => {
+      if (scope.workspaceId !== workspaceId || scope.subject !== subject) return;
+      void api.listDatabases().then(
+        (dbs) => {
+          if (mountedRef.current && scopeRef.current === scopeKey) setDatabases(dbs);
+        },
+        () => undefined,
+      );
+    });
+  }, [api, workspaceId, subject, scopeKey]);
+  useEffect(() => {
     if (viewMode !== 'board') return;
     if (selectedDs === '') {
       setBoardData({ scope: scopeKey, rows: [], status: 'ready', error: null });
