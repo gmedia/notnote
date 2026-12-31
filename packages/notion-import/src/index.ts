@@ -254,6 +254,19 @@ export type {
   InventoryProblem,
   InventoryProblemReason,
 } from './inventory.js';
+export { exportReferenceId, planMarkdownExport } from './markdown-export.js';
+export type {
+  MarkdownExportAsset,
+  MarkdownExportContents,
+  MarkdownExportDatabase,
+  MarkdownExportFile,
+  MarkdownExportLoss,
+  MarkdownExportLossReason,
+  MarkdownExportOptions,
+  MarkdownExportPage,
+  MarkdownExportPlan,
+  MarkdownExportRow,
+} from './markdown-export.js';
 export { IMPORT_ISSUE_STEPS, runImport } from './run-import.js';
 export type {
   CreatedImportObject,
