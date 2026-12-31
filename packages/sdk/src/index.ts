@@ -6,8 +6,10 @@ import {
   type ExchangeRequest,
   type SendRequest,
 } from './api-call.js';
+import { createCommentsApi, type CommentsApi } from './comments.js';
 import { createDatabasesApi, type DatabasesApi } from './databases.js';
 import { createFavoritesApi, type FavoritesApi } from './favorites.js';
+import { createInboxApi, type InboxApi } from './inbox.js';
 import { createMembersApi, type MembersApi } from './members.js';
 import { createPagesApi, type PagesApi } from './pages.js';
 import { createRowsApi, type RowsApi } from './rows.js';
@@ -15,7 +17,44 @@ import { createSearchApi, type SearchApi } from './search.js';
 import { createViewsApi, type ViewsApi } from './views.js';
 import { createWorkspacesApi, type WorkspacesApi } from './workspaces.js';
 
-export type { SdkReadOptions, SdkWriteOptions } from './api-call.js';
+export type {
+  SdkReadOptions,
+  SdkWriteOptions,
+  WorkspaceReadOptions,
+  WorkspaceWriteOptions,
+} from './api-call.js';
+export { commentText, isKnownCommentPart, THREAD_STATES } from './comments.js';
+export type {
+  Comment,
+  CommentAnchor,
+  CommentNames,
+  CommentPart,
+  CommentPartInput,
+  CommentPerson,
+  CommentsApi,
+  CommentThread,
+  CreateThreadInput,
+  KnownCommentPart,
+  MentionCommentPart,
+  TextCommentPart,
+  ThreadList,
+  ThreadListOptions,
+  ThreadState,
+  ThreadWithComments,
+  UnknownCommentPart,
+} from './comments.js';
+export { isKnownInboxEntry, NOTIFICATION_KINDS } from './inbox.js';
+export type {
+  InboxApi,
+  InboxEntry,
+  InboxList,
+  InboxListOptions,
+  InboxPage,
+  InboxUnreadCount,
+  KnownInboxEntry,
+  NotificationKind,
+  UnknownInboxEntry,
+} from './inbox.js';
 export type {
   CreateDatabaseInput,
   Database,
@@ -164,6 +203,8 @@ export interface NotNoteClient {
   readonly databases: DatabasesApi;
   readonly rows: RowsApi;
   readonly views: ViewsApi;
+  readonly comments: CommentsApi;
+  readonly inbox: InboxApi;
 }
 
 export class NotNoteHttpError extends NotNoteError {
@@ -357,6 +398,8 @@ export function createClient(options: SdkOptions): NotNoteClient {
     databases: createDatabasesApi(send),
     rows: createRowsApi(send),
     views: createViewsApi(send),
+    comments: createCommentsApi(send),
+    inbox: createInboxApi(send),
   };
 
   return client;

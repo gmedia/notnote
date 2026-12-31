@@ -10,6 +10,16 @@ export interface SdkReadOptions extends SdkWriteOptions {
   readonly maxRetries?: number | undefined;
 }
 
+/** Read options that also carry the workspace ID of a workspace-scoped route. */
+export interface WorkspaceReadOptions extends SdkReadOptions {
+  readonly workspaceId: string;
+}
+
+/** Write options that also carry the workspace ID of a workspace-scoped route. */
+export interface WorkspaceWriteOptions extends SdkWriteOptions {
+  readonly workspaceId: string;
+}
+
 /** Key for what a typed method knows about its request. It is not an option of `request`. */
 export const CALL_RULES = Symbol('call rules');
 
@@ -177,4 +187,47 @@ export function isListOf<T>(value: unknown, accepts: ResponseGuard<T>): value is
 
 export function isEmpty(value: unknown): value is void {
   return value === undefined;
+}
+
+export function limitParam(
+  limit: number | undefined,
+  max: number,
+): Readonly<Record<string, string>> {
+  if (limit === undefined) return {};
+  if (!Number.isInteger(limit) || limit < 1 || limit > max) {
+    throw new NotNoteError('invalid_query', `limit must be a whole number from 1 to ${max}`);
+  }
+  return { limit: String(limit) };
+}
+
+export function cursorParam(cursor: string | undefined): Readonly<Record<string, string>> {
+  if (cursor === undefined) return {};
+  if (typeof cursor !== 'string' || cursor === '') {
+    throw new NotNoteError('invalid_query', 'cursor must be a non-empty string');
+  }
+  return { cursor };
+}
+
+/**
+ * Loads cursor pages with `load(cursor)` until an answer has `nextCursor: null` or names a cursor that
+ * was already followed, so a repeated cursor never causes a request loop.
+ */
+export async function* readCursorPages<P extends { readonly nextCursor: string | null }>(
+  firstCursor: string | undefined,
+  load: (cursor: string | undefined) => Promise<P>,
+  signal?: AbortSignal | null | undefined,
+): AsyncGenerator<P, void, undefined> {
+  const seen = new Set<string>();
+  let cursor = firstCursor;
+  for (;;) {
+    if (cursor !== undefined) {
+      if (seen.has(cursor)) return;
+      seen.add(cursor);
+    }
+    signal?.throwIfAborted();
+    const page = await load(cursor);
+    yield page;
+    if (page.nextCursor === null) return;
+    cursor = page.nextCursor;
+  }
 }
