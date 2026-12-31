@@ -6,7 +6,14 @@ import type {
   DatabaseRowsPage,
   DatabaseViewConfigDto,
 } from '../src/database-client.js';
-import { isRowGone, locateRow, neighbourRows } from '../src/open-row-model.js';
+import {
+  ROW_PAGE_NOT_OPENED,
+  isRowGone,
+  locateRow,
+  neighbourRows,
+  openRowAsFullPage,
+} from '../src/open-row-model.js';
+import type { RowHost } from '../src/open-row-model.js';
 
 const row = (id: string): DatabaseRowDto => ({ id, pageId: `page-${id}`, values: {} });
 const [a, b, c] = [row('a'), row('b'), row('c')];
@@ -99,5 +106,69 @@ describe('locateRow', () => {
     const { client, asked } = fakeClient(new Map([['one', [{ rows: [a], nextOffset: null }]]]));
     expect(await locateRow(client, { id: 'page-a', title: '' }, () => false)).toBeNull();
     expect(asked).toEqual([]);
+  });
+});
+
+describe('openRowAsFullPage', () => {
+  const hostWith = (onOpenPage: RowHost['onOpenPage']): RowHost => ({
+    sideSlot: null,
+    page: null,
+    onOpenPage,
+    onAccessEnded: () => undefined,
+    onTitle: () => undefined,
+  });
+  const located = { dataSourceId: 'ds-1', row: a };
+
+  it('shows PAGE_NOT_OPENED when no host exists instead of returning silently', async () => {
+    const events: string[] = [];
+    await openRowAsFullPage({
+      host: undefined,
+      located,
+      isWanted: () => true,
+      onOpened: () => events.push('opened'),
+      onNotOpened: (message) => events.push(message),
+    });
+    expect(events).toEqual([ROW_PAGE_NOT_OPENED]);
+  });
+
+  it('shows PAGE_NOT_OPENED when the host resolves false or rejects, unless no longer wanted', async () => {
+    for (const behavior of ['false', 'reject'] as const) {
+      const events: string[] = [];
+      await openRowAsFullPage({
+        host: hostWith(async () => {
+          if (behavior === 'reject') throw new Error('network down');
+          return false;
+        }),
+        located,
+        isWanted: () => true,
+        onOpened: () => events.push('opened'),
+        onNotOpened: (message) => events.push(message),
+      });
+      expect(events).toEqual([ROW_PAGE_NOT_OPENED]);
+    }
+
+    const staleEvents: string[] = [];
+    await openRowAsFullPage({
+      host: hostWith(async () => {
+        throw new Error('late failure');
+      }),
+      located,
+      isWanted: () => false,
+      onOpened: () => staleEvents.push('opened'),
+      onNotOpened: (message) => staleEvents.push(message),
+    });
+    expect(staleEvents).toEqual([]);
+  });
+
+  it('closes the row panel only after the page actually opened', async () => {
+    const events: string[] = [];
+    await openRowAsFullPage({
+      host: hostWith(async (_row, isWanted) => isWanted()),
+      located,
+      isWanted: () => true,
+      onOpened: () => events.push('opened'),
+      onNotOpened: (message) => events.push(message),
+    });
+    expect(events).toEqual(['opened']);
   });
 });

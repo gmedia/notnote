@@ -54,6 +54,8 @@ export interface DatabaseRowsProps {
   columnWidths?: Readonly<Record<string, number>> | undefined;
   onResizeColumn?: ((name: string, width: number) => void) | undefined;
   listColumns?: readonly NamedColumn[] | undefined;
+  /** Set when the board shows and renders the shared save failures beside its cards. */
+  readonly hideFailures?: boolean;
 }
 
 const ROW_GONE = 'The open row was closed. It was deleted, or you no longer have access to it.';
@@ -82,7 +84,7 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
     saves,
     savesState,
     locked: locked || bulkRunning || deleting,
-    loading: props.loading || adding,
+    loading: props.loading || adding || (!props.visible && props.listColumns === undefined),
     reloadRows: props.reloadAfterEdit,
   });
   const running = adding || deleting;
@@ -182,14 +184,15 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
     edits.open(row, failure.column, failure.draft);
     saves.dismiss(failure.id);
   };
-  const failures = (
-    <CellSaveFailures
-      failures={savesState.failures.filter(({ rowId }) => rowId !== shownRow?.id)}
-      canEdit={(failure) => rowOf(failure) !== undefined}
-      onEdit={editAgain}
-      onDismiss={(id) => saves.dismiss(id)}
-    />
-  );
+  const failures =
+    props.hideFailures === true ? null : (
+      <CellSaveFailures
+        failures={savesState.failures.filter(({ rowId }) => rowId !== shownRow?.id)}
+        canEdit={(failure) => rowOf(failure) !== undefined}
+        onEdit={editAgain}
+        onDismiss={(id) => saves.dismiss(id)}
+      />
+    );
   const error = deleteError ?? props.reloadError;
 
   return (

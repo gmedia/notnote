@@ -4,10 +4,20 @@ import { ApiClientError, isValidStubSubject } from './api.js';
 import { databaseChanges } from './database-changes.js';
 
 export type DatabaseType = AddColumnType;
+export interface DatabasePropertyOptionDto {
+  readonly name: string;
+  readonly color?: string;
+}
+export interface DatabasePropertyConfigDto {
+  readonly options?: readonly DatabasePropertyOptionDto[];
+  readonly [key: string]: unknown;
+}
 export interface DatabasePropertyDto {
   readonly name: string;
   readonly type: DatabaseType;
   readonly position: number;
+  /** Column settings such as option order; custom stores may omit it. */
+  readonly config?: DatabasePropertyConfigDto;
 }
 export interface DatabaseItemDto {
   readonly id: string;
@@ -197,7 +207,8 @@ function isPropertyDto(value: unknown): value is DatabasePropertyDto {
     isRecord(value) &&
     typeof value['name'] === 'string' &&
     isAddColumnType(value['type']) &&
-    Number.isInteger(value['position'])
+    Number.isInteger(value['position']) &&
+    (value['config'] === undefined || isRecord(value['config']))
   );
 }
 

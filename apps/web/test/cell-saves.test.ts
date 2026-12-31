@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiClientError } from '../src/api.js';
-import { CellSaves, savesOf, showNewerValues } from '../src/cell-saves.js';
+import { CellSaves, savesOf, showNewerValues, valuesForOrigin } from '../src/cell-saves.js';
 import type { CellChange } from '../src/cell-saves.js';
 
 const ROWS = [
@@ -131,6 +131,30 @@ describe('CellSaves', () => {
     expect(saves.getState().failures).toMatchObject([{ rowId: 'r2', column: 'Points' }]);
     saves.changeColumn('ds', { from: 'Points', to: null });
     expect(saves.getState().values.size).toBe(0);
+  });
+
+  it('keeps newer values scoped to the origin that saved them', async () => {
+    const { saves, change, answer } = setUp();
+    saves.save(change(5, { origin: 'board-a' }));
+    await answer(0);
+    saves.save(change(7, { origin: 'board-b' }));
+    const state = saves.getState();
+    expect(showNewerValues(ROWS, valuesForOrigin(state, 'board-a'))[0]?.values).toEqual({
+      Name: 'One',
+      Score: 5,
+    });
+    expect(showNewerValues(ROWS, valuesForOrigin(state, 'board-b'))[0]?.values).toEqual({
+      Name: 'One',
+      Score: 7,
+    });
+    expect(showNewerValues(ROWS, state.values)[0]?.values).toEqual({ Name: 'One', Score: 7 });
+    expect(valuesForOrigin(state, 'other').size).toBe(0);
+    await answer(1, down);
+    expect(showNewerValues(ROWS, valuesForOrigin(saves.getState(), 'board-a'))[0]?.values).toEqual({
+      Name: 'One',
+      Score: 5,
+    });
+    expect(valuesForOrigin(saves.getState(), 'board-b').size).toBe(0);
   });
 
   it('tells the app about lost text when nobody shows failures any more', async () => {

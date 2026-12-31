@@ -77,7 +77,7 @@ function configParts({ filters, sorts }: DatabaseViewConfigDto): readonly unknow
   ];
 }
 
-function sourceKey({ params, view, query }: RowsSource): string {
+export function rowsSourceKey({ params, view, query }: RowsSource): string {
   if (view !== undefined) return JSON.stringify(['view', view.id, configParts(view.config)]);
   if (query !== undefined) return JSON.stringify(['query', configParts(query)]);
   return JSON.stringify(['controls', buildRowsQuery(params)]);
@@ -85,7 +85,7 @@ function sourceKey({ params, view, query }: RowsSource): string {
 
 /** Tells whether both apply the same filters and sorts. The name of a view does not matter. */
 export function isSameSource(a: RowsSource, b: RowsSource): boolean {
-  return sourceKey(a) === sourceKey(b);
+  return rowsSourceKey(a) === rowsSourceKey(b);
 }
 
 export function firstPagePaging(page: DatabaseRowsPage, source: RowsSource): RowsPaging {

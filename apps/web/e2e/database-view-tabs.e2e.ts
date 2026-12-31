@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import type { DatabaseViewDto } from '../src/database-client.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
+import { expectBoardColumnCardTitles } from './board-cards.ts';
 import {
   chooseWorkspace,
   expectWorkspace,
@@ -265,9 +266,7 @@ test('table, board and list layouts render with the view layout and list opens a
     ['Doing', 'Review PR'],
     ['Done', 'Ship release'],
   ] as const) {
-    await expect(
-      board.locator(`[data-column-label="${stage}"] [data-testid="board-card"]`),
-    ).toHaveText([title]);
+    await expectBoardColumnCardTitles(board, stage, [title]);
   }
 
   await groupSelect.selectOption('Priority');

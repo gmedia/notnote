@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatRequestError } from './api.js';
 import { columnStop } from './cell-grid.js';
-import { savesOf, showNewerValues } from './cell-saves.js';
+import { savesOf, showNewerValues, valuesForOrigin } from './cell-saves.js';
 import type { CellSaves, CellSavesState } from './cell-saves.js';
 import type { ColumnChange } from './column-edit.js';
 import type { DatabaseClient, DatabasePropertyDto, DatabaseRowDto } from './database-client.js';
@@ -21,6 +21,7 @@ export interface OpenRowOptions {
   readonly savesState: CellSavesState;
   readonly locked: boolean;
   readonly onChanged?: (row: DatabaseRowDto) => void;
+  readonly saveOrigin?: string;
   /** The row was deleted, or the user may no longer read it. */
   readonly onGone: () => void;
 }
@@ -42,9 +43,13 @@ export function useOpenRow(options: OpenRowOptions) {
   const isListed = listed !== undefined;
   const { running } = savesOf(savesState, dataSourceId);
   if (keptRef.current.id !== id) keptRef.current = opened;
+  const newerValues =
+    options.saveOrigin === undefined
+      ? savesState.values
+      : valuesForOrigin(savesState, options.saveOrigin);
   const row = useMemo(
-    () => listed ?? showNewerValues([keptRef.current], savesState.values)[0] ?? keptRef.current,
-    [listed, savesState.values, loaded, id],
+    () => listed ?? showNewerValues([keptRef.current], newerValues)[0] ?? keptRef.current,
+    [listed, newerValues, loaded, id],
   );
   const onGoneRef = useRef(options.onGone);
   onGoneRef.current = options.onGone;
@@ -87,6 +92,7 @@ export function useOpenRow(options: OpenRowOptions) {
     loading: true,
     reloadRows: () => Promise.resolve({ status: 'superseded' }),
     ...(options.onChanged === undefined ? {} : { onChanged: options.onChanged }),
+    ...(options.saveOrigin === undefined ? {} : { saveOrigin: options.saveOrigin }),
   });
 
   /** Saves an open cell. False means that its value is refused, so the cell stays open. */

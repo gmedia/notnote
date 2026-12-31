@@ -23,6 +23,32 @@ export interface LocatedRow {
   readonly row: DatabaseRowDto;
 }
 
+export const ROW_PAGE_NOT_OPENED = 'The row could not be opened as a full page. Try again.';
+
+/** Opens a row's full page through the host, or reports why it could not be opened. */
+export async function openRowAsFullPage(args: {
+  readonly host: RowHost | undefined;
+  readonly located: LocatedRow;
+  readonly isWanted: () => boolean;
+  readonly onOpened: () => void;
+  readonly onNotOpened: (message: string) => void;
+}): Promise<void> {
+  const { host, located, isWanted, onOpened, onNotOpened } = args;
+  if (host === undefined) {
+    if (isWanted()) onNotOpened(ROW_PAGE_NOT_OPENED);
+    return;
+  }
+  let opened = false;
+  try {
+    opened = await host.onOpenPage(located, isWanted);
+  } catch {
+    opened = false;
+  }
+  if (!isWanted()) return;
+  if (opened) onOpened();
+  else onNotOpened(ROW_PAGE_NOT_OPENED);
+}
+
 export interface RowNeighbours {
   readonly previous: DatabaseRowDto | null;
   readonly next: DatabaseRowDto | null;
