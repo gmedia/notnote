@@ -10,6 +10,7 @@ import {
   switchStubUser,
   workspaceOption,
 } from './shell-helpers.ts';
+import * as vt from './view-tabs.ts';
 
 const workspacesToClean: string[] = [];
 
@@ -181,11 +182,11 @@ test('an operator without its value shows an alert and sends no request', async 
   await prop.selectOption('Done');
   await applyAndExpectAlert('The filter "Done equals" needs a value');
 
-  await panel.getByLabel('Saved view name', { exact: true }).fill('Incomplete');
-  await panel.getByRole('button', { name: 'Save view', exact: true }).click();
+  const addDialog = await vt.submitAddDialog(page, 'Incomplete');
   await expect(panel.getByTestId('saved-view-error')).toHaveText(
     'The filter "Done equals" needs a value',
   );
+  await vt.cancelDialog(addDialog);
 
   await addRow(panel, 'New', new Map([['Notes', 'red panda']]));
   await ui.expectNames('Low', 'Top', 'New');
@@ -196,31 +197,33 @@ test('an operator without its value shows an alert and sends no request', async 
 test('a saved view with is_not_empty is applied after a reload', async ({ page }) => {
   const ui = await openSeededTable(page);
   const { panel, requests, database, prop, op, value } = ui;
-  const view = panel.getByLabel('Saved view', { exact: true });
   await prop.selectOption('Tags');
   await op.selectOption('is_not_empty');
   const saved = page.waitForRequest(
     (request) => request.method() === 'POST' && request.url().endsWith('/views'),
   );
-  await panel.getByLabel('Saved view name', { exact: true }).fill('Tagged');
-  await panel.getByRole('button', { name: 'Save view', exact: true }).click();
+  await vt.addViewTab(page, { name: 'Tagged' });
   expect((await saved).postDataJSON()).toEqual({
     name: 'Tagged',
-    config: { filters: [{ prop: 'Tags', op: 'is_not_empty' }], sorts: [] },
+    config: {
+      filters: [{ prop: 'Tags', op: 'is_not_empty' }],
+      sorts: [],
+      layout: { type: 'table' },
+    },
   });
-  await expect(view.locator('option:checked')).toHaveText('Tagged');
+  await vt.expectActiveTab(page, 'Tagged');
+  await ui.expectNames('Low', 'Top');
 
   await page.reload();
   await ui.selectWorkspace();
   await expect(database).toHaveValue(ui.dataSourceId);
-  await ui.expectNames('Low', 'Mid', 'Top');
-  await view.selectOption({ label: 'Tagged' });
-  await panel.getByRole('button', { name: 'Apply view', exact: true }).click();
+  await vt.expectTabNames(page, ['Plain table', 'Tagged']);
+  await vt.expectActiveTab(page, 'Tagged');
   await ui.expectNames('Low', 'Top');
   await expect(prop).toHaveValue('Tags');
   await expect(op).toHaveValue('is_not_empty');
   await expect(value).toBeDisabled();
   await expect(panel.getByTestId('saved-view-error')).toHaveCount(0);
   await expect(ui.alert).toHaveCount(0);
-  expect(requests.at(-1)).toBe('?filterProp=Tags&op=is_not_empty&value=');
+  await expect.poll(() => requests.at(-1)).toBe('?filterProp=Tags&op=is_not_empty&value=');
 });

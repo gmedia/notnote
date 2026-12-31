@@ -10,6 +10,7 @@ import {
   switchStubUser,
   workspaceOption,
 } from './shell-helpers.ts';
+import * as vt from './view-tabs.ts';
 
 const workspacesToClean: string[] = [];
 
@@ -123,7 +124,7 @@ async function openTasks(page: Page, rowCount = 3) {
       await page.reload();
       await openWorkspace(page, wsId);
       await expect(ui.database).toHaveValue(dsId);
-      await expect(button('Save view')).toBeEnabled();
+      await expect(vt.addViewButton(page)).toBeEnabled();
     },
   };
   await page.goto('/');
@@ -161,10 +162,12 @@ test('renames a column with an active filter, drafts and a saved view, then relo
   await expect(ui.count).toHaveText('200');
   await button('Load more rows').click();
   await expect(ui.count).toHaveText('205');
-  await control('Saved view name').fill('By notes');
-  await button('Save view').click();
-  await expect(control('Saved view').locator('option:checked')).toHaveText('By notes');
-  await control('Saved view name').fill('unsaved view');
+  await vt.addViewTab(page, { name: 'By notes' });
+  await button('Load more rows').click();
+  await expect(ui.count).toHaveText('205');
+  const addDialog = await vt.openAddDialog(page);
+  await vt.viewDialog(page, 'Add').input.fill('unsaved view');
+  await vt.cancelDialog(addDialog);
   const lastRow = ui.panel.locator('tbody tr').last();
   await editCell(ui.panel, cellIn(lastRow, 'Notes'), 'note 0 edited');
   await expect(ui.count).toHaveText('205');
@@ -172,7 +175,7 @@ test('renames a column with an active filter, drafts and a saved view, then relo
   const titles = await ui.cells('Name').allTextContents();
   const notes = await ui.cells('Notes').allTextContents();
 
-  const gates: Array<() => void> = [];
+  const gates = [];
   await page.route('**/properties/Notes', async (route) => {
     await new Promise<void>((resolve) => gates.push(resolve));
     await route.continue();
@@ -188,8 +191,8 @@ test('renames a column with an active filter, drafts and a saved view, then relo
     'Delete column',
     'Apply filter and sort',
     'New',
-    'Save view',
-    'Apply view',
+    'Add view',
+    'Save for everyone',
     'Export CSV',
     'Create database',
   ]) {
@@ -212,7 +215,9 @@ test('renames a column with an active filter, drafts and a saved view, then relo
   await expect(control('Sort property')).toHaveValue('Remarks');
   await expect(control('Sort order')).toHaveValue('desc');
   await expect(control('Edit Score')).toHaveValue('typed text');
-  await expect(control('Saved view name')).toHaveValue('unsaved view');
+  await vt.openAddDialog(page);
+  await expect(vt.viewDialog(page, 'Add').input).toHaveValue('unsaved view');
+  await vt.cancelDialog(addDialog);
 
   await control('Edit Score').fill('7');
   await control('Edit Score').press('Enter');
@@ -222,16 +227,16 @@ test('renames a column with an active filter, drafts and a saved view, then relo
   await expect(ui.cells('Remarks').first()).toHaveText('note typed meanwhile');
   await control('Filter property').selectOption('');
   await control('Sort property').selectOption('');
-  await button('Apply view').click();
+  await vt.resetViewChanges(page);
   await expect(control('Filter property')).toHaveValue('Remarks');
   await expect(control('Sort property')).toHaveValue('Remarks');
   await expect(ui.panel.getByTestId('db-error')).toHaveCount(0);
 
   await ui.reopen();
   await ui.expectColumns(['Name', 'Remarks', 'Score', 'a/b %']);
+  await vt.openPlainTable(page);
   await expect(ui.count).toHaveText('200');
-  await control('Saved view').selectOption({ label: 'By notes' });
-  await button('Apply view').click();
+  await vt.applyViewTab(page, 'By notes');
   await expect(control('Filter property')).toHaveValue('Remarks');
   await expect(ui.cells('Remarks').first()).toHaveText('note typed meanwhile');
   const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
@@ -248,8 +253,7 @@ test('shows the new name in an active view that the server applies', async ({ pa
     sorts: [{ prop: 'Score', order: 'desc' }],
   });
   await ui.reopen();
-  await ui.control('Saved view').selectOption({ label: 'Middle' });
-  await ui.button('Apply view').click();
+  await vt.applyViewTab(page, 'Middle');
   await expect(ui.count).toHaveText('1');
   await ui.rename('Score', 'Points');
   await expect(ui.panel.getByTestId('active-view-status')).toHaveText(
@@ -257,9 +261,8 @@ test('shows the new name in an active view that the server applies', async ({ pa
       'Sorts: Points descending.',
   );
   await expect(ui.cells('Points')).toHaveText(['1']);
-  await expect(ui.button('Apply view')).toBeEnabled();
-  await ui.button('Apply view').click();
-  await expect(ui.button('Apply view')).toBeEnabled();
+  await expect(vt.addViewButton(page)).toBeEnabled();
+  await vt.resetViewChanges(page);
   await expect(ui.panel.getByTestId('active-view-status')).toContainText('Points less than "2"');
   await expect(ui.count).toHaveText('1');
   await expect(ui.panel.getByTestId('db-error')).toHaveCount(0);
@@ -406,7 +409,7 @@ test('a late response does not touch another database, workspace or user', async
     });
   });
   const startRename = async (from: string, to: string): Promise<void> => {
-    await expect(ui.button('Save view')).toBeEnabled();
+    await expect(vt.addViewButton(page)).toBeEnabled();
     await ui.rename(from, to);
     await expect.poll(() => gates.length).toBe(1);
   };

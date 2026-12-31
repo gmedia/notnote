@@ -21,10 +21,12 @@ export interface MenuProps {
   readonly trigger: ReactNode;
   readonly triggerClassName: string;
   readonly triggerLabel?: string;
-  readonly triggerProps?: Readonly<Record<string, string | number | undefined>>;
+  triggerProps?: Readonly<Record<string, string | number | boolean | undefined>>;
   readonly triggerDescribedBy?: string;
   /** Keeps the closed menu in the DOM, so that its items are readable without opening it. */
   readonly keepMounted?: boolean;
+  keepOpenOnSelect?: boolean;
+  itemRole?: 'menuitemcheckbox';
   /** Counts up to open the menu from outside, for example from a keyboard shortcut of a list. */
   readonly openRequest?: number;
   /** Runs before the trigger takes the focus, to note where it was. */
@@ -152,7 +154,7 @@ export function Menu(props: MenuProps): ReactElement {
               key={item.id}
               data-group-start={item.startsGroup === true ? '' : undefined}
               type="button"
-              role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+              role={props.itemRole ?? (item.checked === undefined ? 'menuitem' : 'menuitemradio')}
               aria-checked={item.checked}
               tabIndex={-1}
               className="nn-menu-item"
@@ -160,7 +162,7 @@ export function Menu(props: MenuProps): ReactElement {
               data-id={item.dataId}
               disabled={item.disabled}
               onClick={() => {
-                close();
+                if (!props.keepOpenOnSelect) close();
                 item.onSelect();
               }}
             >

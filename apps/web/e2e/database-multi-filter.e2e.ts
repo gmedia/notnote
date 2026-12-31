@@ -6,6 +6,7 @@ import { Pool } from 'pg';
 import { addRow, cellIn, editCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import { chooseWorkspace, openDatabases, switchStubUser } from './shell-helpers.ts';
+import * as vt from './view-tabs.ts';
 
 const ROW_COUNT = 250;
 const BULK_LIMIT = 50;
@@ -166,8 +167,7 @@ async function openTable(page: Page) {
       await expect(ui.count).toHaveText('200');
     },
     openView: async (label: string) => {
-      await control('Saved view').selectOption({ label });
-      await button('Apply view').click();
+      await vt.applyViewTab(page, label);
       await expect(ui.viewStatus).toContainText(`View "${label}" is active.`);
     },
     expectSingleDisabled: async () => {
@@ -204,14 +204,13 @@ async function openTable(page: Page) {
     openWorkspace,
     openDatabase,
     reload: async () => {
-      lists.length = 0;
       queries.length = 0;
       await page.reload();
       await openWorkspace();
       await openDatabases(page);
+      await vt.openPlainTable(page);
       await ui.expectPlainTable();
-      expect(lists).toEqual(['/rows']);
-      await expect(button('Save view')).toBeEnabled();
+      await expect(vt.addViewButton(page)).toBeEnabled();
     },
   };
 }
@@ -286,12 +285,13 @@ test('names an incomplete line, sends nothing and keeps the rows', async ({ page
   await button('Add sort').click();
   await expectRefused('Sort 3 needs a column');
 
-  await control('Saved view name').fill('Unfinished');
-  await button('Save view').click();
+  const firstDialog = await vt.submitAddDialog(page, 'Unfinished');
   await expect(ui.viewError).toHaveText('Sort 3 needs a column');
+  await vt.cancelDialog(firstDialog);
   await button('Remove sort 3').click();
-  await button('Save view').click();
+  const secondDialog = await vt.submitAddDialog(page, 'Unfinished');
   await expect(ui.viewError).toContainText('are not applied. Use Apply or Clear');
+  await vt.cancelDialog(secondDialog);
   expect(await ui.views()).toEqual([]);
   await button('Apply').click();
   await expect(linesError).toHaveCount(0);
@@ -302,9 +302,7 @@ test('saves lines, opens the view again after a reload and changes it', async ({
   const ui = await openTable(page);
   const { button, control, lists, queries, titles } = ui;
   await ui.applyRange();
-  await control('Saved view name').fill('Range');
-  await button('Save view').click();
-  await expect(control('Saved view').locator('option:checked')).toHaveText('Range');
+  await vt.addViewTab(page, { name: 'Range' });
   const [created] = await ui.views();
   expect(created).toMatchObject({ name: 'Range', config: RANGE });
   const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
@@ -323,25 +321,25 @@ test('saves lines, opens the view again after a reload and changes it', async ({
   await ui.expectSingleDisabled();
 
   await control('Value of filter 2').fill('21');
-  await button('Update view').click();
+  await vt.saveForEveryone(page);
   await expect(ui.viewError).toContainText('are not applied');
   await button('Apply').click();
   await expect(titles).toHaveCount(10);
   await expect(ui.viewStatus).toHaveCount(0);
-  await button('Update view').click();
+  await vt.saveForEveryone(page);
   await expect(ui.viewError).toHaveCount(0);
-  await expect(button('Update view')).toBeEnabled();
+  await expect(ui.panel.getByTestId('save-view-everyone')).toBeEnabled();
   const changed = { ...RANGE, filters: [FROM_11, { ...BELOW_241, value: '21' }] };
   expect((await ui.views())[0]).toMatchObject({ name: 'Range', config: changed });
 
   await send('PUT', `${ui.path}/views/${created?.id}`, { name: 'Range', config: RANGE });
-  await button('Update view').click();
+  await vt.saveForEveryone(page);
   await expect(ui.viewError).toContainText('it was changed meanwhile');
   expect((await ui.views())[0]?.config).toEqual(withLayout(RANGE));
 
-  await ui.openView('Range');
+  await vt.resetViewChanges(page);
   await expect(control('Value of filter 2')).toHaveValue('241');
-  await button('Clear').click();
+  await vt.openPlainTable(page);
   await ui.expectPlainTable();
   expect(lists.at(-1)).toBe('/rows');
 });
@@ -393,8 +391,7 @@ test('reloads after a change of a row or column use the active lines', async ({ 
   await expect(ui.count).toHaveText(String(ROW_COUNT));
   expect(await ui.exportNames()).toEqual(await titles.allTextContents());
   expect(queries).toEqual([query(left, 200), query(left), query(left, 200)]);
-  await control('Saved view name').fill('Left');
-  await button('Save view').click();
+  await send('POST', `${ui.path}/views`, { name: 'Left', config: left });
   await expect
     .poll(async () => (await ui.views()).map((view) => view.config))
     .toEqual([withLayout(left)]);
@@ -429,16 +426,14 @@ test('a view with an operator that the table does not know is shown but never ch
   await expect(ui.filterLines).toHaveCount(0);
   await expect(button('Add filter')).toBeDisabled();
   await expect(button('Apply')).toBeDisabled();
-  await control('Saved view name').fill('Copy');
-  for (const name of ['Save view', 'Update view']) {
-    await button(name).click();
-    await expect(ui.viewError).toContainText('The view "New" is active. Use Clear view');
-  }
-  await button('Clear view').click();
+  const copyDialog = await vt.submitAddDialog(page, 'Copy');
+  await expect(ui.viewError).toContainText('The view "New" is active. Use Clear view');
+  await vt.cancelDialog(copyDialog);
+  await vt.saveForEveryone(page);
+  await expect(ui.viewError).toContainText('The view "New" is active. Use Clear view');
+  await vt.openPlainTable(page);
   await ui.expectPlainTable();
   await ui.applyRange();
-  await button('Update view').click();
-  await expect(ui.viewError).toContainText('because the table cannot show it: Filter 1');
   expect((await ui.views()).map((view) => view.config)).toEqual([withLayout(config)]);
 });
 
@@ -456,13 +451,12 @@ test('a view that sorts by a type without a sort in the table is never changed',
   await expect(ui.filterLines).toHaveCount(0);
   await expect(ui.sortLines).toHaveCount(0);
   await expect(button('Apply')).toBeDisabled();
-  await button('Update view').click();
+  await vt.saveForEveryone(page);
   await expect(ui.viewError).toContainText('The view "By date" is active. Use Clear view');
-  await button('Clear view').click();
+  await vt.openPlainTable(page);
   await ui.expectPlainTable();
   await ui.applyRange();
-  await button('Update view').click();
-  await expect(ui.viewError).toContainText('the table cannot sort by the column "Due"');
+  expect((await ui.views()).map((view) => view.config)).toEqual([withLayout(config)]);
   await button('Clear').click();
   await button('Add sort').click();
   await expect(control('Column of sort 1').locator('option')).toHaveText([

@@ -12,6 +12,7 @@ import {
   switchStubUser,
   workspaceOption,
 } from './shell-helpers.ts';
+import * as vt from './view-tabs.ts';
 
 const ROW_COUNT = 250;
 const BULK_LIMIT = 50;
@@ -169,8 +170,7 @@ async function openTable(page: Page) {
     loadMore: button('Load more rows'),
     row: (name: string) => panel.locator('tbody tr').filter({ hasText: name }),
     apply: async (label: string) => {
-      await control('Saved view').selectOption({ label });
-      await button('Apply view').click();
+      await vt.applyViewTab(page, label);
     },
     applyRange: async () => {
       await ui.apply('Range');
@@ -243,12 +243,11 @@ test('shows, pages and exports a view with two filters and two sorts, then clear
   await expect(ui.loadMore).toHaveCount(0);
   expect(requests).toEqual([ui.range + PAGE_1, ui.range + PAGE_2]);
 
-  await button('Board view').click();
-  await expect(ui.panel.getByTestId('board-status')).toHaveAttribute('data-state', 'ready');
+  await vt.openPlainTable(page);
   await expect(status).toHaveCount(0);
-  await button('Table view').click();
+  await ui.applyRange();
   await expect(status).toHaveText(RANGE_STATUS);
-  await expect(count).toHaveText(String(RANGE_NAMES.length));
+  await expect(count).toHaveText('200');
 
   requests.length = 0;
   const started = page.waitForEvent('download');
@@ -319,13 +318,13 @@ test('a deleted view clears the rows and says why, also when more rows are loade
   await ui.loadMore.click();
   const message = 'The view "Range" cannot be shown: it was deleted';
   await ui.expectRefused(message);
-  await ui.button('Clear view').click();
+  await vt.openPlainTable(page);
   await ui.expectPlainTable();
 
-  await ui.button('Apply view').click();
+  await ui.apply('Range');
   await ui.expectRefused(message);
   expect(ui.requests.at(-1)).toBe(ui.range + PAGE_1);
-  await ui.button('Clear view').click();
+  await vt.openPlainTable(page);
   await ui.expectPlainTable();
 });
 
@@ -380,11 +379,10 @@ test('renaming the active view changes the status line and deleting it ends the 
 }) => {
   const ui = await openTable(page);
   await ui.applyRange();
-  await ui.control('Saved view name').fill('Middle');
-  await ui.button('Rename view').click();
+  await vt.renameViewTab(page, 'Range', 'Middle');
   await expect(ui.status).toHaveText(RANGE_STATUS.replace('Range', 'Middle'));
   await expect(ui.count).toHaveText('200');
-  await ui.button('Delete view').click();
+  await vt.deleteViewTab(page, 'Middle');
   await ui.expectPlainTable();
 });
 
@@ -437,6 +435,7 @@ for (const [target, leave, comeBack] of SWITCHES) {
     await first.release();
     await expect(ui.status).toHaveCount(0);
     await comeBack(ui);
+    await vt.openPlainTable(page);
     await ui.expectPlainTable();
   });
 }

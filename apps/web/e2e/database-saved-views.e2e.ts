@@ -12,6 +12,7 @@ import {
   selectedWorkspaceId,
   switchStubUser,
 } from './shell-helpers.ts';
+import * as vt from './view-tabs.ts';
 
 const headers = { authorization: 'Bearer stub:alice' };
 let workspacesToClean: string[] = [];
@@ -94,12 +95,7 @@ function viewsUi(page: Page) {
     button,
     database: panel.locator('#database-select'),
     titles: panel.locator('table[aria-label="Database rows"] td[data-column="Name"]'),
-    select: panel.getByLabel('Saved view', { exact: true }),
-    name: panel.getByLabel('Saved view name', { exact: true }),
     error: panel.getByTestId('saved-view-error'),
-    save: button('Save view'),
-    apply: button('Apply view'),
-    remove: button('Delete view'),
     setControls: async (...values: readonly string[]) => {
       for (const [index, control] of controls.entries()) {
         const value = values[index] ?? '';
@@ -167,60 +163,67 @@ async function holdFirstViewList(page: Page, dataSourceId: string) {
   };
 }
 
+async function holdCreateViewPost(page) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/views', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await gate;
+    return route.continue();
+  });
+  return release;
+}
+
 test('saves a view, applies it after a reload and deletes only that view', async ({ page }) => {
   const workspaceId = await openWorkspace(page);
   const ui = viewsUi(page);
-  const { panel, select, titles, name, error, save, apply, remove, button } = ui;
-  await expect(select).toHaveCount(0);
+  const { panel, titles, error, button } = ui;
+  await expect(vt.savedViewTabs(page)).toHaveCount(0);
   const ds = await createDatabase(panel, 'Tasks');
   await addRow(panel, 'Low', '1');
   await addRow(panel, 'Mid', '5');
   await addRow(panel, 'Top', '9');
-  await expect(save).toBeEnabled();
-  await expect(apply).toBeDisabled();
-  await expect(remove).toBeDisabled();
+  await expect(vt.addViewButton(page)).toBeEnabled();
+  await vt.expectActiveTab(page, null);
+  await vt.expectTabNames(page, ['Plain table']);
   const sent = recordRequests(page);
 
-  await name.fill('   ');
-  await save.click();
+  const { input, submit } = vt.viewDialog(page, 'Add');
+  let dialog = await vt.openAddDialog(page);
+  await input.fill('   ');
+  await submit.click();
   await expect(error).toHaveAttribute('role', 'alert');
   await expect(error).toHaveText('View name must not be empty');
   expect(sent).toEqual([]);
+  await vt.cancelDialog(dialog);
 
   await ui.setControls('Score', 'gt', '2', 'Name', 'desc');
-  await name.fill('  High scores  ');
-  await save.click();
-  await expect(select.locator('option:checked')).toHaveText('High scores');
-  await expect(name).toHaveValue('');
+  await vt.addViewTab(page, { name: 'High scores' });
   await expect(error).toHaveCount(0);
-  await expect(titles).toHaveCount(3);
-  expect(sent).toEqual(['POST views']);
+  await expect(titles).toHaveText(['Top', 'Mid']);
+  expect(sent.filter((entry) => entry.includes('views'))).toEqual(['POST views']);
 
   await ui.setControls('', 'eq', '', '', 'asc');
-  await name.fill('Everything');
-  await save.click();
-  await expect(select.locator('option:checked')).toHaveText('Everything');
+  await vt.addViewTab(page, { name: 'Everything' });
+  dialog = await vt.openAddDialog(page);
+  await expect(input).toHaveValue('');
+  await vt.cancelDialog(dialog);
 
   const countedAfterReload = nextCount(page, ds);
   await page.reload();
   await chooseWorkspace(page, workspaceId);
   await expect(ui.database).toHaveValue(ds);
+  await vt.expectTabNames(page, ['Plain table', 'High scores', 'Everything']);
+  await vt.expectActiveTab(page, 'Everything');
   await expect(titles).toHaveCount(3);
-  await expect(select.locator('option')).toHaveText([
-    'Select a saved view',
-    'High scores',
-    'Everything',
-  ]);
-  await expect(select).toHaveValue('');
   await ui.expectControls('', 'eq', '', '', 'asc');
   await countedAfterReload;
 
   sent.length = 0;
-  await select.selectOption({ label: 'High scores' });
-  await apply.click();
+  await vt.applyViewTab(page, 'High scores');
   await expect(titles).toHaveText(['Top', 'Mid']);
   await ui.expectControls('Score', 'gt', '2', 'Name', 'desc');
-  await expect(apply).toBeEnabled();
+  await expect(vt.addViewButton(page)).toBeEnabled();
   const loadAndCount = [
     'GET rows?filterProp=Score&op=gt&value=2&sortProp=Name&order=desc',
     'POST count',
@@ -229,28 +232,20 @@ test('saves a view, applies it after a reload and deletes only that view', async
   await button('Apply filter and sort').click();
   await expect.poll(() => sent).toEqual([...loadAndCount, ...loadAndCount]);
 
-  const selectedId = await select.inputValue();
-  await button('Board view').click();
-  await expect(panel.getByTestId('board-total-count')).toHaveText('3');
-  await expect(select).toHaveCount(0);
-  await expect(save).toHaveCount(0);
-  const countedInTable = nextCount(page, ds);
-  await button('Table view').click();
-  await expect(select).toHaveValue(selectedId);
-  await countedInTable;
+  await vt.openPlainTable(page);
+  await vt.applyViewTab(page, 'High scores');
+  await expect(titles).toHaveText(['Top', 'Mid']);
   expect(sent.filter((entry) => entry.includes('views'))).toEqual([]);
 
   sent.length = 0;
-  await remove.click();
-  await expect(select.locator('option')).toHaveText(['Select a saved view', 'Everything']);
-  await expect(select).toHaveValue('');
-  await expect(remove).toBeDisabled();
-  await expect(titles).toHaveText(['Top', 'Mid']);
-  await ui.expectControls('Score', 'gt', '2', 'Name', 'desc');
-  expect(sent).toEqual(['DELETE views']);
+  await vt.deleteViewTab(page, 'High scores');
+  await vt.expectTabNames(page, ['Plain table', 'Everything']);
+  await vt.expectActiveTab(page, null);
+  await expect(titles).toHaveCount(3);
+  await ui.expectControls('', 'eq', '', '', 'asc');
+  expect(sent.filter((entry) => entry.startsWith('DELETE'))).toEqual(['DELETE views']);
 
-  await select.selectOption({ label: 'Everything' });
-  await apply.click();
+  await vt.applyViewTab(page, 'Everything');
   await expect(titles).toHaveCount(3);
   await ui.expectControls('', 'eq', '', '', 'asc');
 });
@@ -259,51 +254,47 @@ test('a name conflict keeps the typed name and buttons are disabled during a req
   page,
 }) => {
   await openWorkspace(page);
-  const { panel, select, name, error, save, apply, remove } = viewsUi(page);
+  const { panel, error } = viewsUi(page);
   await createDatabase(panel, 'Tasks');
-  await expect(save).toBeEnabled();
-  await name.fill('Mine');
-  await save.click();
-  await expect(select.locator('option:checked')).toHaveText('Mine');
-  await expect(save).toBeEnabled();
+  await vt.addViewTab(page, { name: 'Mine' });
+  await expect(vt.addViewButton(page)).toBeEnabled();
 
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  await page.route('**/views', async (route) => {
-    await gate;
-    return route.continue();
-  });
-  await name.fill('Mine');
-  await save.click();
-  for (const control of [save, apply, remove]) await expect(control).toBeDisabled();
+  const release = await holdCreateViewPost(page);
+  const dialog = await vt.openAddDialog(page);
+  const { input, submit } = vt.viewDialog(page, 'Add');
+  await input.fill('Mine');
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await expect(vt.addViewButton(page)).toBeDisabled();
   release();
   await expect(error).toHaveAttribute('role', 'alert');
   await expect(error).toHaveText('View name already exists in data source');
-  await expect(name).toHaveValue('Mine');
-  await expect(select.locator('option')).toHaveText(['Select a saved view', 'Mine']);
-  for (const control of [save, apply, remove]) await expect(control).toBeEnabled();
+  await expect(input).toHaveValue('Mine');
+  await vt.expectTabNames(page, ['Plain table', 'Mine']);
+  await expect(dialog).toBeVisible();
+  await vt.cancelDialog(dialog);
+  await expect(vt.addViewButton(page)).toBeEnabled();
 });
 
 test('saving clears the name input even if it was edited during the request', async ({ page }) => {
   await openWorkspace(page);
-  const { panel, select, name, error, save } = viewsUi(page);
+  const { panel, error } = viewsUi(page);
   await createDatabase(panel, 'Tasks');
-  await expect(save).toBeEnabled();
+  await expect(vt.addViewButton(page)).toBeEnabled();
 
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  await page.route('**/views', async (route) => {
-    await gate;
-    return route.continue();
-  });
-  await name.fill('First');
-  await save.click();
-  await expect(save).toBeDisabled();
-  await name.fill('First and more');
+  const release = await holdCreateViewPost(page);
+  const dialog = await vt.openAddDialog(page);
+  const { input, submit } = vt.viewDialog(page, 'Add');
+  await input.fill('First');
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await input.fill('First and more');
   release();
-  await expect(select.locator('option:checked')).toHaveText('First');
-  await expect(name).toHaveValue('');
-  await expect(save).toBeEnabled();
+  await vt.expectActiveTab(page, 'First');
+  await expect(dialog).not.toBeVisible();
+  await vt.openAddDialog(page);
+  await expect(input).toHaveValue('');
+  await vt.cancelDialog(dialog);
   await expect(error).toHaveCount(0);
 });
 
@@ -312,7 +303,7 @@ test('a view of another database is refused without changing controls or rows', 
 }) => {
   const workspaceId = await openWorkspace(page);
   const ui = viewsUi(page);
-  const { panel, database, select, titles, error, save, apply } = ui;
+  const { panel, database, titles, error } = ui;
   const dsA = await createDatabase(panel, 'A');
   const dsB = await createDatabase(panel, 'B');
   await addRow(panel, 'Low', '1');
@@ -332,17 +323,18 @@ test('a view of another database is refused without changing controls or rows', 
     }),
   );
   await database.selectOption(dsA);
-  await expect(save).toBeEnabled();
+  await expect(vt.addViewButton(page)).toBeEnabled();
   const counted = nextCount(page, dsB);
   await database.selectOption(dsB);
   await expect(titles).toHaveText(['Low']);
   await counted;
-  await select.selectOption({ label: 'View of A' });
+  await expect(vt.viewTab(page, 'View of A')).toBeVisible();
   const sent = recordRequests(page);
-  await apply.click();
+  await vt.viewTab(page, 'View of A').click();
   await expect(error).toHaveText('This view cannot be applied: it belongs to another database');
   await ui.expectControls('', 'eq', '', '', 'asc');
   await expect(titles).toHaveText(['Low']);
+  await vt.expectActiveTab(page, null);
   expect(sent).toEqual([]);
 });
 
@@ -352,7 +344,7 @@ test('a view with two filters is applied by the server and not by the controls',
 }) => {
   const workspaceId = await openWorkspace(page);
   const ui = viewsUi(page);
-  const { panel, select, titles, error, apply, button } = ui;
+  const { panel, titles, error, button } = ui;
   const ds = await createDatabase(panel, 'Tasks');
   await addRow(panel, 'Low', '1');
   await addRow(panel, 'Mid', '3');
@@ -382,9 +374,8 @@ test('a view with two filters is applied by the server and not by the controls',
   await expect(titles).toHaveText(['Low']);
   await countedFilter;
 
-  await select.selectOption({ label: 'Range' });
   const sent = recordRequests(page);
-  await apply.click();
+  await vt.applyViewTab(page, 'Range');
   await expect(titles).toHaveText(['Mid']);
   await expect(panel.getByTestId('active-view-status')).toHaveText(
     'View "Range" is active. Filters: Score greater than "2" and Score less than "5". Sorts: none.',
@@ -396,7 +387,7 @@ test('a view with two filters is applied by the server and not by the controls',
 
 test('a late list of views does not reach another database', async ({ page, request }) => {
   const workspaceId = await openWorkspace(page);
-  const { panel, database, select, error, save, apply, remove } = viewsUi(page);
+  const { panel, database, error } = viewsUi(page);
   const dsA = await createDatabase(panel, 'A');
   const dsB = await createDatabase(panel, 'B');
   for (const [ds, viewName] of [
@@ -414,34 +405,35 @@ test('a late list of views does not reach another database', async ({ page, requ
   const gate = new Promise<void>((resolve) => (release = resolve));
   let delayed = 0;
   await page.route(`**/data-sources/${dsA}/views`, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
     delayed += 1;
     await gate;
     return route.continue();
   });
   await database.selectOption(dsA);
   await expect.poll(() => delayed).toBe(1);
-  for (const control of [save, apply, remove]) await expect(control).toBeDisabled();
+  await expect(vt.addViewButton(page)).toBeDisabled();
   await database.selectOption(dsB);
-  await expect(select.locator('option')).toHaveText(['Select a saved view', 'View of B']);
-  await select.selectOption({ label: 'View of B' });
+  await vt.expectTabNames(page, ['Plain table', 'View of B']);
+  await vt.applyViewTab(page, 'View of B');
 
   const late = page.waitForResponse((response) => response.url().includes(`/${dsA}/views`));
   release();
   await (await late).finished();
   await page.waitForTimeout(300);
-  await expect(select.locator('option')).toHaveText(['Select a saved view', 'View of B']);
-  await expect(select.locator('option:checked')).toHaveText('View of B');
-  await expect(save).toBeEnabled();
+  await vt.expectTabNames(page, ['Plain table', 'View of B']);
+  await vt.expectActiveTab(page, 'View of B');
+  await expect(vt.addViewButton(page)).toBeEnabled();
   await expect(error).toHaveCount(0);
 
   await database.selectOption(dsA);
-  await expect(select.locator('option')).toHaveText(['Select a saved view', 'View of A']);
-  await expect(select).toHaveValue('');
+  await vt.expectTabNames(page, ['Plain table', 'View of A']);
+  await vt.expectActiveTab(page, null);
 });
 
 test('a late list of views does not reach another workspace', async ({ page, request }) => {
   const workspaceA = await openWorkspace(page);
-  const { panel, database, select, error, save } = viewsUi(page);
+  const { panel, database, error } = viewsUi(page);
   const dsA = await createDatabase(panel, 'A');
   await createEmptyView(request, workspaceA, dsA, 'View of A');
   const workspaceB = await openWorkspace(page);
@@ -454,19 +446,19 @@ test('a late list of views does not reach another workspace', async ({ page, req
   await expect.poll(list.isHeld).toBe(true);
   await chooseWorkspace(page, workspaceB);
   await database.selectOption(dsB);
-  await expect(select.locator('option')).toHaveText(['Select a saved view', 'View of B']);
-  await select.selectOption({ label: 'View of B' });
+  await vt.expectTabNames(page, ['Plain table', 'View of B']);
+  await vt.applyViewTab(page, 'View of B');
 
   expect(await list.deliver()).toContain('View of A');
-  await expect(select.locator('option')).toHaveText(['Select a saved view', 'View of B']);
-  await expect(select.locator('option:checked')).toHaveText('View of B');
-  await expect(save).toBeEnabled();
+  await vt.expectTabNames(page, ['Plain table', 'View of B']);
+  await vt.expectActiveTab(page, 'View of B');
+  await expect(vt.addViewButton(page)).toBeEnabled();
   await expect(error).toHaveCount(0);
 });
 
 test('a late list of views does not reach another user', async ({ page, request }) => {
   const workspaceId = await openWorkspace(page);
-  const { panel, database, select, error, save } = viewsUi(page);
+  const { panel, database, error } = viewsUi(page);
   const dsOther = await createDatabase(panel, 'Other');
   const ds = await createDatabase(panel, 'Shared');
   const oldView = await createEmptyView(request, workspaceId, ds, 'Old view');
@@ -488,7 +480,7 @@ test('a late list of views does not reach another user', async ({ page, request 
   }
 
   await database.selectOption(dsOther);
-  await expect(save).toBeEnabled();
+  await expect(vt.addViewButton(page)).toBeEnabled();
   const list = await holdFirstViewList(page, ds);
   await database.selectOption(ds);
   await expect.poll(list.isHeld).toBe(true);
@@ -498,12 +490,12 @@ test('a late list of views does not reach another user', async ({ page, request 
   await expect(page.locator('[role="menuitemradio"]', { hasText: 'ws-views-' })).toHaveCount(1);
   await chooseWorkspace(page, workspaceId);
   await expect(database).toHaveValue(ds);
-  await expect(select.locator('option')).toHaveText(['Select a saved view', 'Current view']);
-  await select.selectOption({ label: 'Current view' });
+  await vt.expectTabNames(page, ['Plain table', 'Current view']);
+  await vt.applyViewTab(page, 'Current view');
 
   expect(await list.deliver()).toContain('Old view');
-  await expect(select.locator('option')).toHaveText(['Select a saved view', 'Current view']);
-  await expect(select.locator('option:checked')).toHaveText('Current view');
-  await expect(save).toBeEnabled();
+  await vt.expectTabNames(page, ['Plain table', 'Current view']);
+  await vt.expectActiveTab(page, 'Current view');
+  await expect(vt.addViewButton(page)).toBeEnabled();
   await expect(error).toHaveCount(0);
 });

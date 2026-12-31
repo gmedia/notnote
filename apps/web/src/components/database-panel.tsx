@@ -57,7 +57,11 @@ import {
 import type { RowsSource } from '../rows-source.js';
 import type { RowsReload } from '../use-cell-edits.js';
 import { useColumnChange } from '../use-column-change.js';
+import { useBoardRows } from '../use-board-rows.js';
+import { useViewTabs } from '../use-view-tabs.js';
+import type { PanelViewApply } from '../use-view-tabs.js';
 import { NO_LINES, linesStatus, sortLineColumns, viewConfigToLines } from '../view-lines.js';
+import { visibleColumnsFor } from '../view-tabs-model.js';
 import { ActiveViewStatus } from './active-view-status.js';
 import { BulkRowActions } from './bulk-row-actions.js';
 import { ChangeColumnForm } from './change-column-form.js';
@@ -71,7 +75,8 @@ import { MoreFiltersAndSorts } from './more-filters-and-sorts.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
 import { RowCountStatus } from './row-count-status.js';
 import { RowPageHead } from './row-page-head.js';
-import { SavedViews } from './saved-views.js';
+import { ViewLayoutIssueNotice, ViewTabsBar } from './view-tabs.js';
+import { ViewTabDialogs } from './view-tab-dialogs.js';
 
 type Props = {
   readonly workspaceId: string;
@@ -211,14 +216,6 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
   const [checkboxPropName, setCheckboxPropName] = useState('');
   const [filter, setFilter] = useState<FilterState>(INIT_FILTER);
   const [lines, setLines] = useState(NO_LINES);
-  const [viewMode, setViewMode] = useState<ViewMode>('table');
-  const [groupProp, setGroupProp] = useState('');
-  const [boardData, setBoardData] = useState<BoardData>({
-    scope: '',
-    rows: [],
-    status: 'ready',
-    error: null,
-  });
   const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
   const [reloadError, setReloadError] = useState<string | null>(null);
   const [columnDraft, setColumnDraft] = useState(INIT_COLUMN);
@@ -316,7 +313,6 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
     saves.changeColumn(selectedDs, change);
     setFilter((prev) => changeFilter(prev, change));
     setLines((prev) => changeLines(prev, source, change));
-    setGroupProp((prev) => (prev === change.from ? (change.to ?? '') : prev));
     setBoardRefreshSeq((n) => n + 1);
   };
   const columnEdit = useColumnChange({
@@ -399,34 +395,6 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
       );
     });
   }, [api, workspaceId, subject, scopeKey]);
-  useEffect(() => {
-    if (viewMode !== 'board') return;
-    if (selectedDs === '') {
-      setBoardData({ scope: scopeKey, rows: [], status: 'ready', error: null });
-      return;
-    }
-    let cancelled = false;
-    setBoardData({ scope: scopeKey, rows: [], status: 'loading', error: null });
-    const loadBoard = async (): Promise<void> => {
-      try {
-        const loaded = await api.listRows(selectedDs);
-        if (cancelled) return;
-        setBoardData({ scope: scopeKey, rows: loaded, status: 'ready', error: null });
-      } catch (err) {
-        if (cancelled) return;
-        setBoardData({
-          scope: scopeKey,
-          rows: [],
-          status: 'error',
-          error: formatRequestError(err),
-        });
-      }
-    };
-    void loadBoard();
-    return () => {
-      cancelled = true;
-    };
-  }, [viewMode, selectedDs, scopeKey, boardRefreshSeq, api]);
   const resetViewControls = (): void => {
     setFilter(INIT_FILTER);
     setLines(NO_LINES);
@@ -658,23 +626,13 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
     if (filterRequest.ok) void runListRows(selectedDs, { params: filterRequest.params });
     else showTableError(filterRequest.message);
   };
-  const applySavedView = async (view: DatabaseViewDto): Promise<void> => {
-    if (view.dataSourceId !== viewRef.current.dsId) return;
-    const plan = planView(view.config, viewOptions, orderedProps);
-    const opened = viewConfigToLines(view.config, orderedProps);
-    setFilter(plan.way === 'controls' ? plan.controls : INIT_FILTER);
-    setLines(plan.way === 'server' && opened.ok ? opened.lines : NO_LINES);
-    const source = plan.way === 'controls' ? { params: plan.params } : { view };
-    await runListRows(view.dataSourceId, source);
-  };
   const applyLines = (query: DatabaseViewConfigDto): void => {
     setFilter(INIT_FILTER);
     const empty = query.filters.length + query.sorts.length === 0;
     void runListRows(selectedDs, empty ? {} : { query });
   };
   const clearView = (): void => {
-    setLines(NO_LINES);
-    applyLines(NO_LINES);
+    viewTabs.openPlainTable();
   };
   const handleViewChange = (viewId: string, changed: DatabaseViewDto | null): void => {
     const current = rowsSourceRef.current.view;
@@ -699,33 +657,78 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
     ['sort-order', 'Sort order', filter.order, ORDER_OPTIONS, setOrder],
   ] as const;
   const listDatabasesLoading = listDatabasesPending || databasesState.scope !== identity;
-  const boardScopeMatches = boardData.scope === scopeKey;
-  const boardRows = boardScopeMatches ? boardData.rows : [];
-  const boardStatus: BoardStatus =
-    selectedDs === ''
-      ? listDatabasesLoading
-        ? 'loading'
-        : 'ready'
-      : boardScopeMatches
-        ? boardData.status
-        : 'loading';
-  const boardError = boardScopeMatches ? boardData.error : null;
+  const handleApplyToPanel = (apply: PanelViewApply) => {
+    setFilter(apply.filter);
+    setLines(apply.lines);
+    if (apply.mode === 'load') return void runListRows(selectedDs, apply.source);
+    rowsSeqRef.current += 1;
+    if (apply.mode === 'clear') showFirstRows(NO_ROWS);
+    else setPaging((prev) => ({ ...prev, busy: false }));
+    setError(null);
+  };
+  const viewTabs = useViewTabs({
+    client: api,
+    workspaceId,
+    dataSourceId: selectedDs,
+    scopeKey,
+    columns: orderedProps,
+    viewOptions,
+    locked,
+    columnChange: columnEdit.lastChange,
+    controls: filterRequest.ok ? filterRequest.params : filter,
+    lines,
+    linesConfig: linesState.config,
+    controlsError,
+    pagingView: activeView,
+    getSource: () => rowsSourceRef.current,
+    onRunningChange: columnEdit.setViewsRunning,
+    onApplyToPanel: handleApplyToPanel,
+    onViewChange: handleViewChange,
+  });
+  const setViewMode = (mode: ViewMode) => {
+    if (mode === 'table') viewTabs.resetToPlainLayout();
+  };
+  const layoutType = viewTabs.layout.type;
+  const layoutIssue = viewTabs.layoutIssue;
+  const showTable = layoutType === 'table' && layoutIssue === null;
+  const showBoard = layoutType === 'board' && layoutIssue === null;
+  const viewMode = showTable ? 'table' : showBoard ? 'board' : 'list';
+  const listColumns =
+    layoutType === 'list' && layoutIssue === null
+      ? visibleColumnsFor(orderedProps, viewTabs.layout.hidden)
+      : undefined;
+  const { boardRows, boardStatus, boardError } = useBoardRows(
+    showBoard,
+    selectedDs,
+    scopeKey,
+    listDatabasesLoading,
+    boardRefreshSeq,
+    api,
+  );
   const boardCandidates = boardCandidatesFor(orderedProps, boardRows);
+  const baseGroupNames = boardCandidates.map(({ name }) => name);
+  const layoutGroupBy = viewTabs.layout.groupBy;
+  const extraGroup = orderedProps.find((p) => p.name === layoutGroupBy);
+  const boardGroupNames =
+    extraGroup !== undefined && !baseGroupNames.includes(extraGroup.name)
+      ? [...baseGroupNames, extraGroup.name]
+      : baseGroupNames;
   const pickedGroupProp = pickBoardGroupProperty(boardCandidates);
   const fallbackGroupProp =
     pickedGroupProp !== '' ? pickedGroupProp : (boardCandidates[0]?.name ?? '');
-  const effectiveGroupProp = boardCandidates.some((c) => c.name === groupProp)
-    ? groupProp
-    : fallbackGroupProp;
+  const effectiveGroupProp =
+    layoutGroupBy !== undefined && boardGroupNames.includes(layoutGroupBy)
+      ? layoutGroupBy
+      : fallbackGroupProp;
   const boardView = (
     <DatabaseBoard
       rows={boardRows}
       status={boardStatus}
       error={boardError}
-      groupNames={boardCandidates.map(({ name }) => name)}
+      groupNames={boardGroupNames}
       groupBy={effectiveGroupProp}
       titleName={orderedProps.find((p) => p.type === 'title')?.name}
-      onGroupBy={setGroupProp}
+      onGroupBy={viewTabs.setGroupBy}
       onRefresh={() => setBoardRefreshSeq((n) => n + 1)}
     />
   );
@@ -740,39 +743,10 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
           onRename={(title) => renameDatabase(selDb.id, title)}
         />
       ) : null}
-      <div>
-        <button
-          type="button"
-          aria-pressed={viewMode === 'table'}
-          onClick={() => setViewMode('table')}
-        >
-          Table view
-        </button>
-        <button
-          type="button"
-          aria-pressed={viewMode === 'board'}
-          onClick={() => setViewMode('board')}
-        >
-          Board view
-        </button>
-      </div>
       {selDb !== undefined ? (
-        <SavedViews
-          key={'views:' + scopeKey}
-          client={api}
-          dataSourceId={selDb.dataSourceId}
-          controls={filterRequest.ok ? filterRequest.params : filter}
-          controlsError={controlsError}
-          lines={linesState.config}
-          columns={orderedProps}
-          visible={viewMode === 'table'}
-          columnChange={columnEdit.lastChange}
-          locked={locked}
-          onRunningChange={columnEdit.setViewsRunning}
-          onApply={applySavedView}
-          onViewChange={handleViewChange}
-        />
+        <ViewTabsBar tabs={viewTabs} columns={orderedProps} locked={locked} />
       ) : null}
+      <ViewTabDialogs tabs={viewTabs} />
       {selDb !== undefined ? (
         <ExportCsvButton
           key={'export:' + scopeKey}
@@ -793,8 +767,11 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
           onChange={columnEdit.changeColumn}
         />
       ) : null}
+      {layoutIssue !== null ? (
+        <ViewLayoutIssueNotice reason={layoutIssue} onOpenPlainTable={viewTabs.openPlainTable} />
+      ) : null}
       {viewMode === 'board' ? boardView : null}
-      {viewMode === 'table' ? (
+      {selectedDs === '' || showTable ? (
         <>
           <form aria-label="Create database" onSubmit={(e) => void handleCreateDatabase(e)}>
             {createFields.map(([label, value, setter]) =>
@@ -912,6 +889,10 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
           loading={paging.busy}
           headsBusy={columnBusy}
           reloadError={reloadError}
+          hiddenColumns={viewTabs.layout.hidden}
+          columnWidths={viewTabs.layout.widths}
+          onResizeColumn={viewTabs.setColumnWidth}
+          listColumns={listColumns}
           onSelect={setSelection}
           onMoveColumn={(name, direction) => void moveColumn(name, direction)}
           onRunningChange={setRowPending}
