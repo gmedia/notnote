@@ -3,6 +3,11 @@ import { atLeast, chainLevelsWithDatabases, type AccessLevel } from '@notnote/pe
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
+import {
+  emptyTrashSequence,
+  type TrashEmptyStepOutcome,
+  type TrashSnapshot,
+} from './empty-trash.js';
 import { notInTrash, rowPageNotTrashable } from './page-features.js';
 import { effectivePageAccess, isParentHidden, requireManagerKept } from './page-grants.js';
 import {
@@ -46,9 +51,15 @@ export const LOCK_SUBTREE_ROWS_SQL =
 /** One statement, because `pages_parent_fk` refuses a parent that is deleted before its children. */
 export const DELETE_SUBTREE_SQL =
   'DELETE FROM pages WHERE workspace_id = $1 AND id = ANY($2::uuid[])';
+/** Same subtree deletion, with a second guarantee that only pages in the trash can go; counts entries. */
+export const EMPTY_TRASH_DELETE_SUBTREE_SQL =
+  'DELETE FROM pages WHERE workspace_id = $1 AND id = ANY($2::uuid[]) AND trash_root_id IS NOT NULL RETURNING (id = trash_root_id) AS entry';
 
 type TrashStore = Required<
-  Pick<WorkspacePageStore, 'trashPage' | 'restorePage' | 'deleteTrashedPage' | 'listTrash'>
+  Pick<
+    WorkspacePageStore,
+    'trashPage' | 'restorePage' | 'deleteTrashedPage' | 'listTrash' | 'emptyTrash'
+  >
 >;
 type Target = readonly [ws: string, pid: string, uid: string];
 type TrashRow = Pick<PageRow, 'id' | 'title' | 'icon' | 'parent_id'> & {
@@ -193,6 +204,56 @@ export function createPostgresPageTrash(
         await client.query(LOCK_SUBTREE_ROWS_SQL, [ws, ids]);
         await client.query(DELETE_SUBTREE_SQL, [ws, ids]);
       });
+    },
+
+    async emptyTrash(userId, workspaceId) {
+      if (!isUuid(workspaceId))
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      const [ws, uid] = [workspaceId.toLowerCase(), userId.toLowerCase()];
+      // The lock keeps the tree the same between the two statements, so entries and parents agree.
+      const readTrash = (): Promise<TrashSnapshot> =>
+        withWorkspaceTransaction(pool, ws, async (client) => {
+          if (!(await hasMembership(client, ws, uid)))
+            throw new NotNoteError('workspace_not_found', 'Workspace not found');
+          await client.query(LOCK_WORKSPACE_SQL, [ws]);
+          const { rows } = await client.query<TrashRow>(LIST_TRASH_SQL, [ws, uid]);
+          return {
+            entryIds: rows.map((row) => row.id.toLowerCase()),
+            deletableIds: rows
+              .filter((row) => atLeast(pageLevelOf(row.page_chain, uid), 'manage'))
+              .map((row) => row.id.toLowerCase()),
+            parentsById: await loadPageTree(client, ws),
+          };
+        });
+      // Each top commits on its own.
+      return emptyTrashSequence(readTrash, async (pid): Promise<TrashEmptyStepOutcome> =>
+        withWorkspaceTransaction(pool, ws, async (client) => {
+          if (!(await hasMembership(client, ws, uid)))
+            throw new NotNoteError('workspace_not_found', 'Workspace not found');
+          // Same lock order as deleteTrashedPage, moves and grants: workspace, rows, pages.
+          await client.query(LOCK_WORKSPACE_SQL, [ws]);
+          const chain = await client.query<ChainGrantRow>(TRASH_ENTRY_CHAIN_SQL, [ws, pid, uid]);
+          if (chain.rows.length === 0) return { status: 'gone', deletedEntries: 0 };
+          if (!atLeast(pageLevelOf(chain.rows, uid), 'manage'))
+            return { status: 'skipped', deletedEntries: 0 };
+          const tree = await loadPageTree(client, ws);
+          const ids = collectSubtreeIds(tree, pid);
+          try {
+            await requireSubtreeManage(client, [ws, pid, uid], ids, tree);
+          } catch (error) {
+            if (error instanceof NotNoteError && error.code === 'forbidden')
+              return { status: 'skipped', deletedEntries: 0 };
+            throw error;
+          }
+          await client.query(LOCK_SUBTREE_ROWS_SQL, [ws, ids]);
+          const removed = await client.query<{ entry: boolean }>(EMPTY_TRASH_DELETE_SUBTREE_SQL, [
+            ws,
+            ids,
+          ]);
+          const deletedEntries = removed.rows.filter((row) => row.entry).length;
+          return { status: 'deleted', deletedEntries };
+        }),
+      );
     },
 
     async listTrash(userId, workspaceId) {

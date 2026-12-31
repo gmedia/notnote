@@ -122,6 +122,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   database_not_found: 404,
   page_not_in_trash: 409,
   row_page_not_trashable: 409,
+  trash_empty_failed: 500,
   invalid_thread_id: 400,
   invalid_comment_id: 400,
   invalid_notification_id: 400,
@@ -157,6 +158,7 @@ type RouteShape =
   | 'pageFile'
   | 'pageFileDetails'
   | 'workspaceTrash'
+  | 'workspaceTrashEmpty'
   | 'favorites'
   | 'favorite'
   | 'favoritesOrder'
@@ -780,6 +782,15 @@ function matchRoute(pathname: string): MatchedRoute | null {
   const trashMatch = /^\/v1\/workspaces\/([^/]+)\/trash$/.exec(pathname);
   if (trashMatch?.[1] !== undefined) {
     return { shape: 'workspaceTrash', param: trashMatch[1], allow: 'GET', methods: ['GET'] };
+  }
+  const emptyTrashMatch = /^\/v1\/workspaces\/([^/]+)\/trash\/empty$/.exec(pathname);
+  if (emptyTrashMatch?.[1] !== undefined) {
+    return {
+      shape: 'workspaceTrashEmpty',
+      param: emptyTrashMatch[1],
+      allow: 'POST',
+      methods: ['POST'],
+    };
   }
   const favoritesMatch = /^\/v1\/workspaces\/([^/]+)\/favorites$/.exec(pathname);
   if (favoritesMatch?.[1] !== undefined) {
@@ -2024,6 +2035,15 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         if (store.listTrash === undefined)
           throw new NotNoteError('workspace_not_found', 'Workspace not found');
         sendJson(response, 200, { pages: await store.listTrash(userId, workspaceId) });
+        return;
+      }
+
+      if (route.shape === 'workspaceTrashEmpty') {
+        request.resume();
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        if (store.emptyTrash === undefined)
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        sendJson(response, 200, await store.emptyTrash(userId, workspaceId));
         return;
       }
 

@@ -50,6 +50,11 @@ export interface TrashedPageDto {
   readonly restoresToRoot: boolean;
 }
 
+export interface EmptyTrashResult {
+  readonly deleted: number;
+  readonly skipped: number;
+}
+
 export interface CreateWorkspaceInput {
   readonly name: string;
   readonly slug: string;
@@ -147,6 +152,13 @@ export interface WorkspacePageStore {
   /** Deletes a page in the trash with everything below it, for good. */
   deleteTrashedPage?(userId: string, pageId: string): Promise<void>;
   listTrash?(userId: string, workspaceId: string): Promise<readonly TrashedPageDto[]>;
+  /**
+   * Permanently deletes every top entry of the caller's trash that the caller may delete
+   * permanently, with its subtree (each top entry one atomic deletion). Every trash entry is
+   * counted once: in `deleted` when removed (also nested entries removed with an ancestor), or in
+   * `skipped` when left in the trash because it cannot be deleted permanently. Never reports IDs.
+   */
+  emptyTrash?(userId: string, workspaceId: string): Promise<EmptyTrashResult>;
   listFavorites?(userId: string, workspaceId: string): Promise<readonly PageDto[]>;
   addFavorite?(userId: string, workspaceId: string, pageId: string): Promise<void>;
   removeFavorite?(userId: string, workspaceId: string, pageId: string): Promise<void>;

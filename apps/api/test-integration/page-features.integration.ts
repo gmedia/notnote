@@ -10,6 +10,7 @@ import {
   createPostgresPageUpdatesStore,
   createPostgresWorkspacePageStore,
 } from '../dist/index.js';
+import { runEmptyTrashCases } from '../test/empty-trash-cases.ts';
 import { runPageFeatureCases, type FeatureCall } from '../test/page-feature-cases.ts';
 
 function requireEnv(name: string): string {
@@ -235,7 +236,7 @@ test('page features over Postgres RLS', { timeout: 300_000 }, async (t) => {
     const left = await adminPool.query('SELECT id FROM rows WHERE workspace_id = $1', [ws]);
     assert.deepEqual(left.rows, [{ id: outside.id }]);
 
-    // A child in the trash keeps its row from being deleted, as any child does.
+    // A child in the trash keeps its row from being deleted, just like every child.
     const child = await make(ws, 'Child', outside.pageId);
     await ok(owner, 'POST', page(child, '/trash'));
     assert.equal(
@@ -555,5 +556,272 @@ test('page features over Postgres RLS', { timeout: 300_000 }, async (t) => {
       [ws],
     );
     assert.deepEqual(left.rows, [{ pages: 1, blocks: 0, grants: 0 }]);
+  });
+
+  await t.test('empty trash story over Postgres RLS', async () => {
+    await runEmptyTrashCases(call, { owner, member, outsider }, (a, e, label) =>
+      assert.deepEqual(a, e, label),
+    );
+    const { rows } = await adminPool.query<{ id: string }>('SELECT id FROM workspaces');
+    for (const { id } of rows) await assertSound(id, 'empty trash story');
+  });
+
+  await t.test('empty trash row database edit and hidden skips', async () => {
+    const ws = await workspace('empty-row-dbs');
+    const base = `/v1/workspaces/${ws}`;
+    const path = `${base}/trash/empty`;
+    const db = await ok<{ id: string; dataSourceId: string }>(owner, 'POST', `${base}/databases`, {
+      title: 'Tasks',
+      properties: [{ name: 'Name', type: 'title' }],
+    });
+    const source = `${base}/data-sources/${db.dataSourceId}`;
+    const mkRow = (name: string) =>
+      ok<{ id: string; pageId: string }>(owner, 'POST', `${source}/rows`, {
+        values: { Name: name },
+      });
+    const [folderA, folderB] = [await make(ws, 'Folder A'), await make(ws, 'Folder B')];
+    const rowA = await mkRow('A');
+    const rowB = await mkRow('B');
+    const outside = await mkRow('Outside');
+    for (const [row, folder] of [
+      [rowA, folderA],
+      [rowB, folderB],
+    ] as const) {
+      await ok(owner, 'PATCH', page(row.pageId), { parentId: folder });
+      // Row pages need explicit manage plus database edit, as in deleteTrashedPage.
+      await ok(owner, 'PUT', `${base}/pages/${row.pageId}/grants/${member}`, { level: 'manage' });
+      await ok(owner, 'POST', page(folder, '/trash'));
+    }
+    const onDatabase = (level: string) =>
+      ok(owner, 'PUT', `${base}/databases/${db.id}/grants/${member}`, { level });
+    const emptyJson = async (user: string) => {
+      const r = await call(user, 'POST', path);
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      return r;
+    };
+
+    await onDatabase('read');
+    const skipped = await emptyJson(member);
+    assert.deepEqual(skipped.json, { deleted: 0, skipped: 2 });
+    const raw = JSON.stringify(skipped.json);
+    for (const id of [folderA, folderB, rowA.pageId, rowB.pageId]) assert.ok(!raw.includes(id), id);
+    const listed = (await ok<{ pages: { id: string }[] }>(owner, 'GET', `${base}/trash`)).pages.map(
+      (p) => p.id,
+    );
+    assert.deepEqual(
+      [...listed].sort(),
+      [folderA, folderB].sort(),
+      'both skipped folders stay whole',
+    );
+    assert.equal(
+      (await adminPool.query('SELECT id FROM rows WHERE workspace_id = $1', [ws])).rows.length,
+      3,
+    );
+
+    await onDatabase('edit');
+    assert.deepEqual((await emptyJson(member)).json, { deleted: 2, skipped: 0 });
+    assert.deepEqual((await emptyJson(owner)).json, { deleted: 0, skipped: 0 });
+    const leftRows = await adminPool.query('SELECT id FROM rows WHERE workspace_id = $1', [ws]);
+    assert.deepEqual(leftRows.rows, [{ id: outside.id }], 'only outside row remains');
+    assert.equal(await code(owner, 'GET', `${source}/rows/${outside.id}`), '200');
+    await assertSound(ws, 'empty with row databases');
+  });
+
+  await t.test('empty trash counts nested and non-manageable entries once', async () => {
+    const ws = await workspace('empty-entry-counts');
+    const base = `/v1/workspaces/${ws}`;
+    const path = `${base}/trash/empty`;
+    const outer = await make(ws, 'Outer');
+    const nested = await make(ws, 'Nested', outer);
+    const denied = await make(ws, 'Denied entry');
+    await ok(owner, 'PUT', `${base}/pages/${denied}/grants/${member}`, { level: 'edit' });
+    for (const id of [nested, outer, denied]) await ok(owner, 'POST', page(id, '/trash'));
+
+    const memberEmpty = await call(member, 'POST', path);
+    assert.equal(memberEmpty.status, 200, JSON.stringify(memberEmpty.json));
+    assert.deepEqual(memberEmpty.json, { deleted: 2, skipped: 1 });
+    const raw = JSON.stringify(memberEmpty.json);
+    for (const id of [outer, nested, denied]) assert.ok(!raw.includes(id), id);
+    assert.deepEqual(
+      await adminPool
+        .query('SELECT id FROM pages WHERE workspace_id = $1', [ws])
+        .then((r) => r.rows),
+      [{ id: denied }],
+      'nested entry removed with top, non-manageable entry left behind',
+    );
+    assert.deepEqual(await ok(member, 'GET', `${base}/trash`), { pages: [] });
+    assert.deepEqual(await call(member, 'POST', path).then((r) => r.json), {
+      deleted: 0,
+      skipped: 1,
+    });
+    assert.deepEqual(await ok(owner, 'POST', path), { deleted: 1, skipped: 0 });
+    assert.deepEqual(await ok(owner, 'POST', path), { deleted: 0, skipped: 0 });
+    await assertSound(ws, 'empty entry counts');
+  });
+
+  await t.test('empty trash mid-way failure atomicity', async () => {
+    const ws = await workspace('empty-mid-failure');
+    const base = `/v1/workspaces/${ws}`;
+    const path = `${base}/trash/empty`;
+    const ok1 = await make(ws, 'OK1');
+    await make(ws, 'OK1 child', ok1);
+    const bad = await make(ws, 'Bad');
+    const badKid = await make(ws, 'Bad child', bad);
+    const later = await make(ws, 'Later');
+    await make(ws, 'Later child', later);
+    for (const id of [ok1, bad, later]) await ok(owner, 'POST', page(id, '/trash'));
+    // newest first: ok1 (3s), bad (2s), later (1s)
+    await adminPool.query(
+      "UPDATE pages SET trashed_at = CASE id WHEN $2 THEN '2026-03-01T00:00:03Z'::timestamptz WHEN $3 THEN '2026-03-01T00:00:02Z'::timestamptz WHEN $4 THEN '2026-03-01T00:00:01Z'::timestamptz ELSE trashed_at END WHERE workspace_id = $1 AND trash_root_id = id",
+      [ws, ok1, bad, later],
+    );
+    const fn = `empty_trash_fail_${randomBytes(4).toString('hex')}`;
+    await adminPool.query(`
+      CREATE FUNCTION public.${fn}() RETURNS trigger LANGUAGE plpgsql AS $fn$
+      BEGIN
+        IF OLD.id = '${badKid}'::uuid THEN RAISE EXCEPTION 'forced trash abort'; END IF;
+        RETURN OLD;
+      END;
+      $fn$;
+      CREATE TRIGGER ${fn} BEFORE DELETE ON public.pages FOR EACH ROW EXECUTE FUNCTION public.${fn}();
+    `);
+    try {
+      const failed = await call(owner, 'POST', path);
+      assert.equal(failed.status, 500, JSON.stringify(failed.json));
+      const body = failed.json as { error: { code: string; message: string } };
+      assert.equal(body.error.code, 'trash_empty_failed');
+      assert.match(body.error.message, /forced trash abort/);
+      assert.match(body.error.message, /1 deleted and 0 skipped/);
+      assert.equal(body.error.message.includes(badKid), false, 'counts, not page IDs, in message');
+    } finally {
+      await adminPool.query(
+        `DROP TRIGGER IF EXISTS ${fn} ON public.pages; DROP FUNCTION IF EXISTS public.${fn}();`,
+      );
+    }
+    const remaining = await adminPool.query<{ id: string; trash_root_id: string | null }>(
+      'SELECT id, trash_root_id FROM pages WHERE workspace_id = $1',
+      [ws],
+    );
+    const byId = new Map(remaining.rows.map((row) => [row.id, row.trash_root_id]));
+    assert.equal(byId.has(ok1), false, 'already-finished top stayed deleted');
+    assert.equal(byId.get(bad), bad, 'failing top not half-deleted');
+    assert.equal(byId.get(badKid), bad, 'failing child still in trash with root');
+    assert.equal(byId.size, 4, 'later tops not deleted after error');
+    assert.equal(byId.has(later), true, 'later top still present');
+    assert.deepEqual(await ok(owner, 'POST', path), { deleted: 2, skipped: 0 });
+    assert.deepEqual(await ok(owner, 'POST', path), { deleted: 0, skipped: 0 });
+    await assertSound(ws, 'empty after injected failure');
+  });
+
+  await t.test('empty trash counts what a concurrent restore leaves in the trash', async () => {
+    const ws = await workspace('empty-restore');
+    const base = `/v1/workspaces/${ws}`;
+    const listed = async () =>
+      (await ok<{ pages: { id: string }[] }>(owner, 'GET', `${base}/trash`)).pages.map((p) => p.id);
+    const live = async () =>
+      (await ok<{ id: string }[]>(owner, 'GET', `${base}/pages`)).map((p) => p.id);
+    /** Empties the trash and runs `change` after the trash was read, before the first deletion. */
+    const emptyWhile = async (change: () => Promise<unknown>) => {
+      let connections = 0;
+      const store = createPostgresWorkspacePageStore({
+        adminPool,
+        pool: new Proxy(pool, {
+          get(target, key) {
+            if (key !== 'connect') {
+              const value: unknown = Reflect.get(target, key, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            }
+            return async () => {
+              connections += 1;
+              if (connections === 2) await change();
+              return target.connect();
+            };
+          },
+        }),
+      });
+      const result = await store.emptyTrash?.(owner, ws);
+      assert.ok(connections >= 2, 'the change ran between reading and deleting');
+      return result;
+    };
+    const nestedEntries = async () => {
+      const parent = await make(ws, 'Parent');
+      const child = await make(ws, 'Child', parent);
+      await ok(owner, 'POST', page(child, '/trash'));
+      await ok(owner, 'POST', page(parent, '/trash'));
+      return { parent, child };
+    };
+
+    const first = await nestedEntries();
+    assert.deepEqual(
+      await emptyWhile(() => ok(owner, 'POST', page(first.parent, '/restore'))),
+      { deleted: 1, skipped: 0 },
+      'the child is still an entry of the trash, so it is deleted on its own',
+    );
+    assert.deepEqual(await listed(), []);
+    assert.deepEqual(await live(), [first.parent]);
+    assert.equal(await code(owner, 'POST', page(first.child, '/restore')), '404 page_not_found');
+    assert.deepEqual(await ok(owner, 'POST', `${base}/trash/empty`), { deleted: 0, skipped: 0 });
+
+    const second = await nestedEntries();
+    assert.deepEqual(
+      await emptyWhile(() => ok(owner, 'POST', page(second.child, '/restore'))),
+      { deleted: 1, skipped: 0 },
+      'a restored child is not in the trash, so it is not skipped',
+    );
+    assert.deepEqual(await listed(), []);
+    assert.deepEqual((await live()).sort(), [first.parent, second.child].sort());
+    await assertSound(ws, 'empty while restoring');
+  });
+
+  await t.test('empty trash no deadlock with moves and grants', async () => {
+    const ws = await workspace('empty-lock-order');
+    const base = `/v1/workspaces/${ws}`;
+    const path = `${base}/trash/empty`;
+    const trashed = await make(ws, 'ToEmpty');
+    const mover = await make(ws, 'Mover');
+    const dest = await make(ws, 'Dest');
+    await ok(owner, 'POST', page(trashed, '/trash'));
+    const results = await queued(ws, [
+      () => code(owner, 'POST', path),
+      () => code(owner, 'PATCH', page(mover), { parentId: dest }),
+      () => code(owner, 'PUT', `${base}/pages/${mover}/grants/${member}`, { level: 'read' }),
+    ]);
+    assert.deepEqual(results, ['200', '200', '200']);
+
+    // Race real overlapping requests against moves, grants, trashes and restores without a held lock.
+    const ids: string[] = [];
+    for (let i = 0; i < 24; i += 1)
+      ids.push(await make(ws, `Stress${i}`, i < 4 ? null : (ids[i % 4] ?? null)));
+    const statuses: number[] = [];
+    for (let round = 0; round < 8; round += 1) {
+      const jobs: Promise<{ status: number }>[] = [];
+      for (let i = 0; i < 20; i += 1) {
+        const id = ids[(round * 7 + i * 3) % ids.length] ?? '';
+        const target = ids[(round * 5 + i * 2 + 1) % ids.length] ?? '';
+        const who = i % 2 === 0 ? owner : member;
+        const setLevel = (level: string) =>
+          call(owner, 'PUT', `${base}/pages/${id}/grants/${member}`, { level });
+        if (i % 5 === 0) jobs.push(call(who, 'POST', path));
+        else if (i % 5 === 1) jobs.push(call(who, 'PATCH', page(id), { parentId: target }));
+        else if (i % 5 === 2) jobs.push(setLevel('edit'));
+        else if (i % 5 === 3) jobs.push(setLevel('manage'));
+        else jobs.push(call(who, 'POST', page(id, '/trash')));
+      }
+      // Restores of parents (the first four pages) and of their children.
+      for (const id of [ids[round % 4], ids[4 + round * 2], ids[5 + round * 2]])
+        jobs.push(call(owner, 'POST', page(id ?? '', '/restore')));
+      for (const settled of await Promise.all(jobs)) statuses.push(settled.status);
+      await assertSound(ws, `empty race round ${round}`);
+    }
+    assert.equal(statuses.length, 184);
+    assert.deepEqual(
+      statuses.filter((s) => s >= 500),
+      [],
+      'no 5xx or deadlock errors',
+    );
+    assert.equal(await code(owner, 'POST', path), '200');
+    assert.deepEqual(await ok(owner, 'POST', path), { deleted: 0, skipped: 0 });
+    assert.deepEqual(await ok(owner, 'GET', `${base}/trash`), { pages: [] });
+    await assertSound(ws, 'after empty race');
   });
 });

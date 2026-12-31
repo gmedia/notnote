@@ -24,6 +24,7 @@ export type {
   CreateWorkspaceInput,
   DuplicatePageOptions,
   DuplicatePageResult,
+  EmptyTrashResult,
   PageCopyBatch,
   PageCopyEntry,
   PageDto,

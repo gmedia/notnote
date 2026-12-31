@@ -1,5 +1,6 @@
 import { atLeast, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
+import { emptyTrashSequence, type TrashSnapshot } from './empty-trash.js';
 import {
   notInTrash,
   parseFavoriteOrderBody,
@@ -70,9 +71,13 @@ function requirePageId(pageId: string): string {
 export function createInMemoryPageTrash(
   context: MemoryPageContext,
 ): Required<
-  Pick<WorkspacePageStore, 'trashPage' | 'restorePage' | 'deleteTrashedPage' | 'listTrash'>
+  Pick<
+    WorkspacePageStore,
+    'trashPage' | 'restorePage' | 'deleteTrashedPage' | 'listTrash' | 'emptyTrash'
+  >
 > {
   const { pages } = context;
+  const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
   function find(userId: string, pageId: string): { page: MemoryPage; level: AccessLevel } {
     const page = pages.get(requirePageId(pageId));
@@ -140,6 +145,46 @@ export function createInMemoryPageTrash(
       for (const id of ids) context.removePage(id);
     },
 
+    async emptyTrash(userId, workspaceId) {
+      if (!isUuid(workspaceId))
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      const ws = workspaceId.toLowerCase();
+      if (!context.isMember(userId, ws))
+        throw new NotNoteError('workspace_not_found', 'Workspace not found');
+      const readTrash = (): TrashSnapshot => {
+        const parentsById = context.parentsWithTrash(ws);
+        const entryIds = [...pages.values()]
+          .filter((page) => page.workspaceId === ws && page.trashRootId === page.id)
+          .map(({ id, trashed }) => ({ id, at: trashed?.at ?? '' }))
+          .sort((a, b) => compare(b.at, a.at) || compare(a.id, b.id))
+          .map(({ id }) => id);
+        const deletableIds = entryIds.filter((id) =>
+          atLeast(context.pageLevel(ws, parentsById, id, userId), 'manage'),
+        );
+        return { entryIds, deletableIds, parentsById };
+      };
+      // The callback has no await between checks and removals, so each subtree is atomic here.
+      return emptyTrashSequence(readTrash, (pid) => {
+        const current = pages.get(pid);
+        if (current === undefined || current.workspaceId !== ws || current.trashRootId !== pid)
+          return { status: 'gone', deletedEntries: 0 };
+        const nowParents = context.parentsWithTrash(ws);
+        if (!atLeast(context.pageLevel(ws, nowParents, pid, userId), 'manage'))
+          return { status: 'skipped', deletedEntries: 0 };
+        const ids = collectSubtreeIds(nowParents, pid);
+        for (const id of ids) {
+          const below = pages.get(id);
+          if (below === undefined || below.trashRootId === null)
+            return { status: 'gone', deletedEntries: 0 };
+          if (!atLeast(context.pageLevel(ws, nowParents, id, userId), 'manage'))
+            return { status: 'skipped', deletedEntries: 0 };
+        }
+        const deletedEntries = ids.filter((id) => pages.get(id)?.trashRootId === id).length;
+        for (const id of ids) context.removePage(id);
+        return { status: 'deleted', deletedEntries };
+      });
+    },
+
     async listTrash(userId, workspaceId) {
       const visible = new Set(
         (await context.listVisiblePages(userId, workspaceId)).map(({ id }) => id),
@@ -161,7 +206,6 @@ export function createInMemoryPageTrash(
           restoresToRoot: restoresToRoot(page),
         });
       }
-      const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
       return list.sort((a, b) => compare(b.trashedAt, a.trashedAt) || compare(a.id, b.id));
     },
   };
