@@ -3,11 +3,16 @@ import { EventEmitter } from 'node:events';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import test from 'node:test';
-import { applyMigrations, withWorkspaceTransaction } from '@notnote/db-engine';
+import {
+  applyMigrations,
+  auditWorkspaceClosure,
+  withWorkspaceTransaction,
+} from '@notnote/db-engine';
 import { Pool } from 'pg';
 import type { PoolClient } from 'pg';
 import {
   createApiServer,
+  createPostgresPageUpdatesStore,
   createPostgresSyntheticImportService,
   createPostgresWorkspacePageStore,
   resolveStubUserId,
@@ -15,6 +20,14 @@ import {
   type Environment,
   type SignalSource,
 } from '../dist/index.js';
+import {
+  runDuplicateAccessAndTrashCases,
+  runDuplicateLimitAndBodyCases,
+  runDuplicateSubtreeCases,
+  type DupAssert,
+  type DupCall,
+  type DupUsers,
+} from '../test/page-duplicate-cases.ts';
 
 const ALICE_UUID = 'fb197f7b-e3bd-8f8a-a050-9efd778686b4';
 const CORS_ORIGIN = 'http://web.local.test';
@@ -2429,3 +2442,392 @@ test('workspace members over Postgres RLS', { timeout: 120_000 }, async () => {
     }
   }
 });
+
+test(
+  'page duplicate over Postgres RLS copies subtrees and content atomically',
+  { timeout: 300_000 },
+  async (t) => {
+    const baseAppUrl = requireEnv('DATABASE_URL');
+    const baseAdminUrl = requireEnv('DATABASE_ADMIN_URL');
+    const testDb = `notnote_api_dup_it_${randomBytes(6).toString('hex')}`;
+    const maintenancePool = new Pool({ connectionString: baseAdminUrl, max: 1 });
+    const poolErrors: Error[] = [];
+    maintenancePool.on('error', (err: Error) => poolErrors.push(err));
+
+    let admin: Pool | undefined;
+    let app: Pool | undefined;
+    let createdDb = false;
+    let srvDone: Promise<number> | undefined;
+    const signals = new EventEmitter();
+    const outChunks: string[] = [];
+    const errChunks: string[] = [];
+    const httpServers: Server[] = [];
+
+    const dupAssert: DupAssert = {
+      eq: (actual, expected, label) => assert.deepEqual(actual, expected, label),
+      ok: (value, label) => assert.ok(value, label),
+    };
+    const makeCall = (baseUrl: string): DupCall => {
+      return async (user, method, path, body, rawBody) => {
+        const payload =
+          rawBody !== undefined ? rawBody : body === undefined ? undefined : JSON.stringify(body);
+        const res = await fetch(`${baseUrl}${path}`, {
+          method,
+          headers: {
+            ...(user === '' ? {} : { authorization: `Bearer stub:${user}` }),
+            ...(payload === undefined ? {} : { 'content-type': 'application/json' }),
+          },
+          ...(payload === undefined ? {} : { body: payload }),
+        });
+        const text = await res.text();
+        return {
+          status: res.status,
+          json: text === '' ? undefined : (JSON.parse(text) as unknown),
+          allow: res.headers.get('allow'),
+        };
+      };
+    };
+    const freshUsers = (): DupUsers => ({
+      owner: randomUUID(),
+      member: randomUUID(),
+      outsider: randomUUID(),
+    });
+
+    try {
+      await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+      createdDb = true;
+      const adminUrl = withDatabaseName(baseAdminUrl, testDb);
+      const appUrl = withDatabaseName(baseAppUrl, testDb);
+      admin = new Pool({ connectionString: adminUrl, max: 4 });
+      app = new Pool({ connectionString: appUrl, max: 10 });
+      admin.on('error', (err: Error) => poolErrors.push(err));
+      app.on('error', (err: Error) => poolErrors.push(err));
+      assert.deepEqual(await applyMigrations(admin), ['0001', '0002', '0003', '0004']);
+
+      srvDone = runServer({
+        env: {
+          API_HOST: '127.0.0.1',
+          API_PORT: '0',
+          DATABASE_URL: appUrl,
+          DATABASE_ADMIN_URL: adminUrl,
+        },
+        signals,
+        stdout: { write: (chunk: string) => void outChunks.push(chunk) },
+        stderr: { write: (chunk: string) => void errChunks.push(chunk) },
+        stopLimitMs: 2_000,
+      });
+      let runBase = '';
+      for (let i = 0; i < 200 && runBase === ''; i += 1) {
+        const line = outChunks
+          .join('')
+          .split('\n')
+          .find((l) => l.startsWith('Listening on http://'));
+        runBase = line === undefined ? '' : line.slice('Listening on '.length).trim();
+        if (runBase === '') await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.notEqual(runBase, '', 'runServer must print Listening URL');
+
+      const pgStore = createPostgresWorkspacePageStore({ pool: app, adminPool: admin });
+      const pgUpdates = createPostgresPageUpdatesStore({ pool: app });
+      const explicitServer = createApiServer({ store: pgStore, pageUpdatesStore: pgUpdates });
+      const defaultUpdatesServer = createApiServer({ store: pgStore });
+      httpServers.push(explicitServer, defaultUpdatesServer);
+      const explicitBase = await listenOnLoopback(explicitServer);
+      const defaultUpdatesBase = await listenOnLoopback(defaultUpdatesServer);
+
+      await t.test(
+        'shared subtree, unreadable children, limits and trash cases on runServer',
+        async () => {
+          const call = makeCall(runBase);
+          await runDuplicateSubtreeCases(call, dupAssert, freshUsers());
+          await runDuplicateAccessAndTrashCases(call, dupAssert, freshUsers());
+          await runDuplicateLimitAndBodyCases(call, dupAssert, freshUsers());
+        },
+      );
+      await t.test('shared cases with explicit Postgres stores on RLS pool', async () => {
+        const call = makeCall(explicitBase);
+        await runDuplicateSubtreeCases(call, dupAssert, freshUsers());
+        await runDuplicateAccessAndTrashCases(call, dupAssert, freshUsers());
+        await runDuplicateLimitAndBodyCases(call, dupAssert, freshUsers());
+      });
+      await t.test(
+        'subtree story with default updates store wired to Postgres page store',
+        async () => {
+          await runDuplicateSubtreeCases(makeCall(defaultUpdatesBase), dupAssert, freshUsers());
+        },
+      );
+
+      const newWorkspace = async (label: string) => {
+        const owner = randomUUID();
+        const res = await requestJson(runBase, tokenFor(owner), 'POST', '/v1/workspaces', {
+          name: label,
+          slug: `dup-it-${randomBytes(4).toString('hex')}`,
+        });
+        assert.equal(res.status, 201, res.text);
+        return { ws: (res.json as WorkspaceShape).id, token: tokenFor(owner), owner };
+      };
+      const mustJson = async <T>(
+        token: string,
+        method: string,
+        path: string,
+        body?: unknown,
+      ): Promise<T> => {
+        const r = await requestJson(runBase, token, method, path, body);
+        assert.ok(r.status >= 200 && r.status < 300, `${method} ${path}: ${r.status} ${r.text}`);
+        return r.json as T;
+      };
+
+      await t.test(
+        'content lands in doc_updates and original rows and updates never change',
+        async () => {
+          const { ws, token } = await newWorkspace('Doc WS');
+          const p = await mustJson<PageShape>(token, 'POST', `/v1/workspaces/${ws}/pages`, {
+            title: 'DocRoot',
+            icon: '🎯',
+            cover: 'https://example.com/doc.png',
+          });
+          const c = await mustJson<PageShape>(token, 'POST', `/v1/workspaces/${ws}/pages`, {
+            title: 'DocKid',
+            parentId: p.id,
+          });
+          const pBytes = [Buffer.from([1, 2, 3, 0]), Buffer.from('hello doc')];
+          const cBytes = [Buffer.from([159, 146, 150])];
+          for (const [pid, bufs] of [
+            [p.id, pBytes],
+            [c.id, cBytes],
+          ] as const) {
+            for (const b of bufs)
+              await mustJson(token, 'POST', `/v1/workspaces/${ws}/pages/${pid}/updates`, {
+                update: b.toString('base64'),
+              });
+          }
+          const pagesBefore = await admin!.query(
+            'SELECT id, updated_at FROM pages WHERE workspace_id = $1 AND id = ANY($2::uuid[]) ORDER BY id',
+            [ws, [p.id, c.id]],
+          );
+          const updatesBefore = await admin!.query(
+            'SELECT page_id, seq::text AS seq, update FROM doc_updates WHERE workspace_id = $1 ORDER BY page_id, seq',
+            [ws],
+          );
+
+          const copy = await mustJson<PageShape & { copiedPageIds: string[]; skipped: number }>(
+            token,
+            'POST',
+            `/v1/workspaces/${ws}/pages/${p.id}/duplicate`,
+          );
+          assert.equal(copy['skipped'], 0);
+          assert.deepEqual(copy.copiedPageIds.length, 2);
+
+          const pagesAfter = await admin!.query(
+            'SELECT id, updated_at FROM pages WHERE workspace_id = $1 AND id = ANY($2::uuid[]) ORDER BY id',
+            [ws, [p.id, c.id]],
+          );
+          assert.deepEqual(pagesAfter.rows, pagesBefore.rows, 'original updated_at unchanged');
+          const updatesAfterOrig = await admin!.query(
+            'SELECT page_id, seq::text AS seq, update FROM doc_updates WHERE workspace_id = $1 AND page_id = ANY($2::uuid[]) ORDER BY page_id, seq',
+            [ws, [p.id, c.id]],
+          );
+          assert.deepEqual(
+            updatesAfterOrig.rows,
+            updatesBefore.rows,
+            'original doc_updates unchanged',
+          );
+
+          const kidCopyId = (
+            await admin!.query('SELECT id FROM pages WHERE workspace_id = $1 AND parent_id = $2', [
+              ws,
+              copy.id,
+            ])
+          ).rows[0].id as string;
+          assert.ok(copy.copiedPageIds.includes(kidCopyId));
+          const copiedRows = await admin!.query<{ page_id: string; update: Buffer }>(
+            'SELECT page_id, update FROM doc_updates WHERE workspace_id = $1 AND page_id = ANY($2::uuid[]) ORDER BY page_id, seq',
+            [ws, [copy.id, kidCopyId]],
+          );
+          const byPage = new Map<string, Buffer[]>();
+          for (const r of copiedRows.rows) {
+            const list = byPage.get(r.page_id) ?? [];
+            list.push(Buffer.from(r.update));
+            byPage.set(r.page_id, list);
+          }
+          assert.deepEqual(byPage.get(copy.id), pBytes);
+          assert.deepEqual(byPage.get(kidCopyId), cBytes);
+          const closure = await auditWorkspaceClosure(app!, ws);
+          assert.ok(closure.isConsistent, JSON.stringify(closure));
+        },
+      );
+
+      await t.test(
+        'a real Postgres trigger failure on one child leaves it empty and counted in skipped',
+        async () => {
+          const { ws, token } = await newWorkspace('Trigger WS');
+          const root = await mustJson<PageShape>(token, 'POST', `/v1/workspaces/${ws}/pages`, {
+            title: 'TrigRoot',
+          });
+          const broken = await mustJson<PageShape>(token, 'POST', `/v1/workspaces/${ws}/pages`, {
+            title: 'BrokenKid',
+            parentId: root.id,
+          });
+          const fine = await mustJson<PageShape>(token, 'POST', `/v1/workspaces/${ws}/pages`, {
+            title: 'FineKid',
+            parentId: root.id,
+          });
+          for (const pid of [root.id, broken.id, fine.id]) {
+            for (const text of ['first-chunk', 'second-chunk'])
+              await mustJson(token, 'POST', `/v1/workspaces/${ws}/pages/${pid}/updates`, {
+                update: Buffer.from(`${pid}:${text}`).toString('base64'),
+              });
+          }
+          await admin!.query(`
+          CREATE FUNCTION public.dup_fail_test() RETURNS trigger LANGUAGE plpgsql AS $fn$
+          BEGIN
+            IF EXISTS (SELECT 1 FROM public.pages WHERE workspace_id = NEW.workspace_id AND id = NEW.page_id AND title = 'BrokenKid') THEN
+              RAISE EXCEPTION 'injected content copy failure';
+            END IF;
+            RETURN NEW;
+          END;
+          $fn$;
+          CREATE TRIGGER dup_fail_test BEFORE INSERT ON public.doc_updates FOR EACH ROW EXECUTE FUNCTION public.dup_fail_test();
+        `);
+          try {
+            const res = await requestJson(
+              runBase,
+              token,
+              'POST',
+              `/v1/workspaces/${ws}/pages/${root.id}/duplicate`,
+            );
+            assert.equal(res.status, 201, res.text);
+            const body = res.json as { id: string; copiedPageIds: string[]; skipped: number };
+            assert.equal(
+              body.copiedPageIds.length,
+              3,
+              'all three page rows created in one transaction',
+            );
+            assert.equal(body['skipped'], 1, 'one content failure reported in skipped');
+            const kids = (
+              await admin!.query<{ id: string; title: string }>(
+                'SELECT id, title FROM pages WHERE workspace_id = $1 AND parent_id = $2',
+                [ws, body.id],
+              )
+            ).rows;
+            const brokenCopy = kids.find((k) => k.title === 'BrokenKid');
+            const fineCopy = kids.find((k) => k.title === 'FineKid');
+            assert.ok(brokenCopy !== undefined && fineCopy !== undefined);
+            const countUpdates = async (pid: string) =>
+              Number(
+                (
+                  await admin!.query(
+                    'SELECT count(*)::int AS n FROM doc_updates WHERE workspace_id = $1 AND page_id = $2',
+                    [ws, pid],
+                  )
+                ).rows[0].n,
+              );
+            assert.equal(await countUpdates(brokenCopy.id), 0, 'failed child left with no content');
+            assert.equal(await countUpdates(fineCopy.id), 2, 'other child kept full content');
+            assert.equal(await countUpdates(body.id), 2, 'root kept full content');
+            const closure = await auditWorkspaceClosure(app!, ws);
+            assert.ok(closure.isConsistent, JSON.stringify(closure));
+          } finally {
+            await admin!.query(
+              'DROP TRIGGER IF EXISTS dup_fail_test ON public.doc_updates; DROP FUNCTION IF EXISTS public.dup_fail_test();',
+            );
+          }
+        },
+      );
+
+      await t.test('page rows are inserted in one transaction on real Postgres', async () => {
+        const { ws, token } = await newWorkspace('Atomic WS');
+        const root = await mustJson<PageShape>(token, 'POST', `/v1/workspaces/${ws}/pages`, {
+          title: 'AtomicRoot',
+        });
+        await mustJson<PageShape>(token, 'POST', `/v1/workspaces/${ws}/pages`, {
+          title: 'AtomicKid',
+          parentId: root.id,
+        });
+        let arm = false;
+        let inTx = false;
+        let insertsInTx = 0;
+        const flakyPool = {
+          connect: async () => {
+            const real = await app!.connect();
+            return {
+              query: (sql: string, params?: unknown[]) => {
+                if (sql === 'BEGIN') {
+                  inTx = true;
+                  insertsInTx = 0;
+                } else if (sql === 'COMMIT' || sql === 'ROLLBACK') {
+                  inTx = false;
+                } else if (arm && inTx && sql.startsWith('INSERT INTO pages (workspace_id, id,')) {
+                  insertsInTx += 1;
+                  if (insertsInTx === 2) return Promise.reject(new Error('second insert fails'));
+                }
+                return params === undefined ? real.query(sql) : real.query(sql, params);
+              },
+              release: (destroy?: boolean | Error) => real.release(destroy),
+            };
+          },
+        } as unknown as Pool;
+        const flakyServer = createApiServer({
+          store: createPostgresWorkspacePageStore({ pool: flakyPool, adminPool: admin! }),
+          pageUpdatesStore: createPostgresPageUpdatesStore({ pool: app! }),
+          onError: () => undefined,
+        });
+        httpServers.push(flakyServer);
+        const flakyBase = await listenOnLoopback(flakyServer);
+        const countPages = async () =>
+          Number(
+            (
+              await admin!.query('SELECT count(*)::int AS n FROM pages WHERE workspace_id = $1', [
+                ws,
+              ])
+            ).rows[0].n,
+          );
+        const before = await countPages();
+        arm = true;
+        const failed = await requestJson(
+          flakyBase,
+          token,
+          'POST',
+          `/v1/workspaces/${ws}/pages/${root.id}/duplicate`,
+        );
+        assert.equal(failed.status, 500, failed.text);
+        assert.equal(await countPages(), before, 'failed batch left zero new page rows');
+        arm = false;
+        const ok = await requestJson(
+          flakyBase,
+          token,
+          'POST',
+          `/v1/workspaces/${ws}/pages/${root.id}/duplicate`,
+        );
+        assert.equal(ok.status, 201, ok.text);
+        assert.equal(await countPages(), before + 2);
+        const closure = await auditWorkspaceClosure(app!, ws);
+        assert.ok(closure.isConsistent, JSON.stringify(closure));
+      });
+
+      assert.deepEqual(poolErrors, []);
+      assert.equal(errChunks.join(''), '');
+    } finally {
+      try {
+        if (srvDone !== undefined) {
+          signals.emit('SIGTERM');
+          assert.equal(await srvDone, 0);
+        }
+      } finally {
+        for (const s of httpServers) {
+          s.closeAllConnections();
+          if (s.listening) await new Promise((resolve) => s.close(resolve));
+        }
+        try {
+          if (app !== undefined) await app.end();
+          if (admin !== undefined) await admin.end();
+          if (createdDb) {
+            await maintenancePool.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+          }
+        } finally {
+          await maintenancePool.end();
+        }
+      }
+    }
+  },
+);

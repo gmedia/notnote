@@ -22,6 +22,12 @@ type MemoryEntry = {
 
 const AFTER_SEQ_PATTERN = /^[0-9]+$/;
 
+function assertUpdateBuffer(update: Buffer): void {
+  if (!Buffer.isBuffer(update) || update.length < 1 || update.length > MAX_PAGE_UPDATE_BYTES) {
+    throw new NotNoteError('invalid_body', INSERT_UPDATE_BASE64_MESSAGE);
+  }
+}
+
 export function createInMemoryPageUpdatesStore(
   options: InMemoryPageUpdatesStoreOptions = {},
 ): PageUpdatesStore {
@@ -32,9 +38,7 @@ export function createInMemoryPageUpdatesStore(
   return {
     async append(userId, workspaceId, pageId, update) {
       const ids = assertPageUpdateIds(workspaceId, pageId);
-      if (!Buffer.isBuffer(update) || update.length < 1 || update.length > MAX_PAGE_UPDATE_BYTES) {
-        throw new NotNoteError('invalid_body', INSERT_UPDATE_BASE64_MESSAGE);
-      }
+      assertUpdateBuffer(update);
       await checkPageAccess(userId, ids.workspaceId, ids.pageId, 'append');
 
       let byPage = logs.get(ids.workspaceId);
@@ -81,10 +85,34 @@ export function createInMemoryPageUpdatesStore(
         update: entry.bytes.toString('base64'),
         createdAt: entry.createdAt,
       }));
-      const lastItem = items[items.length - 1];
+      const lastItem = items.at(-1);
       const nextAfterSeq = lastItem === undefined ? afterSeq : lastItem.seq;
       if (lastItem === undefined) return { updates: items, nextAfterSeq };
       return { updates: items, nextAfterSeq, hasMore: cut !== -1 };
+    },
+
+    async appendAll(userId, workspaceId, pageId, updates) {
+      const ids = assertPageUpdateIds(workspaceId, pageId);
+      for (const update of updates) assertUpdateBuffer(update);
+      await checkPageAccess(userId, ids.workspaceId, ids.pageId, 'append');
+      if (updates.length === 0) return;
+
+      let byPage = logs.get(ids.workspaceId);
+      if (byPage === undefined) {
+        byPage = new Map<string, MemoryEntry[]>();
+        logs.set(ids.workspaceId, byPage);
+      }
+      let list = byPage.get(ids.pageId);
+      if (list === undefined) {
+        list = [];
+        byPage.set(ids.pageId, list);
+      }
+      let nextSeq = list.at(-1)?.seq ?? 0n;
+      const entries: MemoryEntry[] = updates.map((update) => {
+        nextSeq += 1n;
+        return { seq: nextSeq, bytes: Buffer.from(update), createdAt: now().toISOString() };
+      });
+      list.push(...entries);
     },
   };
 }

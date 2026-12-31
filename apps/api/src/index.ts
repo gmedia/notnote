@@ -22,6 +22,10 @@ export type {
   AddWorkspaceMemberResult,
   CreatePageInput,
   CreateWorkspaceInput,
+  DuplicatePageOptions,
+  DuplicatePageResult,
+  PageCopyBatch,
+  PageCopyEntry,
   PageDto,
   PageGrantDto,
   PageKind,
@@ -61,6 +65,12 @@ export type {
   ReplayUpdatesResult,
 } from './page-updates.js';
 export { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.js';
+export {
+  DUPLICATE_LIMIT_MESSAGE,
+  MAX_DUPLICATE_PAGES,
+  parseDuplicatePageBody,
+  planPageCopy,
+} from './page-duplicate.js';
 export type { InMemoryPageUpdatesStoreOptions } from './in-memory-page-updates-store.js';
 export { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
 export type { PostgresPageUpdatesStoreOptions } from './postgres-page-updates-store.js';

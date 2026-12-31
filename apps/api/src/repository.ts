@@ -69,6 +69,27 @@ export interface UpdatePageInput {
   readonly cover?: string | null;
 }
 
+export interface DuplicatePageOptions {
+  readonly includeChildren: boolean;
+}
+
+/** One page row created for a duplicate, paired with the source page it was copied from. */
+export interface PageCopyEntry {
+  readonly sourceId: string;
+  readonly page: PageDto;
+}
+
+/** The page rows of one duplicate, root copy first, created in a single batch before content. */
+export interface PageCopyBatch {
+  readonly copies: readonly PageCopyEntry[];
+  readonly skippedUnreadable: number;
+}
+
+export interface DuplicatePageResult extends PageDto {
+  readonly copiedPageIds: readonly string[];
+  readonly skipped: number;
+}
+
 export interface PageGrantDto {
   readonly pageId: string;
   readonly userId: string;
@@ -106,6 +127,18 @@ export interface WorkspacePageStore {
     pageId: string,
   ): Promise<readonly PageDto[]>;
   createPage(userId: string, workspaceId: string, input: CreatePageInput): Promise<PageDto>;
+  /**
+   * Creates the page rows of a duplicate of a live page in one atomic batch, without content,
+   * grants, favorites or comments. Refusals match creating a page at the original's parent; a page
+   * in the trash or unreadable by the caller answers like a missing page. Nothing is written when
+   * the copy would exceed the per-call page limit. Content is copied via `PageUpdatesStore`.
+   */
+  createPageCopies?(
+    userId: string,
+    workspaceId: string,
+    pageId: string,
+    options: DuplicatePageOptions,
+  ): Promise<PageCopyBatch>;
   updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto>;
   /** Deletes a page without children that is not in the trash. */
   deletePage(userId: string, pageId: string): Promise<void>;
