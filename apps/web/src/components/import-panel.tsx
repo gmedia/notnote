@@ -233,7 +233,8 @@ export function ImportPanel({
         <p className="nn-muted nn-notion-import-hint">
           In Notion, open Settings → Export all workspace content → Markdown &amp; CSV and download
           the zip, or choose loose .md and .csv files. Pages, databases, rows and links are imported
-          into this workspace.
+          into this workspace, and attachments inside a zip are uploaded into the pages that use
+          them when the server stores files.
         </p>
         <div className="nn-field">
           <label htmlFor={fileInputId}>Notion export files (.zip, .md or .csv)</label>
@@ -292,6 +293,10 @@ export function ImportPanel({
               </dd>
               <dt>Rows created</dt>
               <dd data-testid="notion-export-rows-created">{exportState.summary.rowsCreated}</dd>
+              <dt>Files uploaded</dt>
+              <dd data-testid="notion-export-files-uploaded">
+                {exportState.summary.filesUploaded}
+              </dd>
               <dt>Files skipped</dt>
               <dd data-testid="notion-export-files-skipped">{exportState.summary.filesSkipped}</dd>
             </dl>

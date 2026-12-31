@@ -13,13 +13,13 @@ function isMarkdownOrCsv(name: string): boolean {
   return lower.endsWith('.md') || lower.endsWith('.csv');
 }
 
-/** Converts ZIP entries to planner files: text for `.md`/`.csv`, size-only for other files. */
+/** Converts ZIP entries to planner files: text for `.md`/`.csv`, bytes and size for attachments. */
 export function exportFilesFromZipEntries(
   entries: readonly { readonly path: string; readonly data: Uint8Array }[],
 ): MarkdownExportFile[] {
   return entries.map(({ path, data }): MarkdownExportFile => {
     if (isMarkdownOrCsv(path)) return { path, text: decoder.decode(data) };
-    return { path, size: data.byteLength };
+    return { path, size: data.byteLength, data };
   });
 }
 

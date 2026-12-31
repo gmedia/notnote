@@ -1,4 +1,8 @@
 import type { EditorDocument } from '@notnote/editor';
+import { ApiClientError } from '../api.js';
+import { describeFileError, formatFileSize } from '../file-client.js';
+import type { FileSettings } from '../file-client.js';
+import type { PlannedAttachment } from './attachments.js';
 import { planDatabaseProperties } from './csv-columns.js';
 import { isEmptyDocument, rewriteDocumentLinks } from './document-links.js';
 import { createHttpNotionExportTarget } from './http-target.js';
@@ -9,6 +13,8 @@ import type {
   MarkdownExportLoss,
   MarkdownExportLossReason,
 } from './plan-markdown-export.js';
+import { createHttpImportUploader, placePageAttachments } from './upload-attachments.js';
+import type { ImportFileUploader } from './upload-attachments.js';
 import { documentToPageUpdates } from './yjs-content.js';
 
 export const DEFAULT_MAX_FILES = 20_000;
@@ -23,6 +29,9 @@ export interface NotionExportImportSummary {
   readonly pagesCreated: number;
   readonly databasesCreated: number;
   readonly rowsCreated: number;
+  /** Binary attachments uploaded to their page and placed into a saved page body. */
+  readonly filesUploaded: number;
+  /** Non-text export files (and skipped text paths) that were not uploaded into a saved page. */
   readonly filesSkipped: number;
   readonly warnings: readonly string[];
   readonly firstPageId: string | null;
@@ -37,6 +46,7 @@ export interface RunNotionExportImportOptions {
   readonly signal?: AbortSignal;
   readonly onProgress?: (message: string) => void;
   readonly target?: NotionExportTarget;
+  readonly fileUploader?: ImportFileUploader;
   readonly baseUrl?: string;
   readonly fetchImpl?: typeof fetch;
   readonly pageUrl?: (pageId: string) => string;
@@ -58,6 +68,7 @@ const LOSS_LABELS: Readonly<Record<MarkdownExportLossReason, string>> = {
   link_not_allowed: 'unsafe link address kept as plain text',
   link_to_block: 'link to a block leads to the whole page',
   file_not_imported: 'attached file not uploaded',
+  attachment_ambiguous: 'attachment name matches several files in the export, kept as text',
   no_editor_node: 'block type shown as text',
   formatting: 'formatting simplified',
 };
@@ -120,6 +131,7 @@ interface PageBodyJob {
   readonly pageId: string;
   readonly doc: EditorDocument;
   readonly label: string;
+  readonly attachments: readonly PlannedAttachment[];
 }
 
 /**
@@ -218,7 +230,12 @@ export async function runNotionExportImport(
       urlByRefId.set(page.id, pageUrl(created.id));
       if (firstPageId === null) firstPageId = created.id;
       if (firstTopLevelPageId === null && parentId === null) firstTopLevelPageId = created.id;
-      pageBodies.push({ pageId: created.id, doc: page.document, label: `page "${title}"` });
+      pageBodies.push({
+        pageId: created.id,
+        doc: page.document,
+        label: `page "${title}"`,
+        attachments: page.attachments,
+      });
     } catch (error) {
       if (signal?.aborted === true) throw error;
       addWarning(`Could not create page "${title}" (${page.path}): ${messageOf(error)}`);
@@ -267,6 +284,7 @@ export async function runNotionExportImport(
             pageId: createdRow.pageId,
             doc: row.page.document,
             label: `row "${row.title}" of "${dbTitle}"`,
+            attachments: row.page.attachments,
           });
         }
       } catch (error) {
@@ -276,19 +294,104 @@ export async function runNotionExportImport(
     }
   }
 
-  const nonEmptyBodies = pageBodies.filter((job) => !isEmptyDocument(job.doc));
-  for (const [index, job] of nonEmptyBodies.entries()) {
+  const hasAttachments = pageBodies.some((job) => job.attachments.length > 0);
+  const uploader =
+    options.fileUploader ??
+    (hasAttachments
+      ? createHttpImportUploader({
+          workspaceId: options.workspaceId,
+          subject: options.subject,
+          ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
+          ...(options.fetchImpl !== undefined ? { fetchImpl: options.fetchImpl } : {}),
+          ...(signal !== undefined ? { signal } : {}),
+        })
+      : null);
+
+  let settingsPromise: Promise<FileSettings | null> | null = null;
+  const getSettings = (): Promise<FileSettings | null> => {
+    if (uploader === null) return Promise.resolve(null);
+    settingsPromise ??= uploader.settings().catch((error: unknown) => {
+      if (signal?.aborted === true) throw error;
+      return null;
+    });
+    return settingsPromise;
+  };
+
+  const bytesByPath = new Map<string, Uint8Array>();
+  for (const file of options.files) {
+    if ('data' in file && file.data !== undefined) {
+      const key = file.path.normalize('NFC');
+      if (!bytesByPath.has(key)) bytesByPath.set(key, file.data);
+    }
+  }
+
+  let storageWarned = false;
+  const onStorageNotConfigured = (): void => {
+    if (storageWarned) return;
+    storageWarned = true;
+    addWarning(
+      'This server cannot store files (file storage is not configured); attachments were kept as text',
+    );
+  };
+  const onOversize = (path: string, size: number, maxBytes: number): void => {
+    addWarning(
+      `Attachment "${path}" was not uploaded: it is ${formatFileSize(size)}, larger than the server limit of ${formatFileSize(maxBytes)}; kept as text`,
+    );
+  };
+  const onUploadFailed = (name: string, path: string, label: string, error: unknown): void => {
+    const reason =
+      error instanceof ApiClientError
+        ? `${describeFileError(error).message} (${messageOf(error)})`
+        : messageOf(error);
+    addWarning(
+      `Attachment "${name}" (${path}) in ${label} could not be uploaded: ${reason} Kept as text.`,
+    );
+  };
+
+  const bodiesToWrite = pageBodies.filter(
+    (job) => !isEmptyDocument(job.doc) || job.attachments.length > 0,
+  );
+  let filesUploaded = 0;
+  const uploadedZipPaths = new Set<string>();
+
+  for (const [index, job] of bodiesToWrite.entries()) {
     throwIfAborted(signal);
-    onProgress?.(`Writing page ${index + 1} of ${nonEmptyBodies.length}...`);
+    onProgress?.(`Writing page ${index + 1} of ${bodiesToWrite.length}...`);
     const rewritten = rewriteDocumentLinks(job.doc, urlByRefId);
     if (rewritten.unresolved.length > 0) {
       addWarning(
         `In ${job.label}, ${String(rewritten.unresolved.length)} link(s) pointed to items that were not imported and were kept as text`,
       );
     }
+
+    let document = rewritten.document;
+    let uploadedHere: { readonly count: number; readonly paths: readonly string[] } = {
+      count: 0,
+      paths: [],
+    };
+    if (job.attachments.length > 0 && uploader !== null) {
+      onProgress?.(`Uploading attachments for ${job.label}...`);
+      const placed = await placePageAttachments({
+        document,
+        attachments: job.attachments,
+        pageId: job.pageId,
+        label: job.label,
+        uploader,
+        bytesByPath,
+        getSettings,
+        ...(signal !== undefined ? { signal } : {}),
+        onStorageNotConfigured,
+        onOversize,
+        onUploadFailed,
+      });
+      document = placed.document;
+      uploadedHere = { count: placed.uploadedCount, paths: placed.uploadedPaths };
+    }
+
+    if (isEmptyDocument(document)) continue;
     let updates: readonly string[] | null;
     try {
-      updates = documentToPageUpdates(rewritten.document);
+      updates = documentToPageUpdates(document);
     } catch (error) {
       if (signal?.aborted === true) throw error;
       addWarning(`Page text of ${job.label} could not be prepared: ${messageOf(error)}`);
@@ -303,17 +406,25 @@ export async function runNotionExportImport(
         throwIfAborted(signal);
         await target.appendPageUpdate(job.pageId, update);
       }
+      filesUploaded += uploadedHere.count;
+      for (const path of uploadedHere.paths) uploadedZipPaths.add(path);
     } catch (error) {
       if (signal?.aborted === true) throw error;
       addWarning(`Page text of ${job.label} could not be saved: ${messageOf(error)}`);
     }
   }
 
+  let remainingSkipped = 0;
+  for (const path of skippedPaths) {
+    if (!uploadedZipPaths.has(path)) remainingSkipped += 1;
+  }
+
   return {
     pagesCreated,
     databasesCreated,
     rowsCreated,
-    filesSkipped: skippedPaths.size + duplicatePaths,
+    filesUploaded,
+    filesSkipped: remainingSkipped + duplicatePaths,
     warnings,
     firstPageId,
     firstTopLevelPageId,

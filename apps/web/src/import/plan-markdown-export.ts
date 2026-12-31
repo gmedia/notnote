@@ -9,6 +9,14 @@ import type {
   EditorNode,
 } from '@notnote/editor';
 import { NotNoteError } from '@notnote/shared';
+import {
+  attachmentBlockType,
+  createAttachmentIndex,
+  resolveAttachment,
+} from './attachment-paths.js';
+import type { AttachmentIndex } from './attachment-paths.js';
+import { extractDocumentAttachments, isAttachmentPlaceholder } from './attachments.js';
+import type { AttachmentLookup, PlannedAttachment } from './attachments.js';
 const textEncoder = new TextEncoder();
 
 /** UTF-8 size in bytes, without Node's Buffer, so the planner also runs in a browser. */
@@ -32,10 +40,13 @@ function hashCanonical(value: unknown): string {
   return out;
 }
 
-/** A file of the export. A file that is not text has its size in bytes and no `text`. */
+/**
+ * A file of the export. A binary file has its size in bytes and, when its bytes were read (from a
+ * ZIP), `data` so referenced attachments can be uploaded. Size-only entries cannot be uploaded.
+ */
 export type MarkdownExportFile =
   | { readonly path: string; readonly text: string }
-  | { readonly path: string; readonly size: number };
+  | { readonly path: string; readonly size: number; readonly data?: Uint8Array };
 
 /** Both limits can only be lowered; a non-finite value falls back to the default. */
 export interface MarkdownExportOptions {
@@ -74,6 +85,8 @@ export type MarkdownExportLossReason =
   | 'link_to_block'
   /** `part` is the file that the page uses, or `null` if no page uses the file `path`. */
   | 'file_not_imported'
+  /** Several binary entries have the linked base name, so the link stays text. */
+  | 'attachment_ambiguous'
   /** The editor shows the block type `part` as text. */
   | 'no_editor_node'
   /** The mark `part` is lost. */
@@ -93,6 +106,8 @@ export interface MarkdownExportContents {
   readonly document: EditorDocument;
   /** The IDs of all pages, rows and databases that the document links to, each once. */
   readonly references: readonly string[];
+  /** ZIP attachments referenced by this body; placeholders carry their `uploadId` token. */
+  readonly attachments: readonly PlannedAttachment[];
 }
 
 export interface MarkdownExportPage extends MarkdownExportContents {
@@ -179,6 +194,7 @@ interface DatabaseFile extends Place {
 interface Asset {
   readonly path: string;
   readonly size: number;
+  readonly bytes: Uint8Array | undefined;
   readonly usedBy: Set<string>;
 }
 
@@ -218,6 +234,7 @@ interface Plan {
   readonly resolved: Map<string, Map<string, Resolved>>;
   readonly usedIds: Set<string>;
   readonly losses: MarkdownExportLoss[];
+  attachmentIndex: AttachmentIndex<Asset>;
 }
 
 const MAX_FILES = 20_000;
@@ -275,8 +292,15 @@ export function planMarkdownExport(
 ): MarkdownExportPlan {
   checkLimits(files, options);
   const losses: MarkdownExportLoss[] = [];
-  const plan: Plan = { targets: new Map(), resolved: new Map(), usedIds: new Set(), losses };
+  const plan: Plan = {
+    targets: new Map(),
+    resolved: new Map(),
+    usedIds: new Set(),
+    losses,
+    attachmentIndex: createAttachmentIndex([]),
+  };
   const { pages, databases, assets } = readFiles(files, plan);
+  plan.attachmentIndex = createAttachmentIndex(assets);
 
   const owners = new Map<string, PageFile | DatabaseFile>();
   for (const object of [...databases, ...pages]) {
@@ -436,7 +460,8 @@ function readFiles(
     const extension = /[^/](\.(?:md|csv))$/i.exec(path)?.[1]?.toLowerCase();
     if (!('text' in file) || extension === undefined) {
       const size = 'text' in file ? utf8ByteLength(file.text) : file.size;
-      const asset = { path, size, usedBy: new Set<string>() };
+      const bytes = 'data' in file ? file.data : undefined;
+      const asset = { path, size, bytes, usedBy: new Set<string>() };
       assets.push(asset);
       targets.set(path, { kind: 'file', asset });
       continue;
@@ -923,6 +948,35 @@ function buildContents(
     reported.add(`${reason} ${href}`);
     report(plan, page, reason === 'link_to_block' ? 'simplified' : 'left_out', reason, href);
   };
+
+  const extracted = extractDocumentAttachments(
+    document.content,
+    (href): AttachmentLookup => {
+      const found = resolveAttachment(plan.attachmentIndex, href, page.path);
+      if (found.kind === 'ready') {
+        const { asset } = found;
+        asset.usedBy.add(page.id);
+        const { bytes } = asset;
+        return {
+          kind: 'ready',
+          target: {
+            path: asset.path,
+            name: nameOf(asset.path),
+            blockType: bytes === undefined ? 'file' : attachmentBlockType(bytes),
+          },
+        };
+      }
+      if (found.kind === 'ambiguous') {
+        for (const candidate of found.candidates) {
+          const target = plan.targets.get(candidate);
+          if (target?.kind === 'file') target.asset.usedBy.add(page.id);
+        }
+        return { kind: 'ambiguous' };
+      }
+      return { kind: 'other' };
+    },
+    (href) => lose('attachment_ambiguous', href),
+  );
   /** Returns the new address, or `null` if only a text can stay. */
   const replace = (href: string): string | null => {
     const target = resolve(plan, href, page.path);
@@ -943,6 +997,7 @@ function buildContents(
   };
 
   const rewrite = (node: EditorNode): EditorNode => {
+    if (isAttachmentPlaceholder(node)) return node;
     if (node.type === 'image') {
       const { src, alt } = node.attrs ?? {};
       const address = typeof src === 'string' ? src : '';
@@ -982,8 +1037,12 @@ function buildContents(
   };
 
   if (pre === null) {
-    rewriteAll(document.content);
-    return { document, references: [...references] };
+    rewriteAll(extracted.content);
+    return {
+      document: { ...document, content: extracted.content },
+      references: [...references],
+      attachments: extracted.attachments,
+    };
   }
 
   let cursor = 0;
@@ -1022,8 +1081,12 @@ function buildContents(
     joinTexts(pieces);
     return pieces;
   };
-  const content = expand(document.content);
-  return { document: { ...document, content }, references: [...references] };
+  const content = expand(extracted.content);
+  return {
+    document: { ...document, content },
+    references: [...references],
+    attachments: extracted.attachments,
+  };
 }
 
 const linkTo = (href: string): EditorMark => ({ type: 'link', attrs: { href } });
