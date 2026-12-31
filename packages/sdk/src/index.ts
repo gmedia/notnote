@@ -9,6 +9,7 @@ import {
 import { createCommentsApi, type CommentsApi } from './comments.js';
 import { createDatabasesApi, type DatabasesApi } from './databases.js';
 import { createFavoritesApi, type FavoritesApi } from './favorites.js';
+import { createFilesApi, type FilesApi } from './files.js';
 import { createInboxApi, type InboxApi } from './inbox.js';
 import { createMembersApi, type MembersApi } from './members.js';
 import { createPagesApi, type PagesApi } from './pages.js';
@@ -63,6 +64,7 @@ export type {
   DatabasesApi,
 } from './databases.js';
 export type { FavoriteList, FavoritesApi } from './favorites.js';
+export type { DownloadedFile, FilesApi, PageFile, UploadFileInput } from './files.js';
 export type {
   AddedWorkspaceMember,
   MembersApi,
@@ -71,7 +73,12 @@ export type {
 } from './members.js';
 export { PAGE_KINDS } from './pages.js';
 export type {
+  BulkMovePagesInput,
+  BulkMovePagesResult,
   CreatePageInput,
+  DuplicatePageOptions,
+  DuplicatePageResult,
+  EmptyTrashResult,
   Page,
   PageBreadcrumbs,
   PageChanges,
@@ -205,6 +212,7 @@ export interface NotNoteClient {
   readonly views: ViewsApi;
   readonly comments: CommentsApi;
   readonly inbox: InboxApi;
+  readonly files: FilesApi;
 }
 
 export class NotNoteHttpError extends NotNoteError {
@@ -229,6 +237,7 @@ export class NotNoteHttpError extends NotNoteError {
 interface Answer {
   readonly response: Response;
   readonly body: string | undefined;
+  readonly bytes: Uint8Array | undefined;
 }
 
 export function createClient(options: SdkOptions): NotNoteClient {
@@ -270,6 +279,7 @@ export function createClient(options: SdkOptions): NotNoteClient {
       query,
       timeoutMs: overrideTimeoutMs,
       maxRetries: overrideMaxRetries,
+      responseType,
       [CALL_RULES]: rules,
       ...fetchInit
     } = { ...init };
@@ -334,7 +344,13 @@ export function createClient(options: SdkOptions): NotNoteClient {
 
       for (let retry = 1; ; retry += 1) {
         try {
-          answer = await attempt(send, signal, init.method, rules?.itemErrors);
+          answer = await attempt(
+            send,
+            signal,
+            init.method,
+            rules?.itemErrors,
+            responseType === 'bytes',
+          );
           break;
         } catch (error) {
           if (signal.aborted) {
@@ -363,7 +379,14 @@ export function createClient(options: SdkOptions): NotNoteClient {
       callerSignal?.removeEventListener('abort', onCallerAbort);
     }
 
-    const { response, body } = answer;
+    const { response, body, bytes } = answer;
+    if (responseType === 'bytes') {
+      return {
+        status: response.status,
+        value: bytes ?? new Uint8Array(0),
+        headers: response.headers,
+      };
+    }
     if (body === undefined) {
       return { status: response.status, value: undefined };
     }
@@ -400,6 +423,7 @@ export function createClient(options: SdkOptions): NotNoteClient {
     views: createViewsApi(send),
     comments: createCommentsApi(send),
     inbox: createInboxApi(send),
+    files: createFilesApi(send, exchange),
   };
 
   return client;
@@ -495,16 +519,22 @@ async function attempt(
   signal: AbortSignal,
   method: string | undefined,
   itemErrors = false,
+  asBytes = false,
 ): Promise<Answer> {
   let response: Response;
   let body: string | undefined;
+  let bytes: Uint8Array | undefined;
   let failedIndex: number | undefined;
   try {
     response = await send();
     signal.throwIfAborted();
 
     if (response.ok && !isBodyless(response, method)) {
-      body = await response.text();
+      if (asBytes) {
+        bytes = new Uint8Array(await response.arrayBuffer());
+      } else {
+        body = await response.text();
+      }
       signal.throwIfAborted();
     }
     if (!response.ok && itemErrors) {
@@ -518,7 +548,7 @@ async function attempt(
   if (!response.ok) {
     throw new NotNoteHttpError(response, failedIndex);
   }
-  return { response, body };
+  return { response, body, bytes };
 }
 
 /** Reads a copy, so that the caller can still read the body of the response. */

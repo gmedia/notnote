@@ -1,0 +1,545 @@
+import { NotNoteError } from '@notnote/shared';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import {
+  createClient,
+  NotNoteHttpError,
+  type DownloadedFile,
+  type FilesApi,
+  type NotNoteClient,
+  type PageFile,
+  type SdkOptions,
+  type UploadFileInput,
+} from '../src/index';
+
+const BASE_URL = 'https://notnote.example';
+const TOKEN = 'stub:alice';
+const MARKER = 'private-response-content';
+
+const IDS = {
+  workspaceId: '11111111-1111-4111-8111-111111111111',
+  pageId: '22222222-2222-4222-8222-222222222222',
+  fileId: '33333333-3333-4333-8333-333333333333',
+};
+
+const FILES_PATH = `/v1/workspaces/${IDS.workspaceId}/pages/${IDS.pageId}/files`;
+const FILE_PATH = `${FILES_PATH}/${IDS.fileId}`;
+
+const FILE: PageFile = {
+  id: IDS.fileId,
+  pageId: IDS.pageId,
+  name: 'Laporan final.pdf',
+  type: 'application/octet-stream',
+  size: 5,
+  sha256: 'a'.repeat(64),
+  createdAt: '2026-03-01T10:00:00.000Z',
+};
+
+const BYTES = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x80, 0x0a]);
+
+const WRONG_FILES: readonly unknown[] = [
+  null,
+  MARKER,
+  [],
+  { ...FILE, id: 1 },
+  { ...FILE, pageId: null },
+  { ...FILE, name: 5 },
+  { ...FILE, type: null },
+  { ...FILE, size: '5' },
+  { ...FILE, size: -1 },
+  { ...FILE, size: 1.5 },
+  { ...FILE, sha256: 3 },
+  { ...FILE, createdAt: null },
+  { id: IDS.fileId, pageId: IDS.pageId, name: 'a' },
+];
+
+function answering(...answers: readonly (() => Response | Promise<Response>)[]) {
+  let next = 0;
+  return vi.fn<typeof fetch>(async () => {
+    const answer = answers[Math.min(next, answers.length - 1)];
+    next += 1;
+    if (answer === undefined) {
+      throw new Error('no answer was given');
+    }
+    return answer();
+  });
+}
+
+function clientWith(fetchImpl: typeof fetch, options: Partial<SdkOptions> = {}): NotNoteClient {
+  return createClient({ baseUrl: BASE_URL, token: TOKEN, fetchImpl, ...options });
+}
+
+function requestsOf(fetchImpl: ReturnType<typeof answering>): Request[] {
+  return fetchImpl.mock.calls.map(([input, init]) => new Request(String(input), init));
+}
+
+async function errorOf(promise: Promise<unknown>): Promise<NotNoteError> {
+  const error: unknown = await promise.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  if (!(error instanceof NotNoteError)) {
+    throw new Error('expected a NotNoteError');
+  }
+  return error;
+}
+
+describe('files', () => {
+  it('is wired on the client and typed on the public surface', () => {
+    const client = clientWith(answering());
+    expectTypeOf(client.files).toEqualTypeOf<FilesApi>();
+    expectTypeOf<PageFile['size']>().toEqualTypeOf<number>();
+    expectTypeOf<UploadFileInput['body']>().toEqualTypeOf<Blob | Uint8Array>();
+    expectTypeOf<DownloadedFile['bytes']>().toEqualTypeOf<Uint8Array>();
+    expect(typeof client.files.upload).toBe('function');
+    expect(typeof client.files.details).toBe('function');
+    expect(typeof client.files.download).toBe('function');
+    expect(typeof client.files.delete).toBe('function');
+  });
+
+  describe('upload', () => {
+    it('sends raw bytes to POST .../files with encoded name query param and headers', async () => {
+      const name = 'Laporan & foto 100% + "final" 日本語.png';
+      const fetchImpl = answering(
+        () => new Response(JSON.stringify({ ...FILE, name, extra: 'kept' }), { status: 201 }),
+      );
+      const { files } = clientWith(fetchImpl);
+
+      const result = await files.upload(IDS.workspaceId, IDS.pageId, {
+        body: BYTES,
+        name,
+      });
+
+      expect(result).toEqual({ ...FILE, name, extra: 'kept' });
+      const requests = requestsOf(fetchImpl);
+      expect(requests).toHaveLength(1);
+      const request = requests[0];
+      expect(request?.method).toBe('POST');
+      const url = new URL(request?.url ?? '');
+      expect(url.origin).toBe(BASE_URL);
+      expect(url.pathname).toBe(FILES_PATH);
+      expect(url.searchParams.get('name')).toBe(name);
+      expect(request?.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+      expect(request?.headers.get('content-type')).toBe('application/octet-stream');
+      expect(request?.headers.get('content-type')).not.toContain('multipart');
+      if (!request) throw new Error('expected one request');
+      const sent = new Uint8Array(await request.arrayBuffer());
+      expect(sent).toEqual(BYTES);
+    });
+
+    it('sends a Blob body with its type, defaulting to application/octet-stream', async () => {
+      const fetchImpl = answering(
+        () => Response.json(FILE, { status: 201 }),
+        () => Response.json(FILE, { status: 201 }),
+      );
+      const { files } = clientWith(fetchImpl);
+      const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+      await files.upload(IDS.workspaceId, IDS.pageId, {
+        body: new Blob([png], { type: 'image/png' }),
+        name: 'pic.png',
+      });
+      await files.upload(IDS.workspaceId, IDS.pageId, {
+        body: new Blob([png]),
+        name: 'raw',
+      });
+
+      const requests = requestsOf(fetchImpl);
+      const first = requests[0];
+      const second = requests[1];
+      if (!first || !second) throw new Error('expected two requests');
+      expect(first.headers.get('content-type')).toBe('image/png');
+      expect(new Uint8Array(await first.arrayBuffer())).toEqual(png);
+      expect(second.headers.get('content-type')).toBe('application/octet-stream');
+      expect(new Uint8Array(await second.arrayBuffer())).toEqual(png);
+    });
+
+    it('never retries uploads even when maxRetries is set on client and options', async () => {
+      vi.useFakeTimers();
+      try {
+        const lost = vi.fn<typeof fetch>(async () => {
+          throw new TypeError('connection lost');
+        });
+        const unavailable = answering(
+          () => new Response('{"error":{"code":"storage_unavailable"}}', { status: 503 }),
+        );
+        const opts = { maxRetries: 5, timeoutMs: 10_000 };
+        for (const fetchImpl of [unavailable, lost]) {
+          const { files } = clientWith(fetchImpl, { maxRetries: 3 });
+          const promise = files.upload(
+            IDS.workspaceId,
+            IDS.pageId,
+            { body: BYTES, name: 'a.bin' },
+            opts,
+          );
+          const outcome = errorOf(promise);
+          await vi.advanceTimersByTimeAsync(30_000);
+          const error = await outcome;
+          expect(['http_error', 'network_error']).toContain(error.code);
+          expect(fetchImpl).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps API error codes readable on error.cause', async () => {
+      const fetchImpl = answering(
+        () =>
+          new Response('{"error":{"code":"file_too_large","message":"too big"}}', {
+            status: 413,
+            headers: { 'content-type': 'application/json' },
+          }),
+      );
+      const { files } = clientWith(fetchImpl, { maxRetries: 3 });
+      const error = await errorOf(
+        files.upload(IDS.workspaceId, IDS.pageId, { body: BYTES, name: 'big' }),
+      );
+      expect(error).toBeInstanceOf(NotNoteHttpError);
+      expect(error).toMatchObject({ code: 'http_error', status: 413 });
+      if (!(error instanceof NotNoteHttpError)) throw new Error('expected NotNoteHttpError');
+      const body: unknown = await error.cause.json();
+      expect(body).toEqual({ error: { code: 'file_too_large', message: 'too big' } });
+    });
+
+    it('refuses wrong response shapes without quoting the response or keeping cause', async () => {
+      for (const wrong of WRONG_FILES) {
+        const fetchImpl = answering(() => Response.json(wrong, { status: 201 }));
+        const error = await errorOf(
+          clientWith(fetchImpl).files.upload(IDS.workspaceId, IDS.pageId, {
+            body: BYTES,
+            name: 'a',
+          }),
+        );
+        expect(error.code).toBe('invalid_response');
+        expect(error.message).toContain('files.upload');
+        expect(error.message).not.toContain(MARKER);
+        expect('cause' in error).toBe(false);
+      }
+      const nonJson = await errorOf(
+        clientWith(answering(() => new Response(MARKER, { status: 201 }))).files.upload(
+          IDS.workspaceId,
+          IDS.pageId,
+          { body: BYTES, name: 'a' },
+        ),
+      );
+      expect(nonJson.code).toBe('invalid_response');
+      expect(nonJson.message).not.toContain(MARKER);
+      expect('cause' in nonJson).toBe(false);
+    });
+
+    it('refuses invalid upload inputs before any request', async () => {
+      const fetchImpl = answering(() => Response.json(FILE, { status: 201 }));
+      const { files } = clientWith(fetchImpl);
+      const badInputs: readonly unknown[] = [
+        { body: BYTES, name: 1 },
+        { body: 'not bytes', name: 'a' },
+        { body: null, name: 'a' },
+        null,
+      ];
+      for (const input of badInputs) {
+        const error = await errorOf(
+          Reflect.apply(files.upload, files, [IDS.workspaceId, IDS.pageId, input]),
+        );
+        expect(error.code).toBe('invalid_input');
+      }
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('details', () => {
+    it('reads GET .../files/:fileId/details and accepts extra fields', async () => {
+      const fetchImpl = answering(() => Response.json({ ...FILE, newer: true }));
+      const result = await clientWith(fetchImpl).files.details(
+        IDS.workspaceId,
+        IDS.pageId,
+        IDS.fileId,
+      );
+      expect(result).toEqual({ ...FILE, newer: true });
+      const [request] = requestsOf(fetchImpl);
+      expect(request?.method).toBe('GET');
+      expect(request?.url).toBe(`${BASE_URL}${FILE_PATH}/details`);
+      expect(await request?.text()).toBe('');
+    });
+
+    it('retries transient 503 and network failures like other reads', async () => {
+      vi.useFakeTimers();
+      try {
+        const fetchImpl = answering(
+          () => new Response('{}', { status: 503 }),
+          () => Response.json(FILE),
+        );
+        const promise = clientWith(fetchImpl).files.details(
+          IDS.workspaceId,
+          IDS.pageId,
+          IDS.fileId,
+          {
+            maxRetries: 1,
+          },
+        );
+        await vi.advanceTimersByTimeAsync(600);
+        await expect(promise).resolves.toEqual(FILE);
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('refuses wrong response shapes', async () => {
+      for (const wrong of WRONG_FILES) {
+        const error = await errorOf(
+          clientWith(answering(() => Response.json(wrong))).files.details(
+            IDS.workspaceId,
+            IDS.pageId,
+            IDS.fileId,
+          ),
+        );
+        expect(error.code).toBe('invalid_response');
+        expect(error.message).toContain('files.details');
+        expect(error.message).not.toContain(MARKER);
+        expect('cause' in error).toBe(false);
+      }
+    });
+  });
+
+  describe('download', () => {
+    function downloadResponse(bytes: Uint8Array, headers: Record<string, string> = {}): Response {
+      return new Response(bytes, { status: 200, headers });
+    }
+
+    it('downloads raw bytes untouched with content type, decoded name and etag', async () => {
+      const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe, 0x80]);
+      const etag = `"${'b'.repeat(64)}"`;
+      const name = 'Laporan ✅ 2026.pdf';
+      const disposition = `inline; filename="__ 2026.pdf"; filename*=UTF-8''${encodeURIComponent(name)}`;
+      const fetchImpl = answering(() =>
+        downloadResponse(png, {
+          'content-type': 'application/pdf',
+          'content-disposition': disposition,
+          etag,
+        }),
+      );
+
+      const result = await clientWith(fetchImpl).files.download(
+        IDS.workspaceId,
+        IDS.pageId,
+        IDS.fileId,
+      );
+
+      expect(result.bytes).toBeInstanceOf(Uint8Array);
+      expect(result.bytes).toEqual(png);
+      expect(result.contentType).toBe('application/pdf');
+      expect(result.name).toBe(name);
+      expect(result.etag).toBe(etag);
+      const [request] = requestsOf(fetchImpl);
+      expect(request?.method).toBe('GET');
+      expect(request?.url).toBe(`${BASE_URL}${FILE_PATH}`);
+      expect(request?.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+    });
+
+    it('falls back to plain filename, tolerates malformed filename* and null headers, and empty files', async () => {
+      const bytes = new Uint8Array([1, 2, 3]);
+      const fetchImpl = answering(
+        () =>
+          downloadResponse(bytes, {
+            'content-disposition': 'attachment; filename="plain name.pdf"',
+          }),
+        () =>
+          downloadResponse(bytes, {
+            'content-disposition':
+              'attachment; filename="fallback.pdf"; filename*=UTF-8\'\'%E0%A4%A',
+          }),
+        () => new Response(bytes, { status: 200 }),
+        () => downloadResponse(new Uint8Array(0), { 'content-type': 'application/octet-stream' }),
+      );
+      const { files } = clientWith(fetchImpl);
+
+      const plain = await files.download(IDS.workspaceId, IDS.pageId, IDS.fileId);
+      expect(plain.name).toBe('plain name.pdf');
+
+      const fallback = await files.download(IDS.workspaceId, IDS.pageId, IDS.fileId);
+      expect(fallback.name).toBe('fallback.pdf');
+
+      const noHeaders = await files.download(IDS.workspaceId, IDS.pageId, IDS.fileId);
+      expect(noHeaders.name).toBeNull();
+      expect(noHeaders.etag).toBeNull();
+
+      const empty = await files.download(IDS.workspaceId, IDS.pageId, IDS.fileId);
+      expect(empty.bytes).toBeInstanceOf(Uint8Array);
+      expect(empty.bytes.byteLength).toBe(0);
+    });
+
+    it('retries transient 5xx and network failures with per-call and client maxRetries', async () => {
+      vi.useFakeTimers();
+      try {
+        const perCall = answering(
+          () => new Response('{}', { status: 502 }),
+          () => new Response(new Uint8Array([7, 8]), { status: 200 }),
+        );
+        const p1 = clientWith(perCall).files.download(IDS.workspaceId, IDS.pageId, IDS.fileId, {
+          maxRetries: 1,
+        });
+        await vi.advanceTimersByTimeAsync(600);
+        await expect(p1).resolves.toMatchObject({ bytes: new Uint8Array([7, 8]) });
+        expect(perCall).toHaveBeenCalledTimes(2);
+
+        const viaClientDefault = answering(
+          () => new Response('{}', { status: 503 }),
+          () => new Response(new Uint8Array([9]), { status: 200 }),
+        );
+        const p2 = clientWith(viaClientDefault, { maxRetries: 1 }).files.download(
+          IDS.workspaceId,
+          IDS.pageId,
+          IDS.fileId,
+        );
+        await vi.advanceTimersByTimeAsync(600);
+        await expect(p2).resolves.toMatchObject({ bytes: new Uint8Array([9]) });
+        expect(viaClientDefault).toHaveBeenCalledTimes(2);
+
+        const lost = vi.fn<typeof fetch>();
+        lost
+          .mockRejectedValueOnce(new TypeError('socket closed'))
+          .mockResolvedValueOnce(new Response(new Uint8Array([4, 5]), { status: 200 }));
+        const p3 = clientWith(lost).files.download(IDS.workspaceId, IDS.pageId, IDS.fileId, {
+          maxRetries: 1,
+        });
+        await vi.advanceTimersByTimeAsync(600);
+        await expect(p3).resolves.toMatchObject({ bytes: new Uint8Array([4, 5]) });
+        expect(lost).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not retry by default or on non-retried statuses, and keeps cause readable on errors', async () => {
+      const unavailable = answering(() => new Response('{}', { status: 503 }));
+      const defaultError = await errorOf(
+        clientWith(unavailable).files.download(IDS.workspaceId, IDS.pageId, IDS.fileId),
+      );
+      expect(defaultError.code).toBe('http_error');
+      expect(unavailable).toHaveBeenCalledTimes(1);
+
+      const notFound = answering(
+        () =>
+          new Response('{"error":{"code":"file_not_found"}}', {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          }),
+      );
+      const error = await errorOf(
+        clientWith(notFound, { maxRetries: 3 }).files.download(
+          IDS.workspaceId,
+          IDS.pageId,
+          IDS.fileId,
+          { maxRetries: 3 },
+        ),
+      );
+      expect(error).toBeInstanceOf(NotNoteHttpError);
+      expect(error).toMatchObject({ status: 404 });
+      if (!(error instanceof NotNoteHttpError)) throw new Error('expected NotNoteHttpError');
+      const body: unknown = await error.cause.json();
+      expect(body).toEqual({ error: { code: 'file_not_found' } });
+      expect(notFound).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses non-200 successful statuses with invalid_response without cause', async () => {
+      const fetchImpl = answering(() => new Response(null, { status: 204 }));
+      const error = await errorOf(
+        clientWith(fetchImpl).files.download(IDS.workspaceId, IDS.pageId, IDS.fileId),
+      );
+      expect(error.code).toBe('invalid_response');
+      expect(error.message).toContain('files.download');
+      expect('cause' in error).toBe(false);
+    });
+  });
+
+  describe('delete', () => {
+    it('sends DELETE .../files/:fileId and resolves to undefined on 204', async () => {
+      const fetchImpl = answering(() => new Response(null, { status: 204 }));
+      const result = await clientWith(fetchImpl).files.delete(
+        IDS.workspaceId,
+        IDS.pageId,
+        IDS.fileId,
+      );
+      expect(result).toBeUndefined();
+      const [request] = requestsOf(fetchImpl);
+      expect(request?.method).toBe('DELETE');
+      expect(request?.url).toBe(`${BASE_URL}${FILE_PATH}`);
+      expect(request?.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+    });
+
+    it('never retries delete and keeps API error codes readable', async () => {
+      const fetchImpl = answering(
+        () =>
+          new Response('{"error":{"code":"file_not_found"}}', {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          }),
+      );
+      const { files } = clientWith(fetchImpl, { maxRetries: 4 });
+      const opts = { maxRetries: 4, timeoutMs: 10_000 };
+      const error = await errorOf(files.delete(IDS.workspaceId, IDS.pageId, IDS.fileId, opts));
+      expect(error).toMatchObject({ code: 'http_error', status: 404 });
+      if (!(error instanceof NotNoteHttpError)) throw new Error('expected NotNoteHttpError');
+      expect(await error.cause.json()).toEqual({ error: { code: 'file_not_found' } });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('ID checks, signal and timeout', () => {
+    const badIds = ['', '..', '.', 'a/b', '/', '../x', 'a?b', 'a#b', '%2e%2e', 'a\\b', 'a\n'];
+
+    it('refuses bad workspaceId, pageId and fileId on every method that takes it', async () => {
+      const withFile: readonly ((client: NotNoteClient, ids: typeof IDS) => Promise<unknown>)[] = [
+        (client, ids) =>
+          client.files.upload(ids.workspaceId, ids.pageId, { body: BYTES, name: 'a' }),
+        (client, ids) => client.files.details(ids.workspaceId, ids.pageId, ids.fileId),
+        (client, ids) => client.files.download(ids.workspaceId, ids.pageId, ids.fileId),
+        (client, ids) => client.files.delete(ids.workspaceId, ids.pageId, ids.fileId),
+      ];
+      for (const field of ['workspaceId', 'pageId', 'fileId'] as const) {
+        const runs = field === 'fileId' ? withFile.slice(1) : withFile;
+        for (const bad of badIds) {
+          for (const run of runs) {
+            const fetchImpl = answering(() => Response.json(FILE));
+            const error = await errorOf(run(clientWith(fetchImpl), { ...IDS, [field]: bad }));
+            expect(error.code).toBe('invalid_id');
+            expect(fetchImpl).not.toHaveBeenCalled();
+          }
+        }
+      }
+    });
+
+    it('passes on caller abort reason and refuses invalid timeout before fetch', async () => {
+      const reason = new NotNoteError('invalid_response', 'caller stopped');
+      const fetchImpl = answering(() => Response.json(FILE));
+      const { files } = clientWith(fetchImpl);
+      for (const signal of [AbortSignal.abort(reason)]) {
+        await expect(
+          files.upload(IDS.workspaceId, IDS.pageId, { body: BYTES, name: 'a' }, { signal }),
+        ).rejects.toBe(reason);
+        await expect(
+          files.details(IDS.workspaceId, IDS.pageId, IDS.fileId, { signal }),
+        ).rejects.toBe(reason);
+        await expect(
+          files.download(IDS.workspaceId, IDS.pageId, IDS.fileId, { signal }),
+        ).rejects.toBe(reason);
+        await expect(
+          files.delete(IDS.workspaceId, IDS.pageId, IDS.fileId, { signal }),
+        ).rejects.toBe(reason);
+      }
+      for (const promise of [
+        files.upload(IDS.workspaceId, IDS.pageId, { body: BYTES, name: 'a' }, { timeoutMs: 0 }),
+        files.details(IDS.workspaceId, IDS.pageId, IDS.fileId, { timeoutMs: 0 }),
+        files.download(IDS.workspaceId, IDS.pageId, IDS.fileId, { timeoutMs: 0 }),
+        files.delete(IDS.workspaceId, IDS.pageId, IDS.fileId, { timeoutMs: 0 }),
+      ]) {
+        expect((await errorOf(promise)).code).toBe('invalid_timeout');
+      }
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+});

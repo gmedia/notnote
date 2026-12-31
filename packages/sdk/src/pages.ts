@@ -1,3 +1,4 @@
+import { NotNoteError } from '@notnote/shared';
 import {
   checkedId,
   isEmpty,
@@ -8,6 +9,7 @@ import {
   type SdkReadOptions,
   type SdkWriteOptions,
   type SendRequest,
+  type WorkspaceWriteOptions,
 } from './api-call.js';
 
 export const PAGE_KINDS = ['page', 'database_row'] as const;
@@ -75,6 +77,41 @@ export interface PageBreadcrumbs {
   readonly ancestors: readonly Page[];
 }
 
+export interface DuplicatePageOptions extends WorkspaceWriteOptions {
+  /** Also copy readable child pages. `true` by default on the API. */
+  readonly includeChildren?: boolean | undefined;
+}
+
+/** The root page copy plus the IDs of all created copies (root first) and the number skipped. */
+export interface DuplicatePageResult extends Page {
+  readonly copiedPageIds: readonly string[];
+  /** Count of unreadable child roots and of copies whose content failed to copy. */
+  readonly skipped: number;
+}
+
+export interface BulkMovePagesInput extends WorkspaceWriteOptions {
+  /** From 1 to 100 page IDs. The API deduplicates and lowercases them. */
+  readonly pageIds: readonly string[];
+  /** New parent page ID, or `null` to move to the root of the workspace. */
+  readonly parentId: string | null;
+}
+
+export interface BulkMovePagesResult {
+  /** Only the IDs of pages this call moved to `parentId`, in deduplicated request order. */
+  readonly moved: readonly string[];
+  /** Number of other unique requested IDs (including pages already at `parentId`). */
+  readonly skipped: number;
+}
+
+export interface EmptyTrashResult {
+  /** Number of trash entries actually removed. */
+  readonly deleted: number;
+  /** Number of trash entries left in the trash after the call. */
+  readonly skipped: number;
+}
+
+const MAX_BULK_MOVE_PAGES = 100;
+
 export interface PagesApi {
   readonly list: (workspaceId: string, options?: SdkReadOptions) => Promise<readonly Page[]>;
   readonly create: (
@@ -120,6 +157,24 @@ export interface PagesApi {
     pageId: string,
     options?: SdkReadOptions,
   ) => Promise<PageBreadcrumbs>;
+  /**
+   * Copies a page (and readable children when `includeChildren` is not `false`) into the same place
+   * in the tree. `workspaceId` is required in `options`. Never repeated automatically.
+   */
+  readonly duplicate: (
+    pageId: string,
+    options: DuplicatePageOptions,
+  ) => Promise<DuplicatePageResult>;
+  /**
+   * Moves 1 to 100 pages to `input.parentId` (or the root for `null`). `workspaceId` is required in
+   * `input`. The body has only `pageIds` and `parentId`. Never repeated automatically.
+   */
+  readonly bulkMove: (input: BulkMovePagesInput) => Promise<BulkMovePagesResult>;
+  /**
+   * Permanently deletes trash entries the caller can delete, returning how many entries were
+   * removed (`deleted`) and how many stayed (`skipped`). Cannot be undone and is never repeated.
+   */
+  readonly emptyTrash: (options: WorkspaceWriteOptions) => Promise<EmptyTrashResult>;
 }
 
 export function createPagesApi(send: SendRequest): PagesApi {
@@ -259,6 +314,70 @@ export function createPagesApi(send: SendRequest): PagesApi {
         options,
       );
     },
+    async duplicate(pageId, options) {
+      if (typeof options !== 'object' || options === null) {
+        throw new NotNoteError('invalid_input', 'options must be an object');
+      }
+      const { workspaceId, includeChildren, signal, timeoutMs } = options;
+      if (includeChildren !== undefined && typeof includeChildren !== 'boolean') {
+        throw new NotNoteError('invalid_input', 'includeChildren must be a boolean');
+      }
+      const workspace = checkedId('workspaceId', workspaceId);
+      const page = checkedId('pageId', pageId);
+      return write(
+        send,
+        {
+          name: 'pages.duplicate',
+          method: 'POST',
+          path: `/v1/workspaces/${workspace}/pages/${page}/duplicate`,
+          json: includeChildren === undefined ? {} : { includeChildren },
+          accepts: isDuplicatePageResult,
+        },
+        { signal, timeoutMs },
+      );
+    },
+    async bulkMove(input) {
+      if (typeof input !== 'object' || input === null) {
+        throw new NotNoteError('invalid_input', 'input must be an object');
+      }
+      const { pageIds, parentId, workspaceId, signal, timeoutMs } = input;
+      if (!Array.isArray(pageIds) || pageIds.length < 1 || pageIds.length > MAX_BULK_MOVE_PAGES) {
+        throw new NotNoteError(
+          'invalid_input',
+          `pageIds must be a list of 1 to ${MAX_BULK_MOVE_PAGES} IDs`,
+        );
+      }
+      const ids = pageIds.map((id) => checkedId('pageId', id));
+      const parent = parentId === null ? null : checkedId('parentId', parentId);
+      const workspace = checkedId('workspaceId', workspaceId);
+      return write(
+        send,
+        {
+          name: 'pages.bulkMove',
+          method: 'POST',
+          path: `/v1/workspaces/${workspace}/pages/bulk-move`,
+          json: { pageIds: ids, parentId: parent },
+          accepts: isBulkMovePagesResult,
+        },
+        { signal, timeoutMs },
+      );
+    },
+    async emptyTrash(options) {
+      if (typeof options !== 'object' || options === null) {
+        throw new NotNoteError('invalid_input', 'options must be an object');
+      }
+      const { workspaceId, signal, timeoutMs } = options;
+      return write(
+        send,
+        {
+          name: 'pages.emptyTrash',
+          method: 'POST',
+          path: `/v1/workspaces/${checkedId('workspaceId', workspaceId)}/trash/empty`,
+          accepts: isEmptyTrashResult,
+        },
+        { signal, timeoutMs },
+      );
+    },
   };
 }
 
@@ -327,4 +446,33 @@ function isTrashedPage(value: unknown): value is TrashedPage {
 
 function isTrashedPageList(value: unknown): value is TrashedPageList {
   return isRecord(value) && isListOf(value['pages'], isTrashedPage);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+function isStringList(value: unknown): value is readonly string[] {
+  return isListOf(value, isString);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isDuplicatePageResult(value: unknown): value is DuplicatePageResult {
+  return (
+    isRecord(value) &&
+    isPage(value) &&
+    isStringList(value['copiedPageIds']) &&
+    isCount(value['skipped'])
+  );
+}
+
+function isBulkMovePagesResult(value: unknown): value is BulkMovePagesResult {
+  return isRecord(value) && isStringList(value['moved']) && isCount(value['skipped']);
+}
+
+function isEmptyTrashResult(value: unknown): value is EmptyTrashResult {
+  return isRecord(value) && isCount(value['deleted']) && isCount(value['skipped']);
 }

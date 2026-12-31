@@ -32,6 +32,8 @@ export interface CallRules {
 
 export interface CallInit extends SdkRequestInit {
   readonly [CALL_RULES]?: CallRules;
+  /** Read a successful body as raw bytes instead of JSON. Only for internal `exchange` callers. */
+  readonly responseType?: 'bytes';
 }
 
 export type SendRequest = (path: string, init: CallInit) => Promise<unknown>;
@@ -39,6 +41,7 @@ export type SendRequest = (path: string, init: CallInit) => Promise<unknown>;
 export interface Exchange<T> {
   readonly status: number;
   readonly value: T;
+  readonly headers?: Headers;
 }
 
 /** Like `SendRequest`, but also tells the status of the successful response. */
@@ -94,6 +97,33 @@ export async function write<T>(
     timeoutMs,
     json,
     ...(itemErrors && { [CALL_RULES]: { itemErrors } }),
+  };
+  return checked(name, accepts, signal, () => send(path, init));
+}
+
+export interface ApiByteWrite<T> {
+  readonly name: string;
+  readonly path: string;
+  readonly body: Uint8Array;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly query?: Readonly<Record<string, string>>;
+  readonly accepts: ResponseGuard<T>;
+}
+
+/** Sends raw bytes with `POST` and checks a JSON answer. Never repeatable, like `write`. */
+export async function writeBytes<T>(
+  send: SendRequest,
+  { name, path, body, headers, query, accepts }: ApiByteWrite<T>,
+  options: SdkWriteOptions = {},
+): Promise<T> {
+  const { signal = null, timeoutMs } = options;
+  const init: CallInit = {
+    method: 'POST',
+    signal,
+    timeoutMs,
+    body,
+    ...(headers !== undefined && { headers }),
+    ...(query !== undefined && { query }),
   };
   return checked(name, accepts, signal, () => send(path, init));
 }

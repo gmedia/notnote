@@ -30,7 +30,7 @@ const { member, added } = await client.members.add(workspace.id, userId);
 
 ## Pages
 
-`list`, `create`, `update`, `rename`, `move`, `delete`, `trash`, `restore`, `deletePermanently`, `listTrash` and `breadcrumbs`.
+`list`, `create`, `update`, `rename`, `move`, `delete`, `trash`, `restore`, `deletePermanently`, `listTrash`, `breadcrumbs`, `duplicate`, `bulkMove` and `emptyTrash`.
 
 ```ts
 const plan = await client.pages.create(workspace.id, { title: 'Plan' });
@@ -68,6 +68,29 @@ await client.pages.deletePermanently(draft.id); // cannot be undone
 | `delete`            | outside the trash, without child pages      | no                  |
 
 When `restoresToRoot` is `true`, the parent is in the trash too. A restore then moves the page to the root, where it has the access of a root page, so warn the user first.
+
+### Duplicate, bulk move and empty trash
+
+`duplicate` takes `pageId` first and `workspaceId` in its options (along with `includeChildren`, `signal` and `timeoutMs`). `bulkMove` and `emptyTrash` take one object with `workspaceId` plus their fields and options:
+
+```ts
+const copy = await client.pages.duplicate(plan.id, {
+  workspaceId: workspace.id,
+  includeChildren: true, // default true; false copies only the page itself
+}); // 201: { ...Page, copiedPageIds, skipped }
+
+const moved = await client.pages.bulkMove({
+  pageIds: [notes.id, copy.id],
+  parentId: plan.id, // null moves to the workspace root
+  workspaceId: workspace.id,
+}); // { moved: string[], skipped: number }
+
+const emptied = await client.pages.emptyTrash({ workspaceId: workspace.id }); // { deleted, skipped }
+```
+
+- `duplicate` copies the title, icon, cover, page content and readable children into the same parent. `copiedPageIds` lists every created page ID in depth-first order, starting with the root copy (which is also returned as the page fields). `skipped` counts unreadable child subtrees (at their top unreadable child) plus copies whose content failed to copy. Over 500 pages fails with `400 duplicate_limit_exceeded` and writes nothing; a server without atomic updates append fails with `501 duplicate_store_unsupported` before writing.
+- `bulkMove` sends only `{ pageIds, parentId }` to the API (`workspaceId` and `signal`/`timeoutMs` stay out of the body). It takes 1 to 100 page IDs (`invalid_input` before a request for other lengths, `invalid_id` for IDs with unsafe path characters). The API expects UUIDs, deduplicates and lowercases them. `moved` lists only the IDs this call actually moved (so a repeat call gives `moved: []`); every other unique requested ID counts once in `skipped`, so `moved.length + skipped` equals the number of unique requested IDs. Moves already in the trash, cycles and hidden pages are skipped, while an invalid `parentId` fails with `400 invalid_parent` or an unreadable one with `403`.
+- `emptyTrash` permanently deletes every trash entry the caller can delete and returns `{ deleted, skipped }` (trash entries removed vs entries left in the trash). It cannot be undone and is never retried. If the API fails part-way (`500 trash_empty_failed`), subtrees removed before the failure stay removed and the error message reports the counts so far.
 
 ## Favorites
 
@@ -387,9 +410,39 @@ await client.inbox.markAllRead({ workspaceId: workspace.id }); // visible entrie
 - `isKnownCommentPart(part)` narrows a part to `text` or `mention`; a part of an unknown kind is allowed and its other fields are `unknown`. `isKnownInboxEntry(entry)` narrows `entry.kind` to `'mention' | 'reply'`; any other string kind is allowed (`UnknownInboxEntry`, whose other fields are typed `unknown`).
 - `allEntries` walks all answers with `nextCursor` and stops on `nextCursor: null` or a repeated cursor, like `allThreads`.
 
+## Files
+
+`upload`, `details`, `download` and `delete` on `client.files`. Files belong to one page, and all routes are under `/v1/workspaces/:workspaceId/pages/:pageId/files`, so `workspaceId` and `pageId` come first on every method and options with `signal`, `timeoutMs` (`maxRetries` on reads) come last:
+
+```ts
+// Upload bytes: `body` is a Blob or Uint8Array (no Node Buffer needed). Returns PageFile metadata.
+const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const uploaded = await client.files.upload(
+  workspace.id,
+  page.id,
+  { body: png, name: 'logo.png' }, // or body: new Blob([png], { type: 'image/png' })
+); // { id, pageId, name, type, size, sha256, createdAt }
+
+// Metadata from the server (not from what a page wrote in text).
+const info = await client.files.details(workspace.id, page.id, uploaded.id);
+
+// Download bytes back with response metadata.
+const got = await client.files.download(workspace.id, page.id, uploaded.id);
+console.log(got.bytes instanceof Uint8Array, got.bytes.byteLength === info.size);
+console.log(got.contentType, got.name, got.etag); // 'image/png', 'logo.png', '"<sha256>"' for a PNG
+
+// Remove a file from its page.
+await client.files.delete(workspace.id, page.id, uploaded.id);
+```
+
+- **Upload format:** the raw file bytes are the HTTP request body (`POST .../files?name=<url-encoded name>`) — never multipart and never JSON. For a `Blob`, the client reads `await blob.arrayBuffer()` into a `Uint8Array`; `Uint8Array` bodies are sent directly. Fetch then sets `Content-Length` itself, which the API requires — do not set `Content-Length` manually. The API ignores the sent `Content-Type` and measures `type` (magic bytes; images get their image type, everything else `application/octet-stream`), `size` and `sha256` itself, and cleans `name` (unsafe characters become `_`, max 200 characters, `'file'` when blank). `upload` returns that stored `PageFile`, so `result.name` can differ from the name you sent.
+- **What routes exist:** the API has no list-files route, so there is no `files.list`. Check storage availability and per-file limit with `client.request('/v1/file-settings')` (`{ uploads: boolean, maxBytes: number }`). Uploads need `edit` on the page; `details` and `download` need `read`; `delete` needs `edit` and answers `204` (`undefined`). A file on a trashed or inaccessible page, or belonging to another page, answers `404 file_not_found`. Without file storage configured the API answers `501 storage_not_configured`. Over the limit fails with `413 file_too_large`; a lost connection during streaming is a `network_error` (for downloads) or `http_error`/`network_error` depending on where it failed.
+- **Download result:** `download` returns `{ bytes, contentType, name, etag }`: `bytes` is always a `Uint8Array` of the exact response bytes (an empty file gives an empty `Uint8Array`), `contentType` is the `Content-Type` header (`null` if absent), `name` is decoded from `Content-Disposition` (`filename*` preferred, then `filename="..."`, else `null`) and `etag` is the `ETag` header (the quoted SHA-256 on this API, `null` if absent). Show `name` only as text. On download the API serves only PNG, JPEG, GIF, WebP and AVIF as `inline` image types; everything else (including SVG, HTML and PDF) is `application/octet-stream` as an `attachment` — keep it that way in UIs and never render downloaded bytes as HTML.
+- **Retries and IDs:** `details` and `download` are reads and retry `429`/`5xx` and `network_error` according to `maxRetries` (per call or on `createClient`), with the same backoff, timeout and abort rules as other reads. `upload`, `delete`, `duplicate`, `bulkMove` and `emptyTrash` are never retried automatically, even when `createClient` was given `maxRetries`. All path IDs go through `checkedId` (`invalid_id` before any request). HTTP errors are `NotNoteHttpError` with the `Response` on `error.cause`, so `await error.cause.json()` still reads the API error code (`file_not_found`, `file_too_large`, `storage_not_configured`, `duplicate_limit_exceeded`, `trash_empty_failed`, etc.).
+
 ## Options
 
-Methods take options with `signal` and `timeoutMs` as their last argument (optional on earlier groups, required with `workspaceId` on `comments` and `inbox`). Reading methods also take `maxRetries`:
+Methods take options with `signal` and `timeoutMs` as their last argument (optional on earlier groups and on `files` and the new `pages` methods — `pages.duplicate`/`bulkMove`/`emptyTrash` also need `workspaceId` inside that object; `workspaceId` options are required on `comments` and `inbox`). Reading methods (`pages.list`, `files.details`, `files.download`, etc.) also take `maxRetries`:
 
 ```ts
 await client.pages.list(workspace.id, { timeoutMs: 5_000, maxRetries: 2 });
@@ -401,19 +454,19 @@ Methods that change something are never repeated automatically, also when the cl
 
 A failed call rejects with a `NotNoteError`, which has a stable `code`. When the caller aborts, it rejects with the reason of the signal instead.
 
-| Code                    | Meaning                                                                                                                                   |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_id`            | An ID is empty or has characters other than letters, digits and hyphens. No request was sent.                                             |
-| `invalid_query`         | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.                                           |
-| `invalid_input`         | A bulk change has more than 50 items, or it or the order of favorites is not a list. No request was sent.                                 |
-| `invalid_property_name` | The name of a property to rename, change or delete is empty, `.`, `..` or not valid Unicode. No request was sent.                         |
-| `invalid_response`      | The response does not have the expected shape. A change may have been made. Extra fields are not an error. Also thrown by `readRowValue`. |
-| `http_error`            | The API answered with an error. The error is a `NotNoteHttpError` with `status`, and with `index` when one item of a bulk change failed.  |
-| `timeout`               | The call did not finish within `timeoutMs`.                                                                                               |
-| `network_error`         | The request could not be sent, or the connection was lost.                                                                                |
+| Code                    | Meaning                                                                                                                                                                                                                                                                                 |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_id`            | An ID is empty or has characters other than letters, digits and hyphens. No request was sent.                                                                                                                                                                                           |
+| `invalid_query`         | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.                                                                                                                                                                                         |
+| `invalid_input`         | A bulk change has more than 50 items, the order of favorites is not a list, `bulkMove` `pageIds` is not a list of 1 to 100 IDs, `duplicate` `includeChildren` is not a boolean, or an upload input/body is not a string `name` with a `Blob` or `Uint8Array` body. No request was sent. |
+| `invalid_property_name` | The name of a property to rename, change or delete is empty, `.`, `..` or not valid Unicode. No request was sent.                                                                                                                                                                       |
+| `invalid_response`      | The response does not have the expected shape. A change may have been made. Extra fields are not an error. Also thrown by `readRowValue`.                                                                                                                                               |
+| `http_error`            | The API answered with an error. The error is a `NotNoteHttpError` with `status`, and with `index` when one item of a bulk change failed.                                                                                                                                                |
+| `timeout`               | The call did not finish within `timeoutMs`.                                                                                                                                                                                                                                             |
+| `network_error`         | The request could not be sent, or the connection was lost.                                                                                                                                                                                                                              |
 
 `http_error` never hides the error code of the API: `error.cause` is the `Response` with its body unread, so `await error.cause.json()` gives `{ error: { code, message } }` (such as `thread_resolved`, `thread_not_found`, `comment_not_found`, `thread_limit_reached`, `notification_not_found` or `mention_not_allowed`), or `{ error: 'forbidden' }` for `403`. Also `state` or `limit` outside what the comments and inbox routes accept fails with `invalid_query` before a request.
 
 `client.request()` sends any other request. It does not check the shape of the response.
 
-The other methods call `client.request`, so code that replaces it on the client, for example to log requests, sees their calls too. The exception is `members.add`: it needs the status of the response, which `request` does not return. To see every request, pass your own `fetchImpl` to `createClient`.
+Most methods call `client.request`, so code that replaces it on the client, for example to log requests, sees their calls too (including `files.upload`, `files.details`, `files.delete` and all `pages` methods). The exceptions are `members.add` (it needs the status of the response, which `request` does not return) and `files.download` (it reads raw bytes and response headers rather than JSON). Both use the same internal transport for base URL, auth headers, timeouts, aborts and retry rules. To see every request, pass your own `fetchImpl` to `createClient`.
