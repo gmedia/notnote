@@ -67,7 +67,9 @@ export type {
 export { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.js';
 export {
   DUPLICATE_LIMIT_MESSAGE,
+  DUPLICATE_STORE_UNSUPPORTED_MESSAGE,
   MAX_DUPLICATE_PAGES,
+  assertDuplicateUpdatesStore,
   parseDuplicatePageBody,
   planPageCopy,
 } from './page-duplicate.js';

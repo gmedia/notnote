@@ -5,6 +5,8 @@ import { DEFAULT_PAGE_UPDATE_LIMIT, type PageUpdatesStore } from './page-updates
 /** Most pages one duplicate call may create, counting the root copy. */
 export const MAX_DUPLICATE_PAGES = 500;
 export const DUPLICATE_LIMIT_MESSAGE = `Cannot duplicate more than ${MAX_DUPLICATE_PAGES} pages in one call`;
+export const DUPLICATE_STORE_UNSUPPORTED_MESSAGE =
+  'Page duplicate requires an updates store with atomic appendAll';
 
 function isBodyObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -115,10 +117,23 @@ async function readAllUpdates(
 }
 
 /**
- * Copies content of already-created page copies through `PageUpdatesStore`. Each page's writes are
- * one atomic batch where the store supports `appendAll`. A page whose content read or write fails
- * keeps no partial content there and is counted in the returned failure count, without aborting
- * the copies of the other pages.
+ * Duplicate never falls back to sequential `append`, which could leave partial Yjs content on a
+ * child when a later update fails. Callers must check this before creating any page rows.
+ */
+export function assertDuplicateUpdatesStore(
+  updates: PageUpdatesStore,
+): asserts updates is PageUpdatesStore & {
+  appendAll: NonNullable<PageUpdatesStore['appendAll']>;
+} {
+  if (updates.appendAll === undefined) {
+    throw new NotNoteError('duplicate_store_unsupported', DUPLICATE_STORE_UNSUPPORTED_MESSAGE);
+  }
+}
+
+/**
+ * Copies content of already-created page copies through atomic `PageUpdatesStore.appendAll` batches,
+ * one per page. A page whose content read or write fails keeps no partial content there and is
+ * counted in the returned failure count, without aborting the copies of the other pages.
  */
 export async function copyDuplicatedPageContents(
   userId: string,
@@ -126,18 +141,13 @@ export async function copyDuplicatedPageContents(
   copies: readonly PageCopyEntry[],
   updates: PageUpdatesStore,
 ): Promise<number> {
+  assertDuplicateUpdatesStore(updates);
   let failed = 0;
   for (const entry of copies) {
     try {
       const buffers = await readAllUpdates(userId, workspaceId, entry.sourceId, updates);
       if (buffers.length === 0) continue;
-      if (updates.appendAll !== undefined) {
-        await updates.appendAll(userId, workspaceId, entry.page.id, buffers);
-      } else {
-        for (const buffer of buffers) {
-          await updates.append(userId, workspaceId, entry.page.id, buffer);
-        }
-      }
+      await updates.appendAll(userId, workspaceId, entry.page.id, buffers);
     } catch {
       failed += 1;
     }

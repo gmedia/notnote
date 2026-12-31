@@ -27,6 +27,7 @@ import { titleDrafts } from './title-drafts.js';
 import { useBreadcrumbs } from './use-breadcrumbs.js';
 import { useDatabaseNav } from './use-database-nav.js';
 import { usePageCommands } from './use-page-commands.js';
+import { useRowPage } from './use-row-page.js';
 import { useSearchShortcut } from './use-search-shortcut.js';
 import { useSidebar } from './use-sidebar.js';
 import { useView } from './use-view.js';
@@ -112,6 +113,16 @@ export function App({ store }: { readonly store: ShellStore }) {
     if (workspaceId === null) return;
     void store.endPageAccess({ workspaceId, pageId, subject });
   };
+
+  const rowPage = useRowPage({
+    state,
+    store,
+    scope: panelScope,
+    databases,
+    isPageView,
+    onShowPage: showKnownPage,
+    onAccessEnded: closePage,
+  });
 
   // A page that was opened by any way, also by creating it, is what the main area shows.
   useEffect(() => {
@@ -203,6 +214,17 @@ export function App({ store }: { readonly store: ShellStore }) {
               status={breadcrumbs.status}
               errorMessage={breadcrumbs.error}
               onSelectAncestor={openPage}
+              database={
+                rowPage.isRow
+                  ? {
+                      title: rowPage.databaseTitle,
+                      onOpen: () => {
+                        if (rowPage.dataSourceId !== null) openDatabase(rowPage.dataSourceId);
+                        else setView('database');
+                      },
+                    }
+                  : null
+              }
             />
           ) : null}
           {!isPageView ? (
@@ -215,7 +237,7 @@ export function App({ store }: { readonly store: ShellStore }) {
           <PendingContentSaveAlert subject={subject} />
           <ShellAlerts state={state} isErrorInDialog={workspaceDialog !== null} />
           <LostDatabaseChangeAlert panelKey={panelScope} />
-          {hasPage ? (
+          {hasPage && (isPageView || !rowPage.isRow) ? (
             <PageView
               store={store}
               workspaceId={workspaceId}
@@ -229,7 +251,12 @@ export function App({ store }: { readonly store: ShellStore }) {
                 commands.titleFocus?.pageId === selectedId ? commands.titleFocus.count : null
               }
               onReadDenied={closePage}
-              onEditDenied={() => setEditDenials((count) => count + 1)}
+              onEditDenied={() => {
+                setEditDenials((count) => count + 1);
+                rowPage.denyEdits();
+              }}
+              headSlotRef={rowPage.headSlotRef}
+              isTitleLocked={rowPage.isLocating}
             />
           ) : isPageView ? (
             <EmptyMain
@@ -259,8 +286,11 @@ export function App({ store }: { readonly store: ShellStore }) {
             isHidden={isPageView}
             panel={workspaceId === null ? null : { scope: panelScope, workspaceId, subject }}
             request={databaseRequest}
+            rowHost={rowPage.host}
           />
         </div>
+        {/* A row that is open beside its table. It hides itself with the table. */}
+        <div ref={rowPage.sideSlotRef} {...(isDrawerOpen ? { inert: true } : {})} />
         <SearchDialog
           isOpen={isSearching}
           workspaceId={workspaceId}

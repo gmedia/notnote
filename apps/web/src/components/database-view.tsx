@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import type { ReactElement, RefObject } from 'react';
+import type { RowHost } from '../open-row-model.js';
 import { DatabasePanel } from './database-panel.js';
 
 export interface DatabaseRequest {
@@ -17,6 +18,7 @@ export interface DatabaseViewProps {
     readonly subject: string;
   } | null;
   readonly request: DatabaseRequest | null;
+  readonly rowHost: RowHost;
 }
 
 /**
@@ -43,6 +45,7 @@ export function DatabaseView(props: DatabaseViewProps): ReactElement {
           key={panel.scope}
           workspaceId={panel.workspaceId}
           subject={panel.subject}
+          rowHost={props.rowHost}
           {...(openRequest === undefined ? {} : { openRequest })}
         />
       ) : null}

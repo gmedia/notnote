@@ -2658,7 +2658,7 @@ test(
       );
 
       await t.test(
-        'a real Postgres trigger failure on one child leaves it empty and counted in skipped',
+        'a real Postgres trigger failure on the second update of one child leaves it empty and counted in skipped',
         async () => {
           const { ws, token } = await newWorkspace('Trigger WS');
           const root = await mustJson<PageShape>(token, 'POST', `/v1/workspaces/${ws}/pages`, {
@@ -2681,9 +2681,10 @@ test(
           await admin!.query(`
           CREATE FUNCTION public.dup_fail_test() RETURNS trigger LANGUAGE plpgsql AS $fn$
           BEGIN
-            IF EXISTS (SELECT 1 FROM public.pages WHERE workspace_id = NEW.workspace_id AND id = NEW.page_id AND title = 'BrokenKid') THEN
-              RAISE EXCEPTION 'injected content copy failure';
-            END IF;
+          IF EXISTS (SELECT 1 FROM public.pages WHERE workspace_id = NEW.workspace_id AND id = NEW.page_id AND title = 'BrokenKid')
+             AND (SELECT count(*) FROM public.doc_updates WHERE workspace_id = NEW.workspace_id AND page_id = NEW.page_id) >= 1 THEN
+            RAISE EXCEPTION 'injected second content update failure';
+          END IF;
             RETURN NEW;
           END;
           $fn$;
@@ -2722,7 +2723,11 @@ test(
                   )
                 ).rows[0].n,
               );
-            assert.equal(await countUpdates(brokenCopy.id), 0, 'failed child left with no content');
+            assert.equal(
+              await countUpdates(brokenCopy.id),
+              0,
+              'failed child left with no content after first insert rolled back',
+            );
             assert.equal(await countUpdates(fineCopy.id), 2, 'other child kept full content');
             assert.equal(await countUpdates(body.id), 2, 'root kept full content');
             const closure = await auditWorkspaceClosure(app!, ws);

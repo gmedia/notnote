@@ -34,8 +34,9 @@ import {
   keepOrFirstOperator,
   operatorNeedsValue,
 } from '../filter-operators.js';
-import { groupRowsForBoard, pickBoardGroupProperty } from '../board-model.js';
+import { pickBoardGroupProperty } from '../board-model.js';
 import type { BoardRowLike } from '../board-model.js';
+import type { RowHost } from '../open-row-model.js';
 import { hasSort, keepRowOrder } from '../row-order.js';
 import {
   ROWS_PAGE_SIZE,
@@ -61,12 +62,15 @@ import { ActiveViewStatus } from './active-view-status.js';
 import { BulkRowActions } from './bulk-row-actions.js';
 import { ChangeColumnForm } from './change-column-form.js';
 import { CellSaveFailures } from './cell-save-failures.js';
+import { DatabaseBoard } from './database-board.js';
+import type { BoardStatus } from './database-board.js';
 import { DatabaseRows } from './database-rows.js';
 import { ExportCsvButton } from './export-csv-button.js';
 import { FilterValueInput } from './filter-value-input.js';
 import { MoreFiltersAndSorts } from './more-filters-and-sorts.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
 import { RowCountStatus } from './row-count-status.js';
+import { RowPageHead } from './row-page-head.js';
 import { SavedViews } from './saved-views.js';
 
 type Props = {
@@ -74,12 +78,12 @@ type Props = {
   readonly subject: string;
   /** A database chosen outside the panel. `''` asks for the form of a new one. */
   readonly openRequest?: { readonly dataSourceId: string };
+  readonly rowHost?: RowHost;
 };
 type FilterState = Required<RowFilterParams>;
 type OptionPair = readonly [string, string];
 type ViewMode = 'table' | 'board';
 type UpdateDatabase = (database: DatabaseItemDto) => DatabaseItemDto;
-type BoardStatus = 'loading' | 'ready' | 'error';
 export type GroupCandidate = { readonly name: string; readonly type: string };
 type BoardData = {
   readonly scope: string;
@@ -148,11 +152,6 @@ export function boardCandidatesFor(
   return out;
 }
 
-function boardCardTitle(row: BoardRowLike, titleProp: string | undefined): string {
-  if (titleProp === undefined) return '';
-  return String(row.values[titleProp] ?? '');
-}
-
 function replaceDbUrlParam(dsId: string): void {
   if (typeof window === 'undefined') return;
   const url = new URL(window.location.href);
@@ -161,7 +160,7 @@ function replaceDbUrlParam(dsId: string): void {
   window.history.replaceState(null, '', url.toString());
 }
 
-export function DatabasePanel({ workspaceId, subject, openRequest }: Props): ReactElement {
+export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Props): ReactElement {
   const api = useMemo(() => createDatabaseClient({ workspaceId, subject }), [workspaceId, subject]);
   const identity = JSON.stringify([workspaceId, subject]);
   const [databasesState, setDatabasesState] = useState<{
@@ -426,6 +425,11 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
   const orderedProps = useMemo(
     () => [...(selDb?.properties ?? [])].sort((a, b) => a.position - b.position),
     [selDb],
+  );
+  const rowPage = rowHost?.page ?? null;
+  const pageColumns = useMemo(
+    () => databases.find((d) => d.dataSourceId === rowPage?.dataSourceId)?.properties ?? [],
+    [databasesState, rowPage?.dataSourceId],
   );
   const mutationBusy = locked || bulkRunning;
   const filterType = orderedProps.find((p) => p.name === filter.filterProp)?.type ?? 'text';
@@ -702,68 +706,17 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
   const effectiveGroupProp = boardCandidates.some((c) => c.name === groupProp)
     ? groupProp
     : fallbackGroupProp;
-  const boardColumns = groupRowsForBoard(boardRows, effectiveGroupProp);
-  const boardTitleProp = orderedProps.find((p) => p.type === 'title')?.name;
-  const boardStatusText =
-    boardStatus === 'loading' ? 'Loading board...' : boardStatus === 'ready' ? 'Ready' : 'Error';
   const boardView = (
-    <div data-testid="database-board">
-      <label>
-        Group by{' '}
-        <select
-          data-testid="board-group-select"
-          aria-label="Board group property"
-          value={effectiveGroupProp}
-          onChange={(e) => setGroupProp(e.currentTarget.value)}
-        >
-          {boardCandidates.length > 0 ? (
-            boardCandidates.map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.name}
-              </option>
-            ))
-          ) : (
-            <option value="">None (ungrouped)</option>
-          )}
-        </select>
-      </label>
-      <button
-        type="button"
-        data-testid="board-refresh-button"
-        onClick={() => setBoardRefreshSeq((n) => n + 1)}
-      >
-        Refresh board
-      </button>
-      <div data-testid="board-status" data-state={boardStatus} role="status">
-        {boardStatusText}
-      </div>
-      {boardStatus === 'error' && boardError !== null ? (
-        <div role="alert" data-testid="board-error">
-          {boardError}
-        </div>
-      ) : null}
-      {boardCandidates.length === 0 ? <p>No text or select property to group by</p> : null}
-      <div data-testid="board-total-count">{boardRows.length}</div>
-      <div data-testid="board-columns" role="list">
-        {boardColumns.map((col) => (
-          <section
-            key={col.key}
-            role="listitem"
-            data-testid="board-column"
-            data-column-label={col.label}
-            aria-label={'Board column ' + col.label}
-          >
-            <h3>{col.label}</h3>
-            <span data-testid="board-column-count">{col.rows.length}</span>
-            {col.rows.map((row) => (
-              <div key={row.id} data-testid="board-card" data-row-id={row.id}>
-                {boardCardTitle(row, boardTitleProp)}
-              </div>
-            ))}
-          </section>
-        ))}
-      </div>
-    </div>
+    <DatabaseBoard
+      rows={boardRows}
+      status={boardStatus}
+      error={boardError}
+      groupNames={boardCandidates.map(({ name }) => name)}
+      groupBy={effectiveGroupProp}
+      titleName={orderedProps.find((p) => p.type === 'title')?.name}
+      onGroupBy={setGroupProp}
+      onRefresh={() => setBoardRefreshSeq((n) => n + 1)}
+    />
   );
   return (
     <section aria-label="Databases">
@@ -933,6 +886,8 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
         <DatabaseRows
           key={'rows:' + scopeKey}
           client={api}
+          workspaceId={workspaceId}
+          subject={subject}
           dataSourceId={selDb.dataSourceId}
           rows={rows}
           columns={orderedProps}
@@ -953,6 +908,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
           onAddError={showAddError}
           reloadAfterEdit={reloadAfterEdit}
           reloadAfterDelete={reloadAfterDelete}
+          rowHost={rowHost}
         />
       ) : (
         <CellSaveFailures
@@ -962,6 +918,26 @@ export function DatabasePanel({ workspaceId, subject, openRequest }: Props): Rea
           onDismiss={(id) => saves.dismiss(id)}
         />
       )}
+      {rowHost !== undefined && rowPage !== null ? (
+        <RowPageHead
+          key={rowPage.row.id}
+          host={rowHost}
+          slot={rowPage.slot}
+          client={api}
+          dataSourceId={rowPage.dataSourceId}
+          opened={rowPage.row}
+          rows={rowPage.dataSourceId === selectedDs ? rows : NO_ROWS.rows}
+          columns={pageColumns}
+          columnChange={columnEdit.lastChange}
+          saves={saves}
+          savesState={savesState}
+          locked={locked || rowPage.isReadOnly}
+          onLeave={() => {
+            if (!mountedRef.current || rowPage.dataSourceId !== selectedDs) return;
+            void reloadAfterEdit(() => true);
+          }}
+        />
+      ) : null}
       {viewMode === 'table' && selDb !== undefined ? (
         <div>
           <RowCountStatus

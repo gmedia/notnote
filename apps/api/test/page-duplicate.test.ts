@@ -8,6 +8,7 @@ import { createInMemoryPageUpdatesStore } from '../src/in-memory-page-updates-st
 import { createInMemoryWorkspacePageStore } from '../src/in-memory-store';
 import {
   DUPLICATE_LIMIT_MESSAGE,
+  DUPLICATE_STORE_UNSUPPORTED_MESSAGE,
   MAX_DUPLICATE_PAGES,
   copyDuplicatedPageContents,
   parseDuplicatePageBody,
@@ -251,7 +252,7 @@ describe('content copy failure isolation and pagination', () => {
     const { call } = await serveInMemory(s.store, failing);
     const res = await call(s.member, 'POST', `/v1/workspaces/${s.ws}/pages/${s.root.id}/duplicate`);
     expect(res.status).toBe(201);
-    const body = res.json as DupPage & { copiedPageIds: string[]; skipped: number };
+    const body = res.json as PageDto & { copiedPageIds: string[]; skipped: number };
     expect([body.copiedPageIds.length, body['skipped']]).toEqual([4, 3]);
     const kids = (await s.store.listPages(s.owner, s.ws)).filter((p) => p.parentId === body.id);
     for (const k of kids) {
@@ -260,27 +261,51 @@ describe('content copy failure isolation and pagination', () => {
     }
     expect((await base.replay(s.owner, s.ws, body.id, '0', 10)).updates).toHaveLength(2);
 
-    // Fallback custom store without appendAll: failed append leaves page without content.
-    const tracking: PageUpdatesStore = {
+    // Custom store without appendAll is refused before page rows are created; never uses append.
+    let appendCalls = 0;
+    const noBatch: PageUpdatesStore = {
       replay: (uid, ws, pid, after, limit) => base.replay(uid, ws, pid, after, limit),
       append: async (uid, ws, pid, buf) => {
-        const all = await s.store.listPages(s.owner, ws);
-        if (all.find((p) => p.id === pid)?.title === 'BadWrite') throw new Error('append failed');
+        appendCalls += 1;
         return base.append(uid, ws, pid, buf);
       },
     };
-    const { call: call2 } = await serveInMemory(s.store, tracking);
+    const beforeNoBatch = (await s.store.listPages(s.owner, s.ws)).length;
+    const { call: call2 } = await serveInMemory(s.store, noBatch);
     const res2 = await call2(
       s.owner,
       'POST',
       `/v1/workspaces/${s.ws}/pages/${s.root.id}/duplicate`,
     );
-    expect([res2.status, (res2.json as { skipped: number })['skipped']]).toEqual([201, 1]);
-    const newRoot = res2.json as { id: string };
-    const badCopy = (await s.store.listPages(s.owner, s.ws)).find(
-      (p) => p.parentId === newRoot.id && p.title === 'BadWrite',
-    );
-    expect(badCopy && (await base.replay(s.owner, s.ws, badCopy.id, '0', 10)).updates).toEqual([]);
+    expect(res2.status).toBe(501);
+    expect(res2.json).toEqual({
+      error: {
+        code: 'duplicate_store_unsupported',
+        message: DUPLICATE_STORE_UNSUPPORTED_MESSAGE,
+      },
+    });
+    expect((await s.store.listPages(s.owner, s.ws)).length).toBe(beforeNoBatch);
+    await expect(
+      copyDuplicatedPageContents(
+        s.owner,
+        s.ws,
+        [
+          {
+            sourceId: s.root.id,
+            page: {
+              id: randomUUID(),
+              title: 'X',
+              parentId: null,
+              kind: 'page',
+              icon: null,
+              cover: null,
+            },
+          },
+        ],
+        noBatch,
+      ),
+    ).rejects.toMatchObject({ code: 'duplicate_store_unsupported' });
+    expect(appendCalls).toBe(0);
 
     // 505 updates cross the 500-row replay page size when copyDuplicatedPageContents reads them.
     const up2 = createInMemoryPageUpdatesStore();
@@ -357,7 +382,8 @@ function fakePgPool(initial: {
   const control: string[] = [];
   let failInsertAt = -1;
   let insertCount = 0;
-  let failUpdateFor: string | null = null;
+  let failUpdateNth: { pageId: string; nth: number } | null = null;
+  const updateInsertsInTx = new Map<string, number>();
   const pageOut = (p: FakePage) => ({
     id: p.id,
     title: p.title,
@@ -427,7 +453,11 @@ function fakePgPool(initial: {
       return [];
     }
     if (sql === INSERT_PAGE_UPDATE_SQL) {
-      if (a === failUpdateFor) throw new Error('injected update insert failure');
+      const nth = (updateInsertsInTx.get(a) ?? 0) + 1;
+      updateInsertsInTx.set(a, nth);
+      if (failUpdateNth !== null && a === failUpdateNth.pageId && nth === failUpdateNth.nth) {
+        throw new Error('injected nth update insert failure');
+      }
       const rows = state.docUpdates.filter((d) => d.workspace_id === ws && d.page_id === a);
       const seq = (rows.at(-1)?.seq ?? 0n) + 1n;
       state.docUpdates.push({
@@ -459,17 +489,20 @@ function fakePgPool(initial: {
       events.push({ sql, params });
       if (sql === 'BEGIN') {
         snapshot = clone();
+        updateInsertsInTx.clear();
         control.push('BEGIN');
         return { rows: [] };
       }
       if (sql === 'COMMIT') {
         snapshot = null;
+        updateInsertsInTx.clear();
         control.push('COMMIT');
         return { rows: [] };
       }
       if (sql === 'ROLLBACK') {
         if (snapshot !== null) state = snapshot;
         snapshot = null;
+        updateInsertsInTx.clear();
         control.push('ROLLBACK');
         return { rows: [] };
       }
@@ -497,8 +530,8 @@ function fakePgPool(initial: {
     setFailInsertAt: (n: number) => {
       failInsertAt = n;
     },
-    setFailUpdateFor: (id: string | null) => {
-      failUpdateFor = id;
+    setFailUpdateNth: (pageId: string | null, nth = 2) => {
+      failUpdateNth = pageId === null ? null : { pageId, nth };
     },
   };
 }
@@ -624,10 +657,96 @@ describe('Postgres duplicate stores on a fake transactional pool', () => {
       ).toBe(true);
       expect(e.params).toHaveLength(3);
     }
-    fake.setFailUpdateFor(other);
+    const beforeFailedBatch = fake.state().docUpdates.map((d) => ({ ...d }));
+    fake.setFailUpdateNth(other, 2);
     await expect(
       updates.appendAll?.(UID, WS, other, [Buffer.from('u3'), Buffer.from('u4')]),
     ).rejects.toThrow('injected');
-    expect(fake.state().docUpdates).toHaveLength(2, 'failed batch added zero rows');
+    const sqls = fake.events.map((e) => e.sql);
+    const lastBegin = sqls.lastIndexOf('BEGIN');
+    expect(
+      fake.events.slice(lastBegin).filter((e) => e.sql === INSERT_PAGE_UPDATE_SQL),
+      'first update inserted, second update failed',
+    ).toHaveLength(2);
+    expect(fake.control.at(-1)).toBe('ROLLBACK');
+    expect(fake.state().docUpdates).toEqual(beforeFailedBatch);
+    expect(fake.state().docUpdates, 'failed batch rolled back first update too').toHaveLength(2);
+  });
+
+  it('HTTP duplicate with real Postgres stores rolls back a child when its 2nd update fails', async () => {
+    const kid2Id = randomUUID();
+    const kid2: FakePage = {
+      ...basePages[1]!,
+      id: kid2Id,
+      title: 'Kid2',
+      created_at: '2026-01-05T00:00:00.000Z',
+    };
+    const fake = fakePgPool({
+      members: [[WS, UID]],
+      pages: [...basePages, kid2],
+      grants: noneOnHidden,
+    });
+    const pgUpdates = createPostgresPageUpdatesStore({ pool: fake.pool });
+    const sourceTexts = new Map<string, string[]>([
+      [ROOT, ['r1', 'r2']],
+      [KID, ['k1', 'k2', 'k3']],
+      [kid2Id, ['g1', 'g2']],
+    ]);
+    for (const [pid, texts] of sourceTexts) {
+      await pgUpdates.appendAll?.(
+        UID,
+        WS,
+        pid,
+        texts.map((t) => Buffer.from(t)),
+      );
+    }
+    const sourceUpdatesBefore = fake
+      .state()
+      .docUpdates.map((d) => ({ page_id: d.page_id, seq: d.seq, update: Buffer.from(d.update) }));
+
+    const plannedIds = [randomUUID(), randomUUID(), randomUUID()];
+    let nextIdIndex = 0;
+    const pgStore = createPostgresWorkspacePageStore({
+      pool: fake.pool,
+      adminPool: fake.pool,
+      createId: () => plannedIds[nextIdIndex++] ?? randomUUID(),
+    });
+    const [rootCopyId, kidCopyId, kid2CopyId] = plannedIds as [string, string, string];
+    fake.setFailUpdateNth(kidCopyId, 2);
+
+    const { call } = await serveInMemory(pgStore, pgUpdates);
+    const res = await call(UID, 'POST', `/v1/workspaces/${WS}/pages/${ROOT}/duplicate`);
+    expect(res.status).toBe(201);
+    const body = res.json as PageDto & { copiedPageIds: string[]; skipped: number };
+    expect(body.copiedPageIds).toEqual(plannedIds);
+    expect(body['skipped'], 'one content failure plus one unreadable child').toBe(2);
+
+    const kidInserts = fake.events.filter(
+      (e) => e.sql === INSERT_PAGE_UPDATE_SQL && e.params[1] === kidCopyId,
+    );
+    expect(kidInserts, 'first update ran, second update threw').toHaveLength(2);
+    expect(fake.control).toContain('ROLLBACK');
+    expect(fake.state().docUpdates.filter((d) => d.page_id === kidCopyId)).toEqual([]);
+    const replay = async (pid: string) =>
+      (await pgUpdates.replay(UID, WS, pid, '0', 10)).updates.map((u) => u.update);
+    expect(await replay(rootCopyId)).toEqual(
+      ['r1', 'r2'].map((t) => Buffer.from(t).toString('base64')),
+    );
+    expect(await replay(kidCopyId)).toEqual([]);
+    expect(await replay(kid2CopyId)).toEqual([
+      Buffer.from('g1').toString('base64'),
+      Buffer.from('g2').toString('base64'),
+    ]);
+    expect(
+      fake
+        .state()
+        .docUpdates.filter((d) => sourceUpdatesBefore.some((s) => s.page_id === d.page_id)),
+      'original source updates still present',
+    ).toHaveLength(7);
+    const originalsNow = fake
+      .state()
+      .docUpdates.filter((d) => sourceUpdatesBefore.some((s) => s.page_id === d.page_id))
+      .map((d) => ({ page_id: d.page_id, seq: d.seq, update: d.update }));
+    expect(originalsNow).toEqual(sourceUpdatesBefore);
   });
 });

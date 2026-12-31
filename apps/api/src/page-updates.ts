@@ -53,7 +53,8 @@ export interface PageUpdatesStore {
   ): Promise<ReplayUpdatesResult>;
   /**
    * Appends all updates of one page atomically, with the same checks as `append`. A failure leaves
-   * none of them stored, so page copies never leave partial content on a page. Optional for fakes.
+   * none of them stored, so page copies never leave partial content on a page. Optional on the
+   * interface so simple fakes still typecheck, but required by page duplicate before any write.
    */
   appendAll?(
     userId: string,

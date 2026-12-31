@@ -3,6 +3,8 @@ import { DATABASE_CSS } from './styles/database-styles.js';
 import { GRID_CSS } from './styles/grid-styles.js';
 import { OVERLAY_CSS } from './styles/overlay-styles.js';
 import { PAGE_CSS } from './styles/page-styles.js';
+import { ROW_CSS } from './styles/row-styles.js';
 import { SIDEBAR_CSS } from './styles/sidebar-styles.js';
 
-export const SHELL_CSS = BASE_CSS + SIDEBAR_CSS + PAGE_CSS + OVERLAY_CSS + DATABASE_CSS + GRID_CSS;
+export const SHELL_CSS =
+  BASE_CSS + SIDEBAR_CSS + PAGE_CSS + OVERLAY_CSS + DATABASE_CSS + GRID_CSS + ROW_CSS;

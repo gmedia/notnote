@@ -43,6 +43,17 @@ describe('PageBreadcrumbs', () => {
     expect(html.split('data-testid="breadcrumb-ancestor"').length - 1).toBe(2);
   });
 
+  it('starts with the database of a row', () => {
+    const html = renderBreadcrumbs({
+      ancestors: [],
+      database: { title: 'Tasks', onOpen: () => {} },
+    });
+    expect(html).toContain(
+      '<button type="button" data-testid="breadcrumb-database">Tasks</button>',
+    );
+    expect(html.indexOf('Tasks')).toBeLessThan(html.indexOf('Current C'));
+  });
+
   it('renders loading state without any stale ancestor buttons', () => {
     const html = renderBreadcrumbs({ status: 'loading' });
     expect(html).toContain('data-state="loading"');

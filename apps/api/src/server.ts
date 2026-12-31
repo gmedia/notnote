@@ -40,7 +40,11 @@ import { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js
 import { createPostgresWorkspacePageStore } from './postgres-store.js';
 import { parsePageAppearance } from './page-features.js';
 import { assertPageUpdateAccess, isAccessLevel } from './page-grants.js';
-import { copyDuplicatedPageContents, parseDuplicatePageBody } from './page-duplicate.js';
+import {
+  assertDuplicateUpdatesStore,
+  copyDuplicatedPageContents,
+  parseDuplicatePageBody,
+} from './page-duplicate.js';
 import {
   isUuid,
   EMPTY_PAGE_PATCH_MESSAGE,
@@ -85,6 +89,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   data_source_not_found: 404,
   invalid_parent: 400,
   duplicate_limit_exceeded: 400,
+  duplicate_store_unsupported: 501,
   page_cycle: 409,
   page_has_children: 409,
   workspace_slug_conflict: 409,
@@ -1243,6 +1248,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         if (createPageCopies === undefined) {
           throw new NotNoteError('page_not_found', 'Page not found');
         }
+        assertDuplicateUpdatesStore(pageUpdatesStore);
         const batch = await createPageCopies.call(store, userId, workspaceId, pageId, input);
         const contentFailed = await copyDuplicatedPageContents(
           userId,
