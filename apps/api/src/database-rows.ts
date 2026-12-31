@@ -169,6 +169,18 @@ export type ListRowsQuery = {
   page?: ListRowsPage;
 };
 export type ListRowsResult = { rows: readonly DatabaseRowDto[]; nextOffset?: number | null };
+export type ExportRowsQuery = {
+  filter?: ListRowsFilterInput;
+  sort?: ListRowsSortInput;
+  limit: number;
+  offset: number;
+};
+export type ExportRowsResult = {
+  title: string;
+  properties: readonly DatabasePropertyDto[];
+  rows: readonly DatabaseRowDto[];
+  truncated: boolean;
+};
 export type DatabaseViewFilterDto = {
   readonly prop: string;
   readonly op: RowFilterOp;
@@ -260,6 +272,13 @@ export interface DatabaseRowsStore {
     body?: unknown,
   ): Promise<DatabaseRowDto>;
   listRows(userId: string, ws: string, ds: string, query: ListRowsQuery): Promise<ListRowsResult>;
+  /** One page with `limit` up to 50,000. Access and filter/sort errors match `listRows`. */
+  exportRows?(
+    userId: string,
+    ws: string,
+    ds: string,
+    query: ExportRowsQuery,
+  ): Promise<ExportRowsResult>;
   listDatabases?(userId: string, ws: string): Promise<readonly CreatedDatabaseDto[]>;
   getDatabase?(userId: string, ws: string, databaseId: string): Promise<CreatedDatabaseDto>;
   renameDatabase?(
@@ -414,6 +433,7 @@ export type ValidatedListRowsQuery = {
   /** Whether the rows need their times, because the data source has a column for one. */
   times?: true;
 };
+export type ValidatedExportRowsQuery = ValidatedListRowsQuery & { page: ListRowsPage };
 export type ValidatedViewRowsQuery = {
   readonly filters: readonly ValidatedListRowsFilter[];
   readonly sorts: readonly ListRowsSort[];
@@ -1299,6 +1319,7 @@ function validateFilter(
 }
 
 export const MAX_LIST_ROWS_LIMIT = 200;
+export const MAX_EXPORT_ROWS_LIMIT = 50_000;
 const MAX_LIST_ROWS_OFFSET = 1_000_000;
 const UNSIGNED_INTEGER_PATTERN = /^[0-9]+$/;
 
@@ -1310,6 +1331,14 @@ function validateListRowsPage(
     return bad(code, 'limit must be an integer from 1 to 200');
   if (!Number.isInteger(offset) || offset < 0 || offset > MAX_LIST_ROWS_OFFSET)
     return bad(code, 'offset must be an integer from 0 to 1000000');
+  return { limit, offset };
+}
+
+function validateExportRowsPage({ limit, offset }: ListRowsPage): ListRowsPage {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_EXPORT_ROWS_LIMIT)
+    return bad('invalid_query', `limit must be an integer from 1 to ${MAX_EXPORT_ROWS_LIMIT}`);
+  if (!Number.isInteger(offset) || offset < 0 || offset > MAX_LIST_ROWS_OFFSET)
+    return bad('invalid_query', 'offset must be an integer from 0 to 1000000');
   return { limit, offset };
 }
 
@@ -1366,6 +1395,23 @@ export function validateListRowsQuery(
     ...(query.page === undefined ? {} : { page: validateListRowsPage(query.page) }),
     ...(hasTimeColumns(types) ? { times: true } : {}),
   };
+}
+
+/** Validates export filter and sort with `validateListRowsQuery`, with export's own page bounds. */
+export function validateExportRowsQuery(
+  types: ReadonlyMap<string, string>,
+  query: ExportRowsQuery,
+  now: Date = new Date(),
+): ValidatedExportRowsQuery {
+  const base = validateListRowsQuery(
+    types,
+    {
+      ...(query.filter === undefined ? {} : { filter: query.filter }),
+      ...(query.sort === undefined ? {} : { sort: query.sort }),
+    },
+    now,
+  );
+  return { ...base, page: validateExportRowsPage(query) };
 }
 
 function hasOnlyKeys(obj: Record<string, unknown>, allowed: readonly string[]): boolean {
@@ -1749,7 +1795,9 @@ export function parseViewRowsQueryParams(
   return parseListRowsPage(sp);
 }
 
-export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): ListRowsQuery {
+function parseListRowsFilterSort(
+  sp: Pick<URLSearchParams, 'get'>,
+): Pick<ListRowsQuery, 'filter' | 'sort'> {
   const filterProp = sp.get('filterProp');
   const op = sp.get('op');
   const value = sp.get('value');
@@ -1775,11 +1823,31 @@ export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): List
   }
   const sort: ListRowsSortInput | undefined =
     sortProp === null ? undefined : { prop: sortProp, order };
-  const page = parseListRowsPage(sp);
   return {
     ...(filter === undefined ? {} : { filter }),
     ...(sort === undefined ? {} : { sort }),
-    ...(page === undefined ? {} : { page }),
+  };
+}
+
+export function parseListRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): ListRowsQuery {
+  const filterSort = parseListRowsFilterSort(sp);
+  const page = parseListRowsPage(sp);
+  return { ...filterSort, ...(page === undefined ? {} : { page }) };
+}
+
+/** Filter/sort syntax is identical to row listing; paging has export's larger `limit` ceiling. */
+export function parseExportRowsQueryParams(sp: Pick<URLSearchParams, 'get'>): {
+  query: ExportRowsQuery;
+  escape: boolean;
+} {
+  const filterSort = parseListRowsFilterSort(sp);
+  const page = validateExportRowsPage({
+    limit: parsePageNumber(sp.get('limit'), 'limit', MAX_EXPORT_ROWS_LIMIT),
+    offset: parsePageNumber(sp.get('offset'), 'offset', 0),
+  });
+  return {
+    query: { ...filterSort, limit: page.limit, offset: page.offset },
+    escape: sp.get('escape') !== 'none',
   };
 }
 

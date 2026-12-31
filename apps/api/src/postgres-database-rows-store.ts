@@ -63,6 +63,7 @@ import {
   validateAddPropertyInput,
   validateBulkRowItems,
   validateCreateDatabaseInput,
+  validateExportRowsQuery,
   validateListRowsQuery,
   validateRenameDatabaseTitle,
   validateRenamePropertyName,
@@ -110,6 +111,8 @@ export const DATA_SOURCE_ID_SQL =
   "SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = data_sources.database_id AND g.user_id = $3) AS access_level, set_config('jit', 'off', true) AS jit, set_config('enable_seqscan', 'off', true) AS seqscan FROM data_sources WHERE workspace_id = $1 AND id = $2";
 export const DATA_SOURCE_PROPERTIES_SQL =
   'SELECT name, type FROM properties WHERE workspace_id = $1 AND data_source_id = $2';
+export const EXPORT_DATABASE_TITLE_SQL =
+  'SELECT d.title FROM data_sources ds JOIN databases d ON d.workspace_id = ds.workspace_id AND d.id = ds.database_id WHERE ds.workspace_id = $1 AND ds.id = $2';
 export const INSERT_DATABASE_SQL =
   'INSERT INTO databases (workspace_id, title) VALUES ($1, $2) RETURNING id';
 export const INSERT_DATA_SOURCE_SQL =
@@ -935,6 +938,33 @@ export function createPostgresDatabaseRowsStore(
         const compiled = buildListRowsSql(ws, ds, validated, userId);
         const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
         return answerRows(client, [ws, ds, userId], types, res.rows, validated.page);
+      });
+    },
+
+    async exportRows(userId, wsId, dsId, query) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        const types = await dsProps(client, [ws, ds, userId], 'read');
+        const validated = validateExportRowsQuery(types, query, clock());
+        const { page } = validated;
+        const titleRow = (await client.query<DbRow>(EXPORT_DATABASE_TITLE_SQL, [ws, ds])).rows[0];
+        if (titleRow === undefined || typeof titleRow.title !== 'string')
+          throw new NotNoteError('data_source_not_found', 'Not found');
+        const propRes = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
+        const properties = toPropertyDtos(propRes.rows);
+        // One row statement from the list query builder, binding limit + 1 to decide `truncated`.
+        const compiled = buildListRowsSql(ws, ds, validated, userId);
+        const res = await client.query<DbRow>(compiled.sql, [...compiled.params]);
+        const found = res.rows.slice(0, page.limit).map((row) => toRowDto(row, types));
+        const rows = await withComputedValues(client, [ws, ds, userId], types, found);
+        return {
+          title: titleRow.title,
+          properties,
+          rows,
+          truncated: res.rows.length > page.limit,
+        };
       });
     },
 

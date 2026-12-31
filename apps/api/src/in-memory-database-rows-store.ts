@@ -51,6 +51,7 @@ import {
   SORTABLE_DATE_PATTERN,
   matchesValidatedFilter,
   toListRowsResult,
+  validateExportRowsQuery,
   validateListRowsQuery,
   validateRowCountFilters,
   validateRowValues,
@@ -769,6 +770,37 @@ export function createInMemoryDatabaseRowsStore(
       const wanted = { filters: filter ? [filter] : [], sorts: sort ? [sort] : [] };
       const paged = { ...wanted, ...(page === undefined ? {} : { page }) };
       return readRows([userId, ws, ds], paged, time);
+    },
+
+    async exportRows(userId, wsId, dsId, query) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'read');
+      const time = clock();
+      const { filter, sort, page } = validateExportRowsQuery(typeMap(ws, ds), query, time);
+      const matched = selectRows(
+        [userId, ws, ds],
+        filter === undefined ? [] : [filter],
+        sort === undefined ? [] : [sort],
+      );
+      const window = matched.slice(page.offset, page.offset + page.limit + 1);
+      const dtos = window.slice(0, page.limit).map(toRowDto);
+      const result = computed([ws, ds], dtos, time.toISOString());
+      const dsRec = dataSources.get(key(ws, ds));
+      const dbRec = dsRec === undefined ? undefined : databases.get(key(ws, dsRec.databaseId));
+      if (dsRec === undefined || dbRec === undefined)
+        throw new NotNoteError('data_source_not_found', 'Data source not found');
+      const properties = (propsByDs.get(key(ws, ds)) ?? [])
+        .slice()
+        .sort((a, b) => (a.position !== b.position ? a.position - b.position : cmp(a.name, b.name)))
+        .map(({ name, type, position }): DatabasePropertyDto => ({ name, type, position }));
+      return {
+        title: dbRec.title,
+        properties,
+        rows: result,
+        truncated: window.length > page.limit,
+      };
     },
 
     async listDatabases(userId, wsId) {
