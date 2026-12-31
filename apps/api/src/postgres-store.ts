@@ -62,6 +62,7 @@ import {
   type PageDto,
   type PageGrantDto,
   type UpdatePageInput,
+  type UpdatePageOptions,
   type WorkspaceDto,
   type WorkspaceMemberDto,
   type WorkspacePageStore,
@@ -694,7 +695,12 @@ export function createPostgresWorkspacePageStore(
       }
     },
 
-    async updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto> {
+    async updatePage(
+      userId: string,
+      pageId: string,
+      patch: UpdatePageInput,
+      updateOptions?: UpdatePageOptions,
+    ): Promise<PageDto> {
       const normalizedPageId = requireUuid(pageId, 'invalid_page_id', 'Page ID');
       const hasTitle = patch?.title !== undefined;
       const hasParent = patch?.parentId !== undefined;
@@ -713,7 +719,11 @@ export function createPostgresWorkspacePageStore(
           const outcome = await withWorkspaceTransaction(
             pool,
             workspaceId,
-            async (client): Promise<{ found: false } | { found: true; value: PageDto }> => {
+            async (
+              client,
+            ): Promise<
+              { found: false } | { found: true; value: PageDto; parentChanged: boolean }
+            > => {
               if (!(await hasMembership(client, workspaceId, userId))) {
                 return { found: false };
               }
@@ -807,10 +817,15 @@ export function createPostgresWorkspacePageStore(
                 access !== undefined &&
                 nextParent === currentParent &&
                 isParentHidden(access.grantsByPageId, access.pageIdChain, userId);
-              return { found: true, value: parentHidden ? { ...value, parentId: null } : value };
+              return {
+                found: true,
+                parentChanged: nextParent !== currentParent,
+                value: parentHidden ? { ...value, parentId: null } : value,
+              };
             },
           );
           if (outcome.found) {
+            updateOptions?.onParentChanged?.(outcome.parentChanged);
             return outcome.value;
           }
         }
@@ -857,9 +872,20 @@ export function createPostgresWorkspacePageStore(
         snapshot.liveParents,
         snapshot.readableIds,
       );
-      return executeBulkMove(plan, pageIds.length, (id) =>
-        store.updatePage(userId, id, { parentId }),
-      );
+      return executeBulkMove(plan, pageIds.length, async (id) => {
+        let parentChanged = true;
+        await store.updatePage(
+          userId,
+          id,
+          { parentId },
+          {
+            onParentChanged: (changed) => {
+              parentChanged = changed;
+            },
+          },
+        );
+        return parentChanged;
+      });
     },
 
     async deletePage(userId: string, pageId: string): Promise<void> {

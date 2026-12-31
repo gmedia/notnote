@@ -92,8 +92,10 @@ export function planBulkMove(
 
 /**
  * Runs planned moves one at a time through the store's existing single-page move so permissions,
- * timestamps and closure rows match single moves. Only expected per-page domain refusals are counted
- * in `skipped`; infrastructure and other errors propagate.
+ * timestamps and closure rows match single moves. `move` resolves to `false` for a same-parent no-op
+ * (its parent was already `parentId` inside the update transaction), which counts in `skipped` rather
+ * than `moved`. Only expected per-page domain refusals are counted in `skipped`; infrastructure and
+ * other errors propagate.
  */
 export async function executeBulkMove(
   plan: BulkMovePlan,
@@ -109,8 +111,9 @@ export async function executeBulkMove(
   let skipped = initialSkipped;
   for (const id of candidates) {
     try {
-      await move(id);
-      moved.push(id);
+      const changed = await move(id);
+      if (changed === false) skipped += 1;
+      else moved.push(id);
     } catch (error) {
       if (!(error instanceof NotNoteError) || !ITEM_SKIP_CODES.has(error.code)) throw error;
       skipped += 1;

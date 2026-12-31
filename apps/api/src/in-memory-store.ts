@@ -53,6 +53,7 @@ import {
   type PageGrantDto,
   type PageKind,
   type UpdatePageInput,
+  type UpdatePageOptions,
   type WorkspaceDto,
   type WorkspaceMemberDto,
   type WorkspacePageStore,
@@ -659,7 +660,12 @@ export function createInMemoryWorkspacePageStore(
       };
     },
 
-    async updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto> {
+    async updatePage(
+      userId: string,
+      pageId: string,
+      patch: UpdatePageInput,
+      updateOptions?: UpdatePageOptions,
+    ): Promise<PageDto> {
       if (!isUuid(pageId)) {
         throw new NotNoteError('invalid_page_id', 'Page ID must be a valid UUID');
       }
@@ -681,8 +687,9 @@ export function createInMemoryWorkspacePageStore(
       }
       const nextParent = hasParent ? normalizePageParent(patch.parentId) : page.parentId;
       const beforeMap = workspaceParentMap(page.workspaceId);
+      const parentChanged = nextParent !== page.parentId;
       // A move replaces the parent chain and with it the access of every member.
-      const required = nextParent === page.parentId ? 'edit' : 'manage';
+      const required = parentChanged ? 'manage' : 'edit';
       assertPageLevel(page.workspaceId, beforeMap, normalizedPageId, userId, required);
       if (nextParent !== null && !beforeMap.has(nextParent)) {
         throw new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
@@ -702,7 +709,7 @@ export function createInMemoryWorkspacePageStore(
         throw new NotNoteError('invalid_body', INVALID_TITLE_MESSAGE);
       }
 
-      if (nextParent !== page.parentId)
+      if (parentChanged)
         requireManagerKept(pageLevel(page.workspaceId, afterMap, normalizedPageId, userId));
 
       page.title = patch.title ?? page.title;
@@ -712,6 +719,7 @@ export function createInMemoryWorkspacePageStore(
       const chain = pageChainFromParents(afterMap, normalizedPageId);
       const grants = grantsForWorkspace(page.workspaceId);
       const dto = toPageDto(page);
+      updateOptions?.onParentChanged?.(parentChanged);
       return isParentHidden(grants, chain, userId.toLowerCase()) ? { ...dto, parentId: null } : dto;
     },
 
@@ -731,9 +739,20 @@ export function createInMemoryWorkspacePageStore(
       const liveParents = workspaceParentMap(ws);
       const readableIds = visiblePageIds(grantsForWorkspace(ws), liveParents, userId.toLowerCase());
       const plan = planBulkMove(pageIds, parentId, allParents, liveParents, readableIds);
-      return executeBulkMove(plan, pageIds.length, (id) =>
-        store.updatePage(userId, id, { parentId }),
-      );
+      return executeBulkMove(plan, pageIds.length, async (id) => {
+        let parentChanged = true;
+        await store.updatePage(
+          userId,
+          id,
+          { parentId },
+          {
+            onParentChanged: (changed) => {
+              parentChanged = changed;
+            },
+          },
+        );
+        return parentChanged;
+      });
     },
 
     async deletePage(userId: string, pageId: string): Promise<void> {

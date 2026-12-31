@@ -179,6 +179,18 @@ export function App({ store }: { readonly store: ShellStore }) {
     if (selectedId !== null) showPage();
   }, [selectedId]);
 
+  const openedUrlPageRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const pageParam = new URLSearchParams(window.location.search).get('page');
+    if (pageParam === null || pageParam === '' || workspaceId === null) return;
+    if (state.pagesStatus !== 'ready') return;
+    const key = `${workspaceId}:${subject}:${pageParam}`;
+    if (openedUrlPageRef.current === key) return;
+    openedUrlPageRef.current = key;
+    if (state.pages.some((page) => page.id === pageParam)) openPage(pageParam);
+  }, [workspaceId, subject, state.pagesStatus, state.pages]);
+
   useEffect(() => {
     if (workspaceId === null || state.pagesStatus !== 'ready') return;
     titleDrafts.retain({ subject, workspaceId }, new Set(state.pages.map((page) => page.id)));

@@ -4,7 +4,7 @@ export interface FailedChange {
   readonly subject: string;
 }
 
-type ChangeScope = Omit<FailedChange, 'id'>;
+export type ChangeScope = Omit<FailedChange, 'id'>;
 
 /**
  * Reports failed changes of databases to the app. The database panel shows its own failures, but it
@@ -12,6 +12,7 @@ type ChangeScope = Omit<FailedChange, 'id'>;
  */
 export class DatabaseChanges {
   private readonly listeners = new Set<(failed: FailedChange) => void>();
+  private readonly listListeners = new Set<(scope: ChangeScope) => void>();
   private newestId = 0;
 
   /** Changes up to this number were started before now. */
@@ -22,6 +23,15 @@ export class DatabaseChanges {
   subscribe(listener: (failed: FailedChange) => void): () => void {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
+  }
+
+  subscribeListRefresh(listener: (scope: ChangeScope) => void): () => void {
+    this.listListeners.add(listener);
+    return () => void this.listListeners.delete(listener);
+  }
+
+  requestListRefresh(scope: ChangeScope): void {
+    for (const listener of [...this.listListeners]) listener({ ...scope });
   }
 
   /** Reports text that was typed but never sent. The number is older than that of every change. */

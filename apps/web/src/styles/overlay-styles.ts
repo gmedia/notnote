@@ -25,6 +25,20 @@ export const OVERLAY_CSS = `
 .nn-modal form[aria-label='Rename workspace'] { display: flex; flex-wrap: wrap; gap: ${spacing[2]}; }
 .nn-modal form[aria-label='Rename workspace'] input { flex: 1; }
 .nn-shell .nn-input { width: 100%; }
+.nn-shell .nn-notion-import, .nn-shell .nn-sample-import { display: flex; flex-direction: column; gap: ${spacing[2]}; min-width: 0; }
+.nn-shell .nn-notion-import h4, .nn-shell .nn-sample-import h4 { font-size: ${fontSizes.sm}; font-weight: 600; overflow-wrap: anywhere; }
+.nn-shell .nn-sample-import { margin-top: ${spacing[2]}; padding-top: ${spacing[3]}; border-top: 1px solid var(--nn-line); }
+.nn-shell .nn-notion-import-hint { font-size: ${fontSizes.xs}; overflow-wrap: anywhere; }
+.nn-shell .nn-notion-import input[type='file'] { width: 100%; max-width: 100%; height: auto; min-height: 34px; padding: ${spacing[1]}; font-size: ${fontSizes.xs}; }
+.nn-shell .nn-notion-import input[type='file']::file-selector-button { margin-right: ${spacing[2]}; padding: ${spacing[1]} ${spacing[2]}; border: 1px solid var(--nn-border); border-radius: ${radii.sm}; background: var(--nn-background); color: var(--nn-text); font: inherit; cursor: pointer; }
+.nn-shell a.nn-button { display: inline-flex; align-items: center; justify-content: center; color: var(--nn-text); text-decoration: none; }
+.nn-shell .nn-notion-result { display: flex; flex-direction: column; gap: ${spacing[2]}; min-width: 0; }
+.nn-shell .nn-notion-counts { display: grid; grid-template-columns: 1fr auto; gap: ${spacing[1]} ${spacing[3]}; font-size: ${fontSizes.xs}; }
+.nn-shell .nn-notion-counts dt, .nn-shell .nn-notion-counts dd { margin: 0; }
+.nn-shell .nn-notion-counts dd { font-weight: 600; }
+.nn-shell .nn-notion-warnings { display: flex; flex-direction: column; gap: ${spacing[1]}; min-width: 0; font-size: ${fontSizes.xs}; }
+.nn-shell .nn-notion-warnings ul { display: flex; flex-direction: column; gap: ${spacing[1]}; max-height: 180px; padding-left: ${spacing[3]}; overflow-y: auto; list-style: disc; }
+.nn-shell .nn-notion-warnings li { overflow-wrap: anywhere; }
 .nn-dialog-actions { display: flex; justify-content: flex-end; gap: ${spacing[2]}; }
 .nn-shell .nn-button-destructive { min-height: 30px; padding: ${spacing[1]} ${spacing[3]}; border: 1px solid var(--nn-danger); border-radius: ${radii.sm}; background: var(--nn-danger); color: var(--nn-background); }
 .nn-shell .nn-button-destructive:not(:disabled):hover { background: color-mix(in srgb, var(--nn-danger) 86%, var(--nn-text)); }

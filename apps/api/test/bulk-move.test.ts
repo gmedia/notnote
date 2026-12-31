@@ -297,6 +297,19 @@ describe('bulk move pure helpers', () => {
       }),
     ).rejects.toThrow('unexpected');
   });
+
+  it('counts resolved move no-ops (false) as skipped while true, void and objects count as moved', async () => {
+    const plan = { kind: 'move' as const, candidates: ['a', 'b', 'c', 'd'], skipped: 1 };
+    const seen: string[] = [];
+    const res = await executeBulkMove(plan, 5, async (id) => {
+      seen.push(id);
+      if (id === 'b' || id === 'd') return false;
+      if (id === 'c') return undefined;
+      return true;
+    });
+    expect(res).toEqual({ moved: ['a', 'c'], skipped: 3 });
+    expect(seen).toEqual(['a', 'b', 'c', 'd']);
+  });
 });
 
 describe('in-memory store bulk move over HTTP', () => {
@@ -332,16 +345,130 @@ describe('Postgres store bulkMovePages orchestration over HTTP (unit, no DB)', (
       parentId: dest.id,
     });
     expect(res).toEqual({ moved: [a.id, b.id], skipped: 0 });
-    expect(updateSpy.mock.calls).toEqual([
+    expect(updateSpy.mock.calls.map(([u, id, patch]) => [u, id, patch])).toEqual([
       [owner, a.id, { parentId: dest.id }],
       [owner, b.id, { parentId: dest.id }],
     ]);
+    expect(updateSpy).toHaveBeenCalledTimes(2);
+    for (const args of updateSpy.mock.calls) {
+      expect(typeof args[3]?.onParentChanged).toBe('function');
+    }
     expect(stats).toEqual({ poolDirectQuery: 0, adminQuery: 0, nonTxQuery: 0 });
 
     updateSpy.mockRejectedValueOnce(new Error('disk full'));
     await expect(
       store.bulkMovePages!(owner, ws, { pageIds: [b.id], parentId: null }),
     ).rejects.toThrow('disk full');
+  });
+
+  it('counts a candidate whose updatePage atomically reports parentChanged false in skipped', async () => {
+    const { base, store, updateSpy } = pgUnitEnv();
+    const owner = base.freshUser();
+    const ws = await base.createWorkspace([owner]);
+    const dest = await base.createPage(owner, ws, { title: 'D' });
+    const a = await base.createPage(owner, ws, { title: 'A' });
+    const b = await base.createPage(owner, ws, { title: 'B' });
+
+    updateSpy.mockImplementation(async (_uid, _pid, _patch, options) => {
+      options?.onParentChanged?.(_pid === b.id);
+      return { ...a, id: _pid, parentId: dest.id };
+    });
+
+    const res = await store.bulkMovePages!(owner, ws, {
+      pageIds: [a.id, b.id],
+      parentId: dest.id,
+    });
+    expect(res).toEqual({ moved: [b.id], skipped: 1 });
+  });
+});
+
+describe('updatePage onParentChanged atomic outcome', () => {
+  it('in-memory updatePage reports parent change true then false and never on refusal', async () => {
+    const { store } = memoryEnv();
+    const owner = randomUUID();
+    const stranger = randomUUID();
+    const ws = (
+      await store.createWorkspace(owner, { name: 'W', slug: `w-${randomUUID().slice(0, 8)}` })
+    ).id;
+    const dest = await store.createPage(owner, ws, { title: 'D' });
+    const p = await store.createPage(owner, ws, { title: 'P' });
+
+    const seen: boolean[] = [];
+    const onParentChanged = (changed: boolean) => {
+      seen.push(changed);
+    };
+    const first = await store.updatePage(owner, p.id, { parentId: dest.id }, { onParentChanged });
+    const second = await store.updatePage(owner, p.id, { parentId: dest.id }, { onParentChanged });
+    expect(first.parentId).toBe(dest.id);
+    expect(second.parentId).toBe(dest.id);
+    expect(Object.keys(second).sort()).toEqual(Object.keys(first).sort());
+    await expect(
+      store.updatePage(stranger, p.id, { parentId: null }, { onParentChanged }),
+    ).rejects.toThrowError(NotNoteError);
+    expect(seen).toEqual([true, false]);
+  });
+
+  it('coordinated overlapping identical calls both snapshot old parent yet report each moved once', async () => {
+    const { store } = memoryEnv();
+    const owner = randomUUID();
+    const ws = (
+      await store.createWorkspace(owner, { name: 'W', slug: `w-${randomUUID().slice(0, 8)}` })
+    ).id;
+    const dest = await store.createPage(owner, ws, { title: 'D' });
+    const a = await store.createPage(owner, ws, { title: 'A' });
+    const b = await store.createPage(owner, ws, { title: 'B' });
+    const ids = [a.id, b.id];
+
+    const originalUpdate = store.updatePage;
+    let firstPageArrivals = 0;
+    let totalCalls = 0;
+    let bothSawRootBeforeUpdates = true;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    let tail: Promise<void> = Promise.resolve();
+    const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+      const next = tail.then(fn, fn);
+      tail = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    };
+
+    store.updatePage = async (uid, pid, patch, options) => {
+      totalCalls += 1;
+      if (pid === a.id) {
+        firstPageArrivals += 1;
+        const current = await store.listPages(owner, ws);
+        if (current.some((p) => ids.includes(p.id) && p.parentId !== null)) {
+          bothSawRootBeforeUpdates = false;
+        }
+        if (firstPageArrivals === 2) releaseBarrier();
+        await barrier;
+      }
+      return serial(() => originalUpdate.call(store, uid, pid, patch, options));
+    };
+
+    let r1: Awaited<ReturnType<NonNullable<WorkspacePageStore['bulkMovePages']>>>;
+    let r2: typeof r1;
+    try {
+      [r1, r2] = await Promise.all([
+        store.bulkMovePages!(owner, ws, { pageIds: ids, parentId: dest.id }),
+        store.bulkMovePages!(owner, ws, { pageIds: ids, parentId: dest.id }),
+      ]);
+    } finally {
+      store.updatePage = originalUpdate;
+    }
+
+    expect(firstPageArrivals).toBe(2);
+    expect(totalCalls).toBe(4);
+    expect(bothSawRootBeforeUpdates).toBe(true);
+    for (const r of [r1, r2]) {
+      expect(r.moved.length + r['skipped']).toBe(ids.length);
+    }
+    expect([...r1.moved, ...r2.moved].sort()).toEqual([...ids].sort());
   });
 });
 

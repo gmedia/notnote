@@ -3043,6 +3043,90 @@ test('bulk move pages over Postgres RLS and in-memory store', { timeout: 300_000
     );
 
     await t.test(
+      'coordinated overlapping identical bulk moves report each page moved in only one response',
+      async () => {
+        const owner = randomUUID();
+        const ws = await pgEnv.createWorkspace([owner]);
+        const dest = await pgStore.createPage(owner, ws, { title: 'Dest' });
+        const ids: string[] = [];
+        for (let i = 0; i < 4; i += 1) {
+          const p = await pgStore.createPage(owner, ws, { title: `Root ${i}` });
+          ids.push(p.id);
+        }
+
+        const savedUpdate = pgStore.updatePage;
+        let firstArrivals = 0;
+        let totalUpdates = 0;
+        let bothSawRootBeforeUpdates = true;
+        let releaseBarrier!: () => void;
+        const barrier = new Promise<void>((resolve) => {
+          releaseBarrier = resolve;
+        });
+        let tail: Promise<void> = Promise.resolve();
+        const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+          const next = tail.then(fn, fn);
+          tail = next.then(
+            () => undefined,
+            () => undefined,
+          );
+          return next;
+        };
+
+        pgStore.updatePage = async (u, id, patch, updateOptions) => {
+          totalUpdates += 1;
+          if (id === ids[0]) {
+            firstArrivals += 1;
+            const stillRoot = await adminPool.query<{ n: string }>(
+              'SELECT count(*)::text AS n FROM pages WHERE workspace_id = $1 AND id = ANY($2::uuid[]) AND parent_id IS NULL',
+              [ws, ids],
+            );
+            if (Number(stillRoot.rows[0]?.n) !== ids.length) bothSawRootBeforeUpdates = false;
+            if (firstArrivals === 2) releaseBarrier();
+            await barrier;
+          }
+          return serial(() => savedUpdate.call(pgStore, u, id, patch, updateOptions));
+        };
+
+        const path = `/v1/workspaces/${ws}/pages/bulk-move`;
+        let r1: BulkMoveCaseReply;
+        let r2: BulkMoveCaseReply;
+        try {
+          [r1, r2] = await Promise.all([
+            call(owner, 'POST', path, { pageIds: ids, parentId: dest.id }),
+            call(owner, 'POST', path, { pageIds: ids, parentId: dest.id }),
+          ]);
+        } finally {
+          pgStore.updatePage = savedUpdate;
+        }
+
+        assert.equal(r1.status, 200, JSON.stringify(r1.json));
+        assert.equal(r2.status, 200, JSON.stringify(r2.json));
+        assert.equal(firstArrivals, 2);
+        assert.equal(totalUpdates, 8);
+        assert.equal(bothSawRootBeforeUpdates, true);
+
+        const b1 = r1.json as { moved: string[]; skipped: number };
+        const b2 = r2.json as { moved: string[]; skipped: number };
+        assert.deepEqual(Object.keys(b1).sort(), ['moved', 'skipped']);
+        assert.deepEqual(Object.keys(b2).sort(), ['moved', 'skipped']);
+        assert.equal(b1.moved.length + b1['skipped'], ids.length);
+        assert.equal(b2.moved.length + b2['skipped'], ids.length);
+        const allReportedMoved = [...b1.moved, ...b2.moved].sort();
+        assert.deepEqual(allReportedMoved, [...ids].sort());
+        assert.ok(b1.moved.length === ids.length || b2.moved.length === ids.length);
+
+        const after = await adminPool.query<{ id: string; parent_id: string | null }>(
+          'SELECT id, parent_id FROM pages WHERE workspace_id = $1 AND id = ANY($2::uuid[])',
+          [ws, ids],
+        );
+        assert.equal(after.rows.length, ids.length);
+        for (const row of after.rows) assert.equal(row.parent_id, dest.id);
+        const closure = await auditWorkspaceClosure(appPool, ws);
+        assert.ok(closure.isConsistent, JSON.stringify(closure));
+      },
+    );
+
+    await t.test(
       'concurrent overlapping bulk moves and single moves never deadlock and closure stays exact',
       async () => {
         const owner = randomUUID();

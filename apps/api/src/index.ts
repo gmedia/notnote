@@ -43,6 +43,7 @@ export type {
   PageKind,
   TrashedPageDto,
   UpdatePageInput,
+  UpdatePageOptions,
   WorkspaceDto,
   WorkspaceMemberDto,
   WorkspacePageStore,
