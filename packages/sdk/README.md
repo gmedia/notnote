@@ -415,6 +415,8 @@ await client.inbox.markAllRead({ workspaceId: workspace.id }); // visible entrie
 `upload`, `details`, `download` and `delete` on `client.files`. Files belong to one page, and all routes are under `/v1/workspaces/:workspaceId/pages/:pageId/files`, so `workspaceId` and `pageId` come first on every method and options with `signal`, `timeoutMs` (`maxRetries` on reads) come last:
 
 ```ts
+const page = await client.pages.create(workspace.id, { title: 'Assets' });
+
 // Upload bytes: `body` is a Blob or Uint8Array (no Node Buffer needed). Returns PageFile metadata.
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const uploaded = await client.files.upload(

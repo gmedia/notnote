@@ -293,6 +293,12 @@ describe('files', () => {
       const [request] = requestsOf(fetchImpl);
       expect(request?.method).toBe('GET');
       expect(request?.url).toBe(`${BASE_URL}${FILE_PATH}/details`);
+      expect(request?.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+      expect(request?.headers.get('accept')).toBe('application/json');
+      expect(request ? [...request.headers.keys()].sort() : []).toEqual([
+        'accept',
+        'authorization',
+      ]);
       expect(await request?.text()).toBe('');
     });
 
@@ -636,6 +642,11 @@ describe('files', () => {
       expect(request?.method).toBe('DELETE');
       expect(request?.url).toBe(`${BASE_URL}${FILE_PATH}`);
       expect(request?.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+      expect(request?.headers.get('accept')).toBe('application/json');
+      expect(request ? [...request.headers.keys()].sort() : []).toEqual([
+        'accept',
+        'authorization',
+      ]);
     });
 
     it('never retries delete on 500, 503 or network failure even with maxRetries', async () => {
