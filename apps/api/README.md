@@ -170,6 +170,7 @@ All workspace and page endpoints require the bearer stub token above. Cross-work
 | GET    | `/v1/workspaces/:workspaceId/pages`                                            | —                                                                           | `200` bare array of `PageDto`                                                   |
 | GET    | `/v1/workspaces/:workspaceId/search?q=<query>`                                 | —                                                                           | `200` `{ "pages": PageDto[] }`                                                  |
 | POST   | `/v1/workspaces/:workspaceId/pages`                                            | `{ "title": string, "parentId"?, "icon"?, "cover"? }` (each string \| null) | `201` `PageDto`                                                                 |
+| POST   | `/v1/workspaces/:workspaceId/pages/:pageId/duplicate`                          | `{ "includeChildren"?: boolean }` (default `true`; may be omitted)          | `201` `PageDto` plus `copiedPageIds` and `skipped`                              |
 | PATCH  | `/v1/pages/:pageId`                                                            | `{ "title"?, "parentId"?, "icon"?, "cover"? }` (at least one)               | `200` `PageDto`                                                                 |
 | DELETE | `/v1/pages/:pageId`                                                            | —                                                                           | `204` empty body; with `?permanent=true` only for a page in the [trash](#trash) |
 | POST   | `/v1/pages/:pageId/trash`                                                      | —                                                                           | `204` empty body                                                                |
@@ -217,42 +218,44 @@ Shapes and semantics:
 
 Errors use the envelope `{ "error": { "code": string, "message": string } }` with `content-type: application/json` and `cache-control: no-store`. When one item of `bulk-rows/update` or `bulk-rows/delete` fails, `error` also has its position as `index`, and for an invalid [formula](#formulas) it has `issues`:
 
-| Code                      | HTTP | Meaning                                                                                                                                                                 |
-| ------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_token`           | 401  | Missing/malformed bearer stub token (`www-authenticate: Bearer`)                                                                                                        |
-| `invalid_workspace_id`    | 400  | Path workspace id or `API_WORKSPACE_IDS` entry is not a UUID                                                                                                            |
-| `invalid_page_id`         | 400  | Path page id is not a UUID                                                                                                                                              |
-| `invalid_data_source_id`  | 400  | Path data source id is not a UUID                                                                                                                                       |
-| `invalid_body`            | 400  | Bad field type, blank/NUL field, non-UUID `parentId`, empty PATCH, invalid `icon`, `cover` or favorites order, invalid update base64/size, or oversize update JSON body |
-| `invalid_json`            | 400  | Empty body, malformed or non-object JSON (`invalid_body` on `properties-order`, column renames, `rows/query`, `rows/count`)                                             |
-| `invalid_query`           | 400  | Invalid `afterSeq`/`limit`/`offset`/`permanent`, row filter or sort, or invalid/missing search `q`                                                                      |
-| `payload_too_large`       | 413  | JSON body exceeds 1 MiB, or updates exceed one reply without `partial=true` (`connection: close`)                                                                       |
-| `method_not_allowed`      | 405  | Wrong method on a matched route (`Allow` header set)                                                                                                                    |
-| `workspace_not_found`     | 404  | Workspace missing or caller is not a member                                                                                                                             |
-| `database_not_found`      | 404  | Database missing or outside the path workspace                                                                                                                          |
-| `page_not_found`          | 404  | Page missing, in the trash, or in a workspace the caller cannot access                                                                                                  |
-| `page_not_in_trash`       | 409  | A manager restores a page, or deletes it for good, that is not in the trash                                                                                             |
-| `invalid_thread_id`       | 400  | Path thread id is not a UUID; also `invalid_comment_id` and `invalid_notification_id`                                                                                   |
-| `mention_not_allowed`     | 400  | A comment mentions somebody who cannot be mentioned on this page                                                                                                        |
-| `thread_not_found`        | 404  | No such thread on the page                                                                                                                                              |
-| `comment_not_found`       | 404  | No such comment in the thread, or only its empty place is left                                                                                                          |
-| `notification_not_found`  | 404  | No such entry in the inbox of the caller, or its page is hidden from them                                                                                               |
-| `thread_resolved`         | 409  | Reply to a resolved thread                                                                                                                                              |
-| `thread_limit_reached`    | 409  | The page has 1,000 threads already                                                                                                                                      |
-| `row_page_not_trashable`  | 409  | The page of a database row cannot be put in the trash                                                                                                                   |
-| `data_source_not_found`   | 404  | Data source missing or outside the path workspace (checked after membership)                                                                                            |
-| `property_not_found`      | 404  | No column with this exact name in the data source                                                                                                                       |
-| `property_name_conflict`  | 409  | Another column of the data source already has this name                                                                                                                 |
-| `property_in_use`         | 409  | A filter, sort, or board of a saved view, a rollup, or a formula uses the column that should be deleted                                                                 |
-| `title_property_required` | 409  | The `title` column cannot be deleted                                                                                                                                    |
-| `manager_required`        | 409  | A manager cannot give up their own `manage` on a page or database, also not by a move                                                                                   |
-| `invalid_parent`          | 400  | `parentId` not found in the target workspace                                                                                                                            |
-| `page_cycle`              | 409  | Self or descendant move cycle                                                                                                                                           |
-| `page_has_children`       | 409  | Non-leaf page delete rejected                                                                                                                                           |
-| `workspace_slug_conflict` | 409  | Slug already exists globally                                                                                                                                            |
-| `user_not_provisioned`    | 403  | Membership user FK failed backstop (rolled back)                                                                                                                        |
-| `user_not_found`          | 404  | User to add as a member has no `users` row                                                                                                                              |
-| `internal_error`          | 500  | Unexpected server or database failure (no internal details serialized)                                                                                                  |
+| Code                          | HTTP | Meaning                                                                                                                                                                 |
+| ----------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_token`               | 401  | Missing/malformed bearer stub token (`www-authenticate: Bearer`)                                                                                                        |
+| `invalid_workspace_id`        | 400  | Path workspace id or `API_WORKSPACE_IDS` entry is not a UUID                                                                                                            |
+| `invalid_page_id`             | 400  | Path page id is not a UUID                                                                                                                                              |
+| `invalid_data_source_id`      | 400  | Path data source id is not a UUID                                                                                                                                       |
+| `invalid_body`                | 400  | Bad field type, blank/NUL field, non-UUID `parentId`, empty PATCH, invalid `icon`, `cover` or favorites order, invalid update base64/size, or oversize update JSON body |
+| `invalid_json`                | 400  | Empty body, malformed or non-object JSON (`invalid_body` on `properties-order`, column renames, `rows/query`, `rows/count`)                                             |
+| `invalid_query`               | 400  | Invalid `afterSeq`/`limit`/`offset`/`permanent`, row filter or sort, or invalid/missing search `q`                                                                      |
+| `payload_too_large`           | 413  | JSON body exceeds 1 MiB, or updates exceed one reply without `partial=true` (`connection: close`)                                                                       |
+| `method_not_allowed`          | 405  | Wrong method on a matched route (`Allow` header set)                                                                                                                    |
+| `workspace_not_found`         | 404  | Workspace missing or caller is not a member                                                                                                                             |
+| `database_not_found`          | 404  | Database missing or outside the path workspace                                                                                                                          |
+| `page_not_found`              | 404  | Page missing, in the trash, or in a workspace the caller cannot access                                                                                                  |
+| `page_not_in_trash`           | 409  | A manager restores a page, or deletes it for good, that is not in the trash                                                                                             |
+| `invalid_thread_id`           | 400  | Path thread id is not a UUID; also `invalid_comment_id` and `invalid_notification_id`                                                                                   |
+| `mention_not_allowed`         | 400  | A comment mentions somebody who cannot be mentioned on this page                                                                                                        |
+| `thread_not_found`            | 404  | No such thread on the page                                                                                                                                              |
+| `comment_not_found`           | 404  | No such comment in the thread, or only its empty place is left                                                                                                          |
+| `notification_not_found`      | 404  | No such entry in the inbox of the caller, or its page is hidden from them                                                                                               |
+| `thread_resolved`             | 409  | Reply to a resolved thread                                                                                                                                              |
+| `thread_limit_reached`        | 409  | The page has 1,000 threads already                                                                                                                                      |
+| `row_page_not_trashable`      | 409  | The page of a database row cannot be put in the trash                                                                                                                   |
+| `data_source_not_found`       | 404  | Data source missing or outside the path workspace (checked after membership)                                                                                            |
+| `property_not_found`          | 404  | No column with this exact name in the data source                                                                                                                       |
+| `property_name_conflict`      | 409  | Another column of the data source already has this name                                                                                                                 |
+| `property_in_use`             | 409  | A filter, sort, or board of a saved view, a rollup, or a formula uses the column that should be deleted                                                                 |
+| `title_property_required`     | 409  | The `title` column cannot be deleted                                                                                                                                    |
+| `manager_required`            | 409  | A manager cannot give up their own `manage` on a page or database, also not by a move                                                                                   |
+| `invalid_parent`              | 400  | `parentId` not found in the target workspace                                                                                                                            |
+| `duplicate_limit_exceeded`    | 400  | More than 500 pages would be created by one page duplicate call; nothing is written                                                                                     |
+| `duplicate_store_unsupported` | 501  | The configured `PageUpdatesStore` lacks atomic `appendAll`; refused before any page row or update is written                                                            |
+| `page_cycle`                  | 409  | Self or descendant move cycle                                                                                                                                           |
+| `page_has_children`           | 409  | Non-leaf page delete rejected                                                                                                                                           |
+| `workspace_slug_conflict`     | 409  | Slug already exists globally                                                                                                                                            |
+| `user_not_provisioned`        | 403  | Membership user FK failed backstop (rolled back)                                                                                                                        |
+| `user_not_found`              | 404  | User to add as a member has no `users` row                                                                                                                              |
+| `internal_error`              | 500  | Unexpected server or database failure (no internal details serialized)                                                                                                  |
 
 ## Workspace members
 
@@ -267,6 +270,40 @@ Any member may list the members of a workspace. A member without restrictions ma
 - **Leftover grants:** grants are not tied to the membership row. If a user was a member before and page or database grants for them still exist, those grants apply again as soon as the user is added. For example, an old `none` still denies, and an old `read` still limits the user to reading.
 - **Postgres:** each request runs in one `withWorkspaceTransaction` on the RLS pool and never uses the admin pool. `notnote_app` has `SELECT` on `users`, but the row-level security policy shows only users who are members of the current workspace. A `SELECT` therefore cannot tell whether a user who is not a member exists. The store inserts the membership with `ON CONFLICT DO NOTHING` and turns a violation of `memberships_user_fk` into `user_not_found`; the transaction is rolled back. After the insert the row in `users` is visible, and the store reads `display_name` in the same transaction.
 - **Store seam:** optional `WorkspacePageStore.listWorkspaceMembers?` and `addWorkspaceMember?`, implemented by both built-in stores. Custom stores without them get `404 workspace_not_found`. The in-memory store has no `users` table. It knows all seeded members, everyone who sent a valid `POST /v1/workspaces`, and the IDs in the option `InMemoryStoreOptions.knownUserIds`. Its `displayName` is the user ID.
+
+## Duplicate a page
+
+`POST /v1/workspaces/:workspaceId/pages/:pageId/duplicate` copies a page, its content, and optionally its subpages into the same place of the tree. The original stays and is never changed.
+
+- **Body:** optional. Omitted (or empty), `{}`, and `{ "includeChildren": true }` all copy children; `{ "includeChildren": false }` copies only the page itself. A non-boolean `includeChildren`, non-object JSON, malformed JSON, or a body above 1 MiB returns `400 invalid_body` and writes nothing; unknown body keys are ignored. Missing/malformed auth returns `401 invalid_token`, non-UUID path parameters return `400 invalid_workspace_id` or `invalid_page_id`, and other methods return `405 method_not_allowed` with `Allow: POST`.
+- **Who may duplicate:** all three must hold:
+  - The caller is a member of `:workspaceId`, otherwise `404 workspace_not_found`, exactly as on `POST .../pages`.
+  - `:pageId` is a live page in that workspace that the caller can read. A missing page, a page in the trash (the trash entry itself or a page hidden inside one), a page outside `:workspaceId`, or a page with effective level `none` for the caller all return the identical `404 page_not_found` response — a page in the trash looks exactly like a missing page. Read uses the same visibility as `GET .../pages` (`read` and `comment` levels pass; `none` fails). Database schemas, row values, and storage files are out of scope and are not copied; every copied page row has `kind: 'page'`.
+  - The caller may add pages where the copy goes — the original's parent — with the exact rules of `POST .../pages` with that `parentId`: `canWriteUnderParent` (`edit` on the parent chain and no `none` ancestor) or `400 invalid_parent` / `403` flat `{ "error": "forbidden" }` on failure; root (`parentId: null`) is open to any member. A refusal has the same status, code, and body as creating a page there.
+- **What is copied:** `title` (the exact same title, no suffix), `icon`, `cover`, and the original's `parentId` on the root copy; every copy is a regular page with `kind: 'page'`. Content is the page's Yjs update sequence copied as opaque bytes. Grants are not copied (the copy inherits access from its new parent chain like a new page from `POST .../pages`), favorites (of any user) and comments are not copied, and neither are database schemas or files in storage. The original's title, appearance, parent, `updated_at`, and `doc_updates` stay unchanged.
+- **Children and skips:** with `includeChildren: true`, children the caller may see in `GET .../pages` are copied in that list order, and so on recursively (`copiedPageIds` is depth-first pre-order starting with the root copy's `id`). A child that the caller cannot read is not copied, its subtree is not followed, and it adds `1` to `skipped`. `skipped` is a number (count only — never IDs or titles of hidden pages); skipped subtrees are counted at their top unreadable child.
+- **Cycles and the 500 limit:** traversal tracks visited source pages, so cycles and repeated links are never followed and a copy never becomes its own child (each new page's parent is either an earlier-created copy or the original's existing parent). If more than **500** pages would be copied in one call (counting the root copy), the call fails with `400 duplicate_limit_exceeded` before any page row or update is written. With `includeChildren: false` only 1 page is copied, so the limit never triggers on the children count.
+- **Result (`201`, `content-type: application/json`, `cache-control: no-store`):** `{ ...PageDto, copiedPageIds, skipped }` — exact `PageDto` fields of the root copy (`id`, `title`, `parentId`, `kind`, `icon`, `cover`), plus `copiedPageIds: string[]` (all created page IDs, root copy first) and `skipped: number`.
+- **Atomicity and content failures:**
+  - All page rows (and in Postgres their `page_ancestors` closure rows) are created in **one transaction** on the RLS `pool` (`withWorkspaceTransaction`, never `adminPool`, workspace row locked `FOR UPDATE` like `createPage`, every page query filtered by `livePageSql` or `isLivePage`). New pages get strictly increasing `created_at` timestamps in plan order so `GET .../pages` (`created_at, id`) shows copied siblings in source order. A failure inserting page rows rolls back the whole batch; the 500 limit, ACL, and trash refusals happen before any insert.
+  - Content is copied after page rows commit, through the server's `PageUpdatesStore` (`replay` with paging on the source page, then `appendAll` on the target page). Both built-in updates stores implement `appendAll` atomically for one page: in Postgres one `withWorkspaceTransaction` per page doing one-row `INSERT INTO doc_updates (workspace_id, page_id, update)` statements with `seq` omitted (never multi-row inserts); in memory entries are staged and pushed together after access and byte checks pass. There is no sequential `append` fallback: a custom `PageUpdatesStore` without `appendAll` is refused with `501 duplicate_store_unsupported` **before `createPageCopies` runs**, so no page row or partial content is ever written for a store that cannot write each page atomically.
+  - If reading or writing content fails for one page — including a failure on the second or a later update after earlier updates of that page's batch already executed inside the transaction — that page's `appendAll` batch rolls back (or staged entries are never pushed in memory), so the page is left with no content at all, it adds `1` to `skipped`, and the rest of the copy still finishes with `201`. Page rows that were already created stay created.
+- **Store seam:** optional `WorkspacePageStore.createPageCopies?(userId, workspaceId, pageId, { includeChildren })` returning `{ copies: [{ sourceId, page }], skippedUnreadable }` (`copies[0]` is the root copy), implemented by both built-in stores; custom `store` fakes without it get `404 page_not_found`. `PageUpdatesStore.appendAll?(userId, workspaceId, pageId, updates: readonly Buffer[])` is optional on the interface so simple test fakes still typecheck, is implemented atomically by both built-in updates stores, and is required by the duplicate route before any page rows are created (`501 duplicate_store_unsupported` otherwise).
+
+Example `201` body when duplicating a page that has one readable child (copied) and one unreadable child (skipped and counted once):
+
+```json
+{
+  "id": "<new-root-id>",
+  "title": "Plan",
+  "parentId": "<original-parent-id>",
+  "kind": "page",
+  "icon": "🚀",
+  "cover": null,
+  "copiedPageIds": ["<new-root-id>", "<new-child-id>"],
+  "skipped": 1
+}
+```
 
 ## Icons and covers
 

@@ -15,6 +15,7 @@ import {
   type MemoryPage,
 } from './in-memory-page-features.js';
 import { parsePageAppearance } from './page-features.js';
+import { childrenByParentOf, planPageCopy } from './page-duplicate.js';
 import {
   canWriteUnderParent,
   effectivePageAccess,
@@ -38,6 +39,8 @@ import {
   type AddWorkspaceMemberResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
+  type DuplicatePageOptions,
+  type PageCopyBatch,
   type PageDto,
   type PageGrantDto,
   type PageKind,
@@ -545,6 +548,107 @@ export function createInMemoryWorkspacePageStore(
       };
       pages.set(id, page);
       return toPageDto(page);
+    },
+
+    async createPageCopies(
+      userId: string,
+      workspaceId: string,
+      pageId: string,
+      input: DuplicatePageOptions,
+    ): Promise<PageCopyBatch> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      if (!isUuid(pageId)) {
+        throw new NotNoteError('invalid_page_id', 'Page ID must be a valid UUID');
+      }
+      const normalizedWorkspaceId = workspaceId.toLowerCase();
+      const rootId = pageId.toLowerCase();
+      requireMembership(userId, normalizedWorkspaceId);
+      const beforeMap = workspaceParentMap(normalizedWorkspaceId);
+      const source = findPage(rootId);
+      if (source === undefined || source.workspaceId !== normalizedWorkspaceId) {
+        throw new NotNoteError('page_not_found', 'Page not found');
+      }
+      const grants = grantsForWorkspace(normalizedWorkspaceId);
+      const uid = userId.toLowerCase();
+      const visible = visiblePageIds(grants, beforeMap, uid);
+      if (!visible.has(rootId)) {
+        throw new NotNoteError('page_not_found', 'Page not found');
+      }
+      const parentId = source.parentId;
+      if (parentId !== null) {
+        if (!beforeMap.has(parentId)) {
+          throw new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
+        }
+        const parentChain = pageChainFromParents(beforeMap, parentId);
+        if (!canWriteUnderParent(grants, parentChain, uid, 'manage')) {
+          throw new NotNoteError('forbidden', 'Forbidden');
+        }
+      }
+
+      const orderedLive = sortByCreatedThenId(
+        [...pages.values()].filter(
+          (page) => page.workspaceId === normalizedWorkspaceId && isLivePage(page),
+        ),
+      );
+      const childrenByParent = childrenByParentOf(
+        orderedLive.map((page) => [page.id, page.parentId] as const),
+      );
+      const { sourcePageIds, skippedUnreadable } = planPageCopy({
+        rootId,
+        includeChildren: input?.includeChildren === true,
+        childrenByParent,
+        visibleIds: visible,
+      });
+
+      // Stage every page first, so a bad or duplicate generated ID writes nothing at all.
+      const baseMs = now().getTime();
+      const newIdBySourceId = new Map<string, string>();
+      const reservedIds = new Set<string>();
+      const staged: { sourceId: string; page: MemoryPage }[] = [];
+      for (const [index, sourceId] of sourcePageIds.entries()) {
+        const from = pages.get(sourceId);
+        if (from === undefined) throw new Error('Copy plan source page is missing');
+        const id = createId().toLowerCase();
+        if (!isUuid(id)) {
+          throw new NotNoteError('invalid_page_id', 'Page ID must be a valid UUID');
+        }
+        if (pages.has(id) || reservedIds.has(id)) {
+          throw new NotNoteError('invalid_body', 'Page ID collision');
+        }
+        reservedIds.add(id);
+        let nextParentId: string | null = null;
+        if (index === 0) {
+          nextParentId = parentId;
+        } else {
+          const mappedParent =
+            from.parentId === null ? undefined : newIdBySourceId.get(from.parentId);
+          if (mappedParent === undefined) throw new Error('Copy plan parent copy is missing');
+          nextParentId = mappedParent;
+        }
+        newIdBySourceId.set(sourceId, id);
+        staged.push({
+          sourceId,
+          page: {
+            id,
+            workspaceId: normalizedWorkspaceId,
+            title: from.title,
+            parentId: nextParentId,
+            kind: 'page',
+            createdAt: new Date(baseMs + index).toISOString(),
+            icon: from.icon,
+            cover: from.cover,
+            trashRootId: null,
+            trashed: null,
+          },
+        });
+      }
+      for (const { page } of staged) pages.set(page.id, page);
+      return {
+        copies: staged.map(({ sourceId, page }) => ({ sourceId, page: toPageDto(page) })),
+        skippedUnreadable,
+      };
     },
 
     async updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto> {

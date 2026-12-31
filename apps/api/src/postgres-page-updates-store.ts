@@ -143,5 +143,28 @@ export function createPostgresPageUpdatesStore(
         },
       );
     },
+
+    async appendAll(userId, workspaceId, pageId, updates): Promise<void> {
+      const ids = assertPageUpdateIds(workspaceId, pageId);
+      for (const update of updates) {
+        if (
+          !Buffer.isBuffer(update) ||
+          update.length < 1 ||
+          update.length > MAX_PAGE_UPDATE_BYTES
+        ) {
+          throw new NotNoteError('invalid_body', INSERT_UPDATE_BASE64_MESSAGE);
+        }
+      }
+      if (updates.length === 0) return;
+      await withWorkspaceTransaction(pool, ids.workspaceId, async (client) => {
+        await assertMemberAndPage(client, ids.workspaceId, userId, ids.pageId);
+        if (shouldEnforcePageGrants(client, options.enforcePageGrants))
+          await assertUpdatesAcl(client, ids, userId, 'append');
+        // One row per INSERT for the statement trigger; one transaction per page for atomicity.
+        for (const update of updates) {
+          await client.query(INSERT_PAGE_UPDATE_SQL, [ids.workspaceId, ids.pageId, update]);
+        }
+      });
+    },
   };
 }

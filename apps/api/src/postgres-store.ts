@@ -17,6 +17,7 @@ import {
   requireManagerKept,
 } from './page-grants.js';
 import { parsePageAppearance } from './page-features.js';
+import { childrenByParentOf, planPageCopy } from './page-duplicate.js';
 import {
   ALL_PAGES_SQL,
   LOCK_WORKSPACE_SQL,
@@ -48,6 +49,8 @@ import {
   type AddWorkspaceMemberResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
+  type DuplicatePageOptions,
+  type PageCopyBatch,
   type PageDto,
   type PageGrantDto,
   type UpdatePageInput,
@@ -93,6 +96,8 @@ export const RESTRICTED_MEMBER_SQL =
 export const CHILD_PAGE_SQL =
   'SELECT id FROM pages WHERE workspace_id = $1 AND parent_id = $2 LIMIT 1';
 export const INSERT_PAGE_SQL = `INSERT INTO pages (workspace_id, id, title, parent_id, kind, icon, cover) VALUES ($1, $2, $3, $4, 'page', $5, $6) RETURNING ${PAGE_COLUMNS_SQL}`;
+// Explicit, strictly increasing created_at values keep source sibling order in list order.
+export const INSERT_DUPLICATED_PAGE_SQL = `INSERT INTO pages (workspace_id, id, title, parent_id, kind, icon, cover, created_at, updated_at) VALUES ($1, $2, $3, $4, 'page', $5, $6, $7, $7) RETURNING ${PAGE_COLUMNS_SQL}`;
 // Without a new title the stored one stays, also when an edit of the row changed it meanwhile.
 export const UPDATE_PAGE_SQL = `UPDATE pages SET title = COALESCE($3::text, title), parent_id = $4, updated_at = now() WHERE workspace_id = $1 AND id = $2 RETURNING ${PAGE_COLUMNS_SQL}`;
 export const UPDATE_PAGE_APPEARANCE_SQL =
@@ -572,6 +577,113 @@ export function createPostgresWorkspacePageStore(
       }
 
       return created;
+    },
+
+    async createPageCopies(
+      userId: string,
+      workspaceId: string,
+      pageId: string,
+      input: DuplicatePageOptions,
+    ): Promise<PageCopyBatch> {
+      const normalizedWorkspaceId = requireUuid(
+        workspaceId,
+        'invalid_workspace_id',
+        'Workspace ID',
+      );
+      const rootId = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      try {
+        return await withWorkspaceTransaction(pool, normalizedWorkspaceId, async (client) => {
+          if (!(await hasMembership(client, normalizedWorkspaceId, userId))) {
+            throw new NotNoteError('workspace_not_found', 'Workspace not found');
+          }
+          const liveRows = await lockAndLoadPages(client, normalizedWorkspaceId);
+          const parentById = parentMapOf(liveRows);
+          const bySourceId = new Map<string, PageRow>();
+          for (const row of liveRows) bySourceId.set(row.id.toLowerCase(), row);
+          const source = bySourceId.get(rootId);
+          if (source === undefined) {
+            throw new NotNoteError('page_not_found', 'Page not found');
+          }
+          const visibleRows = await listVisible(client, normalizedWorkspaceId, userId);
+          const visibleIds = new Set(visibleRows.map((row) => row.id.toLowerCase()));
+          if (!visibleIds.has(rootId)) {
+            throw new NotNoteError('page_not_found', 'Page not found');
+          }
+          const parentId = source.parent_id === null ? null : source.parent_id.toLowerCase();
+          if (parentId !== null) {
+            if (!parentById.has(parentId)) {
+              throw new NotNoteError(
+                'invalid_parent',
+                'Parent page does not belong to this workspace',
+              );
+            }
+            if (shouldEnforcePageGrants(client, options.enforcePageGrants))
+              await assertParent(client, normalizedWorkspaceId, parentId, userId);
+          }
+
+          const childrenByParent = childrenByParentOf(
+            liveRows.map(
+              (row) =>
+                [
+                  row.id.toLowerCase(),
+                  row.parent_id === null ? null : row.parent_id.toLowerCase(),
+                ] as const,
+            ),
+          );
+          const { sourcePageIds, skippedUnreadable } = planPageCopy({
+            rootId,
+            includeChildren: input?.includeChildren === true,
+            childrenByParent,
+            visibleIds,
+          });
+
+          const afterMap = new Map(parentById);
+          const newIdBySourceId = new Map<string, string>();
+          const baseMs = Date.now();
+          const copies: { sourceId: string; page: PageDto }[] = [];
+          for (const [index, sourceId] of sourcePageIds.entries()) {
+            const from = bySourceId.get(sourceId);
+            if (from === undefined) throw new Error('Copy plan source page is missing');
+            const newId = requireUuid(createId(), 'invalid_page_id', 'Page ID');
+            let nextParentId: string | null = null;
+            if (index === 0) {
+              nextParentId = parentId;
+            } else {
+              const mappedParent =
+                from.parent_id === null
+                  ? undefined
+                  : newIdBySourceId.get(from.parent_id.toLowerCase());
+              if (mappedParent === undefined) throw new Error('Copy plan parent copy is missing');
+              nextParentId = mappedParent;
+            }
+            afterMap.set(newId, nextParentId);
+            newIdBySourceId.set(sourceId, newId);
+            const createdAt = new Date(baseMs + index).toISOString();
+            const inserted = await client.query<PageRow>(INSERT_DUPLICATED_PAGE_SQL, [
+              normalizedWorkspaceId,
+              newId,
+              from.title,
+              nextParentId,
+              from.icon,
+              from.cover,
+              createdAt,
+            ]);
+            await insertAncestorsFor(client, normalizedWorkspaceId, newId, afterMap);
+            const row = inserted.rows[0];
+            if (row === undefined) throw new Error('Duplicated page insert returned no row');
+            copies.push({ sourceId, page: toPageDto(row) });
+          }
+          return { copies, skippedUnreadable };
+        });
+      } catch (error) {
+        if (isPgCode(error, '23503')) {
+          throw new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
+        }
+        if (isPgCode(error, '23514')) {
+          throw new NotNoteError('page_cycle', 'Move would create a page cycle');
+        }
+        throw error;
+      }
     },
 
     async updatePage(userId: string, pageId: string, patch: UpdatePageInput): Promise<PageDto> {

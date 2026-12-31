@@ -41,6 +41,11 @@ import { createPostgresWorkspacePageStore } from './postgres-store.js';
 import { parsePageAppearance } from './page-features.js';
 import { assertPageUpdateAccess, isAccessLevel } from './page-grants.js';
 import {
+  assertDuplicateUpdatesStore,
+  copyDuplicatedPageContents,
+  parseDuplicatePageBody,
+} from './page-duplicate.js';
+import {
   isUuid,
   EMPTY_PAGE_PATCH_MESSAGE,
   INVALID_TITLE_MESSAGE,
@@ -49,6 +54,7 @@ import {
   isValidWorkspaceInput,
   type CreatePageInput,
   type CreateWorkspaceInput,
+  type DuplicatePageResult,
   type UpdatePageInput,
   type WorkspacePageStore,
 } from './repository.js';
@@ -82,6 +88,8 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   page_not_found: 404,
   data_source_not_found: 404,
   invalid_parent: 400,
+  duplicate_limit_exceeded: 400,
+  duplicate_store_unsupported: 501,
   page_cycle: 409,
   page_has_children: 409,
   workspace_slug_conflict: 409,
@@ -117,6 +125,7 @@ type RouteShape =
   | 'workspacePages'
   | 'search'
   | 'pageUpdates'
+  | 'pageDuplicate'
   | 'pageBreadcrumbs'
   | 'pageTrash'
   | 'pageRestore'
@@ -320,6 +329,21 @@ function matchRoute(pathname: string): MatchedRoute | null {
         secondParam: pageParam,
         allow: 'GET, POST',
         methods: ['GET', 'POST'],
+      };
+    }
+  }
+  const pageDuplicateMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/duplicate$/.exec(
+    pathname,
+  );
+  if (pageDuplicateMatch !== null) {
+    const [, w, p] = pageDuplicateMatch;
+    if (w !== undefined && p !== undefined) {
+      return {
+        shape: 'pageDuplicate',
+        param: w,
+        secondParam: p,
+        allow: 'POST',
+        methods: ['POST'],
       };
     }
   }
@@ -1204,6 +1228,43 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           seq: appended.seq,
           createdAt: appended.createdAt,
         });
+        return;
+      }
+
+      if (route.shape === 'pageDuplicate') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
+        const body = await readJsonObject(
+          request,
+          undefined,
+          'invalid_body',
+          undefined,
+          'invalid_body',
+          'invalid_body',
+          true,
+        );
+        const input = parseDuplicatePageBody(body);
+        const createPageCopies = store.createPageCopies;
+        if (createPageCopies === undefined) {
+          throw new NotNoteError('page_not_found', 'Page not found');
+        }
+        assertDuplicateUpdatesStore(pageUpdatesStore);
+        const batch = await createPageCopies.call(store, userId, workspaceId, pageId, input);
+        const contentFailed = await copyDuplicatedPageContents(
+          userId,
+          workspaceId,
+          batch.copies,
+          pageUpdatesStore,
+        );
+        const { copies, skippedUnreadable } = batch;
+        const root = copies[0]?.page;
+        if (root === undefined) throw new Error('Duplicate returned no root page');
+        const result: DuplicatePageResult = {
+          ...root,
+          copiedPageIds: copies.map((entry) => entry.page.id),
+          skipped: skippedUnreadable + contentFailed,
+        };
+        sendJson(response, 201, result);
         return;
       }
 
