@@ -116,7 +116,7 @@ The API searches page titles and returns at most 50 pages.
 
 ## Databases
 
-`list`, `create`, `get`, `rename`, `addProperty`, `reorderProperties`, `renameProperty`, `updateProperty` and `deleteProperty`. A database has a data source, and the methods for its properties, rows and views take the `dataSourceId`.
+`list`, `create`, `get`, `rename`, `duplicate`, `addProperty`, `reorderProperties`, `renameProperty`, `updateProperty` and `deleteProperty`. A database has a data source, and the methods for its properties, rows and views take the `dataSourceId`.
 
 ```ts
 const tasks = await client.databases.create(workspace.id, {
@@ -188,6 +188,20 @@ await client.databases.addProperty(workspace.id, customers, {
 - Without `removeFromRows`, the API refuses to remove an option that a row uses, with status `409`.
 - `isKnownProperty(property)` tells whether this version knows the type. After it, a comparison of `property.type` also gives the type of `property.config`. A newer API can have other types; their `config` is `unknown`.
 - `config` is missing in the answers of an older API, and `{}` for a relation, rollup or formula whose stored config is not valid any more.
+
+### Duplicate
+
+`duplicate` copies a database and its properties. With `includeRows: true` (the default on the API) it also copies readable rows and their page content; `false` copies only the schema. It is never retried automatically.
+
+```ts
+const copy = await client.databases.duplicate(workspace.id, tasks.id, {
+  includeRows: false, // true by default: also copies readable rows and their page content
+});
+console.log(copy.id, copy.dataSourceId, copy.title, copy.copiedRows, copy.skipped);
+```
+
+- The answer has `id`, `dataSourceId`, `title`, `properties`, `copiedRows` and `skipped` (rows the caller cannot see). Unknown extra fields are kept.
+- More than 2,000 rows fails with `400 duplicate_limit_exceeded` and writes nothing. If copying row page content fails after the database copy, the API answers `500 duplicate_content_failed` and the duplicate is incomplete.
 
 ## Rows
 
@@ -306,6 +320,42 @@ try {
 - `updateMany` and `deleteMany` take 1 to 50 rows and change all of them or none. More than 50 are refused with `invalid_input` before a request; the client does not split them, because the parts would not be all or none.
 - When one item is the reason of a failure, the error has its `index`, counted from 0.
 - `duplicate` copies the values of a row, not the content of its page.
+
+### CSV export and import
+
+`exportCsv` downloads `GET .../rows.csv` as text. `importCsv` sends CSV text or UTF-8 bytes to `POST .../rows.csv` with `content-type: text/csv; charset=utf-8`.
+
+```ts
+const exported = await client.rows.exportCsv(workspace.id, dataSourceId, {
+  filter: { prop: 'Status', op: 'eq', value: 'Done, today ✓' },
+  sort: { prop: 'Name', order: 'asc' },
+  limit: 1000,
+  offset: 0,
+  escape: false, // sends escape=none; true (default) guards formula prefixes
+});
+console.log(exported.fileName, exported.truncated, exported.csv); // fileName is null when absent
+
+const imported = await client.rows.importCsv(
+  workspace.id,
+  dataSourceId,
+  'Name,Cost\r\nPlan,20\r\n',
+  {
+    atomic: true, // one failed row creates no rows
+    titleColumn: 'Name', // header for titles when no column maps to the title property
+  },
+);
+console.log(
+  imported.created,
+  imported.failed,
+  imported.skippedColumns,
+  imported.failures,
+  imported.warnings,
+);
+```
+
+- `exportCsv` takes `filter` and `sort` in the same shape as `rows.list` and maps them to the server's `filterProp`/`op`/`value`/`sortProp`/`order` query keys. `limit` is 1 to 50,000 (50,000 by default), `offset` is 0 to 1,000,000 (0 by default), and `escape: false` sends `escape=none`. It reads `x-truncated` (`true`/`false`) and the file name from `content-disposition` (`filename*` preferred, then `filename`). It retries transient failures like other reads.
+- `importCsv` accepts a `string` (encoded as UTF-8 with `TextEncoder`) or `Uint8Array`, sends `atomic` and `titleColumn` only when given, and returns `{ created, failed, skippedColumns, failures, warnings }`. `failures` holds at most 100 `{ row, reason }` entries. It is never retried automatically; `atomic: true` with failed rows rejects with `400 invalid_csv_rows`.
+- Both methods check IDs with `invalid_id` before any request and reject wrong response shapes with `invalid_response`; unknown extra response fields are kept.
 
 ## Views
 

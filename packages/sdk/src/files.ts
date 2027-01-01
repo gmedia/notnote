@@ -201,7 +201,7 @@ function isPageFile(value: unknown): value is PageFile {
  * quotes is accepted, and `filename` may be quoted (with `\"`/`\\` escapes) or unquoted. Malformed or
  * non-UTF-8 `filename*` values (and an empty extended value beside a plain one) fall back to `filename`.
  */
-function fileNameOfDisposition(disposition: string | null): string | null {
+export function fileNameOfDisposition(disposition: string | null): string | null {
   if (disposition === null) return null;
   let encoded: string | undefined;
   let plain: string | undefined;

@@ -83,6 +83,38 @@ const VIEW = {
   config: CONFIG,
   position: 0,
 };
+const CSV_IMPORT_RESULT = {
+  created: 1,
+  failed: 0,
+  skippedColumns: [],
+  failures: [],
+  warnings: [],
+};
+const WRONG_CSV_IMPORTS: readonly unknown[] = [
+  null,
+  MARKER,
+  [],
+  {},
+  { ...CSV_IMPORT_RESULT, created: -1 },
+  { ...CSV_IMPORT_RESULT, created: '1' },
+  { ...CSV_IMPORT_RESULT, failed: 1.5 },
+  { ...CSV_IMPORT_RESULT, skippedColumns: [1] },
+  { ...CSV_IMPORT_RESULT, skippedColumns: MARKER },
+  { ...CSV_IMPORT_RESULT, failures: [{ row: 0, reason: MARKER }] },
+  { ...CSV_IMPORT_RESULT, failures: [{ row: 1, reason: 2 }] },
+  { ...CSV_IMPORT_RESULT, warnings: [MARKER, 1] },
+];
+const WRONG_DUPLICATE_DATABASES: readonly unknown[] = [
+  null,
+  MARKER,
+  [],
+  {},
+  { ...DATABASE, copiedRows: 2 },
+  { ...DATABASE, copiedRows: -1, skipped: 0 },
+  { ...DATABASE, copiedRows: 2, skipped: '1' },
+  { ...DATABASE, copiedRows: 2, skipped: 1, properties: PROPERTY },
+  { ...DATABASE, copiedRows: 2, skipped: 1, title: MARKER, id: 1 },
+];
 
 const WRONG_WORKSPACES: readonly unknown[] = [
   null,
@@ -217,11 +249,16 @@ interface MethodCase {
   readonly onlyReads?: true;
   readonly path: string;
   readonly body?: unknown;
+  readonly rawBody?: true;
+  readonly rawResponse?: true;
+  readonly contentType?: string;
   readonly status: number;
   readonly answer?: unknown;
   /** What the method returns, when that is not the answer itself. */
   readonly result?: unknown;
+  readonly response?: () => Response;
   readonly wrong: readonly unknown[];
+  readonly wrongResponses?: readonly (() => Response)[];
   readonly ids: readonly (keyof Ids)[];
   readonly call: (client: NotNoteClient, ids: Ids, options?: SdkReadOptions) => Promise<unknown>;
 }
@@ -593,6 +630,21 @@ const METHODS: readonly MethodCase[] = [
       client.databases.rename(ids.workspaceId, ids.databaseId, 'Tasks', options),
   },
   {
+    name: 'databases.duplicate',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/databases/${DATABASE_ID}/duplicate`,
+    body: { includeRows: false },
+    status: 201,
+    answer: { ...DATABASE, copiedRows: 2, skipped: 1 },
+    wrong: WRONG_DUPLICATE_DATABASES,
+    ids: ['workspaceId', 'databaseId'],
+    call: (client, ids, options) =>
+      client.databases.duplicate(ids.workspaceId, ids.databaseId, {
+        ...options,
+        includeRows: false,
+      }),
+  },
+  {
     name: 'databases.addProperty',
     verb: 'POST',
     path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/properties`,
@@ -750,6 +802,51 @@ const METHODS: readonly MethodCase[] = [
     ids: ['workspaceId', 'dataSourceId'],
     call: (client, ids, options) =>
       client.rows.count(ids.workspaceId, ids.dataSourceId, { filters: CONFIG.filters }, options),
+  },
+  {
+    name: 'rows.exportCsv',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows.csv`,
+    status: 200,
+    rawResponse: true,
+    answer: 'Name\r\nPlan\r\n',
+    result: { csv: 'Name\r\nPlan\r\n', truncated: false, fileName: 'Tasks.csv' },
+    response: () =>
+      new Response('Name\r\nPlan\r\n', {
+        status: 200,
+        headers: {
+          'content-type': 'text/csv; charset=utf-8',
+          'x-truncated': 'false',
+          'content-disposition': 'attachment; filename="Tasks.csv"',
+        },
+      }),
+    wrong: [],
+    wrongResponses: [
+      () => new Response(new Uint8Array([0xff, 0xfe]), { status: 200 }),
+      () => new Response(null, { status: 204 }),
+      () =>
+        new Response('Name\r\n', {
+          status: 200,
+          headers: { 'x-truncated': MARKER },
+        }),
+    ],
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.rows.exportCsv(ids.workspaceId, ids.dataSourceId, options),
+  },
+  {
+    name: 'rows.importCsv',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/data-sources/${SOURCE_ID}/rows.csv`,
+    body: 'Name\r\nPlan\r\n',
+    rawBody: true,
+    contentType: 'text/csv; charset=utf-8',
+    status: 201,
+    answer: CSV_IMPORT_RESULT,
+    wrong: WRONG_CSV_IMPORTS,
+    ids: ['workspaceId', 'dataSourceId'],
+    call: (client, ids, options) =>
+      client.rows.importCsv(ids.workspaceId, ids.dataSourceId, 'Name\r\nPlan\r\n', options),
   },
   {
     name: 'rows.get',
@@ -977,7 +1074,8 @@ function answering(...answers: readonly (() => Response)[]) {
   });
 }
 
-function success({ answer, status }: MethodCase): () => Response {
+function success({ answer, status, response }: MethodCase): () => Response {
+  if (response !== undefined) return response;
   return () => new Response(answer === undefined ? null : JSON.stringify(answer), { status });
 }
 
@@ -1011,9 +1109,13 @@ describe.each(METHODS)('$name', (method) => {
     expect(request?.method).toBe(method.verb);
     expect(request?.url).toBe(`${BASE_URL}${method.path}`);
     const text = await request?.text();
-    expect(text === '' ? undefined : JSON.parse(text ?? '')).toEqual(method.body);
+    if (method.rawBody) {
+      expect(text).toBe(method.body);
+    } else {
+      expect(text === '' ? undefined : JSON.parse(text ?? '')).toEqual(method.body);
+    }
     expect(request?.headers.get('content-type')).toBe(
-      method.body === undefined ? null : 'application/json',
+      method.contentType ?? (method.body === undefined ? null : 'application/json'),
     );
   });
 
@@ -1027,10 +1129,23 @@ describe.each(METHODS)('$name', (method) => {
       expect(error.message).not.toContain(MARKER);
       expect('cause' in error).toBe(false);
     }
+    for (const wrongResponse of method.wrongResponses ?? []) {
+      const fetchImpl = answering(wrongResponse);
+      const error = await errorOf(method.call(clientWith(fetchImpl), IDS));
+
+      expect(error.code).toBe('invalid_response');
+      expect(error.message).toContain(method.name);
+      expect(error.message).not.toContain(MARKER);
+      expect('cause' in error).toBe(false);
+    }
   });
 
   it('refuses a body that is not JSON without quoting it', async () => {
-    const fetchImpl = answering(() => new Response(MARKER));
+    const fetchImpl = answering(
+      method.rawResponse
+        ? () => new Response(new Uint8Array([0xff, 0xfe]), { status: 200 })
+        : () => new Response(MARKER),
+    );
     const error = await errorOf(method.call(clientWith(fetchImpl), IDS));
 
     expect(error.code).toBe('invalid_response');
@@ -1198,7 +1313,7 @@ describe('details of typed methods', () => {
     expect(error.code).toBe('invalid_response');
   });
 
-  it('calls client.request for every method but members.add, which needs the status', async () => {
+  it('calls client.request for every JSON method but members.add and rows.exportCsv, which need the status or raw bytes', async () => {
     const direct: string[] = [];
     for (const method of METHODS) {
       const fetchImpl = answering(success(method));
@@ -1211,7 +1326,7 @@ describe('details of typed methods', () => {
         direct.push(method.name);
       }
     }
-    expect(direct).toEqual(['members.add']);
+    expect(direct).toEqual(['members.add', 'rows.exportCsv']);
   });
 });
 
@@ -1292,7 +1407,11 @@ describe('routes of typed methods', () => {
       .split('/^')
       .slice(1)
       .flatMap((part) => {
-        const path = part.split('$/')[0]?.replaceAll('\\/', '/').replaceAll('([^/]+)', ':id');
+        const path = part
+          .split('$/')[0]
+          ?.replaceAll('\\/', '/')
+          .replaceAll('\\.', '.')
+          .replaceAll('([^/]+)', ':id');
         const methods = part.split('methods: [')[1]?.split(']')[0]?.split(',') ?? [];
         // `bulk-rows/(update|delete)` stands for two paths.
         const [start = '', choices = '', end = ''] = path?.split(/[()]/) ?? [];

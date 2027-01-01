@@ -62,6 +62,8 @@ export type {
   DatabaseList,
   DatabasePropertyList,
   DatabasesApi,
+  DuplicateDatabaseOptions,
+  DuplicateDatabaseResult,
 } from './databases.js';
 export type { FavoriteList, FavoritesApi } from './favorites.js';
 export type { DownloadedFile, FilesApi, PageFile, UploadFileInput } from './files.js';
@@ -150,7 +152,19 @@ export type {
   RowValues,
   WritableRowValue,
 } from './row-values.js';
-export type { DatabaseRow, RowCount, RowList, RowsApi, RowsPage, RowUpdate } from './rows.js';
+export type {
+  CsvExportResult,
+  CsvImportFailure,
+  CsvImportResult,
+  DatabaseRow,
+  ExportCsvOptions,
+  ImportCsvOptions,
+  RowCount,
+  RowList,
+  RowsApi,
+  RowsPage,
+  RowUpdate,
+} from './rows.js';
 export type { SearchApi, SearchResult } from './search.js';
 export type { DatabaseView, DatabaseViewList, ViewInput, ViewsApi } from './views.js';
 export type { CreateWorkspaceInput, Workspace, WorkspacesApi } from './workspaces.js';
@@ -422,7 +436,7 @@ export function createClient(options: SdkOptions): NotNoteClient {
     favorites: createFavoritesApi(send),
     search: createSearchApi(send),
     databases: createDatabasesApi(send),
-    rows: createRowsApi(send),
+    rows: createRowsApi(send, exchange),
     views: createViewsApi(send),
     comments: createCommentsApi(send),
     inbox: createInboxApi(send),

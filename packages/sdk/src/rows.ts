@@ -2,15 +2,19 @@ import { NotNoteError } from '@notnote/shared';
 import {
   checkedId,
   dataSourcePath,
+  invalidResponse,
   isEmpty,
   isListOf,
   isRecord,
   read,
   write,
+  writeBytes,
+  type ExchangeRequest,
   type SdkReadOptions,
   type SdkWriteOptions,
   type SendRequest,
 } from './api-call.js';
+import { fileNameOfDisposition } from './files.js';
 import {
   pageParams,
   rowCountBody,
@@ -19,10 +23,12 @@ import {
   rowsPageParams,
   rowsParams,
   type RowCountQuery,
+  type RowFilter,
   type RowsConfigPageQuery,
   type RowsConfigQuery,
   type RowsPageQuery,
   type RowsQuery,
+  type RowSort,
 } from './row-query.js';
 import {
   isAnsweredValue,
@@ -33,6 +39,8 @@ import {
 
 const LARGEST_PAGE = 200;
 const MOST_CHANGED_ROWS = 50;
+const MAX_EXPORT_ROWS = 50_000;
+const MAX_EXPORT_OFFSET = 1_000_000;
 
 export interface RowUpdate {
   readonly rowId: string;
@@ -58,6 +66,44 @@ export interface RowsPage extends RowList {
 
 export interface RowCount {
   readonly count: number;
+}
+
+export interface ExportCsvOptions extends SdkReadOptions {
+  readonly filter?: RowFilter | undefined;
+  readonly sort?: RowSort | undefined;
+  /** From 1 to 50,000. 50,000 by default. */
+  readonly limit?: number | undefined;
+  /** From 0 to 1,000,000. 0 by default. */
+  readonly offset?: number | undefined;
+  /** `true` by default. `false` sends `escape=none`, so formula prefixes stay unguarded. */
+  readonly escape?: boolean | undefined;
+}
+
+export interface CsvExportResult {
+  readonly csv: string;
+  readonly truncated: boolean;
+  readonly fileName: string | null;
+}
+
+export interface ImportCsvOptions extends SdkWriteOptions {
+  /** `false` by default on the API. With `true`, one failed row creates no rows. */
+  readonly atomic?: boolean | undefined;
+  /** Header of the CSV column to use for titles when no column maps to the title property. */
+  readonly titleColumn?: string | undefined;
+}
+
+export interface CsvImportFailure {
+  /** Data row number, starting at 1 below the header row. */
+  readonly row: number;
+  readonly reason: string;
+}
+
+export interface CsvImportResult {
+  readonly created: number;
+  readonly failed: number;
+  readonly skippedColumns: readonly string[];
+  readonly failures: readonly CsvImportFailure[];
+  readonly warnings: readonly string[];
 }
 
 export interface RowsApi {
@@ -106,6 +152,25 @@ export interface RowsApi {
     query?: RowCountQuery,
     options?: SdkReadOptions,
   ) => Promise<RowCount>;
+  /**
+   * Downloads the data source as CSV from `GET .../rows.csv`, with its `x-truncated` flag and the
+   * file name from `content-disposition`. Retries transient failures like other reads.
+   */
+  readonly exportCsv: (
+    workspaceId: string,
+    dataSourceId: string,
+    options?: ExportCsvOptions,
+  ) => Promise<CsvExportResult>;
+  /**
+   * Imports CSV rows with `POST .../rows.csv` and a `text/csv; charset=utf-8` body. A string is
+   * encoded as UTF-8. Never repeated automatically.
+   */
+  readonly importCsv: (
+    workspaceId: string,
+    dataSourceId: string,
+    csv: string | Uint8Array,
+    options?: ImportCsvOptions,
+  ) => Promise<CsvImportResult>;
   readonly get: (
     workspaceId: string,
     dataSourceId: string,
@@ -165,7 +230,7 @@ export interface RowsApi {
   ) => Promise<DatabaseRow>;
 }
 
-export function createRowsApi(send: SendRequest): RowsApi {
+export function createRowsApi(send: SendRequest, exchange: ExchangeRequest): RowsApi {
   return {
     async list(workspaceId, dataSourceId, query, options) {
       return read(
@@ -225,6 +290,66 @@ export function createRowsApi(send: SendRequest): RowsApi {
           accepts: isRowCount,
         },
         options,
+      );
+    },
+    async exportCsv(workspaceId, dataSourceId, options = {}) {
+      if (typeof options !== 'object' || options === null) {
+        throw new NotNoteError('invalid_input', 'options must be an object');
+      }
+      const { signal = null, timeoutMs, maxRetries } = options;
+      const answer = await exchange(`${rowsPath(workspaceId, dataSourceId)}.csv`, {
+        method: 'GET',
+        responseType: 'bytes',
+        query: exportCsvParams(options),
+        signal,
+        timeoutMs,
+        maxRetries,
+      });
+      if (answer.status !== 200 || !(answer.value instanceof Uint8Array)) {
+        throw invalidResponse('rows.exportCsv');
+      }
+      const headers = answer.headers;
+      const rawTruncated = headers?.get('x-truncated') ?? null;
+      if (rawTruncated !== null && rawTruncated !== 'true' && rawTruncated !== 'false') {
+        throw invalidResponse('rows.exportCsv');
+      }
+      return {
+        csv: decodeCsv(answer.value, 'rows.exportCsv'),
+        truncated: rawTruncated === 'true',
+        fileName: fileNameOfDisposition(headers?.get('content-disposition') ?? null),
+      };
+    },
+    async importCsv(workspaceId, dataSourceId, csv, options = {}) {
+      if (typeof options !== 'object' || options === null) {
+        throw new NotNoteError('invalid_input', 'options must be an object');
+      }
+      const { atomic, titleColumn, signal, timeoutMs } = options;
+      if (atomic !== undefined && typeof atomic !== 'boolean') {
+        throw new NotNoteError('invalid_input', 'atomic must be a boolean');
+      }
+      if (titleColumn !== undefined && typeof titleColumn !== 'string') {
+        throw new NotNoteError('invalid_input', 'titleColumn must be a string');
+      }
+      if (typeof csv !== 'string' && !(csv instanceof Uint8Array)) {
+        throw new NotNoteError('invalid_input', 'csv must be a string or Uint8Array');
+      }
+      const path = `${rowsPath(workspaceId, dataSourceId)}.csv`;
+      const body = typeof csv === 'string' ? new TextEncoder().encode(csv) : csv;
+      const query: Record<string, string> = {
+        ...(atomic !== undefined && { atomic: String(atomic) }),
+        ...(titleColumn !== undefined && { titleColumn }),
+      };
+      return writeBytes(
+        send,
+        {
+          name: 'rows.importCsv',
+          path,
+          body,
+          headers: { 'content-type': 'text/csv; charset=utf-8' },
+          ...(Object.keys(query).length > 0 && { query }),
+          accepts: isCsvImportResult,
+        },
+        { signal, timeoutMs },
       );
     },
     async get(workspaceId, dataSourceId, rowId, options) {
@@ -438,4 +563,71 @@ export function isRowsPage(value: unknown): value is RowsPage {
 
 export function isRowCount(value: unknown): value is RowCount {
   return isRecord(value) && Number.isSafeInteger(value['count']) && Number(value['count']) >= 0;
+}
+
+function exportCsvParams(options: ExportCsvOptions): Readonly<Record<string, string>> {
+  const { filter, sort, limit, offset, escape } = options;
+  if (escape !== undefined && typeof escape !== 'boolean') {
+    throw new NotNoteError('invalid_query', 'escape must be a boolean');
+  }
+  if (
+    limit !== undefined &&
+    (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_EXPORT_ROWS)
+  ) {
+    throw new NotNoteError(
+      'invalid_query',
+      `limit must be a whole number from 1 to ${MAX_EXPORT_ROWS}`,
+    );
+  }
+  if (
+    offset !== undefined &&
+    (!Number.isSafeInteger(offset) || offset < 0 || offset > MAX_EXPORT_OFFSET)
+  ) {
+    throw new NotNoteError(
+      'invalid_query',
+      `offset must be a whole number from 0 to ${MAX_EXPORT_OFFSET}`,
+    );
+  }
+  return {
+    ...rowsParams({ filter, sort }),
+    ...(limit !== undefined && { limit: String(limit) }),
+    ...(offset !== undefined && { offset: String(offset) }),
+    ...(escape === false && { escape: 'none' }),
+  };
+}
+
+function decodeCsv(bytes: Uint8Array, name: string): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw invalidResponse(name);
+  }
+}
+
+function isCsvImportFailure(value: unknown): value is CsvImportFailure {
+  return (
+    isRecord(value) &&
+    Number.isSafeInteger(value['row']) &&
+    Number(value['row']) >= 1 &&
+    typeof value['reason'] === 'string'
+  );
+}
+
+function isCsvImportResult(value: unknown): value is CsvImportResult {
+  return (
+    isRecord(value) &&
+    isNonNegativeInteger(value['created']) &&
+    isNonNegativeInteger(value['failed']) &&
+    isListOf(value['skippedColumns'], isText) &&
+    isListOf(value['failures'], isCsvImportFailure) &&
+    isListOf(value['warnings'], isText)
+  );
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === 'string';
 }

@@ -1,3 +1,4 @@
+import { NotNoteError } from '@notnote/shared';
 import {
   checkedId,
   dataSourcePath,
@@ -40,6 +41,17 @@ export interface CreateDatabaseInput {
   readonly properties: readonly DatabasePropertyInput[];
 }
 
+export interface DuplicateDatabaseOptions extends SdkWriteOptions {
+  /** Also copy readable rows and their page content. `true` by default on the API. */
+  readonly includeRows?: boolean | undefined;
+}
+
+export interface DuplicateDatabaseResult extends Database {
+  readonly copiedRows: number;
+  /** Rows not copied because the caller may not see them. */
+  readonly skipped: number;
+}
+
 export interface DatabasesApi {
   readonly list: (workspaceId: string, options?: SdkReadOptions) => Promise<DatabaseList>;
   readonly create: (
@@ -58,6 +70,15 @@ export interface DatabasesApi {
     title: string,
     options?: SdkWriteOptions,
   ) => Promise<Database>;
+  /**
+   * Copies the database with its properties and, unless `includeRows` is `false`, its readable rows
+   * and their page content. Never repeated automatically.
+   */
+  readonly duplicate: (
+    workspaceId: string,
+    databaseId: string,
+    options?: DuplicateDatabaseOptions,
+  ) => Promise<DuplicateDatabaseResult>;
   readonly addProperty: (
     workspaceId: string,
     dataSourceId: string,
@@ -143,6 +164,27 @@ export function createDatabasesApi(send: SendRequest): DatabasesApi {
           accepts: isDatabase,
         },
         options,
+      );
+    },
+    async duplicate(workspaceId, databaseId, options) {
+      if (options !== undefined && (typeof options !== 'object' || options === null)) {
+        throw new NotNoteError('invalid_input', 'options must be an object');
+      }
+      const { includeRows, signal, timeoutMs } = options ?? {};
+      if (includeRows !== undefined && typeof includeRows !== 'boolean') {
+        throw new NotNoteError('invalid_input', 'includeRows must be a boolean');
+      }
+      const path = `${databasesPath(workspaceId)}/${checkedId('databaseId', databaseId)}/duplicate`;
+      return write(
+        send,
+        {
+          name: 'databases.duplicate',
+          method: 'POST',
+          path,
+          json: includeRows === undefined ? {} : { includeRows },
+          accepts: isDuplicateDatabaseResult,
+        },
+        { signal, timeoutMs },
       );
     },
     async addProperty(workspaceId, dataSourceId, { name, type, config }, options) {
@@ -236,4 +278,17 @@ function isDatabase(value: unknown): value is Database {
 
 function isDatabaseList(value: unknown): value is DatabaseList {
   return isRecord(value) && isListOf(value['databases'], isDatabase);
+}
+
+function isDuplicateDatabaseResult(value: unknown): value is DuplicateDatabaseResult {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const copiedRows = value['copiedRows'];
+  const skipped = value['skipped'];
+  return isDatabase(value) && isNonNegativeInteger(copiedRows) && isNonNegativeInteger(skipped);
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
