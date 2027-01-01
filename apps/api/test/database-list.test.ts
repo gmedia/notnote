@@ -344,7 +344,7 @@ it('returns clean 404 data_source_not_found when listDatabases is undefined and 
 it('assembles Postgres lists in one tx with exact SQL, default DS, type filter and numeric sort', async () => {
   const [ws, dbA, dbB, dsA1, dsB1, dsB2] = [uuid(), uuid(), uuid(), uuid(), uuid(), uuid()];
   const Q1 =
-    'SELECT id, title, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $2) AS access_level FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
+    'SELECT id, title, parent_page_id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $2) AS access_level FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
   const Q2 =
     'SELECT id, database_id FROM data_sources WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
   const Q3 =

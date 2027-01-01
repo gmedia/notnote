@@ -64,6 +64,7 @@ test('page features over Postgres RLS', { timeout: 300_000 }, async (t) => {
     '0004',
     '0005',
     '0006',
+    '0007',
   ]);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

@@ -25,6 +25,8 @@ export interface Database {
   readonly dataSourceId: string;
   readonly title: string;
   readonly properties: readonly DatabaseProperty[];
+  /** The page that holds the database, only while it is live and the caller may read it. */
+  readonly parentId?: string;
 }
 
 export interface DatabaseList {
@@ -39,6 +41,8 @@ export interface CreateDatabaseInput {
   readonly title: string;
   /** From 1 to 30 properties, exactly one of them with the type `title`. */
   readonly properties: readonly DatabasePropertyInput[];
+  /** The page that holds the database. Without it, or with `null`, the database is at the root. */
+  readonly parentId?: string | null | undefined;
 }
 
 export interface DuplicateDatabaseOptions extends SdkWriteOptions {
@@ -129,14 +133,14 @@ export function createDatabasesApi(send: SendRequest): DatabasesApi {
         options,
       );
     },
-    async create(workspaceId, { title, properties }, options) {
+    async create(workspaceId, { title, properties, parentId }, options) {
       return write(
         send,
         {
           name: 'databases.create',
           method: 'POST',
           path: databasesPath(workspaceId),
-          json: { title, properties },
+          json: { title, properties, ...(parentId === undefined ? {} : { parentId }) },
           accepts: isDatabase,
         },
         options,
@@ -272,6 +276,7 @@ function isDatabase(value: unknown): value is Database {
     typeof value['id'] === 'string' &&
     typeof value['dataSourceId'] === 'string' &&
     typeof value['title'] === 'string' &&
+    (value['parentId'] === undefined || typeof value['parentId'] === 'string') &&
     isDatabasePropertyList(value)
   );
 }

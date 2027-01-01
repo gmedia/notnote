@@ -145,7 +145,12 @@ export type CreateDatabasePropertyInput = {
   type: DatabasePropertyType;
   config?: DatabasePropertyConfigDto;
 };
-export type CreateDatabaseInput = { title: string; properties: CreateDatabasePropertyInput[] };
+export type CreateDatabaseInput = {
+  title: string;
+  properties: CreateDatabasePropertyInput[];
+  /** The live page that holds the database. Omitted for a database at the workspace root. */
+  parentId?: string;
+};
 export type DatabasePropertyDto = {
   name: string;
   type: DatabasePropertyType;
@@ -158,6 +163,8 @@ export type CreatedDatabaseDto = {
   dataSourceId: string;
   title: string;
   properties: DatabasePropertyDto[];
+  /** The page that holds the database, only while it is live and the caller may read it. */
+  readonly parentId?: string;
 };
 export type DatabaseRowDto = { id: string; pageId: string; values: RowValues };
 export type DuplicateDatabaseOptions = { readonly includeRows: boolean };
@@ -933,7 +940,14 @@ export function validateCreateDatabaseInput(input: unknown): CreateDatabaseInput
   }
   if (properties.filter((p) => p.type === 'title').length !== 1)
     return bad('invalid_body', 'Need 1 title prop');
-  return { title, properties };
+  const rawParent = input['parentId'];
+  if (rawParent !== undefined && rawParent !== null && !isUuid(rawParent))
+    return bad('invalid_body', 'parentId must be a UUID or null');
+  return {
+    title,
+    properties,
+    ...(rawParent === undefined || rawParent === null ? {} : { parentId: rawParent.toLowerCase() }),
+  };
 }
 
 export function validateRenameDatabaseTitle(body: unknown): string {

@@ -146,6 +146,7 @@ await client.databases.deleteProperty(workspace.id, tasks.dataSourceId, 'Notes /
 ```
 
 - Pass property names as they are; the client encodes them for the path. A property with the name `.` or `..` cannot be renamed, changed or deleted this way, because URLs drop these segments.
+- `create` accepts an optional `parentId` (a live page the caller may edit) to place the database inside a page; without it, or with `null`, the database is at the workspace root. A database answer has `parentId` only while that page is live and readable by the caller, and never a `null` placeholder. `duplicate` copies `parentId` only while the caller may still read the page; otherwise the copy is at the root.
 - `deleteProperty` also deletes the value in every row, and the values cannot be restored. The API refuses it with status `409` for the title and for a property that a saved view, a rollup or a formula uses.
 
 `DATABASE_PROPERTY_TYPES` lists all property types.
