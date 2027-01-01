@@ -66,6 +66,7 @@ import {
   rowIdsToLink,
   rowTimesSql,
   toListRowsResult,
+  visibleTargetSql,
   withLayoutJson,
   withRowTimes,
 } from './database-rows.js';
@@ -178,8 +179,7 @@ export const COUNT_DATA_SOURCE_ROWS_SQL =
   'SELECT count(*)::int AS count FROM rows WHERE workspace_id = $1 AND data_source_id = $2';
 export const DATA_SOURCE_PROPERTY_IDS_SQL =
   'SELECT id, name FROM properties WHERE workspace_id = $1 AND data_source_id = $2';
-export const DUPLICATE_LINKS_SQL =
-  'SELECT property_id, source_row_id, target_row_id, position FROM relations WHERE workspace_id = $1 AND property_id = ANY($2::uuid[]) AND source_row_id = ANY($3::uuid[]) ORDER BY source_row_id ASC, position ASC, id ASC';
+export const DUPLICATE_LINKS_SQL = `SELECT l.property_id, l.source_row_id, l.target_row_id, l.position FROM relations l JOIN rows r ON r.workspace_id = $1 AND r.id = l.target_row_id WHERE l.workspace_id = $1 AND l.property_id = ANY($2::uuid[]) AND l.source_row_id = ANY($3::uuid[])${visibleTargetSql('$4')} ORDER BY l.source_row_id ASC, l.position ASC, l.id ASC`;
 export const UPDATE_DATABASE_TITLE_SQL =
   'UPDATE databases SET title = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2';
 export const DATABASE_DATA_SOURCES_SQL =
@@ -291,6 +291,7 @@ type DbRow = {
   source_row_id?: unknown;
   target_row_id?: unknown;
   count?: unknown;
+  values_text?: unknown;
 };
 type RowWithChain = DbRow & {
   page_chain: readonly ChainGrantRow[];
@@ -663,9 +664,10 @@ export function createPostgresDatabaseRowsStore(
     [ws, ds]: readonly [ws: string, ds: string],
     types: ReadonlyMap<string, string>,
     { values, pageTitle }: ValidatedRowValues,
+    rawValues?: string,
   ): Promise<DatabaseRowDto> {
     const page = await client.query<DbRow>(INSERT_ROW_PAGE_SQL, [ws, pageTitle]);
-    const params = [ws, ds, oneId(page.rows), JSON.stringify(values)];
+    const params = [ws, ds, oneId(page.rows), rawValues ?? JSON.stringify(values)];
     const sql = returningTimes(INSERT_DATABASE_ROW_SQL, types);
     return toRowDto((await client.query<DbRow>(sql, params)).rows[0], types);
   }
@@ -1082,6 +1084,7 @@ export function createPostgresDatabaseRowsStore(
           sourcePageId: string;
           values: RowValues;
           pageTitle: string;
+          rawValues: string;
         }[] = [];
         let skipped = 0;
         if (includeRows) {
@@ -1097,13 +1100,22 @@ export function createPostgresDatabaseRowsStore(
               source.dataSourceId,
               { page: { limit: MAX_DUPLICATE_DATABASE_ROWS, offset: 0 } },
               userId,
+              ', r.values::text AS values_text',
             );
             const found = (await client.query<DbRow>(compiled.sql, [...compiled.params])).rows;
             for (const foundRow of found) {
               const sourceId = String(foundRow.id).toLowerCase();
               const sourcePageId = String(foundRow.page_id).toLowerCase();
               const { values, pageTitle } = validateRowValues(foundRow.values, sourceTypes);
-              copied.push({ sourceId, sourcePageId, values, pageTitle });
+              if (typeof foundRow.values_text !== 'string')
+                throw new Error('Expected raw row values');
+              copied.push({
+                sourceId,
+                sourcePageId,
+                values,
+                pageTitle,
+                rawValues: foundRow.values_text,
+              });
             }
             skipped = total - copied.length;
           }
@@ -1145,6 +1157,7 @@ export function createPostgresDatabaseRowsStore(
               ws,
               relationIds,
               copied.map((item) => item.sourceId),
+              userId,
             ])
           ).rows;
         }
@@ -1152,10 +1165,13 @@ export function createPostgresDatabaseRowsStore(
         const rowIdBySource = new Map<string, string>();
         const pageCopies: DuplicateDatabaseRowCopy[] = [];
         for (const item of copied) {
-          const created = await insertRow(client, [ws, dataSourceId], newTypes, {
-            values: item.values,
-            pageTitle: item.pageTitle,
-          });
+          const created = await insertRow(
+            client,
+            [ws, dataSourceId],
+            newTypes,
+            { values: item.values, pageTitle: item.pageTitle },
+            item.rawValues,
+          );
           rowIdBySource.set(item.sourceId, created.id);
           pageCopies.push({ sourcePageId: item.sourcePageId, pageId: created.pageId });
         }

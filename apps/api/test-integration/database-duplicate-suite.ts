@@ -502,6 +502,112 @@ export async function duplicateDatabaseSuite(t: TestContext): Promise<void> {
       assert.equal(sourceLinks.rows.length, 1);
     });
 
+    await t.test('does not copy links to target rows hidden from the caller', async () => {
+      const target = await made('owner', dbPath, {
+        title: 'HiddenTargets',
+        properties: [{ name: 'Name', type: 'title' }],
+      });
+      const targetDs = String(target['dataSourceId']);
+      const shown = await made('owner', dsPath(targetDs) + '/rows', { values: { Name: 'shown' } });
+      const pageHidden = await made('owner', dsPath(targetDs) + '/rows', {
+        values: { Name: 'page-hidden' },
+      });
+      const trashed = await made('owner', dsPath(targetDs) + '/rows', {
+        values: { Name: 'trashed' },
+      });
+      const source = await made('owner', dbPath, {
+        title: 'HiddenLinks',
+        properties: [
+          { name: 'Name', type: 'title' },
+          { name: 'Ref', type: 'relation', config: { dataSourceId: targetDs } },
+        ],
+      });
+      const sourceDs = String(source['dataSourceId']);
+      const sourceRow = await made('owner', dsPath(sourceDs) + '/rows', {
+        values: { Name: 'row', Ref: [shown['id'], pageHidden['id'], trashed['id']] },
+      });
+      await adminPool.query(
+        "INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, 'none')",
+        [ws, String(pageHidden['pageId']), uid.guest],
+      );
+      await adminPool.query(
+        'UPDATE pages SET trash_root_id = id, trashed_at = now(), trashed_by = $2 WHERE id = $1',
+        [String(trashed['pageId']), uid.owner],
+      );
+      const reply = await call('guest', 'POST', dupPath(String(source['id'])));
+      assert.equal(reply.status, 201, reply.text);
+      const copy = reply.json as Record<string, unknown>;
+      const listed = await ok('guest', 'GET', dsPath(String(copy['dataSourceId'])) + '/rows');
+      const copiedRows = (
+        listed.json as { rows: { id: string; values: Record<string, unknown> }[] }
+      ).rows;
+      assert.equal(copiedRows.length, 1);
+      const copied = copiedRows[0];
+      assert.ok(copied !== undefined);
+      assert.deepEqual(copied.values['Ref'], {
+        items: [{ rowId: shown['id'], title: 'shown' }],
+        hiddenCount: 0,
+      });
+      const copiedLinks = await adminPool.query(
+        'SELECT target_row_id FROM relations WHERE workspace_id = $1 AND source_row_id = $2 ORDER BY position ASC',
+        [ws, copied.id],
+      );
+      assert.deepEqual(
+        copiedLinks.rows.map((r) => String(r.target_row_id)),
+        [String(shown['id'])],
+      );
+      const sourceLinks = await adminPool.query(
+        'SELECT target_row_id FROM relations WHERE workspace_id = $1 AND source_row_id = $2 ORDER BY position ASC',
+        [ws, String(sourceRow['id'])],
+      );
+      assert.equal(sourceLinks.rows.length, 3);
+    });
+
+    await t.test('copies high-precision JSONB numbers without rounding', async () => {
+      const db = await made('owner', dbPath, {
+        title: 'Precise',
+        properties: [
+          { name: 'Name', type: 'title' },
+          { name: 'Amount', type: 'number' },
+        ],
+      });
+      const dbId = String(db['id']);
+      const ds = String(db['dataSourceId']);
+      const row = await made('owner', dsPath(ds) + '/rows', {
+        values: { Name: 'precise', Amount: 1 },
+      });
+      const raw = '{"Name":"precise","Amount":123456789012345678901234567890.5}';
+      await adminPool.query('UPDATE rows SET values = $2::jsonb WHERE id = $1', [
+        String(row['id']),
+        raw,
+      ]);
+      const sourceRaw = String(
+        (
+          await adminPool.query('SELECT values::text AS raw FROM rows WHERE id = $1', [
+            String(row['id']),
+          ])
+        ).rows[0]?.raw,
+      );
+      assert.ok(sourceRaw.includes('123456789012345678901234567890.5'));
+      const reply = await call('owner', 'POST', dupPath(dbId));
+      assert.equal(reply.status, 201, reply.text);
+      const copy = reply.json as Record<string, unknown>;
+      assert.equal(copy['copiedRows'], 1);
+      const copied = await adminPool.query(
+        'SELECT values::text AS raw FROM rows WHERE data_source_id = $1',
+        [String(copy['dataSourceId'])],
+      );
+      assert.equal(copied.rows.length, 1);
+      assert.equal(copied.rows[0]?.raw, sourceRaw);
+      assert.ok(String(copied.rows[0]?.raw).includes('123456789012345678901234567890.5'));
+      assert.equal(String(copied.rows[0]?.raw).includes('1.2345678901234568e+29'), false);
+      const sourceAfter = await adminPool.query(
+        'SELECT values::text AS raw FROM rows WHERE id = $1',
+        [String(row['id'])],
+      );
+      assert.equal(sourceAfter.rows[0]?.raw, sourceRaw);
+    });
+
     await t.test('concurrent duplicates and row edits finish without deadlocks', async () => {
       const db = await made('owner', dbPath, {
         title: 'Concurrent',

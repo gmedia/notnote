@@ -2369,9 +2369,11 @@ export function buildViewRowsSql(
   dsId: string,
   query: ValidatedViewRowsQuery,
   readerId: string | null,
+  extraColumns = '',
 ): CompiledListRowsSql {
   const target = [wsId, dsId, readerId] as const;
-  const columns = 'r.id, r.page_id, r.values' + (query.times ? ', ' + rowTimesSql('r') : '');
+  const columns =
+    'r.id, r.page_id, r.values' + (query.times ? ', ' + rowTimesSql('r') : '') + extraColumns;
   return selectRowsSql(columns, target, query.filters, (bind) => {
     const order = [...query.sorts.map((sort) => sortFragment(sort, bind)), 'r.id ASC'].join(', ');
     return ' ORDER BY ' + order + limitSql(query.page, bind);
@@ -2394,6 +2396,7 @@ export function buildListRowsSql(
   dsId: string,
   { filter, sort, page, times }: ValidatedListRowsQuery,
   readerId: string | null,
+  extraColumns = '',
 ): CompiledListRowsSql {
   const query: ValidatedViewRowsQuery = {
     filters: filter === undefined ? [] : [filter],
@@ -2401,5 +2404,5 @@ export function buildListRowsSql(
     ...(page === undefined ? {} : { page }),
     ...(times === undefined ? {} : { times }),
   };
-  return buildViewRowsSql(wsId, dsId, query, readerId);
+  return buildViewRowsSql(wsId, dsId, query, readerId, extraColumns);
 }
