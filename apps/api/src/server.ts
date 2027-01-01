@@ -18,6 +18,7 @@ import {
   validateCreateDatabaseInput,
 } from './database-rows.js';
 import { isPlainObject, type DatabaseRowsStore } from './database-rows.js';
+import { parseDuplicateDatabaseBody } from './database-duplicate.js';
 import { CSV_MIME_TYPE, buildCsvExport, csvContentDisposition } from './csv-export.js';
 import { CSV_IMPORT_MAX_BYTES, CsvParseError, isCsvContentType } from './csv-import.js';
 import { InvalidFormulaError } from './formulas.js';
@@ -57,6 +58,7 @@ import { assertPageUpdateAccess, isAccessLevel } from './page-grants.js';
 import {
   assertDuplicateUpdatesStore,
   copyDuplicatedPageContents,
+  copyPageUpdates,
   parseDuplicatePageBody,
 } from './page-duplicate.js';
 import {
@@ -113,6 +115,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   invalid_parent: 400,
   duplicate_limit_exceeded: 400,
   duplicate_store_unsupported: 501,
+  duplicate_content_failed: 500,
   page_cycle: 409,
   page_has_children: 409,
   workspace_slug_conflict: 409,
@@ -175,6 +178,7 @@ type RouteShape =
   | 'pageGrant'
   | 'workspaceDatabases'
   | 'workspaceDatabase'
+  | 'databaseDuplicate'
   | 'databaseGrants'
   | 'databaseGrant'
   | 'dataSourceRows'
@@ -512,6 +516,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
       allow: 'GET, POST',
       methods: ['GET', 'POST'],
     };
+  const dbDuplicateMatch = /^\/v1\/workspaces\/([^/]+)\/databases\/([^/]+)\/duplicate$/.exec(
+    pathname,
+  );
+  if (dbDuplicateMatch !== null) {
+    const [, w, db] = dbDuplicateMatch;
+    if (w !== undefined && db !== undefined)
+      return {
+        shape: 'databaseDuplicate',
+        param: w,
+        secondParam: db,
+        allow: 'POST',
+        methods: ['POST'],
+      };
+  }
   const dbItem = /^\/v1\/workspaces\/([^/]+)\/databases\/([^/]+)$/.exec(pathname);
   if (dbItem !== null) {
     const [, w, d] = dbItem;
@@ -1086,17 +1104,58 @@ function parseSearchQuery(searchParams: URLSearchParams): string {
   return q;
 }
 
-function createInMemoryUpdatesForWorkspaceStore(store: WorkspacePageStore): PageUpdatesStore {
+function createInMemoryUpdatesForWorkspaceStore(
+  store: WorkspacePageStore,
+  databaseRowsStore?: DatabaseRowsStore,
+): PageUpdatesStore {
   return createInMemoryPageUpdatesStore({
     checkPageAccess: async (userId, workspaceId, pageId, action) => {
+      let fallbackError: unknown;
       if (store.pageAccessLevel !== undefined) {
-        assertPageUpdateAccess(await store.pageAccessLevel(userId, workspaceId, pageId), action);
-        return;
+        let level:
+          Awaited<ReturnType<NonNullable<WorkspacePageStore['pageAccessLevel']>>> | undefined;
+        try {
+          level = await store.pageAccessLevel(userId, workspaceId, pageId);
+        } catch (error) {
+          if (
+            !(error instanceof NotNoteError) ||
+            (error.code !== 'page_not_found' && error.code !== 'workspace_not_found')
+          ) {
+            throw error;
+          }
+          fallbackError = error;
+        }
+        if (level !== undefined) {
+          assertPageUpdateAccess(level, action);
+          return;
+        }
+      } else {
+        try {
+          const pages = await store.listPages(userId, workspaceId);
+          if (pages.some((page) => page.id.toLowerCase() === pageId.toLowerCase())) return;
+          fallbackError = new NotNoteError('page_not_found', 'Page not found');
+        } catch (error) {
+          if (
+            !(error instanceof NotNoteError) ||
+            (error.code !== 'page_not_found' && error.code !== 'workspace_not_found')
+          ) {
+            throw error;
+          }
+          fallbackError = error;
+        }
       }
-      const pages = await store.listPages(userId, workspaceId);
-      if (!pages.some((page) => page.id.toLowerCase() === pageId.toLowerCase())) {
-        throw new NotNoteError('page_not_found', 'Page not found');
+      if (databaseRowsStore?.pageAccessLevel !== undefined) {
+        try {
+          const level = await databaseRowsStore.pageAccessLevel(userId, workspaceId, pageId);
+          assertPageUpdateAccess(level, action);
+          return;
+        } catch (error) {
+          if (fallbackError !== undefined) throw fallbackError;
+          throw error;
+        }
       }
+      if (fallbackError !== undefined) throw fallbackError;
+      throw new NotNoteError('page_not_found', 'Page not found');
     },
   });
 }
@@ -1193,9 +1252,9 @@ function sendErrorEnvelope(
 export function createApiServer(options: ApiServerOptions = {}): Server {
   const corsOrigin = options.corsOrigin;
   const store = options.store ?? createInMemoryWorkspacePageStore();
-  const pageUpdatesStore =
-    options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
   const databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
+  const pageUpdatesStore =
+    options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
   const syntheticImportService =
     options.syntheticImportService ?? inMemorySyntheticImportFor(store);
   const { files, onError } = options;
@@ -1561,6 +1620,63 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         const input = validateCreateDatabaseInput(body);
         const created = await databaseRowsStore.createDatabase(userId, workspaceId, input);
         sendJson(response, 201, created);
+        return;
+      }
+
+      if (route.shape === 'databaseDuplicate') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const databaseId = decodeRouteParam(route.secondParam ?? '', 'invalid_body');
+        const body = await readJsonObject(
+          request,
+          undefined,
+          'invalid_body',
+          undefined,
+          'invalid_body',
+          'invalid_body',
+          true,
+        );
+        const options = parseDuplicateDatabaseBody(body);
+        const duplicateDatabase = databaseRowsStore.duplicateDatabase;
+        if (!duplicateDatabase) throw new NotNoteError('database_not_found', 'Database not found');
+        const getDatabase = databaseRowsStore.getDatabase;
+        if (!getDatabase) throw new NotNoteError('database_not_found', 'Database not found');
+        await getDatabase.call(databaseRowsStore, userId, workspaceId, databaseId);
+        if (options.includeRows) assertDuplicateUpdatesStore(pageUpdatesStore);
+        const result = await duplicateDatabase.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          databaseId,
+          options,
+        );
+        const { database } = result;
+        if (options.includeRows && result.pageCopies.length > 0) {
+          try {
+            await copyPageUpdates(
+              userId,
+              workspaceId,
+              result.pageCopies.map(({ sourcePageId, pageId }) => ({
+                sourceId: sourcePageId,
+                targetId: pageId,
+              })),
+              pageUpdatesStore,
+            );
+          } catch (error) {
+            throw new NotNoteError(
+              'duplicate_content_failed',
+              `Database ${database.id} was created but copying row page content failed; the duplicate is incomplete`,
+              { cause: error },
+            );
+          }
+        }
+        sendJson(response, 201, {
+          id: database.id,
+          dataSourceId: database.dataSourceId,
+          title: database.title,
+          properties: database.properties,
+          copiedRows: result.copiedRows,
+          skipped: result.skipped,
+        });
         return;
       }
 
@@ -2374,8 +2490,9 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   const databaseUrl = env['DATABASE_URL'];
   if (options.store !== undefined) {
     store = options.store;
-    pageUpdatesStore = options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
     databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
+    pageUpdatesStore =
+      options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
   } else if (typeof databaseUrl === 'string' && databaseUrl.trim() !== '') {
     const adminUrlRaw = env['DATABASE_ADMIN_URL'];
     const adminDatabaseUrl =
@@ -2417,8 +2534,9 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     }
   } else {
     store = createInMemoryWorkspacePageStore();
-    pageUpdatesStore = options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store);
     databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
+    pageUpdatesStore =
+      options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
   }
 
   const server = createApiServer({

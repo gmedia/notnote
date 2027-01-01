@@ -41,6 +41,7 @@ import {
   DELETE_ROWS,
   DELETE_VIEWS,
 } from '../test/database-delete-cases.ts';
+import { duplicateDatabaseSuite } from './database-duplicate-suite.ts';
 import { RENAME_CASES, RENAME_START } from '../test/database-rename-cases.ts';
 import { SORT_CASES } from '../test/database-sort-cases.ts';
 import {
@@ -8767,3 +8768,5 @@ test(
   { timeout: 300_000 },
   csvImportSuite,
 );
+
+test('database duplicate over Postgres RLS', { timeout: 180_000 }, duplicateDatabaseSuite);

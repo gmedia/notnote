@@ -130,6 +130,30 @@ export function assertDuplicateUpdatesStore(
   }
 }
 
+export interface PageContentCopy {
+  readonly sourceId: string;
+  readonly targetId: string;
+}
+
+/**
+ * Copies content between already-created pages through atomic `PageUpdatesStore.appendAll` batches,
+ * one per page. Any read or write failure is propagated to the caller instead of being counted as
+ * skipped, so a duplicate never reports success with missing content.
+ */
+export async function copyPageUpdates(
+  userId: string,
+  workspaceId: string,
+  copies: readonly PageContentCopy[],
+  updates: PageUpdatesStore,
+): Promise<void> {
+  assertDuplicateUpdatesStore(updates);
+  for (const { sourceId, targetId } of copies) {
+    const buffers = await readAllUpdates(userId, workspaceId, sourceId, updates);
+    if (buffers.length === 0) continue;
+    await updates.appendAll(userId, workspaceId, targetId, buffers);
+  }
+}
+
 /**
  * Copies content of already-created page copies through atomic `PageUpdatesStore.appendAll` batches,
  * one per page. A page whose content read or write fails keeps no partial content there and is

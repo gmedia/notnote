@@ -9,6 +9,11 @@ import {
   planCsvImport,
   toCsvImportResult,
 } from './csv-import.js';
+import {
+  MAX_DUPLICATE_DATABASE_ROWS,
+  assertDuplicateDatabaseRowLimit,
+  buildDuplicateDatabaseInput,
+} from './database-duplicate.js';
 import { FORMULA_IN_USE_MESSAGE, requireFormulas } from './formulas.js';
 import { isUsedByFormula, renameInFormulas } from './postgres-formulas.js';
 import {
@@ -20,6 +25,7 @@ import {
 } from './postgres-property-config.js';
 import {
   COPIED_LINKS_SQL,
+  INSERT_LINKS_SQL,
   LOCK_LINKED_ROWS_SQL,
   RELATION_COLUMNS_SQL,
   SHARE_LINKED_ROWS_SQL,
@@ -60,6 +66,7 @@ import {
   rowIdsToLink,
   rowTimesSql,
   toListRowsResult,
+  visibleTargetSql,
   withLayoutJson,
   withRowTimes,
 } from './database-rows.js';
@@ -89,6 +96,9 @@ import type {
   DatabaseRowDto,
   DatabaseRowsStore,
   DatabaseViewDto,
+  DuplicateDatabaseOptions,
+  DuplicateDatabaseResult,
+  DuplicateDatabaseRowCopy,
   ListRowsPage,
   ListRowsResult,
   RowChange,
@@ -163,6 +173,13 @@ export const SELECT_DATABASE_SQL =
   'SELECT id, title, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2';
 export const SELECT_DATABASE_FOR_UPDATE_SQL =
   'SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
+export const SELECT_DATABASE_DUPLICATE_SOURCE_SQL =
+  'SELECT id, title, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
+export const COUNT_DATA_SOURCE_ROWS_SQL =
+  'SELECT count(*)::int AS count FROM rows WHERE workspace_id = $1 AND data_source_id = $2';
+export const DATA_SOURCE_PROPERTY_IDS_SQL =
+  'SELECT id, name FROM properties WHERE workspace_id = $1 AND data_source_id = $2';
+export const DUPLICATE_LINKS_SQL = `SELECT l.property_id, l.source_row_id, l.target_row_id, l.position FROM relations l JOIN rows r ON r.workspace_id = $1 AND r.id = l.target_row_id WHERE l.workspace_id = $1 AND l.property_id = ANY($2::uuid[]) AND l.source_row_id = ANY($3::uuid[])${visibleTargetSql('$4')} ORDER BY l.source_row_id ASC, l.position ASC, l.id ASC`;
 export const UPDATE_DATABASE_TITLE_SQL =
   'UPDATE databases SET title = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2';
 export const DATABASE_DATA_SOURCES_SQL =
@@ -270,6 +287,11 @@ type DbRow = {
   access_level?: unknown;
   created_time?: unknown;
   last_edited_time?: unknown;
+  property_id?: unknown;
+  source_row_id?: unknown;
+  target_row_id?: unknown;
+  count?: unknown;
+  values_text?: unknown;
 };
 type RowWithChain = DbRow & {
   page_chain: readonly ChainGrantRow[];
@@ -642,9 +664,10 @@ export function createPostgresDatabaseRowsStore(
     [ws, ds]: readonly [ws: string, ds: string],
     types: ReadonlyMap<string, string>,
     { values, pageTitle }: ValidatedRowValues,
+    rawValues?: string,
   ): Promise<DatabaseRowDto> {
     const page = await client.query<DbRow>(INSERT_ROW_PAGE_SQL, [ws, pageTitle]);
-    const params = [ws, ds, oneId(page.rows), JSON.stringify(values)];
+    const params = [ws, ds, oneId(page.rows), rawValues ?? JSON.stringify(values)];
     const sql = returningTimes(INSERT_DATABASE_ROW_SQL, types);
     return toRowDto((await client.query<DbRow>(sql, params)).rows[0], types);
   }
@@ -1033,6 +1056,180 @@ export function createPostgresDatabaseRowsStore(
         const database = await databaseDto(client, ws, dbId, row);
         await addConfigs(client, [ws, userId], [database]);
         return database;
+      });
+    },
+
+    async duplicateDatabase(userId, wsId, databaseId, options?: DuplicateDatabaseOptions) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        const row = await findDatabase(
+          client,
+          SELECT_DATABASE_DUPLICATE_SOURCE_SQL,
+          [ws, dbId, userId],
+          'read',
+        );
+        const source = await databaseDto(client, ws, dbId, row);
+        await addConfigs(client, [ws, userId], [source]);
+        const input = buildDuplicateDatabaseInput(source.title, source.properties);
+        await requireRelationTargets(client, [ws, userId], input.properties);
+        await requireRollups(client, [ws, userId], input.properties, input.properties);
+        requireFormulas(input.properties, typesOf(input.properties));
+        const includeRows = options?.includeRows !== false;
+        const sourceTypes = new Map(source.properties.map((p) => [p.name, p.type]));
+        const copied: {
+          sourceId: string;
+          sourcePageId: string;
+          values: RowValues;
+          pageTitle: string;
+          rawValues: string;
+        }[] = [];
+        let skipped = 0;
+        if (includeRows) {
+          const totalRow = (
+            await client.query<DbRow>(COUNT_DATA_SOURCE_ROWS_SQL, [ws, source.dataSourceId])
+          ).rows[0];
+          const total = Number(totalRow?.count);
+          if (!Number.isInteger(total) || total < 0) throw new Error('Expected a row count');
+          assertDuplicateDatabaseRowLimit(total);
+          if (total > 0) {
+            const compiled = buildListRowsSql(
+              ws,
+              source.dataSourceId,
+              { page: { limit: MAX_DUPLICATE_DATABASE_ROWS, offset: 0 } },
+              userId,
+              ', r.values::text AS values_text',
+            );
+            const found = (await client.query<DbRow>(compiled.sql, [...compiled.params])).rows;
+            for (const foundRow of found) {
+              const sourceId = String(foundRow.id).toLowerCase();
+              const sourcePageId = String(foundRow.page_id).toLowerCase();
+              const { values, pageTitle } = validateRowValues(foundRow.values, sourceTypes);
+              if (typeof foundRow.values_text !== 'string')
+                throw new Error('Expected raw row values');
+              copied.push({
+                sourceId,
+                sourcePageId,
+                values,
+                pageTitle,
+                rawValues: foundRow.values_text,
+              });
+            }
+            skipped = total - copied.length;
+          }
+        }
+        const dbRes = await client.query<DbRow>(INSERT_DATABASE_SQL, [ws, input.title]);
+        const newDatabaseId = oneId(dbRes.rows);
+        const dsRes = await client.query<DbRow>(INSERT_DATA_SOURCE_SQL, [
+          ws,
+          newDatabaseId,
+          input.title,
+        ]);
+        const dataSourceId = oneId(dsRes.rows);
+        for (const [position, p] of input.properties.entries()) {
+          await client.query(INSERT_PROPERTY_SQL, [ws, dataSourceId, p.name, p.type, position]);
+          await writeConfig(client, [ws, dataSourceId, p.name], p.config);
+        }
+        let links: DbRow[] = [];
+        let sourceNameById = new Map<string, string>();
+        let newIdByName = new Map<string, string>();
+        if (copied.length > 0 && source.properties.some((p) => p.type === 'relation')) {
+          const sourceProps = (
+            await client.query<DbRow>(DATA_SOURCE_PROPERTY_IDS_SQL, [ws, source.dataSourceId])
+          ).rows;
+          const newProps = (
+            await client.query<DbRow>(DATA_SOURCE_PROPERTY_IDS_SQL, [ws, dataSourceId])
+          ).rows;
+          sourceNameById = new Map(
+            sourceProps.map((p) => [String(p.id).toLowerCase(), String(p.name)]),
+          );
+          newIdByName = new Map(newProps.map((p) => [String(p.name), String(p.id).toLowerCase()]));
+          const relationNames = new Set(
+            source.properties.filter((p) => p.type === 'relation').map((p) => p.name),
+          );
+          const relationIds = sourceProps
+            .filter((p) => relationNames.has(String(p.name)))
+            .map((p) => String(p.id).toLowerCase());
+          links = (
+            await client.query<DbRow>(DUPLICATE_LINKS_SQL, [
+              ws,
+              relationIds,
+              copied.map((item) => item.sourceId),
+              userId,
+            ])
+          ).rows;
+        }
+        const newTypes = typesOf(input.properties);
+        const rowIdBySource = new Map<string, string>();
+        const pageCopies: DuplicateDatabaseRowCopy[] = [];
+        for (const item of copied) {
+          const created = await insertRow(
+            client,
+            [ws, dataSourceId],
+            newTypes,
+            { values: item.values, pageTitle: item.pageTitle },
+            item.rawValues,
+          );
+          rowIdBySource.set(item.sourceId, created.id);
+          pageCopies.push({ sourcePageId: item.sourcePageId, pageId: created.pageId });
+        }
+        if (links.length > 0) {
+          const propertyIds: string[] = [];
+          const sourceRowIds: string[] = [];
+          const targetRowIds: string[] = [];
+          const positions: number[] = [];
+          for (const link of links) {
+            const propertyId = link.property_id;
+            const sourceRowId = link.source_row_id;
+            const targetRowId = link.target_row_id;
+            const position = Number(link.position);
+            const sourceName =
+              propertyId === undefined
+                ? undefined
+                : sourceNameById.get(String(propertyId).toLowerCase());
+            const newPropertyId =
+              sourceName === undefined ? undefined : newIdByName.get(sourceName);
+            const newSourceRowId =
+              sourceRowId === undefined
+                ? undefined
+                : rowIdBySource.get(String(sourceRowId).toLowerCase());
+            const targetId =
+              targetRowId === undefined ? undefined : String(targetRowId).toLowerCase();
+            if (
+              newPropertyId === undefined ||
+              newSourceRowId === undefined ||
+              targetId === undefined ||
+              !Number.isInteger(position)
+            ) {
+              throw new Error('Bad relation link copy');
+            }
+            propertyIds.push(newPropertyId);
+            sourceRowIds.push(newSourceRowId);
+            targetRowIds.push(targetId);
+            positions.push(position);
+          }
+          await client.query(INSERT_LINKS_SQL, [
+            ws,
+            propertyIds,
+            sourceRowIds,
+            targetRowIds,
+            positions,
+          ]);
+        }
+        const database = await databaseDto(client, ws, newDatabaseId, {
+          id: newDatabaseId,
+          title: input.title,
+        });
+        await addConfigs(client, [ws, userId], [database]);
+        const result: DuplicateDatabaseResult = {
+          database,
+          copiedRows: copied.length,
+          skipped,
+          pageCopies,
+        };
+        return result;
       });
     },
 

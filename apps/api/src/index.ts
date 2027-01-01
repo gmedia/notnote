@@ -97,13 +97,23 @@ export {
   DUPLICATE_STORE_UNSUPPORTED_MESSAGE,
   MAX_DUPLICATE_PAGES,
   assertDuplicateUpdatesStore,
+  copyPageUpdates,
   parseDuplicatePageBody,
   planPageCopy,
 } from './page-duplicate.js';
+export type { PageContentCopy } from './page-duplicate.js';
 export type { InMemoryPageUpdatesStoreOptions } from './in-memory-page-updates-store.js';
 export { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
 export type { PostgresPageUpdatesStoreOptions } from './postgres-page-updates-store.js';
 export { DATABASE_PROPERTY_TYPES, ROW_FILTER_OPS, buildListRowsSql } from './database-rows.js';
+export {
+  DUPLICATE_DATABASE_LIMIT_MESSAGE,
+  MAX_DUPLICATE_DATABASE_ROWS,
+  assertDuplicateDatabaseRowLimit,
+  buildDuplicateDatabaseInput,
+  duplicateDatabaseTitle,
+  parseDuplicateDatabaseBody,
+} from './database-duplicate.js';
 export { isDatabasePropertyType, isPlainObject, isRowFilterOp } from './database-rows.js';
 export {
   parseExportRowsQueryParams,
@@ -136,6 +146,11 @@ export type { CsvImportFailure, CsvImportOptions, CsvImportResult } from './data
 export { validateListRowsQuery, validateRowValues } from './database-rows.js';
 export { isIsoCalendarDate, matchesValidatedFilter } from './database-rows.js';
 export type { CreateDatabaseInput, CreatedDatabaseDto, DatabaseGrantDto } from './database-rows.js';
+export type {
+  DuplicateDatabaseOptions,
+  DuplicateDatabaseResult,
+  DuplicateDatabaseRowCopy,
+} from './database-rows.js';
 export type { DatabasePropertyType, DatabaseRowDto, DatabaseRowsStore } from './database-rows.js';
 export type { ListRowsPage, ListRowsQuery, ListRowsResult } from './database-rows.js';
 export type { RelationConfigDto, RelationValueDto } from './database-rows.js';
