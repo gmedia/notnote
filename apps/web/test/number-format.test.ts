@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { browserLocale, formatCellValue, formatNumber } from '../src/number-format.js';
+import {
+  browserLocale,
+  formatCellValue,
+  formatComputedCellValue,
+  formatNumber,
+} from '../src/number-format.js';
 
 const plain = (text: string) => text.split('\u00a0').join(' ');
 
@@ -49,5 +54,32 @@ describe('formatCellValue', () => {
     expect(formatCellValue('number', { format: 'usd' }, '12.5', 'en-US')).toBe('12.5');
     expect(formatCellValue('text', { format: 'usd' }, 12.5, 'en-US')).toBe('12.5');
     expect(formatCellValue('select', {}, ['a', 'b'], 'en-US')).toBe('a, b');
+  });
+
+  it('formats formula and rollup numbers with a column format, and errors with their reason', () => {
+    expect(
+      formatCellValue('formula', { format: 'usd' }, { type: 'number', value: 12.5 }, 'en-US'),
+    ).toBe('$12.50');
+    expect(formatCellValue('formula', {}, { type: 'number', value: 12.5 }, 'en-US')).toBe('12.5');
+    expect(formatCellValue('formula', undefined, { type: 'text', value: 'hello' }, 'en-US')).toBe(
+      'hello',
+    );
+    expect(
+      formatCellValue('formula', undefined, { type: 'error', code: 'division_by_zero' }, 'en-US'),
+    ).toBe('Error: The formula divided by zero');
+    expect(
+      formatComputedCellValue(
+        'formula',
+        { format: 'integer' },
+        { type: 'number', value: 2.4 },
+        'en-US',
+      ),
+    ).toEqual({ text: '2', reason: null });
+    expect(
+      formatComputedCellValue('formula', {}, { type: 'error', code: 'division_by_zero' }),
+    ).toEqual({
+      text: 'Error: The formula divided by zero',
+      reason: 'The formula divided by zero',
+    });
   });
 });

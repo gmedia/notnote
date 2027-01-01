@@ -7,7 +7,8 @@ import {
   ADD_COLUMN_TYPES,
   validateNewColumnDraft,
 } from '../add-column-model.js';
-import { formatRequestError } from '../api.js';
+import { ApiClientError, formatRequestError } from '../api.js';
+import type { ApiClientIssue } from '../api.js';
 import { rollupFunctionLabel, rollupFunctionsFor } from '../computed-values.js';
 import type { DatabaseClient, DatabaseItemDto, DatabasePropertyDto } from '../database-client.js';
 import {
@@ -16,6 +17,7 @@ import {
   rollupTargetColumns,
 } from '../new-column-config.js';
 import type { NewColumnConfigDraft } from '../new-column-config.js';
+import { FormulaEditor } from './formula-editor.js';
 
 export interface AddColumnFormProps {
   readonly scopeKey: string;
@@ -28,6 +30,7 @@ export interface AddColumnFormProps {
   readonly onDatabaseUpdated: (dataSourceId: string, database: DatabaseItemDto) => void;
   readonly onReloadRows: (dataSourceId: string) => Promise<string | null>;
   readonly onPendingChange: (pending: boolean) => void;
+  readonly onFormulaSaved?: ((columnName: string) => void) | undefined;
 }
 
 /** Keeps a draft per database, workspace and user scope so switching back restores it. */
@@ -42,6 +45,7 @@ export function AddColumnForm({
   onDatabaseUpdated,
   onReloadRows,
   onPendingChange,
+  onFormulaSaved,
 }: AddColumnFormProps): ReactElement {
   const draft = useSyncExternalStore(
     addColumnDrafts.subscribe,
@@ -54,6 +58,7 @@ export function AddColumnForm({
     () => addColumnDrafts.isPending(scopeKey),
   );
   const [error, setError] = useState<string | null>(null);
+  const [formulaIssues, setFormulaIssues] = useState<readonly ApiClientIssue[]>([]);
   const draftRef = useRef<AddColumnDraft>(draft);
   draftRef.current = draft;
   const { name, type, config } = draft;
@@ -111,6 +116,9 @@ export function AddColumnForm({
       return;
     }
     setError(null);
+    setFormulaIssues([]);
+    const addedName = draft.name;
+    const addedType = draft.type;
     const submitted = addColumnDrafts.beginSubmit(scopeKey);
     onPendingChange(true);
     let added = false;
@@ -134,9 +142,15 @@ export function AddColumnForm({
         setError(`Column added, but the table could not be reloaded: ${reloadError}`);
         return;
       }
+      if (addedType === 'formula') onFormulaSaved?.(addedName);
       if (mountedRef.current) setError(null);
     } catch (err) {
       if (!isCurrent()) return;
+      if (err instanceof ApiClientError && err.issues.length > 0) {
+        setFormulaIssues(err.issues);
+      } else {
+        setFormulaIssues([]);
+      }
       const prefix = added ? 'Column added, but the table could not be reloaded: ' : '';
       if (mountedRef.current) setError(prefix + formatRequestError(err));
     } finally {
@@ -149,6 +163,7 @@ export function AddColumnForm({
     const current = draftRef.current;
     updateDraft({ ...current, config: { ...current.config, ...patch } });
     setError(null);
+    if (patch.formulaExpression !== undefined) setFormulaIssues([]);
   };
 
   return (
@@ -179,6 +194,7 @@ export function AddColumnForm({
             if (found !== undefined) {
               updateDraft({ ...draftRef.current, type: found });
               setError(null);
+              setFormulaIssues([]);
             }
           }}
         >
@@ -293,14 +309,15 @@ export function AddColumnForm({
           </>
         ) : null}
         {type === 'formula' ? (
-          <input
-            aria-label="Formula expression"
-            data-testid="add-existing-column-formula"
-            type="text"
-            placeholder='prop("Price") * prop("Count")'
+          <FormulaEditor
+            label="Formula expression"
+            testId="add-existing-column-formula"
             value={config.formulaExpression}
-            readOnly={disabled || pending}
-            onChange={(event) => updateConfig({ formulaExpression: event.currentTarget.value })}
+            onChange={(value) => updateConfig({ formulaExpression: value })}
+            columns={columns}
+            issues={formulaIssues}
+            disabled={disabled || pending}
+            placeholder='prop("Price") * prop("Count")'
           />
         ) : null}
         <button

@@ -1,6 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactElement } from 'react';
-import { filterRequestFor, isViewRefused, planView, rowsErrorMessage } from '../active-view.js';
+import {
+  filterRequestFor,
+  hasRelativeDateFilter,
+  isViewRefused,
+  rowsErrorMessage,
+} from '../active-view.js';
 import type { FilterRequest } from '../active-view.js';
 import { formatRequestError } from '../api.js';
 import { showNewerValues } from '../cell-saves.js';
@@ -9,6 +14,7 @@ import type { ColumnChange } from '../column-edit.js';
 import { NO_SELECTION, keepLoadedRows } from '../bulk-rows.js';
 import { databaseChanges } from '../database-changes.js';
 import { createDatabaseClient } from '../database-client.js';
+import { buildFormulaPreview } from '../formula-preview.js';
 import type {
   DatabaseItemDto,
   DatabaseRowDto,
@@ -72,6 +78,7 @@ import { DatabaseBoardSection } from './database-board-section.js';
 import { DatabaseFilterControls } from './database-filter-controls.js';
 import { DatabaseRows } from './database-rows.js';
 import { ExportCsvButton } from './export-csv-button.js';
+import { FormulaPreview } from './formula-preview.js';
 import { MoreFiltersAndSorts } from './more-filters-and-sorts.js';
 import { selectElement } from './panel-select.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
@@ -160,6 +167,11 @@ export function DatabasePanel({
   const [columnDialog, setColumnDialog] = useState<{
     readonly scope: string;
     readonly dialog: ColumnDialogState;
+  } | null>(null);
+  const [formulaPreviewState, setFormulaPreviewState] = useState<{
+    readonly scope: string;
+    readonly dataSourceId: string;
+    readonly columnName: string;
   } | null>(null);
   const mountedRef = useRef(true);
   const rowsSourceRef = useRef<RowsSource>({});
@@ -563,6 +575,12 @@ export function DatabasePanel({
     onApplyToPanel: handleApplyToPanel,
     onViewChange: handleViewChange,
   });
+  const statusView =
+    activeView ??
+    (viewTabs.activeView !== undefined &&
+    hasRelativeDateFilter(viewTabs.activeView.config, orderedProps)
+      ? viewTabs.activeView
+      : undefined);
   const sortColumn = (name: string, order: 'asc' | 'desc'): void => {
     if (selectedDs === '' || controlsDisabled) return;
     const next = { ...filter, sortProp: name, order };
@@ -586,6 +604,23 @@ export function DatabasePanel({
     columnEdit.clearError();
     setColumnDialog({ scope: scopeKey, dialog: { kind, columnName } });
   };
+  const showFormulaPreview = (columnName: string): void => {
+    if (!mountedRef.current || scopeRef.current !== scopeKey) return;
+    setFormulaPreviewState({ scope: scopeKey, dataSourceId: selectedDs, columnName });
+  };
+  const formulaPreview = useMemo(() => {
+    if (
+      formulaPreviewState === null ||
+      formulaPreviewState.scope !== scopeKey ||
+      formulaPreviewState.dataSourceId !== selectedDs
+    ) {
+      return null;
+    }
+    if (!orderedProps.some((column) => column.name === formulaPreviewState.columnName)) {
+      return null;
+    }
+    return buildFormulaPreview(rows, orderedProps, formulaPreviewState.columnName);
+  }, [formulaPreviewState, scopeKey, selectedDs, orderedProps, rows]);
   const columnMenu: ColumnMenuActions = {
     controlsDisabled,
     onRename: (name) => openColumnDialog('rename', name),
@@ -669,6 +704,7 @@ export function DatabasePanel({
         onRename={(from, to) => columnEdit.changeColumn({ from, to })}
         onDelete={(name) => columnEdit.changeColumn({ from: name, to: null })}
         onSaveConfig={columnEdit.changeConfig}
+        onFormulaSaved={showFormulaPreview}
       />
       {selDb !== undefined ? (
         <ExportCsvButton
@@ -735,10 +771,11 @@ export function DatabasePanel({
       ) : null}
       {viewMode === 'table' && selDb !== undefined ? (
         <div>
-          {activeView !== undefined ? (
+          {statusView !== undefined ? (
             <ActiveViewStatus
               key={'active:' + scopeKey}
-              view={activeView}
+              view={statusView}
+              columns={orderedProps}
               busy={locked}
               onClear={clearView}
             />
@@ -796,7 +833,11 @@ export function DatabasePanel({
                 return next;
               })
             }
+            onFormulaSaved={showFormulaPreview}
           />
+          {formulaPreview === null ? null : (
+            <FormulaPreview preview={formulaPreview} onClose={() => setFormulaPreviewState(null)} />
+          )}
         </div>
       ) : null}
       {selDb !== undefined ? (

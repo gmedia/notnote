@@ -74,6 +74,20 @@ describe('lines and a view config', () => {
     expect(viewConfigToLines(config, columns)).toEqual({ ok: true, lines });
   });
 
+  it('keep relative dates in several filters and saved views', () => {
+    const lines: ViewLines = {
+      filters: [
+        { prop: 'My date', op: 'within', value: 'this_week' },
+        { prop: 'My date', op: 'eq', value: 'today' },
+        { prop: 'My created_time', op: 'lte', value: 'tomorrow' },
+      ],
+      sorts: [],
+    };
+    const config: DatabaseViewConfigDto = { filters: lines.filters, sorts: [] };
+    expect(linesToViewConfig(lines, columns)).toEqual({ ok: true, config });
+    expect(viewConfigToLines(config, columns)).toEqual({ ok: true, lines });
+  });
+
   it('keep the order and an empty text, and write a number like the input does', () => {
     const filters = [score('gt', '+2'), { prop: 'My text', op: 'eq', value: '' }];
     const opened = viewConfigToLines({ filters, sorts: [byNumber, byTitle] }, columns);

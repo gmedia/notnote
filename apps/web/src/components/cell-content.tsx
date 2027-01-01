@@ -34,7 +34,7 @@ export function CellContent({
     type === 'created_time' ||
     type === 'last_edited_time'
   ) {
-    return <ComputedCell type={type} value={value} />;
+    return <ComputedCell type={type} value={value} config={config} />;
   }
   const text = renderCellValue(value);
   if (isOptionType(type)) {

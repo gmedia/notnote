@@ -2,10 +2,11 @@ import type { ReactElement } from 'react';
 import type { DatabaseType } from '../database-client.js';
 import {
   RELATIVE_DATE_LABELS,
-  RELATIVE_DATE_VALUES,
   filterControlValue,
   filterValueControl,
+  isDateFilterType,
   isRelativeDateValue,
+  relativeDateValuesFor,
 } from '../filter-operators.js';
 
 export interface FilterValueInputProps {
@@ -27,7 +28,7 @@ export function FilterValueInput({
   disabled,
   onChange,
 }: FilterValueInputProps): ReactElement {
-  const isWithin = op === 'within' && (type === 'created_time' || type === 'last_edited_time');
+  const isWithin = op === 'within' && isDateFilterType(type);
   if (isWithin) {
     return (
       <select
@@ -38,7 +39,7 @@ export function FilterValueInput({
         onChange={(event) => onChange(event.currentTarget.value)}
       >
         <option value="">Select a range</option>
-        {RELATIVE_DATE_VALUES.map((relative) => (
+        {relativeDateValuesFor(type, 'within').map((relative) => (
           <option key={relative} value={relative}>
             {RELATIVE_DATE_LABELS[relative]}
           </option>
@@ -47,6 +48,38 @@ export function FilterValueInput({
     );
   }
   const control = filterValueControl(type);
+  const relativeChoices = op === undefined ? [] : relativeDateValuesFor(type, op);
+  if (control === 'date' && relativeChoices.length > 0) {
+    const selectedRelative =
+      isRelativeDateValue(value) && relativeChoices.some((choice) => choice === value) ? value : '';
+    return (
+      <>
+        <select
+          aria-label={`${label} relative date`}
+          data-testid="relative-date-select"
+          disabled={disabled}
+          value={selectedRelative}
+          onChange={(event) => onChange(event.currentTarget.value)}
+        >
+          <option value="">Custom date</option>
+          {relativeChoices.map((relative) => (
+            <option key={relative} value={relative}>
+              {RELATIVE_DATE_LABELS[relative]}
+            </option>
+          ))}
+        </select>
+        <input
+          aria-label={label}
+          id={id}
+          disabled={disabled}
+          value={filterControlValue(type, value)}
+          type="date"
+          max="9999-12-31"
+          onChange={(event) => onChange(event.currentTarget.value)}
+        />
+      </>
+    );
+  }
   const shared = { 'aria-label': label, id, disabled, value: filterControlValue(type, value) };
   if (control === 'boolean') {
     return (

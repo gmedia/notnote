@@ -30,18 +30,32 @@ export interface HttpApiClientOptions {
   readonly fetchImpl?: typeof fetch;
 }
 
+export interface ApiClientIssue {
+  readonly position: number;
+  readonly message: string;
+}
+
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string | null;
   /** The position of the item that failed, when the API refused one item of a bulk request. */
   readonly index: number | null;
+  /** Formula problems with their position in the expression. */
+  readonly issues: readonly ApiClientIssue[];
 
-  constructor(message: string, status: number, code: string | null, index: number | null = null) {
+  constructor(
+    message: string,
+    status: number,
+    code: string | null,
+    index: number | null = null,
+    issues: readonly ApiClientIssue[] = [],
+  ) {
     super(message);
     this.name = 'ApiClientError';
     this.status = status;
     this.code = code;
     this.index = index;
+    this.issues = issues;
   }
 }
 

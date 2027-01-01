@@ -141,11 +141,17 @@ describe('formatFormulaValue and times', () => {
       formatFormulaValue({ type: 'date', value: '2026-03-01T00:00:00.000Z' }, 'en-US').text,
     ).toBe('Mar 1, 2026, 12:00:00 AM UTC');
     const failed = formatFormulaValue({ type: 'error', code: 'division_by_zero' });
-    expect(failed.text).toBe('-');
+    expect(failed.text).toBe('Error: The formula divided by zero');
     expect(failed.reason).toContain('divided by zero');
-    expect(formatFormulaValue({ type: 'error', code: 'invalid_formula' }).reason).toContain(
-      'not valid',
+    expect(formatFormulaValue({ type: 'error', code: 'invalid_formula' })).toEqual({
+      text: 'Error: The formula is not valid',
+      reason: 'The formula is not valid',
+    });
+    expect(formatFormulaValue({ type: 'error', code: 'mystery' }).text).toBe(
+      'Error: The formula could not be computed (mystery)',
     );
+    expect(formatFormulaValue({ type: 'error', code: 'division_by_zero' }).text).not.toBe('0');
+    expect(formatFormulaValue({ type: 'error', code: 'division_by_zero' }).text).not.toBe('');
   });
 
   it('shows null formula values as a dash with a reason', () => {

@@ -1,4 +1,5 @@
 import { formatComputedValue, formatRelationText } from './computed-values.js';
+import type { FormattedValue } from './computed-values.js';
 import { renderCellValue } from './database-client.js';
 import type { NumberFormat } from './property-config.js';
 import { isNumberFormat } from './property-config.js';
@@ -45,6 +46,29 @@ export function formatNumber(
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function formatComputedCellValue(
+  type: string,
+  config: { readonly format?: unknown } | undefined,
+  value: unknown,
+  locale: string | undefined = undefined,
+): FormattedValue {
+  if (
+    (type === 'formula' || type === 'rollup') &&
+    isRecord(value) &&
+    value['type'] === 'number' &&
+    typeof value['value'] === 'number' &&
+    Number.isFinite(value['value']) &&
+    isNumberFormat(config?.format)
+  ) {
+    return { text: formatNumber(value['value'], config?.format, locale), reason: null };
+  }
+  return formatComputedValue(type, value, locale);
+}
+
 export function formatCellValue(
   type: string,
   config: { readonly format?: unknown } | undefined,
@@ -62,7 +86,7 @@ export function formatCellValue(
     type === 'created_time' ||
     type === 'last_edited_time'
   ) {
-    return formatComputedValue(type, value, locale).text;
+    return formatComputedCellValue(type, config, value, locale).text;
   }
   return renderCellValue(value);
 }
