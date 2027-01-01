@@ -9,7 +9,7 @@ import {
   toggleExpanded,
   upsertPage,
 } from '../src/index';
-import type { PageDto } from '../src/index';
+import type { PageDto, PlacedDatabase } from '../src/index';
 
 function page(id: string, parentId: string | null = null, title = id): PageDto {
   return { id, parentId, title, kind: 'page' };
@@ -113,6 +113,43 @@ describe('reduceTreeKey', () => {
     const other = reduceTreeKey(treePages, expanded, 'A', null, 'Space');
     expect(other.handled).toBe(false);
     expect(other.expandedIds).toBe(expanded);
+  });
+});
+
+describe('databases inside pages', () => {
+  const database = (dataSourceId: string, parentId: string): PlacedDatabase => ({
+    dataSourceId,
+    title: dataSourceId,
+    parentId,
+  });
+  const databases = [database('dbA', 'A'), database('dbB', 'B'), database('dbA2', 'A')];
+
+  it('shows them after the child pages of an expanded page', () => {
+    expect(flattenVisiblePages(treePages, [], databases).map((n) => n.id)).toEqual(['A', 'B']);
+    const nodes = flattenVisiblePages(treePages, ['A', 'B'], databases);
+    expect(nodes.map((n) => [n.id, n.depth, n.kind])).toEqual([
+      ['A', 0, 'page'],
+      ['A1', 1, 'page'],
+      ['A2', 1, 'page'],
+      ['dbA', 1, 'database'],
+      ['dbA2', 1, 'database'],
+      ['B', 0, 'page'],
+      ['dbB', 1, 'database'],
+    ]);
+    // A page without child pages can be expanded for its database.
+    expect(nodes[5]).toMatchObject({ hasChildren: true, isExpanded: true });
+    expect(nodes[6]).toMatchObject({ parentId: 'B', hasChildren: false });
+  });
+
+  it('moves through them with the arrow keys and never selects one as a page', () => {
+    const press = (focusedId: string, key: string) =>
+      reduceTreeKey(treePages, ['A', 'B'], focusedId, 'A', key, databases);
+    expect(press('A2', 'ArrowDown').focusedId).toBe('dbA');
+    expect(press('B', 'ArrowUp').focusedId).toBe('dbA2');
+    expect(press('B', 'ArrowRight').focusedId).toBe('dbB');
+    expect(press('dbB', 'ArrowRight').focusedId).toBe('dbB');
+    expect(press('dbA2', 'ArrowLeft').focusedId).toBe('A');
+    expect(press('dbA', 'Enter')).toMatchObject({ focusedId: 'dbA', selectedId: 'A' });
   });
 });
 

@@ -246,6 +246,37 @@ describe('ImportPanel Notion export section', () => {
     }
   });
 
+  it('sends the created page as the parent of a database inside it, and none at the top level', async () => {
+    const fake = fakeFetchRecorder();
+    act(() => {
+      must(root).render(
+        h(ImportPanel, {
+          workspaceId: 'ws-1',
+          subject: 'alice',
+          onImported: () => {},
+          fetchImpl: fake.fetchImpl,
+        }),
+      );
+    });
+    const zip = buildZip([
+      { path: `Plan ${PAGE_A}.md`, data: '# Plan\n\nText.' },
+      { path: `Plan ${PAGE_A}/Nested ${PAGE_B}.csv`, data: 'Name\nOne\n' },
+      { path: `Top ${DB_ID}.csv`, data: 'Name\nTwo\n' },
+    ]);
+    act(() =>
+      setFiles(query<HTMLInputElement>('[data-testid="notion-export-file-input"]'), [
+        new File([zip], 'nested.zip', { type: 'application/zip' }),
+      ]),
+    );
+    act(() => query<HTMLButtonElement>('[data-testid="notion-export-import-button"]').click());
+    await flushUntil(() => host?.querySelector('[data-testid="notion-export-summary"]') !== null);
+    const bodies = fake.calls.filter((c) => c.path.endsWith('/databases')).map((c) => c.body);
+    const properties = [{ name: 'Name', type: 'title' }];
+    expect(bodies).toHaveLength(2);
+    expect(bodies).toContainEqual({ title: 'Nested', properties, parentId: 'p-1' });
+    expect(bodies).toContainEqual({ title: 'Top', properties });
+  });
+
   it('disables controls and prevents a second concurrent run while importing', async () => {
     const gate = deferred();
     const fake = fakeFetchRecorder({ gateFirstPage: gate.promise });

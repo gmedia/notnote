@@ -71,6 +71,12 @@ export const PAGE_CSS = `
 .nn-shell [data-testid='slash-menu'] button { min-height: 28px; padding: ${spacing[1]} ${spacing[2]}; border: 0; border-radius: ${radii.sm}; background: transparent; }
 .nn-shell [data-testid='slash-menu'] button[data-highlighted='true'], .nn-shell [data-testid='slash-menu'] button:hover { background: var(--nn-hover); }
 
+/* Rows like those of the sidebar. They start in line with the text of the page. */
+.nn-page-databases { margin: 0 0 ${spacing[3]}; }
+.nn-page-databases h2 { margin-bottom: 2px; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; font-weight: 600; }
+.nn-shell .nn-page-databases button { display: flex; align-items: center; gap: ${spacing[2]}; width: calc(100% + ${spacing[4]}); margin: 0 -${spacing[2]}; padding: ${spacing[1]} ${spacing[2]}; border: 0; background: transparent; text-align: left; }
+.nn-page-databases .nn-icon { color: var(--nn-text-muted); }
+
 .nn-empty-state { max-width: 720px; margin: 18vh auto 0; }
 .nn-empty-state h2 { font-size: ${fontSizes.xxl}; letter-spacing: -0.02em; }
 .nn-empty-state p { margin: ${spacing[1]} 0 ${spacing[4]}; }

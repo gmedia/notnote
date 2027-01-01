@@ -1,11 +1,14 @@
 import { useEffect } from 'react';
 import type { ReactElement, RefObject } from 'react';
 import type { RowHost } from '../open-row-model.js';
+import type { DatabaseParent } from './create-database-form.js';
 import { DatabasePanel } from './database-panel.js';
 
 export interface DatabaseRequest {
   readonly scope: string;
   readonly dataSourceId: string;
+  /** The page that will contain the new database, when `dataSourceId` is empty. */
+  readonly parent?: DatabaseParent;
 }
 
 export interface DatabaseViewProps {

@@ -5,6 +5,7 @@ import {
   upsertPage,
   withExpanded,
 } from './tree-model.js';
+import type { PlacedDatabase } from './tree-model.js';
 import type { PageDto, WorkspaceDto } from './types.js';
 
 export interface ShellState {
@@ -17,6 +18,7 @@ export interface ShellState {
   readonly pages: readonly PageDto[];
   readonly pagesError: string | null;
   readonly expandedIds: readonly string[];
+  /** A page, or the data source ID of a database that is shown inside a page. */
   readonly focusedId: string | null;
   readonly selectedId: string | null;
   readonly createDraftTitle: string;
@@ -103,7 +105,13 @@ export type ShellEvent =
   | { readonly type: 'node/toggled'; readonly pageId: string }
   | { readonly type: 'node/focused'; readonly pageId: string }
   | { readonly type: 'node/selected'; readonly pageId: string }
-  | { readonly type: 'tree/key'; readonly key: string }
+  | { readonly type: 'database/focused'; readonly dataSourceId: string }
+  | {
+      readonly type: 'tree/key';
+      readonly key: string;
+      /** The databases in the tree, which this state does not keep. */
+      readonly databases?: readonly PlacedDatabase[];
+    }
   | { readonly type: 'create/title-changed'; readonly title: string }
   | { readonly type: 'create/parent-changed'; readonly parentId: string | null }
   | { readonly type: 'rename/draft-changed'; readonly title: string }
@@ -326,6 +334,10 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
         return state;
       }
       return { ...state, focusedId: event.pageId };
+    case 'database/focused':
+      return state.focusedId === event.dataSourceId
+        ? state
+        : { ...state, focusedId: event.dataSourceId };
     case 'node/selected': {
       const page = state.pages.find((item) => item.id === event.pageId);
       if (!page) return state;
@@ -345,6 +357,7 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
         state.focusedId,
         state.selectedId,
         event.key,
+        event.databases,
       );
       if (!result.handled) return state;
       if (

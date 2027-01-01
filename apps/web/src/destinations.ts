@@ -26,6 +26,12 @@ export function ancestorPages(pages: readonly PageDto[], pageId: string): readon
   return ancestors;
 }
 
+/** A page after its ancestors, the root first. Empty for a page that is not in the list. */
+export function pagePath(pages: readonly PageDto[], pageId: string): readonly PageDto[] {
+  const page = pages.find((item) => item.id === pageId);
+  return page === undefined ? [] : [...ancestorPages(pages, pageId), page];
+}
+
 /** Where a page can move to. The place it already is in is left out, because it changes nothing. */
 export function moveDestinations(
   pages: readonly PageDto[],

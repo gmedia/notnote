@@ -48,6 +48,7 @@ function createFakeTarget(failures: FakeFailurePlan = {}) {
     dataSourceId: string;
     title: string;
     properties: Array<{ name: string; type: AddColumnType }>;
+    parentId?: string;
   }> = [];
   const rows: Array<{
     id: string;
@@ -94,6 +95,7 @@ function createFakeTarget(failures: FakeFailurePlan = {}) {
         dataSourceId: `ds-${seq}`,
         title: input.title,
         properties: input.properties.map((p) => ({ name: p.name, type: p.type })),
+        ...('parentId' in input ? { parentId: input.parentId } : {}),
       };
       databases.push(created);
       return Promise.resolve({ id: created.id, dataSourceId: created.dataSourceId });
@@ -291,6 +293,43 @@ describe('runNotionExportImport', () => {
     );
     expect(fake.searchTexts.get(child.id)).toBe('Child body paragraph from export.');
     expect(fake.searchTexts.get(alphaRow.pageId)).toBe('Alpha row body links to Other Page.');
+  });
+
+  it('creates a database inside its parent page, or at the top level when that page is missing', async () => {
+    const files: MarkdownExportFile[] = [
+      { path: `Home ${PAGE_A}.md`, text: '# Home\n\nText.' },
+      { path: `Home ${PAGE_A}/Plan ${CHILD_A}.md`, text: '# Plan\n\nText.' },
+      { path: `Home ${PAGE_A}/Plan ${CHILD_A}/Nested ${DB_ID}.csv`, text: 'Name\nOne\n' },
+      { path: `Top ${DB2_ID}.csv`, text: 'Name\nTwo\n' },
+    ];
+    const run = async (pageTitles: ReadonlySet<string>) => {
+      const fake = createFakeTarget({ pageTitles });
+      const summary = await runNotionExportImport({
+        workspaceId: 'ws-1',
+        subject: 'alice',
+        files,
+        target: fake.target,
+        pageUrl,
+        databaseUrl,
+      });
+      const byTitle = (title: string) => must(fake.databases.find((d) => d.title === title));
+      return { fake, summary, nested: byTitle('Nested'), top: byTitle('Top') };
+    };
+
+    const complete = await run(new Set());
+    const plan = must(complete.fake.pages.find((p) => p.title === 'Plan'));
+    expect(complete.nested.parentId).toBe(plan.id);
+    expect(complete.top).not.toHaveProperty('parentId');
+    expect(complete.summary.warnings).toEqual([]);
+
+    const partial = await run(new Set(['Plan']));
+    expect(partial.nested).not.toHaveProperty('parentId');
+    expect(partial.summary.databasesCreated).toBe(2);
+    expect(partial.summary.rowsCreated).toBe(2);
+    expect(partial.summary.warnings).toEqual([
+      expect.stringContaining('Could not create page "Plan"'),
+      'Database "Nested" was placed at the top level because its parent page could not be created',
+    ]);
   });
 
   it('reports pages that the search does not find in one warning and imports them anyway', async () => {

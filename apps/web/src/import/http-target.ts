@@ -25,6 +25,8 @@ export interface NotionExportTarget {
   readonly createDatabase: (input: {
     readonly title: string;
     readonly properties: ReadonlyArray<{ readonly name: string; readonly type: AddColumnType }>;
+    /** The page that contains the database. Missing at the top level. */
+    readonly parentId?: string;
   }) => Promise<CreatedImportDatabase>;
   readonly addRow: (
     dataSourceId: string,
@@ -129,6 +131,7 @@ export function createHttpNotionExportTarget(
       const data = await post(`${wsPath}/databases`, {
         title: input.title,
         properties: input.properties.map(({ name, type }) => ({ name, type })),
+        ...(input.parentId === undefined ? {} : { parentId: input.parentId }),
       });
       const id = isRecord(data) ? nonEmptyString(data['id']) : null;
       const dataSourceId = isRecord(data) ? nonEmptyString(data['dataSourceId']) : null;

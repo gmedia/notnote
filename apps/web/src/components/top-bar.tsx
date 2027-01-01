@@ -82,6 +82,7 @@ export function TopBar(props: TopBarProps): ReactElement {
                 onToggleFavorite={page.onToggleFavorite}
                 onRename={page.onRename}
                 onMove={page.onMove}
+                onAddDatabase={page.onAddDatabase}
                 onTrash={page.onTrash}
                 exports={exports}
               />

@@ -258,9 +258,14 @@ export async function runNotionExportImport(
       continue;
     }
 
+    const parentId = database.parentId === null ? undefined : planToPageId.get(database.parentId);
     let createdDb: { readonly id: string; readonly dataSourceId: string };
     try {
-      createdDb = await target.createDatabase({ title: dbTitle, properties });
+      createdDb = await target.createDatabase({
+        title: dbTitle,
+        properties,
+        ...(parentId === undefined ? {} : { parentId }),
+      });
     } catch (error) {
       if (signal?.aborted === true) throw error;
       addWarning(
@@ -269,6 +274,11 @@ export async function runNotionExportImport(
       continue;
     }
     databasesCreated += 1;
+    if (database.parentId !== null && parentId === undefined) {
+      addWarning(
+        `Database "${dbTitle}" was placed at the top level because its parent page could not be created`,
+      );
+    }
     urlByRefId.set(database.id, databaseUrl(createdDb.dataSourceId));
 
     for (const [rowIndex, row] of database.rows.entries()) {
