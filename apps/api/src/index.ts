@@ -113,12 +113,26 @@ export {
 export { validateExportRowsQuery } from './database-rows.js';
 export {
   CSV_MIME_TYPE,
+  CSV_ABSENT_MARKER,
   buildCsvExport,
   csvContentDisposition,
   formatCsvValue,
   orderCsvProperties,
 } from './csv-export.js';
 export type { ExportRowsQuery, ExportRowsResult } from './database-rows.js';
+export {
+  CSV_IMPORT_MAX_BYTES,
+  CSV_IMPORT_MAX_FAILURES,
+  CSV_IMPORT_MAX_FIELDS,
+  CSV_IMPORT_MAX_ROWS,
+  CsvParseError,
+  isCsvContentType,
+  parseCsvCells,
+  parseCsvRecords,
+  planCsvImport,
+} from './csv-import.js';
+export type { CsvImportCell } from './csv-import.js';
+export type { CsvImportFailure, CsvImportOptions, CsvImportResult } from './database-rows.js';
 export { validateListRowsQuery, validateRowValues } from './database-rows.js';
 export { isIsoCalendarDate, matchesValidatedFilter } from './database-rows.js';
 export type { CreateDatabaseInput, CreatedDatabaseDto, DatabaseGrantDto } from './database-rows.js';

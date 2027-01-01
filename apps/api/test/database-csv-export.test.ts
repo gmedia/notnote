@@ -5,6 +5,7 @@ import type { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveStubUserId } from '../src/auth';
 import {
+  CSV_ABSENT_MARKER,
   buildCsvExport,
   csvContentDisposition,
   formatCsvValue,
@@ -275,7 +276,7 @@ describe('CSV formatting', () => {
         'TRUE',
         '2026-03-01/2026-03-05',
       ],
-      ['B', '', '', '', 'FALSE', ''],
+      ['B', '', '', CSV_ABSENT_MARKER, 'FALSE', CSV_ABSENT_MARKER],
     ]);
     expect(
       buildCsvExport(
@@ -325,7 +326,6 @@ describe('CSV formatting', () => {
     for (const [raw, guarded] of cases) {
       for (const type of ['title', 'text', 'select', 'status', 'url', 'email', 'phone'] as const)
         expect(formatCsvValue(raw, type)).toBe(guarded);
-      expect(formatCsvValue([raw], 'multi_select')).toBe(guarded);
       expect(formatCsvValue(raw, 'text', false)).toBe(raw);
       const properties = [prop(raw, 'text', 0)];
       expect(parseCsv(buildCsvExport(properties, [{ values: { [raw]: raw } }]))).toEqual([
@@ -336,8 +336,60 @@ describe('CSV formatting', () => {
         parseCsv(buildCsvExport(properties, [{ values: { [raw]: raw } }], { escape: false })),
       ).toEqual([[raw], [raw]]);
     }
-    expect(formatCsvValue("'=already", 'text')).toBe("'=already");
+    expect(formatCsvValue("'=already", 'text')).toBe("''=already");
+    expect(formatCsvValue("'plain", 'text')).toBe("'plain");
+    expect(formatCsvValue("''=already", 'text')).toBe("'''=already");
     expect(formatCsvValue('a=b', 'text')).toBe('a=b');
+    expect(formatCsvValue(['=a', 'b'], 'multi_select')).toBe("'=a, b");
+  });
+
+  it('keeps export headers unique when guarded names collide with property names', () => {
+    const properties = [prop('=Col', 'text', 0), prop("'=Col", 'text', 1)];
+    const csv = buildCsvExport(properties, [{ values: { '=Col': 'a', "'=Col": 'b' } }]);
+    expect(parseCsv(csv)).toEqual([
+      ["'''=Col", "''=Col"],
+      ['a', 'b'],
+    ]);
+  });
+
+  it('quotes multi_select labels containing commas, quotes, or outer whitespace', () => {
+    expect(formatCsvValue(['a,b', 'c'], 'multi_select')).toBe('"a,b", c');
+    expect(formatCsvValue(['a "b"', 'c'], 'multi_select')).toBe('"a ""b""", c');
+    expect(formatCsvValue([' a ', 'b'], 'multi_select')).toBe('" a ", b');
+    expect(formatCsvValue(['=a,b', 'c'], 'multi_select')).toBe('"=a,b", c');
+    const properties = [prop('Name', 'title', 0), prop('Tags', 'multi_select', 1)];
+    const csv = buildCsvExport(properties, [{ values: { Name: 'Comma', Tags: ['a,b', 'c'] } }]);
+    expect(csv).toBe('Name,Tags\r\nComma,"""a,b"", c"\r\n');
+    expect(parseCsv(csv)).toEqual([
+      ['Name', 'Tags'],
+      ['Comma', '"a,b", c'],
+    ]);
+  });
+
+  it('writes absent properties as the marker token distinct from present empty values', () => {
+    const properties = [
+      prop('Name', 'title', 0),
+      prop('Notes', 'text', 1),
+      prop('Tags', 'multi_select', 2),
+    ];
+    const marker = CSV_ABSENT_MARKER;
+    const csv = buildCsvExport(properties, [
+      { values: { Name: 'Empty values', Notes: '', Tags: [] } },
+      { values: { Name: 'Omitted' } },
+      { values: { Name: 'Marker', Notes: marker, Tags: [marker] } },
+    ]);
+    expect(csv).toBe(
+      'Name,Notes,Tags\r\n' +
+        'Empty values,,\r\n' +
+        `Omitted,${marker},${marker}\r\n` +
+        `Marker,${marker}${marker},${marker}${marker}\r\n`,
+    );
+    expect(parseCsv(csv)).toEqual([
+      ['Name', 'Notes', 'Tags'],
+      ['Empty values', '', ''],
+      ['Omitted', marker, marker],
+      ['Marker', marker + marker, marker + marker],
+    ]);
   });
 
   it('builds safe ASCII fallback and RFC 5987 filename* without controls, slashes, or quotes', () => {
@@ -628,9 +680,9 @@ describe('CSV export over HTTP with the in-memory store', () => {
       'text/csv; charset=utf-8',
     );
 
-    const wrongMethod = await fetchReply(s.base, s.csvPath, 'POST', ALICE, {});
+    const wrongMethod = await fetchReply(s.base, s.csvPath, 'PUT', ALICE, {});
     expect(wrongMethod.status).toBe(405);
-    expect(wrongMethod.headers.get('allow')).toBe('GET');
+    expect(wrongMethod.headers.get('allow')).toBe('GET, POST');
     expect(wrongMethod.headers.get('content-type')).toContain('application/json');
     expect((await fetchReply(s.base, s.rowsPath + '/query', 'POST', ALICE, {})).status).toBe(200);
     expect(
