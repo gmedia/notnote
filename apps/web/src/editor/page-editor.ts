@@ -8,6 +8,8 @@ import type { PageFileAccess } from '../page-file-access.js';
 import { BlockKeys } from './block-keys.js';
 import { CommentHighlights } from './comment-highlights.js';
 import { FileHandling } from './file-handling.js';
+import { PageMentionViews } from './page-mentions.js';
+import type { MentionState } from '../page-mentions.js';
 import { PasteStructure } from './paste.js';
 import { PlaceholderText } from './placeholder.js';
 import { readableContent, readableExtensions } from './readable-content.js';
@@ -57,6 +59,8 @@ export interface PageEditorOptions {
   /** The uploaded files of the page. Without it they are only named. */
   readonly files?: PageFileAccess;
   readonly onExitStart?: () => void;
+  /** Titles, opening and clipboard text of page mentions. */
+  readonly mentions?: MentionState;
 }
 
 /**
@@ -64,7 +68,7 @@ export interface PageEditorOptions {
  * only exist while a `SchemaGuard` has found nothing.
  */
 export function createPageEditor(options: PageEditorOptions): Editor {
-  const { element, doc, editable, files = null, onExitStart } = options;
+  const { element, doc, editable, files = null, onExitStart, mentions } = options;
   const editor = new Editor({
     element,
     editable,
@@ -72,6 +76,7 @@ export function createPageEditor(options: PageEditorOptions): Editor {
       RemoteChanges,
       ...collaboration(doc),
       ...documentExtensions,
+      ...(mentions === undefined ? [] : [PageMentionViews.configure({ state: mentions })]),
       TrailingParagraph,
       PlaceholderText,
       FileHandling.configure({ files }),
@@ -95,11 +100,17 @@ export function createPageReader(
   element: HTMLElement,
   fragment: Y.XmlFragment,
   files: PageFileAccess | null = null,
+  mentions?: MentionState,
 ): Editor {
   return new Editor({
     element,
     editable: false,
-    extensions: [...readableExtensions, FileHandling.configure({ files }), ReadOnlyControls],
+    extensions: [
+      ...readableExtensions,
+      ...(mentions === undefined ? [] : [PageMentionViews.configure({ state: mentions })]),
+      FileHandling.configure({ files }),
+      ReadOnlyControls,
+    ],
     content: readableContent(fragment),
   });
 }

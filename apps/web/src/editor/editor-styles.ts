@@ -73,6 +73,12 @@ export const EDITOR_CSS = `
 .nn-planned[data-label] { color: var(--nn-text); }
 .nn-planned[data-label]::before { content: attr(data-label); display: block; color: var(--nn-text-muted); font-size: 12px; }
 .nn-mention { padding: 0 3px; border-radius: 4px; background: var(--nn-gray-background); color: var(--nn-text-muted); }
+.nn-mention[data-available='true'] { color: var(--nn-accent); cursor: pointer; }
+.nn-mention[data-available='true']:hover { background: var(--nn-blue-background); color: var(--nn-blue-text); }
+.nn-mention[data-available='false'] { color: var(--nn-text-muted); }
+.nn-mention:focus-visible { outline: 2px solid var(--nn-accent); outline-offset: 1px; }
+.nn-mention-note { padding: 6px 8px 2px; color: var(--nn-text-muted); font-size: 11px; }
+.nn-mention-error { padding: 4px 8px; color: var(--nn-danger); font-size: 12px; }
 
 .ProseMirror .tableWrapper { overflow-x: auto; }
 .ProseMirror table { width: 100%; border-collapse: collapse; table-layout: fixed; }

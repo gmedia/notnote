@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import type { XmlFragment } from 'yjs';
@@ -37,7 +37,10 @@ import type { Incompatibility } from '../editor/schema-guard.js';
 import { SelectionCommentButton, useCommentSurface } from './editor/comment-surface.js';
 import type { CommentSurface } from './editor/comment-surface.js';
 import { EditorTools } from './editor/editor-tools.js';
+import { MentionEnvironmentContext } from './editor/mention-context.js';
 import { PageReader } from './editor/page-reader.js';
+import { MentionState } from '../page-mentions.js';
+import type { MentionSurface } from '../page-mentions.js';
 import { useEditorChanges } from './editor/use-editor.js';
 import { PageContentStatus, ReadOnlyNotice } from './page-content-status.js';
 import type { ContentStatus, ReadOnlyState } from './page-content-status.js';
@@ -107,6 +110,39 @@ export function PageContentEditor({
   const [pageEditor, setPageEditor] = useState<Editor | null>(null);
   const [newerPage, setNewerPage] = useState<NewerPage | null>(null);
   const fragmentRef = useRef<XmlFragment | null>(null);
+  const environment = useContext(MentionEnvironmentContext);
+  const mentionSurface: MentionSurface = {
+    workspaceId,
+    subject,
+    pageId,
+    databaseId: environment?.databaseId ?? '',
+    pages: environment?.pages ?? [],
+    pagesStatus: environment?.pagesStatus ?? 'idle',
+    recentPageIds: environment?.recentPageIds ?? [],
+    openPage: environment?.openPage ?? (() => undefined),
+    createChildPage: environment?.createChildPage ?? (() => Promise.resolve(null)),
+    ...(environment?.verifyPageAccess === undefined
+      ? {}
+      : { verifyPageAccess: environment.verifyPageAccess }),
+  };
+  const mentionStateRef = useRef<MentionState | null>(null);
+  if (mentionStateRef.current === null) mentionStateRef.current = new MentionState(mentionSurface);
+  const mentions = mentionStateRef.current;
+  useEffect(() => {
+    mentions.update(mentionSurface);
+  }, [
+    mentions,
+    workspaceId,
+    subject,
+    pageId,
+    mentionSurface.databaseId,
+    mentionSurface.pages,
+    mentionSurface.pagesStatus,
+    mentionSurface.recentPageIds,
+    mentionSurface.openPage,
+    mentionSurface.createChildPage,
+    mentionSurface.verifyPageAccess,
+  ]);
   useEditorChanges(pageEditor);
   const comment = useCommentSurface(pageEditor, fragmentRef, comments);
   useEffect(() => {
@@ -305,6 +341,7 @@ export function PageContentEditor({
           doc: ydoc,
           editable,
           files,
+          mentions,
           onExitStart: () => onExitStartRef.current?.(),
         });
         const instance = editor;
@@ -395,11 +432,11 @@ export function PageContentEditor({
       {statusSlot === null ? contentStatus : createPortal(contentStatus, statusSlot)}
       {readOnly !== null ? <ReadOnlyNotice readOnly={readOnly} /> : null}
       <style>{EDITOR_CSS}</style>
-      {newerPage !== null ? <PageReader {...newerPage} /> : null}
+      {newerPage !== null ? <PageReader {...newerPage} mentions={mentions} /> : null}
       <div className="nn-editor-area" ref={areaRef} hidden={newerPage !== null}>
         <div data-testid="content-editor" ref={hostRef} />
         {pageEditor !== null ? (
-          <EditorTools editor={pageEditor} area={areaRef} onComment={comment} />
+          <EditorTools editor={pageEditor} area={areaRef} onComment={comment} mentions={mentions} />
         ) : null}
         {pageEditor !== null && !pageEditor.isEditable && comment !== undefined ? (
           <SelectionCommentButton editor={pageEditor} onComment={comment} />

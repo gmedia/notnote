@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Editor } from '@tiptap/core';
 import { themeCss } from '@notnote/ui';
 import { CommentsButton } from './components/comments/comments-button.js';
@@ -8,6 +8,7 @@ import { DatabaseList } from './components/database-list.js';
 import { DatabaseView } from './components/database-view.js';
 import type { DatabaseRequest } from './components/database-view.js';
 import { useCompactScreen } from './components/editor/use-compact-screen.js';
+import { MentionEnvironmentContext } from './components/editor/mention-context.js';
 import { EmptyMain } from './components/empty-main.js';
 import { InboxDialog } from './components/inbox-dialog.js';
 import { LostDatabaseChangeAlert } from './components/lost-database-change-alert.js';
@@ -31,6 +32,8 @@ import type { WorkspaceDialog } from './components/workspace-switcher.js';
 import { ancestorPages } from './destinations.js';
 import { watchInputModality } from './input-modality.js';
 import type { PageExportSource } from './page-export.js';
+import { createMentionAccessClient } from './page-mention-access.js';
+import { mentionRecents } from './page-mentions.js';
 import { SHELL_CSS } from './shell-styles.js';
 import type { ShellStore } from './shell-store.js';
 import { titleDrafts } from './title-drafts.js';
@@ -70,6 +73,8 @@ export function App({ store }: { readonly store: ShellStore }) {
   const [isTrashOpen, setIsTrashOpen] = useState(false);
   const shareRef = useRef<HTMLButtonElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const navigationRef = useRef(0);
+  const navigationKeyRef = useRef<string | null>(null);
 
   const closeDrawer = (): void => {
     if (!sidebar.isDrawer || !sidebar.isVisible) return;
@@ -111,14 +116,25 @@ export function App({ store }: { readonly store: ShellStore }) {
   const panel = isPageView && comments?.isOpen === true ? comments : null;
   /** On a narrow screen the comments cover the page, which is inert then. */
   const isCovered = isDrawerOpen || (isNarrow && panel !== null);
+  const navigationKey = `${workspaceId ?? ''}\u0000${subject}\u0000${selectedId ?? ''}\u0000${view}`;
+  if (navigationKeyRef.current !== navigationKey) {
+    navigationKeyRef.current = navigationKey;
+    navigationRef.current += 1;
+  }
+  const advanceNavigation = (): number => {
+    navigationRef.current += 1;
+    return navigationRef.current;
+  };
 
   const openDatabase = (dataSourceId: string): void => {
+    advanceNavigation();
     setDatabaseRequest({ scope: panelScope, dataSourceId });
     setView('database');
     closeDrawer();
   };
 
   const showKnownPage = (pageId: string): void => {
+    advanceNavigation();
     for (const ancestor of ancestorPages(store.getState().pages, pageId)) {
       if (!store.getState().expandedIds.includes(ancestor.id)) {
         store.send({ type: 'node/toggled', pageId: ancestor.id });
@@ -129,14 +145,51 @@ export function App({ store }: { readonly store: ShellStore }) {
   };
 
   const openPage = (pageId: string): void => {
-    const isListed = store.getState().pages.some((page) => page.id === pageId);
-    if (isListed || workspaceId === null) {
+    const navigation = advanceNavigation();
+    const current = store.getState();
+    const isListed = current.pages.some((page) => page.id === pageId);
+    if (isListed || current.selectedWorkspaceId === null) {
       showKnownPage(pageId);
       return;
     }
     // Search can find a row that was added after the page list was read.
-    void store.refreshPages({ workspaceId, subject }).then(() => showKnownPage(pageId));
+    const { selectedWorkspaceId, subject: openedSubject, selectedId: openedSelectedId } = current;
+    void store
+      .refreshPages({ workspaceId: selectedWorkspaceId, subject: openedSubject })
+      .then(() => {
+        const latest = store.getState();
+        if (
+          navigationRef.current !== navigation ||
+          latest.selectedWorkspaceId !== selectedWorkspaceId ||
+          latest.subject !== openedSubject ||
+          latest.selectedId !== openedSelectedId
+        ) {
+          return;
+        }
+        showKnownPage(pageId);
+      });
   };
+
+  const mentionAccess = useMemo(
+    () => (workspaceId === null ? null : createMentionAccessClient({ workspaceId, subject })),
+    [workspaceId, subject],
+  );
+  const verifyPageAccess = useMemo(
+    () =>
+      mentionAccess === null
+        ? undefined
+        : (pageId: string) => mentionAccess.verifyPageAccess(pageId),
+    [mentionAccess],
+  );
+  const recentKey =
+    workspaceId === null || selectedId === null
+      ? null
+      : `${workspaceId}\u0000${subject}\u0000${selectedId}`;
+  const recordedRecentRef = useRef<string | null>(null);
+  if (recentKey !== null && recordedRecentRef.current !== recentKey) {
+    recordedRecentRef.current = recentKey;
+    mentionRecents.record({ workspaceId: workspaceId ?? '', subject }, selectedId ?? '');
+  }
 
   const refreshPages = (): void => {
     if (workspaceId === null) return;
@@ -157,6 +210,23 @@ export function App({ store }: { readonly store: ShellStore }) {
     onShowPage: showKnownPage,
     onAccessEnded: closePage,
   });
+  const mentionDatabaseId = isPageView
+    ? rowPage.isRow
+      ? (rowPage.dataSourceId ?? '')
+      : ''
+    : databases.selectedId;
+  const mentionEnvironment = {
+    workspaceId: workspaceId ?? '',
+    subject,
+    databaseId: mentionDatabaseId,
+    pages: state.pages,
+    pagesStatus: state.pagesStatus,
+    recentPageIds: workspaceId === null ? [] : mentionRecents.list({ workspaceId, subject }),
+    openPage,
+    createChildPage: (input: { readonly title: string; readonly parentId: string }) =>
+      store.createChildPage(input),
+    ...(verifyPageAccess === undefined ? {} : { verifyPageAccess }),
+  };
 
   const trash = useTrash(store, state, {
     openPage,
@@ -336,30 +406,32 @@ export function App({ store }: { readonly store: ShellStore }) {
               }}
             />
             {hasPage && (isPageView || !rowPage.isRow) ? (
-              <PageView
-                store={store}
-                workspaceId={workspaceId}
-                pageId={selectedId}
-                subject={subject}
-                title={selectedPage?.title ?? ''}
-                icon={selectedPage?.icon ?? null}
-                cover={selectedPage?.cover ?? null}
-                onExportSourceChange={setExportSource}
-                isHidden={!isPageView}
-                statusSlot={isPageView ? statusSlot : null}
-                onEditorChange={setPageEditor}
-                focusRequest={
-                  commands.titleFocus?.pageId === selectedId ? commands.titleFocus.count : null
-                }
-                comments={comments?.surface}
-                onReadDenied={closePage}
-                onEditDenied={() => {
-                  setEditDenials((count) => count + 1);
-                  rowPage.denyEdits();
-                }}
-                headSlotRef={rowPage.headSlotRef}
-                isTitleLocked={rowPage.isLocating}
-              />
+              <MentionEnvironmentContext.Provider value={mentionEnvironment}>
+                <PageView
+                  store={store}
+                  workspaceId={workspaceId}
+                  pageId={selectedId}
+                  subject={subject}
+                  title={selectedPage?.title ?? ''}
+                  icon={selectedPage?.icon ?? null}
+                  cover={selectedPage?.cover ?? null}
+                  onExportSourceChange={setExportSource}
+                  isHidden={!isPageView}
+                  statusSlot={isPageView ? statusSlot : null}
+                  onEditorChange={setPageEditor}
+                  focusRequest={
+                    commands.titleFocus?.pageId === selectedId ? commands.titleFocus.count : null
+                  }
+                  comments={comments?.surface}
+                  onReadDenied={closePage}
+                  onEditDenied={() => {
+                    setEditDenials((count) => count + 1);
+                    rowPage.denyEdits();
+                  }}
+                  headSlotRef={rowPage.headSlotRef}
+                  isTitleLocked={rowPage.isLocating}
+                />
+              </MentionEnvironmentContext.Provider>
             ) : isPageView ? (
               <EmptyMain
                 state={state}
@@ -383,14 +455,16 @@ export function App({ store }: { readonly store: ShellStore }) {
                 />
               </SharePopover>
             ) : null}
-            <DatabaseView
-              rootRef={databaseRef}
-              isHidden={isPageView}
-              panel={workspaceId === null ? null : { scope: panelScope, workspaceId, subject }}
-              request={databaseRequest}
-              rowHost={rowPage.host}
-              pageKey={isPageView ? `page:${selectedId ?? ''}` : 'database'}
-            />
+            <MentionEnvironmentContext.Provider value={mentionEnvironment}>
+              <DatabaseView
+                rootRef={databaseRef}
+                isHidden={isPageView}
+                panel={workspaceId === null ? null : { scope: panelScope, workspaceId, subject }}
+                request={databaseRequest}
+                rowHost={rowPage.host}
+                pageKey={isPageView ? `page:${selectedId ?? ''}` : 'database'}
+              />
+            </MentionEnvironmentContext.Provider>
           </div>
           {panel === null ? null : (
             <CommentsPanel

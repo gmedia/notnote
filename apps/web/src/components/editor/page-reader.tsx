@@ -4,6 +4,7 @@ import type * as Y from 'yjs';
 import { createPageReader } from '../../editor/page-editor.js';
 import type { Incompatibility } from '../../editor/schema-guard.js';
 import type { PageFileAccess } from '../../page-file-access.js';
+import type { MentionState } from '../../page-mentions.js';
 
 const RENDER_DELAY_MS = 250;
 
@@ -12,24 +13,25 @@ interface PageReaderProps {
   readonly reason: Incompatibility;
   /** The uploaded files of the page. Without it they are only named. */
   readonly files?: PageFileAccess;
+  readonly mentions?: MentionState;
 }
 
 /**
  * Shows a page that a newer version of NotNote wrote. It reads the document and never writes to
  * it, so that nothing is lost. Changes of other people still appear.
  */
-export function PageReader({ fragment, reason, files }: PageReaderProps): ReactElement {
+export function PageReader({ fragment, reason, files, mentions }: PageReaderProps): ReactElement {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const element = host.current;
     if (element === null) return;
-    let reader = createPageReader(element, fragment, files);
+    let reader = createPageReader(element, fragment, files, mentions);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const render = (): void => {
       timer = undefined;
       reader.destroy();
       element.replaceChildren();
-      reader = createPageReader(element, fragment, files);
+      reader = createPageReader(element, fragment, files, mentions);
     };
     const onChange = (): void => {
       timer ??= setTimeout(render, RENDER_DELAY_MS);
@@ -40,7 +42,7 @@ export function PageReader({ fragment, reason, files }: PageReaderProps): ReactE
       fragment.unobserveDeep(onChange);
       reader.destroy();
     };
-  }, [fragment, files]);
+  }, [fragment, files, mentions]);
   return (
     <>
       <div

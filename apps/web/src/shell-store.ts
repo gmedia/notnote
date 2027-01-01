@@ -27,6 +27,11 @@ export interface ShellStore extends TrashCommands, Omit<FavoriteCommands, 'loadF
     readonly title: string;
     readonly parentId: string | null;
   }): Promise<string | null>;
+  /** Creates a child page without opening it, and resolves with the new page. */
+  createChildPage(input: {
+    readonly title: string;
+    readonly parentId: string;
+  }): Promise<PageDto | null>;
   /** Resolves with `false` if the change was refused or could not be sent. */
   renamePage(pageId: string, title: string, base?: string): Promise<TitleRenameResult>;
   movePage(pageId: string, parentId: string | null): Promise<void>;
@@ -162,6 +167,7 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
   const runPageMutation = (
     kind: 'create' | 'rename' | 'move',
     operation: (api: WorkspacePageApi, workspaceId: string) => Promise<PageDto>,
+    opens?: boolean,
   ): Promise<PageDto | null> => {
     const workspaceId = getState().selectedWorkspaceId;
     if (workspaceId === null) return Promise.resolve(null);
@@ -173,7 +179,14 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
       sendIfCurrent({ type: 'mutation/started', mutationId, workspaceId });
       try {
         const page = await operation(api, workspaceId);
-        sendIfCurrent({ type: 'mutation/succeeded', mutationId, workspaceId, kind, page });
+        sendIfCurrent({
+          type: 'mutation/succeeded',
+          mutationId,
+          workspaceId,
+          kind,
+          page,
+          ...(opens === false ? { opens: false } : {}),
+        });
         return page;
       } catch (error) {
         sendIfCurrent({
@@ -314,6 +327,13 @@ export function createShellStore(options: ShellStoreOptions): ShellStore {
       );
       return page !== null && getState().selectedId === page.id ? page.id : null;
     },
+    createChildPage: (input) =>
+      runPageMutation(
+        'create',
+        (api, workspaceId) =>
+          api.createPage(workspaceId, { title: input.title, parentId: input.parentId }),
+        false,
+      ),
     renamePage,
     movePage: async (pageId, parentId) => {
       await runPageMutation('move', (api) => api.movePage(pageId, parentId));
