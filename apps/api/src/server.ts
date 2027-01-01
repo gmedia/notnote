@@ -115,6 +115,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   invalid_parent: 400,
   duplicate_limit_exceeded: 400,
   duplicate_store_unsupported: 501,
+  duplicate_content_failed: 500,
   page_cycle: 409,
   page_has_children: 409,
   workspace_slug_conflict: 409,
@@ -1637,6 +1638,9 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         const options = parseDuplicateDatabaseBody(body);
         const duplicateDatabase = databaseRowsStore.duplicateDatabase;
         if (!duplicateDatabase) throw new NotNoteError('database_not_found', 'Database not found');
+        const getDatabase = databaseRowsStore.getDatabase;
+        if (!getDatabase) throw new NotNoteError('database_not_found', 'Database not found');
+        await getDatabase.call(databaseRowsStore, userId, workspaceId, databaseId);
         if (options.includeRows) assertDuplicateUpdatesStore(pageUpdatesStore);
         const result = await duplicateDatabase.call(
           databaseRowsStore,
@@ -1645,26 +1649,33 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           databaseId,
           options,
         );
-        const contentFailed =
-          options.includeRows && result.pageCopies.length > 0
-            ? await copyPageUpdates(
-                userId,
-                workspaceId,
-                result.pageCopies.map(({ sourcePageId, pageId }) => ({
-                  sourceId: sourcePageId,
-                  targetId: pageId,
-                })),
-                pageUpdatesStore,
-              )
-            : 0;
         const { database } = result;
+        if (options.includeRows && result.pageCopies.length > 0) {
+          try {
+            await copyPageUpdates(
+              userId,
+              workspaceId,
+              result.pageCopies.map(({ sourcePageId, pageId }) => ({
+                sourceId: sourcePageId,
+                targetId: pageId,
+              })),
+              pageUpdatesStore,
+            );
+          } catch (error) {
+            throw new NotNoteError(
+              'duplicate_content_failed',
+              `Database ${database.id} was created but copying row page content failed; the duplicate is incomplete`,
+              { cause: error },
+            );
+          }
+        }
         sendJson(response, 201, {
           id: database.id,
           dataSourceId: database.dataSourceId,
           title: database.title,
           properties: database.properties,
           copiedRows: result.copiedRows,
-          skipped: result.skipped + contentFailed,
+          skipped: result.skipped,
         });
         return;
       }

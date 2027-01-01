@@ -137,27 +137,21 @@ export interface PageContentCopy {
 
 /**
  * Copies content between already-created pages through atomic `PageUpdatesStore.appendAll` batches,
- * one per page. A page whose content read or write fails keeps no partial content there and is
- * counted in the returned failure count, without aborting the copies of the other pages.
+ * one per page. Any read or write failure is propagated to the caller instead of being counted as
+ * skipped, so a duplicate never reports success with missing content.
  */
 export async function copyPageUpdates(
   userId: string,
   workspaceId: string,
   copies: readonly PageContentCopy[],
   updates: PageUpdatesStore,
-): Promise<number> {
+): Promise<void> {
   assertDuplicateUpdatesStore(updates);
-  let failed = 0;
   for (const { sourceId, targetId } of copies) {
-    try {
-      const buffers = await readAllUpdates(userId, workspaceId, sourceId, updates);
-      if (buffers.length === 0) continue;
-      await updates.appendAll(userId, workspaceId, targetId, buffers);
-    } catch {
-      failed += 1;
-    }
+    const buffers = await readAllUpdates(userId, workspaceId, sourceId, updates);
+    if (buffers.length === 0) continue;
+    await updates.appendAll(userId, workspaceId, targetId, buffers);
   }
-  return failed;
 }
 
 /**
@@ -171,10 +165,16 @@ export async function copyDuplicatedPageContents(
   copies: readonly PageCopyEntry[],
   updates: PageUpdatesStore,
 ): Promise<number> {
-  return copyPageUpdates(
-    userId,
-    workspaceId,
-    copies.map(({ sourceId, page }) => ({ sourceId, targetId: page.id })),
-    updates,
-  );
+  assertDuplicateUpdatesStore(updates);
+  let failed = 0;
+  for (const entry of copies) {
+    try {
+      const buffers = await readAllUpdates(userId, workspaceId, entry.sourceId, updates);
+      if (buffers.length === 0) continue;
+      await updates.appendAll(userId, workspaceId, entry.page.id, buffers);
+    } catch {
+      failed += 1;
+    }
+  }
+  return failed;
 }

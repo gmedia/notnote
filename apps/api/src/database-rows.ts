@@ -169,7 +169,7 @@ export type DuplicateDatabaseRowCopy = {
 export type DuplicateDatabaseResult = {
   readonly database: CreatedDatabaseDto;
   readonly copiedRows: number;
-  /** Rows not copied because the caller may not see them. Content failures are added by the route. */
+  /** Rows not copied because the caller may not see them. */
   readonly skipped: number;
   readonly pageCopies: readonly DuplicateDatabaseRowCopy[];
 };

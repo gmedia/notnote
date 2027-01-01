@@ -480,6 +480,18 @@ describe('duplicate database over HTTP (in-memory)', () => {
     const refused = await noBatchCall('POST', dupPath(ws, db.id));
     expect([refused.status, codeOf(refused.json)]).toEqual([501, 'duplicate_store_unsupported']);
     expect(store.snapshot()).toEqual(snapshotBefore);
+
+    await store.putDatabaseGrant?.(ALICE, ws, db.id, BOB, 'none');
+    const snapshotDenied = store.snapshot();
+    const deniedRead = await noBatchCall('GET', `${dbPath(ws)}/${db.id}`, undefined, 'dup-bob');
+    const deniedDup = await noBatchCall('POST', dupPath(ws, db.id), undefined, 'dup-bob');
+    expect([deniedDup.status, deniedDup.text]).toEqual([deniedRead.status, deniedRead.text]);
+    expect([deniedDup.status, codeOf(deniedDup.json)]).toEqual([404, 'database_not_found']);
+    const missingRead = await noBatchCall('GET', `${dbPath(ws)}/${missing}`);
+    const missingDup = await noBatchCall('POST', `${dbPath(ws)}/${missing}/duplicate`);
+    expect([missingDup.status, missingDup.text]).toEqual([missingRead.status, missingRead.text]);
+    expect([missingDup.status, codeOf(missingDup.json)]).toEqual([404, 'database_not_found']);
+    expect(store.snapshot()).toEqual(snapshotDenied);
   });
 
   it('copies page content with the default server wiring', async () => {
@@ -509,7 +521,7 @@ describe('duplicate database over HTTP (in-memory)', () => {
     ).toEqual([update]);
   });
 
-  it('counts failed page content copies in skipped without losing the rows', async () => {
+  it('fails explicitly when reading row page content fails', async () => {
     const ws = randomUUID();
     const store = createInMemoryDatabaseRowsStore({
       workspaces: [{ id: ws, memberIds: [ALICE] }],
@@ -533,23 +545,82 @@ describe('duplicate database over HTTP (in-memory)', () => {
     };
     const failingCall = await serve({ databaseRowsStore: store, pageUpdatesStore: failing });
     const reply = await failingCall('POST', dupPath(ws, db.id));
-    expect(reply.status, reply.text).toBe(201);
-    expect(reply.json).toMatchObject({ copiedRows: 2, skipped: 1 });
-    const copy = reply.json as CreatedDatabaseDto;
+    expect(reply.status, reply.text).toBe(500);
+    expect(codeOf(reply.json)).toBe('duplicate_content_failed');
+    const listDatabases = store.listDatabases;
+    if (listDatabases === undefined) throw new Error('Expected listDatabases');
+    const copy = (await listDatabases.call(store, ALICE, ws)).find(
+      (database) => database.title === 'Copy of Tasks',
+    );
+    if (copy === undefined) throw new Error('Missing duplicated database');
+    const message = (reply.json as { error: { message: string } }).error.message;
+    expect(message).toContain(copy.id);
+    expect(message).toContain('incomplete');
+    expect(
+      (await base.replay(ALICE, ws, first.pageId, '0', 100)).updates.map((u) => u.update),
+    ).toEqual([Buffer.from('one').toString('base64')]);
+    expect(
+      (await base.replay(ALICE, ws, second.pageId, '0', 100)).updates.map((u) => u.update),
+    ).toEqual([Buffer.from('two').toString('base64')]);
+  });
+
+  it('fails explicitly when writing row page content fails', async () => {
+    const ws = randomUUID();
+    const store = createInMemoryDatabaseRowsStore({
+      workspaces: [{ id: ws, memberIds: [ALICE] }],
+    });
+    const base = createInMemoryPageUpdatesStore();
+    const appendAll = base.appendAll;
+    if (appendAll === undefined) throw new Error('Expected appendAll');
+    const call = await serve({ databaseRowsStore: store });
+    const { db, rows } = await seedDatabase(call, ws);
+    const first = must(rows[0]);
+    const second = must(rows[1]);
+    await appendAll.call(base, ALICE, ws, first.pageId, [Buffer.from('one')]);
+    await appendAll.call(base, ALICE, ws, second.pageId, [Buffer.from('two')]);
+    let appendCalls = 0;
+    const failing: PageUpdatesStore = {
+      replay: base.replay.bind(base),
+      append: base.append.bind(base),
+      appendAll: async (uid, w, pid, buffers) => {
+        appendCalls += 1;
+        if (appendCalls === 2) throw new Error('target content failed');
+        return appendAll.call(base, uid, w, pid, buffers);
+      },
+    };
+    const failingCall = await serve({ databaseRowsStore: store, pageUpdatesStore: failing });
+    const reply = await failingCall('POST', dupPath(ws, db.id));
+    expect(reply.status, reply.text).toBe(500);
+    expect(codeOf(reply.json)).toBe('duplicate_content_failed');
+    const listDatabases = store.listDatabases;
+    if (listDatabases === undefined) throw new Error('Expected listDatabases');
+    const copy = (await listDatabases.call(store, ALICE, ws)).find(
+      (database) => database.title === 'Copy of Tasks',
+    );
+    if (copy === undefined) throw new Error('Missing duplicated database');
+    const message = (reply.json as { error: { message: string } }).error.message;
+    expect(message).toContain(copy.id);
     const copiedRows = (
-      (await failingCall('GET', rowsPath(ws, copy.dataSourceId))).json as { rows: DatabaseRowDto[] }
+      (await failingCall('GET', rowsPath(ws, copy.dataSourceId))).json as {
+        rows: DatabaseRowDto[];
+      }
     ).rows;
     for (const copied of copiedRows) {
       const content = await base.replay(ALICE, ws, copied.pageId, '0', 100);
-      if (copied.values['Name'] === 'One') expect(content.updates).toEqual([]);
-      else
+      if (copied.values['Name'] === 'One') {
         expect(content.updates.map((u) => u.update)).toEqual([
-          Buffer.from('two').toString('base64'),
+          Buffer.from('one').toString('base64'),
         ]);
+      } else {
+        expect(content.updates).toEqual([]);
+      }
     }
     expect(
       (await base.replay(ALICE, ws, first.pageId, '0', 100)).updates.map((u) => u.update),
     ).toEqual([Buffer.from('one').toString('base64')]);
+    expect(
+      (await base.replay(ALICE, ws, second.pageId, '0', 100)).updates.map((u) => u.update),
+    ).toEqual([Buffer.from('two').toString('base64')]);
   });
 
   it('copies relation links and formula/rollup configs', async () => {
