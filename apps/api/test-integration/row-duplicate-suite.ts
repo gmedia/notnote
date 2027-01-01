@@ -211,6 +211,16 @@ export async function duplicateRowsSuite(t: TestContext): Promise<void> {
         const stored = await storedRow(empty.created[0]?.rowId ?? '');
         assert.deepEqual(stored.values, { Score: 1 });
         assert.equal(stored.title, '');
+        const explicit = await addRow(ds, { Name: 'placeholder', Score: 2 });
+        await adminPool.query('UPDATE rows SET values = $2::jsonb WHERE id = $1', [
+          explicit.id,
+          '{"Name":"","Score":2}',
+        ]);
+        await adminPool.query("UPDATE pages SET title = '' WHERE id = $1", [explicit.pageId]);
+        const explicitEmpty = await copyOf('owner', ds, [explicit.id]);
+        const explicitStored = await storedRow(explicitEmpty.created[0]?.rowId ?? '');
+        assert.deepEqual(explicitStored.values, { Name: '', Score: 2 });
+        assert.equal(explicitStored.title, '');
       },
     );
 

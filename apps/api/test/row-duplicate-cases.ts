@@ -73,7 +73,6 @@ export const COPY_OF_TITLES: ReadonlyArray<
 export const COPY_INVALID: ReadonlyArray<readonly [prop: string, value: unknown]> = [
   ['Notes', 5],
   ['Name', a(501)],
-  ['Name', ''],
   ['Name', null],
   ['Score', '5'],
   ['Done', 'true'],
@@ -86,3 +85,6 @@ export const COPY_INVALID: ReadonlyArray<readonly [prop: string, value: unknown]
   ['Phone', '12'],
   ['Gone', 'x'],
 ];
+
+/** Single-row copies still reject an explicitly stored empty title. */
+export const COPY_INVALID_EMPTY_TITLE = ['Name', ''] as const;

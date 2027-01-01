@@ -8,6 +8,7 @@ import type { DatabaseRowsStore, RowValues } from '../src/database-rows';
 import { createInMemoryDatabaseRowsStore } from '../src/in-memory-database-rows-store';
 import { createInMemoryPageUpdatesStore } from '../src/in-memory-page-updates-store';
 import type { PageUpdatesStore } from '../src/page-updates';
+import { copyDuplicateRowValues } from '../src/row-duplicate';
 import {
   createPostgresDatabaseRowsStore,
   DATA_SOURCE_ID_SQL,
@@ -199,6 +200,11 @@ describe('bulk row duplicate over HTTP (in-memory)', () => {
       expect(copied?.values).toEqual(values);
       expect(store.snapshot().pages.find((page) => page.id === copied?.pageId)?.title).toBe('');
     }
+    const types = new Map<string, string>(COPY_PROPS.map(({ name, type }) => [name, type]));
+    expect(copyDuplicateRowValues({ Name: '', Score: 1 }, types)).toEqual({
+      values: { Name: '', Score: 1 },
+      pageTitle: '',
+    });
   });
 
   it('validates the body, enforces the 100-ID limit, and deduplicates IDs', async () => {
@@ -432,6 +438,24 @@ describe('bulk row duplicate on Postgres (fake pool)', () => {
     const denied = fakePostgres({ database: 'read' });
     await expect(denied.store.duplicateRows(ALICE, WS, DS, [ROW])).rejects.toThrow('Forbidden');
     expect(denied.writes()).toEqual([]);
+  });
+
+  it('keeps an explicitly stored empty title empty without prefixing it', async () => {
+    const fake = fakePostgres({ values: { ...COPY_VALUES, Name: '' } });
+    const result = await fake.store.duplicateRows(ALICE, WS, DS, [ROW]);
+    expect(result).toEqual({
+      created: [{ rowId: NEW_ROW, pageId: NEW_PAGE, sourcePageId: PAGE }],
+      skipped: 0,
+    });
+    expect(fake.writes()).toHaveLength(2);
+    expect(fake.writes()[0]?.params).toEqual([WS, '']);
+    expect(fake.writes()[1]?.params).toEqual([
+      WS,
+      DS,
+      NEW_PAGE,
+      JSON.stringify({ ...COPY_VALUES, Name: '' }),
+    ]);
+    expect(fake.sqls()).not.toContain(DUPLICATE_ROW_VALUES_SQL);
   });
 
   it('rejects invalid stored values and rolls back without writing', async () => {

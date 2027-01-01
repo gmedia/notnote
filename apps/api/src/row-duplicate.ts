@@ -1,6 +1,6 @@
 import { NotNoteError } from '@notnote/shared';
 import { firstTitleProperty, isPlainObject, validateRowValues } from './database-rows.js';
-import type { ValidatedRowValues } from './database-rows.js';
+import type { RowValues, ValidatedRowValues } from './database-rows.js';
 import { isUuid } from './repository.js';
 
 export const MAX_DUPLICATE_ROWS = 100;
@@ -51,14 +51,26 @@ export function duplicateRowTitle(title: string): string {
 
 /**
  * The values of a copy of a stored row: all stored values validated like a new row, with the title
- * replaced by `Copy of <title>`. A row without a title keeps no title.
+ * replaced by `Copy of <title>`. A row without a title keeps no title; an explicitly stored empty
+ * title stays empty.
  */
 export function copyDuplicateRowValues(
   stored: unknown,
   types: ReadonlyMap<string, string>,
 ): ValidatedRowValues {
-  const { values, pageTitle } = validateRowValues(stored, types);
   const titleProp = firstTitleProperty(types);
+  if (titleProp !== undefined && isPlainObject(stored) && stored[titleProp] === '') {
+    const entries = Object.entries(stored);
+    const rest = Object.fromEntries(entries.filter(([key]) => key !== titleProp));
+    const validated = validateRowValues(rest, types);
+    const values: RowValues = {};
+    for (const [key] of entries) {
+      if (key === titleProp) values[key] = '';
+      else if (Object.hasOwn(validated.values, key)) values[key] = validated.values[key];
+    }
+    return { ...validated, values, pageTitle: '' };
+  }
+  const { values, pageTitle } = validateRowValues(stored, types);
   if (titleProp === undefined || pageTitle === '') return { values, pageTitle };
   const title = duplicateRowTitle(pageTitle);
   return { values: { ...values, [titleProp]: title }, pageTitle: title };

@@ -19,7 +19,13 @@ import {
 } from '../src/postgres-database-rows-store';
 import { MEMBERSHIP_SQL } from '../src/postgres-store';
 import { createApiServer } from '../src/server';
-import { COPY_INVALID, COPY_PROPS, COPY_TITLES, COPY_VALUES } from './row-duplicate-cases';
+import {
+  COPY_INVALID,
+  COPY_INVALID_EMPTY_TITLE,
+  COPY_PROPS,
+  COPY_TITLES,
+  COPY_VALUES,
+} from './row-duplicate-cases';
 
 type Reply = { status: number; headers: Headers; text: string; json: unknown };
 type Call = (method: string, path: string, body?: string, user?: string) => Promise<Reply>;
@@ -197,7 +203,7 @@ describe('row duplicate over HTTP (in-memory)', () => {
 
 it('copyRowValues rejects stored values that are no longer valid', () => {
   expect(new Set(COPY_INVALID.map(([prop]) => prop))).toEqual(new Set([...TYPES.keys(), 'Gone']));
-  for (const [prop, value] of COPY_INVALID)
+  for (const [prop, value] of [...COPY_INVALID, COPY_INVALID_EMPTY_TITLE])
     expect(() => copyRowValues({ ...COPY_VALUES, [prop]: value }, TYPES), prop).toThrow(
       'Bad value: ' + prop,
     );
