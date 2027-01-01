@@ -13,6 +13,7 @@ import {
   type SdkReadOptions,
   type SdkWriteOptions,
   type SendRequest,
+  type WorkspaceWriteOptions,
 } from './api-call.js';
 import { fileNameOfDisposition } from './files.js';
 import {
@@ -104,6 +105,54 @@ export interface CsvImportResult {
   readonly skippedColumns: readonly string[];
   readonly failures: readonly CsvImportFailure[];
   readonly warnings: readonly string[];
+}
+
+export interface DuplicateRowsOptions extends SdkWriteOptions {
+  /** From 1 to 100 row IDs. The API deduplicates and lowercases them. */
+  readonly rowIds: readonly string[];
+}
+
+export interface WorkspaceDuplicateRowsOptions
+  extends WorkspaceWriteOptions, DuplicateRowsOptions {}
+
+export interface DuplicateRowsCreated {
+  readonly rowId: string;
+  readonly pageId: string;
+}
+
+export interface DuplicateRowsFailure {
+  readonly rowId: string;
+  readonly reason: string;
+}
+
+export interface DuplicateRowsResult {
+  /** New rows in deduplicated request order. */
+  readonly created: readonly DuplicateRowsCreated[];
+  /** Requested IDs that are not visible rows of this data source. */
+  readonly skipped: number;
+  /** Rows whose page content could not be copied. */
+  readonly failures: readonly DuplicateRowsFailure[];
+}
+
+export interface DuplicateRowMethod {
+  /** Adds a row with the same values and ` (copy)` after the title. The page content is not copied. */
+  (
+    workspaceId: string,
+    dataSourceId: string,
+    rowId: string,
+    options?: SdkWriteOptions,
+  ): Promise<DatabaseRow>;
+  /**
+   * Duplicates the selected rows and copies their page content. `workspaceId` travels in the
+   * options, like `pages.duplicate`. Never repeated automatically.
+   */
+  (dataSourceId: string, options: WorkspaceDuplicateRowsOptions): Promise<DuplicateRowsResult>;
+  /** Duplicates the selected rows with the other row methods' workspace-first call shape. */
+  (
+    workspaceId: string,
+    dataSourceId: string,
+    options: DuplicateRowsOptions,
+  ): Promise<DuplicateRowsResult>;
 }
 
 export interface RowsApi {
@@ -221,16 +270,44 @@ export interface RowsApi {
     rowIds: readonly string[],
     options?: SdkWriteOptions,
   ) => Promise<void>;
-  /** Adds a row with the same values and ` (copy)` after the title. The page content is not copied. */
-  readonly duplicate: (
+  readonly duplicate: DuplicateRowMethod;
+}
+
+export function createRowsApi(send: SendRequest, exchange: ExchangeRequest): RowsApi {
+  async function duplicate(
     workspaceId: string,
     dataSourceId: string,
     rowId: string,
     options?: SdkWriteOptions,
-  ) => Promise<DatabaseRow>;
-}
+  ): Promise<DatabaseRow>;
+  async function duplicate(
+    dataSourceId: string,
+    options: WorkspaceDuplicateRowsOptions,
+  ): Promise<DuplicateRowsResult>;
+  async function duplicate(
+    workspaceId: string,
+    dataSourceId: string,
+    options: DuplicateRowsOptions,
+  ): Promise<DuplicateRowsResult>;
+  async function duplicate(
+    first: string,
+    second: string | DuplicateRowsOptions | WorkspaceDuplicateRowsOptions,
+    third?: string | DuplicateRowsOptions,
+    fourth?: SdkWriteOptions,
+  ): Promise<DatabaseRow | DuplicateRowsResult> {
+    if (typeof second === 'object' && second !== null) {
+      const workspaceId = 'workspaceId' in second ? second.workspaceId : '';
+      return duplicateRows(send, workspaceId, first, second);
+    }
+    if (typeof second !== 'string') {
+      throw new NotNoteError('invalid_input', 'options must be an object');
+    }
+    if (typeof third === 'object' && third !== null) {
+      return duplicateRows(send, first, second, third);
+    }
+    return duplicateRow(send, first, second, typeof third === 'string' ? third : '', fourth);
+  }
 
-export function createRowsApi(send: SendRequest, exchange: ExchangeRequest): RowsApi {
   return {
     async list(workspaceId, dataSourceId, query, options) {
       return read(
@@ -449,19 +526,55 @@ export function createRowsApi(send: SendRequest, exchange: ExchangeRequest): Row
         options,
       );
     },
-    async duplicate(workspaceId, dataSourceId, rowId, options) {
-      return write(
-        send,
-        {
-          name: 'rows.duplicate',
-          method: 'POST',
-          path: `${rowPath(workspaceId, dataSourceId, rowId)}/duplicate`,
-          accepts: isDatabaseRow,
-        },
-        options,
-      );
-    },
+    duplicate,
   };
+}
+
+function duplicateRow(
+  send: SendRequest,
+  workspaceId: string,
+  dataSourceId: string,
+  rowId: string,
+  options: SdkWriteOptions | undefined,
+): Promise<DatabaseRow> {
+  return write(
+    send,
+    {
+      name: 'rows.duplicate',
+      method: 'POST',
+      path: `${rowPath(workspaceId, dataSourceId, rowId)}/duplicate`,
+      accepts: isDatabaseRow,
+    },
+    options,
+  );
+}
+
+function duplicateRows(
+  send: SendRequest,
+  workspaceId: string,
+  dataSourceId: string,
+  options: DuplicateRowsOptions,
+): Promise<DuplicateRowsResult> {
+  if (typeof options !== 'object' || options === null) {
+    throw new NotNoteError('invalid_input', 'options must be an object');
+  }
+  const path = `${rowsPath(workspaceId, dataSourceId)}/duplicate`;
+  const { rowIds, signal, timeoutMs } = options;
+  if (!Array.isArray(rowIds)) {
+    throw new NotNoteError('invalid_input', 'rowIds must be a list of row IDs');
+  }
+  const ids = Array.from(rowIds, checkedItemId);
+  return write(
+    send,
+    {
+      name: 'rows.duplicate',
+      method: 'POST',
+      path,
+      json: { rowIds: ids },
+      accepts: isDuplicateRowsResult,
+    },
+    { signal, timeoutMs },
+  );
 }
 
 interface AllRowsRead {
@@ -621,6 +734,27 @@ function isCsvImportResult(value: unknown): value is CsvImportResult {
     isListOf(value['skippedColumns'], isText) &&
     isListOf(value['failures'], isCsvImportFailure) &&
     isListOf(value['warnings'], isText)
+  );
+}
+
+function isDuplicateRowsCreated(value: unknown): value is DuplicateRowsCreated {
+  return (
+    isRecord(value) && typeof value['rowId'] === 'string' && typeof value['pageId'] === 'string'
+  );
+}
+
+function isDuplicateRowsFailure(value: unknown): value is DuplicateRowsFailure {
+  return (
+    isRecord(value) && typeof value['rowId'] === 'string' && typeof value['reason'] === 'string'
+  );
+}
+
+function isDuplicateRowsResult(value: unknown): value is DuplicateRowsResult {
+  return (
+    isRecord(value) &&
+    isListOf(value['created'], isDuplicateRowsCreated) &&
+    isNonNegativeInteger(value['skipped']) &&
+    isListOf(value['failures'], isDuplicateRowsFailure)
   );
 }
 

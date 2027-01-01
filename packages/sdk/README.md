@@ -319,7 +319,22 @@ try {
 
 - `updateMany` and `deleteMany` take 1 to 50 rows and change all of them or none. More than 50 are refused with `invalid_input` before a request; the client does not split them, because the parts would not be all or none.
 - When one item is the reason of a failure, the error has its `index`, counted from 0.
-- `duplicate` copies the values of a row, not the content of its page.
+- `duplicate(workspaceId, dataSourceId, rowId)` copies the values of a row with ` (copy)` after the title, not the content of its page.
+
+### Duplicate selected rows
+
+```ts
+const copies = await client.rows.duplicate(dataSourceId, {
+  workspaceId: workspace.id,
+  rowIds: [row.id, other.id],
+});
+console.log(copies.created, copies.skipped, copies.failures);
+// created: [{ rowId, pageId }], failures: [{ rowId, reason }]
+```
+
+- `rows.duplicate(dataSourceId, { workspaceId, rowIds, signal, timeoutMs })` duplicates selected rows in one call and copies each source page's content. The workspace-first shape `rows.duplicate(workspaceId, dataSourceId, { rowIds, ...options })` is also accepted.
+- The answer is `{ created, skipped, failures }`: `created` lists the new row and page IDs in deduplicated request order, `skipped` counts requested IDs that are not visible rows of this data source, and `failures` lists rows whose page content could not be copied. Unknown extra fields are kept.
+- Every ID is checked with `checkedId` (`invalid_id` before a request), and `rowIds` must be a list (`invalid_input`). The SDK does not cap the list below the API limit of 100; larger or empty lists are sent and the API's `400 invalid_body` stays readable on `error.cause`. Duplication is never retried automatically.
 
 ### CSV export and import
 
@@ -506,16 +521,16 @@ Methods that change something are never repeated automatically, also when the cl
 
 A failed call rejects with a `NotNoteError`, which has a stable `code`. When the caller aborts, it rejects with the reason of the signal instead.
 
-| Code                    | Meaning                                                                                                                                                                                                                                                                                 |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_id`            | An ID (including every `bulkMove` `pageIds` entry — sparse holes are rejected too) is empty or has characters other than letters, digits and hyphens. No request was sent.                                                                                                              |
-| `invalid_query`         | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.                                                                                                                                                                                         |
-| `invalid_input`         | A bulk change has more than 50 items, the order of favorites is not a list, `bulkMove` `pageIds` is not a list of 1 to 100 IDs, `duplicate` `includeChildren` is not a boolean, or an upload input/body is not a string `name` with a `Blob` or `Uint8Array` body. No request was sent. |
-| `invalid_property_name` | The name of a property to rename, change or delete is empty, `.`, `..` or not valid Unicode. No request was sent.                                                                                                                                                                       |
-| `invalid_response`      | The response does not have the expected shape. A change may have been made. Extra fields are not an error. Also thrown by `readRowValue`.                                                                                                                                               |
-| `http_error`            | The API answered with an error. The error is a `NotNoteHttpError` with `status`, and with `index` when one item of a bulk change failed.                                                                                                                                                |
-| `timeout`               | The call did not finish within `timeoutMs`.                                                                                                                                                                                                                                             |
-| `network_error`         | The request could not be sent, or the connection was lost.                                                                                                                                                                                                                              |
+| Code                    | Meaning                                                                                                                                                                                                                                                                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_id`            | An ID (including every `bulkMove` `pageIds` entry — sparse holes are rejected too) is empty or has characters other than letters, digits and hyphens. No request was sent.                                                                                                                                                      |
+| `invalid_query`         | A query, filter, sort or view config is incomplete or has an unknown part. No request was sent.                                                                                                                                                                                                                                 |
+| `invalid_input`         | A bulk change has more than 50 items, the order of favorites is not a list, `bulkMove` `pageIds` is not a list of 1 to 100 IDs, row duplication `rowIds` is not a list, `duplicate` `includeChildren` is not a boolean, or an upload input/body is not a string `name` with a `Blob` or `Uint8Array` body. No request was sent. |
+| `invalid_property_name` | The name of a property to rename, change or delete is empty, `.`, `..` or not valid Unicode. No request was sent.                                                                                                                                                                                                               |
+| `invalid_response`      | The response does not have the expected shape. A change may have been made. Extra fields are not an error. Also thrown by `readRowValue`.                                                                                                                                                                                       |
+| `http_error`            | The API answered with an error. The error is a `NotNoteHttpError` with `status`, and with `index` when one item of a bulk change failed.                                                                                                                                                                                        |
+| `timeout`               | The call did not finish within `timeoutMs`.                                                                                                                                                                                                                                                                                     |
+| `network_error`         | The request could not be sent, or the connection was lost.                                                                                                                                                                                                                                                                      |
 
 `http_error` never hides the error code of the API: `error.cause` is the `Response` with its body unread, so `await error.cause.json()` gives `{ error: { code, message } }` (such as `thread_resolved`, `thread_not_found`, `comment_not_found`, `thread_limit_reached`, `notification_not_found` or `mention_not_allowed`), or `{ error: 'forbidden' }` for `403`. Also `state` or `limit` outside what the comments and inbox routes accept fails with `invalid_query` before a request.
 

@@ -157,6 +157,11 @@ export type {
   CsvImportFailure,
   CsvImportResult,
   DatabaseRow,
+  DuplicateRowMethod,
+  DuplicateRowsCreated,
+  DuplicateRowsFailure,
+  DuplicateRowsOptions,
+  DuplicateRowsResult,
   ExportCsvOptions,
   ImportCsvOptions,
   RowCount,
@@ -164,6 +169,7 @@ export type {
   RowsApi,
   RowsPage,
   RowUpdate,
+  WorkspaceDuplicateRowsOptions,
 } from './rows.js';
 export type { SearchApi, SearchResult } from './search.js';
 export type { DatabaseView, DatabaseViewList, ViewInput, ViewsApi } from './views.js';
