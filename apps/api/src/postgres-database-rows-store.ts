@@ -47,6 +47,7 @@ import {
   buildRowCountSql,
   buildViewRowsSql,
   copyRowValues,
+  firstTitleProperty,
   hasFormulaColumns,
   hasRelationColumns,
   hasTimeColumns,
@@ -99,6 +100,7 @@ import type {
   DuplicateDatabaseOptions,
   DuplicateDatabaseResult,
   DuplicateDatabaseRowCopy,
+  DuplicateRowsCreated,
   ListRowsPage,
   ListRowsResult,
   RowChange,
@@ -107,6 +109,7 @@ import type {
   ValidatedViewRowsQuery,
 } from './database-rows.js';
 import { requireManagerKept } from './page-grants.js';
+import { copyDuplicateRowValues, normalizeDuplicateRowIds } from './row-duplicate.js';
 import { isUuid } from './repository.js';
 import { ROLLUP_IN_USE_MESSAGE, requireRollupType, rollupTarget } from './rollups.js';
 import {
@@ -146,6 +149,12 @@ const selectRowSql = (more: string): string =>
 export const SELECT_ROW_SQL = selectRowSql('');
 export const SELECT_ROW_WITH_TIMES_SQL = selectRowSql(', ' + rowTimesSql('r'));
 export const SELECT_ROW_WITH_LINKS_SQL = selectRowSql(COPIED_LINKS_SQL);
+const duplicateRowsSelectSql = (withLinks: boolean): string =>
+  `SELECT r.id, r.page_id, r.values, r.values::text AS values_text${withLinks ? COPIED_LINKS_SQL : ''}, (SELECT COALESCE(json_agg(chain), '[]'::json) FROM (${chainGrantsSql('r.page_id', '$4')}) chain) AS page_chain FROM rows r WHERE r.workspace_id = $1 AND r.data_source_id = $2 AND r.id = ANY($3::uuid[]) ORDER BY r.id ASC`;
+export const SELECT_ROWS_FOR_DUPLICATE_SQL = duplicateRowsSelectSql(false);
+export const SELECT_ROWS_FOR_DUPLICATE_WITH_LINKS_SQL = duplicateRowsSelectSql(true);
+export const DUPLICATE_ROW_VALUES_SQL =
+  'SELECT t.id, jsonb_set(t.raw::jsonb, ARRAY[$1::text], to_jsonb(t.title), false)::text AS raw FROM unnest($2::uuid[], $3::text[], $4::text[]) AS t (id, raw, title)';
 export const SELECT_ROW_FOR_UPDATE_SQL =
   'SELECT id, page_id, values FROM rows WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 FOR UPDATE';
 export const SELECT_ROW_PAGE_FOR_UPDATE_SQL =
@@ -292,6 +301,7 @@ type DbRow = {
   target_row_id?: unknown;
   count?: unknown;
   values_text?: unknown;
+  raw?: unknown;
 };
 type RowWithChain = DbRow & {
   page_chain: readonly ChainGrantRow[];
@@ -816,6 +826,100 @@ export function createPostgresDatabaseRowsStore(
         await storeLinks(client, ws, [{ rowId: created.id, removed: [], added }]);
         const [answer] = await withComputedValues(client, [ws, ds, userId], types, [created]);
         return answer ?? created;
+      });
+    },
+
+    async duplicateRows(userId, wsId, dsId, rowIds) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await shareColumns(client, [ws, ds], 'insert');
+        const types = await dsProps(client, [ws, ds, userId], 'edit');
+        const ids = normalizeDuplicateRowIds(rowIds);
+        if (ids.length === 0) return { created: [], skipped: 0 };
+        const sql = hasRelationColumns(types)
+          ? SELECT_ROWS_FOR_DUPLICATE_WITH_LINKS_SQL
+          : SELECT_ROWS_FOR_DUPLICATE_SQL;
+        const found = await client.query<RowWithChain>(sql, [ws, ds, ids, userId]);
+        const byId = new Map<string, RowWithChain>();
+        for (const row of found.rows) byId.set(String(row.id).toLowerCase(), row);
+        const staged: {
+          readonly sourceRowId: string;
+          readonly sourcePageId: string;
+          readonly copy: ValidatedRowValues;
+          readonly links: readonly CopiedLink[];
+          rawValues: string;
+        }[] = [];
+        let skipped = 0;
+        for (const rid of ids) {
+          const row = byId.get(rid);
+          if (
+            row === undefined ||
+            !Array.isArray(row.page_chain) ||
+            row.page_chain.length === 0 ||
+            pageLevelOf(row.page_chain, userId) === 'none'
+          ) {
+            skipped += 1;
+            continue;
+          }
+          if (typeof row.values_text !== 'string') throw new Error('Expected raw row values');
+          staged.push({
+            sourceRowId: rid,
+            sourcePageId: String(row.page_id).toLowerCase(),
+            copy: copyDuplicateRowValues(row.values, types),
+            links: row.links ?? [],
+            rawValues: row.values_text,
+          });
+        }
+        if (staged.length === 0) return { created: [], skipped };
+        const titleProp = firstTitleProperty(types);
+        const titled = staged.filter((item) => item.copy.pageTitle !== '');
+        if (titleProp !== undefined && titled.length > 0) {
+          const transformed = await client.query<DbRow>(DUPLICATE_ROW_VALUES_SQL, [
+            titleProp,
+            titled.map((item) => item.sourceRowId),
+            titled.map((item) => item.rawValues),
+            titled.map((item) => item.copy.pageTitle),
+          ]);
+          const rawById = new Map<string, string>();
+          for (const row of transformed.rows) {
+            if (typeof row.id !== 'string' || typeof row.raw !== 'string') {
+              throw new Error('Bad duplicate row values');
+            }
+            rawById.set(row.id.toLowerCase(), row.raw);
+          }
+          for (const item of titled) {
+            const raw = rawById.get(item.sourceRowId);
+            if (raw !== undefined) item.rawValues = raw;
+          }
+        }
+        const targets = [
+          ...new Set(staged.flatMap((item) => item.links.map((link) => link.targetId))),
+        ];
+        const left = await lockLinkedRows(client, ws, targets, SHARE_LINKED_ROWS_SQL);
+        await storeNewOptions(
+          client,
+          [ws, ds, userId],
+          types,
+          staged.map((item) => item.copy.values),
+        );
+        const created: DuplicateRowsCreated[] = [];
+        const changes: (LinkChange & { readonly rowId: string })[] = [];
+        for (const item of staged) {
+          const row = await insertRow(client, [ws, ds], types, item.copy, item.rawValues);
+          created.push({ rowId: row.id, pageId: row.pageId, sourcePageId: item.sourcePageId });
+          const added = item.links
+            .filter((link) => left.has(link.targetId.toLowerCase()))
+            .map((link) => ({
+              propertyId: link.propertyId,
+              targetId: link.targetId.toLowerCase(),
+              position: link.position,
+            }));
+          if (added.length > 0) changes.push({ rowId: row.id, removed: [], added });
+        }
+        if (changes.length > 0) await storeLinks(client, ws, changes);
+        return { created, skipped };
       });
     },
 

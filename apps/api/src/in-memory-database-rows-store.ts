@@ -12,6 +12,7 @@ import {
   assertDuplicateDatabaseRowLimit,
   buildDuplicateDatabaseInput,
 } from './database-duplicate.js';
+import { copyDuplicateRowValues, normalizeDuplicateRowIds } from './row-duplicate.js';
 import {
   FORMULA_IN_USE_MESSAGE,
   formulaUses,
@@ -80,6 +81,7 @@ import type {
   DuplicateDatabaseOptions,
   DuplicateDatabaseResult,
   DuplicateDatabaseRowCopy,
+  DuplicateRowsCreated,
   DatabaseViewConfigDto,
   DatabaseViewDto,
   DatabaseViewLayoutDto,
@@ -786,6 +788,69 @@ export function createInMemoryDatabaseRowsStore(
       requireNoCopyOptions(body);
       const copy = copyRowValues(original.values, typeMap(ws, ds));
       return insertRow([userId, ws, ds], copy, original.links);
+    },
+
+    async duplicateRows(userId, wsId, dsId, rowIds) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'edit');
+      const ids = normalizeDuplicateRowIds(rowIds);
+      const types = typeMap(ws, ds);
+      const staged: { sourcePageId: string; copy: ValidatedRowValues; links: RowLinks }[] = [];
+      let skipped = 0;
+      for (const rid of ids) {
+        const row = rows.get(key(ws, rid));
+        if (row === undefined || row.workspaceId !== ws || row.dataSourceId !== ds) {
+          skipped += 1;
+          continue;
+        }
+        const copy = copyDuplicateRowValues(row.values, types);
+        const links = new Map([...row.links].map(([name, list]) => [name, [...list]] as const));
+        staged.push({ sourcePageId: row.pageId, copy, links });
+      }
+      const time = now();
+      const reservedIds = new Set<string>();
+      const nextReservedId = (taken: (id: string) => boolean): string => {
+        const id = nextId((x) => taken(x) || reservedIds.has(x));
+        reservedIds.add(id);
+        return id;
+      };
+      const created: DuplicateRowsCreated[] = [];
+      const pending: { page: PageRec; row: RowRec }[] = [];
+      for (const item of staged) {
+        const pageId = nextReservedId((x) => pages.has(key(ws, x)));
+        const rowId = nextReservedId((x) => x === pageId || rows.has(key(ws, x)));
+        pending.push({
+          page: {
+            id: pageId,
+            workspaceId: ws,
+            title: item.copy.pageTitle,
+            parentId: null,
+            kind: 'database_row',
+          },
+          row: {
+            id: rowId,
+            workspaceId: ws,
+            dataSourceId: ds,
+            pageId,
+            values: structuredClone(item.copy.values),
+            times: { created_time: time, last_edited_time: time },
+            links: item.links,
+          },
+        });
+        created.push({ rowId, pageId, sourcePageId: item.sourcePageId });
+      }
+      storeNewOptions(
+        ws,
+        ds,
+        staged.map((item) => item.copy.values),
+      );
+      for (const { page, row } of pending) {
+        pages.set(key(ws, page.id), page);
+        rows.set(key(ws, row.id), row);
+      }
+      return { created, skipped };
     },
 
     async bulkAddRows(userId, wsId, dsId, body: unknown) {

@@ -173,6 +173,18 @@ export type DuplicateDatabaseResult = {
   readonly skipped: number;
   readonly pageCopies: readonly DuplicateDatabaseRowCopy[];
 };
+/** One new row of a bulk duplicate, paired with the source row page whose content it receives. */
+export type DuplicateRowsCreated = {
+  readonly rowId: string;
+  readonly pageId: string;
+  readonly sourcePageId: string;
+};
+export type DuplicateRowsResult = {
+  /** New rows in deduplicated request order. */
+  readonly created: readonly DuplicateRowsCreated[];
+  /** Requested IDs that are not visible rows of this data source. */
+  readonly skipped: number;
+};
 export type ListRowsFilterInput = { prop: string; op: string; value: string };
 export type ListRowsSortInput = { prop: string; order: string };
 export type ListRowsPage = { limit: number; offset: number };
@@ -296,6 +308,16 @@ export interface DatabaseRowsStore {
     rowId: string,
     body?: unknown,
   ): Promise<DatabaseRowDto>;
+  /**
+   * Copies the visible rows among `rowIds` into new rows with new pages in the same data source.
+   * IDs that are missing, hidden, trashed, or belong to another data source count in `skipped`.
+   */
+  duplicateRows?(
+    userId: string,
+    ws: string,
+    ds: string,
+    rowIds: readonly string[],
+  ): Promise<DuplicateRowsResult>;
   listRows(userId: string, ws: string, ds: string, query: ListRowsQuery): Promise<ListRowsResult>;
   /** One page with `limit` up to 50,000. Access and filter/sort errors match `listRows`. */
   exportRows?(

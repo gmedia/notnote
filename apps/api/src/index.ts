@@ -114,6 +114,16 @@ export {
   duplicateDatabaseTitle,
   parseDuplicateDatabaseBody,
 } from './database-duplicate.js';
+export {
+  DUPLICATE_ROW_TITLE_PREFIX,
+  DUPLICATE_ROWS_LIMIT_MESSAGE,
+  MAX_DUPLICATE_ROW_TITLE_LENGTH,
+  MAX_DUPLICATE_ROWS,
+  copyDuplicateRowValues,
+  duplicateRowTitle,
+  normalizeDuplicateRowIds,
+  parseDuplicateRowsBody,
+} from './row-duplicate.js';
 export { isDatabasePropertyType, isPlainObject, isRowFilterOp } from './database-rows.js';
 export {
   parseExportRowsQueryParams,
@@ -150,6 +160,8 @@ export type {
   DuplicateDatabaseOptions,
   DuplicateDatabaseResult,
   DuplicateDatabaseRowCopy,
+  DuplicateRowsCreated,
+  DuplicateRowsResult,
 } from './database-rows.js';
 export type { DatabasePropertyType, DatabaseRowDto, DatabaseRowsStore } from './database-rows.js';
 export type { ListRowsPage, ListRowsQuery, ListRowsResult } from './database-rows.js';

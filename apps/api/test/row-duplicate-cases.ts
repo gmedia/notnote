@@ -53,6 +53,22 @@ export const COPY_TITLES: ReadonlyArray<readonly [label: string, title: string, 
     ['one character above the limit', CROWD, CROWD.slice(0, 492) + SUFFIX],
   ];
 
+const PREFIX = 'Copy of ';
+
+export const COPY_OF_TITLES: ReadonlyArray<
+  readonly [label: string, title: string, expected: string]
+> = [
+  ['a short title', 'Plan', PREFIX + 'Plan'],
+  ['a copy of a copy', 'Copy of Plan', PREFIX + 'Copy of Plan'],
+  ['outer spaces', ' Plan ', PREFIX + ' Plan '],
+  ['the longest title that is not shortened', a(192), PREFIX + a(192)],
+  ['one character too many', a(193), PREFIX + a(192)],
+  ['the longest title', a(500), PREFIX + a(192)],
+  ['an emoji that still fits', a(190) + EMOJI + 'b', PREFIX + a(190) + EMOJI],
+  ['an emoji at the limit', a(191) + EMOJI, PREFIX + a(191)],
+  ['one character above the limit', CROWD, PREFIX + CROWD.slice(0, 192)],
+];
+
 /** One stored value for every type that is no longer valid for it, and one without a column. */
 export const COPY_INVALID: ReadonlyArray<readonly [prop: string, value: unknown]> = [
   ['Notes', 5],
