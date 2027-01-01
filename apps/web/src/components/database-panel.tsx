@@ -74,6 +74,7 @@ import { ColumnDialogs } from './column-dialogs.js';
 import type { ColumnDialogState } from './column-dialogs.js';
 import type { ColumnMenuActions } from './column-menu.js';
 import { CreateDatabaseForm } from './create-database-form.js';
+import type { DatabaseParent } from './create-database-form.js';
 import { DatabaseBoardSection } from './database-board-section.js';
 import { DatabaseFilterControls } from './database-filter-controls.js';
 import { DatabaseRows } from './database-rows.js';
@@ -81,6 +82,7 @@ import { ExportCsvButton } from './export-csv-button.js';
 import { FormulaPreview } from './formula-preview.js';
 import { MoreFiltersAndSorts } from './more-filters-and-sorts.js';
 import { selectElement } from './panel-select.js';
+import type { SelectOptionPair } from './panel-select.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
 import { RowCountStatus } from './row-count-status.js';
 import { RowPageHead } from './row-page-head.js';
@@ -94,8 +96,8 @@ export type { GroupCandidate } from '../board-model.js';
 type Props = {
   readonly workspaceId: string;
   readonly subject: string;
-  /** A database chosen outside the panel. `''` asks for the form of a new one. */
-  readonly openRequest?: { readonly dataSourceId: string };
+  /** A database chosen outside the panel. `''` asks for the form of a new one, maybe in a page. */
+  readonly openRequest?: { readonly dataSourceId: string; readonly parent?: DatabaseParent };
   readonly rowHost?: RowHost;
   readonly pageKey: string;
 };
@@ -163,6 +165,7 @@ export function DatabasePanel({
   const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
   const [reloadError, setReloadError] = useState<string | null>(null);
   const [addingScopes, setAddingScopes] = useState<ReadonlySet<string>>(new Set());
+  const [newParent, setNewParent] = useState<DatabaseParent | null>(null);
   const [sideRowId, setSideRowId] = useState<string | null>(null);
   const [columnDialog, setColumnDialog] = useState<{
     readonly scope: string;
@@ -420,6 +423,7 @@ export function DatabasePanel({
     errorSeqRef.current += 1;
     viewRef.current = { dsId: nextDataSourceId, request: { ok: true, params: INIT_FILTER } };
     setSelectedDs(nextDataSourceId);
+    setNewParent(null);
     replaceDbUrlParam(nextDataSourceId);
     resetViewControls();
     showFirstRows(NO_ROWS);
@@ -434,6 +438,7 @@ export function DatabasePanel({
     // Only the table view has the form for a new database.
     if (openRequest.dataSourceId === '') setViewMode('table');
     if (openRequest.dataSourceId !== selectedDs) selectDb(openRequest.dataSourceId);
+    setNewParent(openRequest.dataSourceId === '' ? (openRequest.parent ?? null) : null);
   }, [openRequest]);
   const changeFilterProp = (filterProp: string): void => {
     const type = orderedProps.find((p) => p.name === filterProp)?.type ?? 'text';
@@ -499,10 +504,14 @@ export function DatabasePanel({
   const columnBusy = addingScopes.has(scopeKey) || move.moving || locked;
   const renameDatabase = useRenameDatabase(api, updateDatabase);
   const withEmpty = (text: string, rest: OptionPair[]): OptionPair[] => [['', text], ...rest];
-  const dbOptions = withEmpty(
-    'Select a database',
-    databases.map((d) => [d.dataSourceId, d.title] as const),
-  );
+  const dbOptions: readonly SelectOptionPair[] = [
+    ['', 'Select a database'],
+    ...databases.map(({ dataSourceId, title, parentId }): SelectOptionPair =>
+      parentId === undefined
+        ? [dataSourceId, title]
+        : [dataSourceId, title, { 'data-parent-id': parentId }],
+    ),
+  ];
   const viewOptions = usePanelViewOptions(orderedProps);
   const filterPropOptions = withEmpty('No filter', pairOf([...viewOptions.filterOps.keys()]));
   const sortPropOptions = withEmpty('No sort', pairOf(viewOptions.sortProps));
@@ -749,6 +758,8 @@ export function DatabasePanel({
         <CreateDatabaseForm
           client={api}
           disabled={listDatabasesPending || columnEdit.changingAny}
+          parent={selectedDs === '' ? newParent : null}
+          onLeaveParent={() => setNewParent(null)}
           isCurrent={() => mountedRef.current}
           beginErrorScope={() => {
             setError(null);
@@ -758,6 +769,7 @@ export function DatabasePanel({
             if (!mountedRef.current) return false;
             setDatabases(databases);
             setSelectedDs(created.dataSourceId);
+            setNewParent(null);
             resetViewControls();
             showFirstRows(NO_ROWS);
             replaceDbUrlParam(created.dataSourceId);

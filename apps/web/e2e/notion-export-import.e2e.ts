@@ -22,6 +22,7 @@ const DB_HEX = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const R1 = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const R2 = 'cccccccccccccccccccccccccccccccc';
 const R3 = 'dddddddddddddddddddddddddddddddd';
+const NESTED_DB_HEX = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 
 const workspacesToClean: string[] = [];
 
@@ -55,6 +56,11 @@ function fixtureZip(): Buffer {
       path: `${planFolder}/Child Page ${CHILD_ID}.md`,
       method: 8,
       data: '# Child Page\n\nChild body paragraph from export.\n',
+    },
+    {
+      path: `${planFolder}/Milestones ${NESTED_DB_HEX}.csv`,
+      method: 8,
+      data: 'Name,Status\nKickoff,Done\n',
     },
     {
       path: `Other Page ${OTHER_ID}.md`,
@@ -121,7 +127,7 @@ async function expectLinkToPage(anchor: Locator, targetPageId: string): Promise<
   return url.toString();
 }
 
-test('imports a Notion Markdown and CSV zip into pages, a database and rows with links and text', async ({
+test('imports a Notion Markdown and CSV zip into pages, databases in their place and rows with links and text', async ({
   page,
   request,
 }) => {
@@ -178,8 +184,8 @@ test('imports a Notion Markdown and CSV zip into pages, a database and rows with
   await expect(page.getByTestId('notion-export-error')).toHaveCount(0);
   await expect(page.getByTestId('notion-export-status')).toHaveAttribute('data-state', 'done');
   await expect(page.getByTestId('notion-export-pages-created')).toHaveText('3');
-  await expect(page.getByTestId('notion-export-databases-created')).toHaveText('1');
-  await expect(page.getByTestId('notion-export-rows-created')).toHaveText('3');
+  await expect(page.getByTestId('notion-export-databases-created')).toHaveText('2');
+  await expect(page.getByTestId('notion-export-rows-created')).toHaveText('4');
   await expect(page.getByTestId('notion-export-files-skipped')).toHaveText('1');
   await expect(page.getByTestId('notion-export-open-page')).toBeVisible();
 
@@ -244,8 +250,21 @@ test('imports a Notion Markdown and CSV zip into pages, a database and rows with
   await expect(childItem).toHaveAttribute('aria-selected', 'true');
   await expect(mainEditor).toContainText('Child body paragraph from export.');
 
-  // Imported database appears in the sidebar and opens with its columns, 3 rows and cell values.
+  // The database in the folder of My Plan is inside that page: in the tree and on the page itself.
+  const nestedDb = myPlanItem.locator('[role="treeitem"][data-kind="database"]');
+  await expect(nestedDb).toHaveText('Milestones');
+  await myPlanItem.locator(':scope > .nn-treeitem-row .nn-page-label').click();
+  await page
+    .locator('section[aria-label="Databases in this page"]')
+    .getByRole('button', { name: 'Milestones', exact: true })
+    .click();
+  await expect(nestedDb).toHaveAttribute('aria-selected', 'true');
+  await expect(gridOf(page.locator('section[aria-label="Databases"]'))).toContainText('Kickoff');
+  await expect(page.getByTestId('breadcrumb-ancestor')).toHaveText(['My Plan']);
+
+  // The database at the top of the export appears in the list of databases and opens with its columns, 3 rows and cell values.
   const dbList = page.locator('section[aria-label="Database list"]');
+  await expect(dbList).not.toContainText('Milestones');
   const dbButton = dbList.locator('button[data-data-source-id]').filter({ hasText: 'Tasks' });
   await expect(dbButton).toHaveCount(1);
   expect(dbUrl.searchParams.get('db')).toBe(await dbButton.getAttribute('data-data-source-id'));

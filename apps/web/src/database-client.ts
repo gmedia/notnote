@@ -35,6 +35,8 @@ export interface DatabaseItemDto {
   readonly dataSourceId: string;
   readonly title: string;
   readonly properties: readonly DatabasePropertyDto[];
+  /** The page that contains it. Missing at the top level, and while this user cannot read the page. */
+  readonly parentId?: string;
 }
 export interface DatabaseRowDto {
   readonly id: string;
@@ -44,6 +46,8 @@ export interface DatabaseRowDto {
 export interface CreateDatabaseRequest {
   readonly title: string;
   readonly properties: Array<{ name: string; type: DatabaseType }>;
+  /** A page that this user can edit. Without it the database is at the top level. */
+  readonly parentId?: string;
 }
 export interface RowFilterParams {
   readonly filterProp?: string;
@@ -241,6 +245,13 @@ function isDatabaseItemDto(value: unknown): value is DatabaseItemDto {
     typeof value['title'] === 'string' &&
     Array.isArray(value['properties'])
   );
+}
+
+/** A database without a usable parent is still a database, so a bad one only loses its place. */
+function withReadableParent(database: DatabaseItemDto): DatabaseItemDto {
+  const { parentId, ...rest } = database;
+  const isPlaced = typeof parentId === 'string' && parentId !== '';
+  return isPlaced || !('parentId' in database) ? database : rest;
 }
 
 function isRowDto(value: unknown): value is DatabaseRowDto {
@@ -488,16 +499,17 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
   return {
     listDatabases: async () => {
       const b = await requestJson<{ databases: readonly DatabaseItemDto[] }>(databasesPath, 'GET');
-      return b.databases;
+      return b.databases.map(withReadableParent);
     },
-    createDatabase: (input) => requestJson<DatabaseItemDto>(databasesPath, 'POST', input),
+    createDatabase: async (input) =>
+      withReadableParent(await requestJson<DatabaseItemDto>(databasesPath, 'POST', input)),
     renameDatabase: async (databaseId, title) => {
       const path = `${databasesPath}/${encodeURIComponent(databaseId)}`;
       const renamed = await requestJson<unknown>(path, 'PATCH', { title });
       if (!isDatabaseItemDto(renamed)) {
         throw new ApiClientError('The API returned an invalid database', 200, 'invalid_response');
       }
-      return renamed;
+      return withReadableParent(renamed);
     },
     addRow: (dataSourceId, values) =>
       requestJson<DatabaseRowDto>(rowsPath(dataSourceId), 'POST', { values }),

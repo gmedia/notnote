@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import type { ShellState } from '../shell-state.js';
 import type { ShellStore } from '../shell-store.js';
 import { treePages } from '../tree-model.js';
+import type { PlacedDatabase } from '../tree-model.js';
 import { FavoritesSection } from './favorites-section.js';
 import { Icon } from './icons.js';
 import type { PageRowActions } from './page-menu-items.js';
@@ -12,6 +13,11 @@ export interface SidebarPagesProps {
   readonly store: ShellStore;
   /** `null` unless a page is what the main area shows. */
   readonly openPageId: string | null;
+  /** The databases inside pages, which are in the tree with them. */
+  readonly databases: readonly PlacedDatabase[];
+  /** `null` unless a database is what the main area shows. */
+  readonly openDatabaseId: string | null;
+  readonly onOpenDatabase: (dataSourceId: string) => void;
   readonly actions: PageRowActions;
   readonly isCreating: boolean;
   readonly onOpenPage: () => void;
@@ -77,10 +83,11 @@ export function SidebarPages(props: SidebarPagesProps): ReactElement {
                 pages={state.pages}
                 expandedIds={state.expandedIds}
                 focusedId={state.focusedId}
-                selectedId={props.openPageId}
+                selectedId={props.openPageId ?? props.openDatabaseId}
+                databases={props.databases}
                 actions={props.actions}
                 onKeyEvent={(key) => {
-                  store.send({ type: 'tree/key', key });
+                  store.send({ type: 'tree/key', key, databases: props.databases });
                   if (key === 'Enter') props.onOpenPage();
                 }}
                 onSelectNode={(pageId) => {
@@ -89,6 +96,10 @@ export function SidebarPages(props: SidebarPagesProps): ReactElement {
                 }}
                 onToggleNode={(pageId) => store.send({ type: 'node/toggled', pageId })}
                 onFocusNode={(pageId) => store.send({ type: 'node/focused', pageId })}
+                onOpenDatabase={props.onOpenDatabase}
+                onFocusDatabase={(dataSourceId) =>
+                  store.send({ type: 'database/focused', dataSourceId })
+                }
               />
             )}
             <button

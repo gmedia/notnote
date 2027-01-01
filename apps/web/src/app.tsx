@@ -32,7 +32,8 @@ import { TrashDialog } from './components/trash-dialog.js';
 import { TrashToast } from './components/trash-toast.js';
 import { WorkspaceSwitcher } from './components/workspace-switcher.js';
 import type { WorkspaceDialog } from './components/workspace-switcher.js';
-import { ancestorPages } from './destinations.js';
+import { placeDatabases } from './database-placement.js';
+import { ancestorPages, pagePath } from './destinations.js';
 import { hasMarkdownFile, markdownFilesFromTransfer } from './import/markdown-input.js';
 import { watchInputModality } from './input-modality.js';
 import type { PageExportSource } from './page-export.js';
@@ -41,6 +42,7 @@ import { mentionRecents } from './page-mentions.js';
 import { SHELL_CSS } from './shell-styles.js';
 import type { ShellStore } from './shell-store.js';
 import { titleDrafts } from './title-drafts.js';
+import type { PageDto } from './types.js';
 import { useBreadcrumbs } from './use-breadcrumbs.js';
 import { useDatabaseNav } from './use-database-nav.js';
 import { useDocumentTitle } from './use-document-title.js';
@@ -107,6 +109,12 @@ export function App({ store }: { readonly store: ShellStore }) {
   const pageScopeKey = hasPage ? `${workspaceId}:${selectedId}:${subject}` : null;
   const panelScope = `database:${workspaceId}:${subject}:${state.accessEndings}`;
   const databases = useDatabaseNav(databaseRef, panelScope);
+  const placed = placeDatabases(
+    databases.choices,
+    // The sidebar shows no tree after a failed load, so the list of databases has all of them then.
+    state.pagesStatus === 'error' ? [] : state.pages,
+    state.pagesStatus === 'loading',
+  );
   const isDrawerOpen = sidebar.isDrawer && sidebar.isVisible;
   const isNarrow = useCompactScreen();
   const inbox = useInbox(workspaceId, subject, state.accessEndings);
@@ -136,20 +144,35 @@ export function App({ store }: { readonly store: ShellStore }) {
     return navigationRef.current;
   };
 
+  const expandPages = (pages: readonly PageDto[]): void => {
+    for (const { id: pageId } of pages) {
+      if (!store.getState().expandedIds.includes(pageId)) {
+        store.send({ type: 'node/toggled', pageId });
+      }
+    }
+  };
+
   const openDatabase = (dataSourceId: string): void => {
     advanceNavigation();
+    const parentId = placed.inPages.find((item) => item.dataSourceId === dataSourceId)?.parentId;
+    if (parentId !== undefined) expandPages(pagePath(store.getState().pages, parentId));
     setDatabaseRequest({ scope: panelScope, dataSourceId });
+    setView('database');
+    closeDrawer();
+  };
+
+  /** Shows the form for a new database. The new one appears in the tree inside the open branch. */
+  const addDatabaseTo = ({ id, title }: PageDto): void => {
+    advanceNavigation();
+    expandPages(pagePath(store.getState().pages, id));
+    setDatabaseRequest({ scope: panelScope, dataSourceId: '', parent: { id, title } });
     setView('database');
     closeDrawer();
   };
 
   const showKnownPage = (pageId: string): void => {
     advanceNavigation();
-    for (const ancestor of ancestorPages(store.getState().pages, pageId)) {
-      if (!store.getState().expandedIds.includes(ancestor.id)) {
-        store.send({ type: 'node/toggled', pageId: ancestor.id });
-      }
-    }
+    expandPages(ancestorPages(store.getState().pages, pageId));
     store.send({ type: 'node/selected', pageId });
     showPage();
   };
@@ -298,9 +321,15 @@ export function App({ store }: { readonly store: ShellStore }) {
 
   useSearchShortcut(() => setIsSearching((open) => !open), workspaceId !== null);
 
-  const openDatabaseTitle = databases.choices.find(
+  const openDatabaseChoice = databases.choices.find(
     (choice) => choice.dataSourceId === databases.selectedId,
-  )?.title;
+  );
+  const openDatabaseTitle = openDatabaseChoice?.title;
+  /** The way back from a database, or from the form for a new one, to its page. */
+  const databasePath = pagePath(
+    state.pages,
+    openDatabaseChoice?.parentId ?? databases.newParentId ?? '',
+  );
   const openPageForImport =
     workspaceId !== null && isPageView && selectedPage !== undefined
       ? { id: selectedPage.id, title: selectedPage.title }
@@ -338,6 +367,9 @@ export function App({ store }: { readonly store: ShellStore }) {
           state={state}
           store={store}
           openPageId={isPageView ? selectedId : null}
+          databases={placed.inPages}
+          openDatabaseId={isPageView ? null : databases.selectedId}
+          onOpenDatabase={openDatabase}
           actions={{
             createChild: commands.create,
             rename: commands.rename,
@@ -354,7 +386,7 @@ export function App({ store }: { readonly store: ShellStore }) {
         />
         {workspaceId !== null ? (
           <DatabaseList
-            nav={databases}
+            nav={{ ...databases, choices: placed.atRoot }}
             openId={isPageView ? null : databases.selectedId}
             onOpen={openDatabase}
             onCreate={() => openDatabase('')}
@@ -388,6 +420,8 @@ export function App({ store }: { readonly store: ShellStore }) {
                     ),
                   onRename: () => commands.rename(selectedId),
                   onMove: () => commands.askMove(selectedId),
+                  onAddDatabase:
+                    selectedPage?.kind === 'page' ? () => addDatabaseTo(selectedPage) : null,
                   onTrash: () => trash.moveToTrash(selectedId),
                   isFavorite: isFavorite(selectedId),
                   onToggleFavorite: () => toggleFavorite(selectedId),
@@ -421,7 +455,16 @@ export function App({ store }: { readonly store: ShellStore }) {
               }
             />
           ) : null}
-          {!isPageView ? (
+          {!isPageView && databasePath.length > 0 ? (
+            <PageBreadcrumbs
+              ancestors={databasePath}
+              currentTitle={openDatabaseTitle ?? 'New database'}
+              status="ready"
+              errorMessage={null}
+              onSelectAncestor={openPage}
+            />
+          ) : null}
+          {!isPageView && databasePath.length === 0 ? (
             <span className="nn-crumb">
               Databases{openDatabaseTitle === undefined ? '' : ` / ${openDatabaseTitle}`}
             </span>
@@ -496,6 +539,8 @@ export function App({ store }: { readonly store: ShellStore }) {
                   headSlotRef={rowPage.headSlotRef}
                   isTitleLocked={rowPage.isLocating}
                   onImportMarkdown={() => openMarkdownImport()}
+                  databases={placed.inPages.filter((item) => item.parentId === selectedId)}
+                  onOpenDatabase={openDatabase}
                 />
               </MentionEnvironmentContext.Provider>
             ) : isPageView ? (

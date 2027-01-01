@@ -141,6 +141,29 @@ describe('createDatabaseClient', () => {
       ['/v1/workspaces/ws-1/data-sources/ds%2F1/rows', 'POST', { values }],
     ]);
   });
+  it('reads the page of a database and ignores a parent that is not an ID', async () => {
+    const placed = { ...sampleDb, parentId: 'page-1' };
+    const { requests, fetchImpl } = makeFakeFetch(
+      [200, { databases: [placed, ...[null, '', 7].map((p) => ({ ...sampleDb, parentId: p }))] }],
+      [201, placed],
+      [201, { ...sampleDb, parentId: null }],
+      [200, placed],
+    );
+    const client = makeClient(fetchImpl);
+    const listed = await client.listDatabases();
+    expect(listed.map((database) => database.parentId)).toEqual([
+      'page-1',
+      ...Array(3).fill(undefined),
+    ]);
+    expect(listed.slice(1).some((database) => 'parentId' in database)).toBe(false);
+    expect(listed[1]).toEqual(sampleDb);
+    const input = { ...createReq, parentId: 'page-1' };
+    expect((await client.createDatabase(input)).parentId).toBe('page-1');
+    expect(await client.createDatabase(createReq)).toEqual(sampleDb);
+    expect((await client.renameDatabase('db1', 'Tasks')).parentId).toBe('page-1');
+    expect(requests[1]?.body).toEqual(input);
+    expect(requests[2]?.body).not.toHaveProperty('parentId');
+  });
   it('listRows uses buildRowsQuery string and bare /rows when empty', async () => {
     const params: RowFilterParams = { filterProp: 'Score', op: 'gt', value: '2' };
     const oneRow = { rows: [sampleRow] };

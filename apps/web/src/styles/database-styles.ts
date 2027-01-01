@@ -64,6 +64,10 @@ ${PANEL} [data-testid='database-board'] > [role='alert'] { flex-basis: 100%; }
 .nn-board-row-panel-slot { position: relative; flex-basis: 100%; min-height: 320px; }
 ${PANEL}:has(table) > form[aria-label='Create database'] { order: 1; margin-top: ${spacing[6]}; padding-top: ${spacing[4]}; border-top: 1px solid var(--nn-line); }
 ${PANEL} > form[aria-label='Create database']::before { content: 'New database'; flex-basis: 100%; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; font-weight: 600; }
+${PANEL} > form[aria-label='Create database'][data-parent-id]::before { content: none; }
+.nn-create-place { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: ${spacing[1]} ${spacing[2]}; font-weight: 600; overflow-wrap: anywhere; }
+.nn-shell ${PANEL} .nn-create-place button { border-color: transparent; background: transparent; color: var(--nn-text-muted); font-weight: 400; }
+.nn-shell ${PANEL} .nn-create-place button:not(:disabled):hover { background: var(--nn-hover); color: var(--nn-text); }
 @media (max-width: 768px) {
   .nn-database { margin-top: ${spacing[3]}; }
   ${PANEL} > form[aria-label='Rename database'] { margin-left: 0; }

@@ -1,7 +1,8 @@
 import { createElement as h } from 'react';
 import type { ReactElement } from 'react';
 
-export type SelectOptionPair = readonly [string, string];
+/** The value, the label and attributes that the sidebar reads. */
+export type SelectOptionPair = readonly [string, string, Readonly<Record<string, string>>?];
 export type SelectArgs = [
   string,
   string,
@@ -25,8 +26,8 @@ export function selectElement(
       onChange: (event: { readonly target: { readonly value: string } }) =>
         onChange(event.target.value),
     },
-    options.map(([optionValue, optionLabel]) =>
-      h('option', { key: optionValue, value: optionValue }, optionLabel),
+    options.map(([optionValue, optionLabel, attributes]) =>
+      h('option', { ...attributes, key: optionValue, value: optionValue }, optionLabel),
     ),
   );
 }

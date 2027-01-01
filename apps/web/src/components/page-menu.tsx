@@ -23,6 +23,8 @@ export interface PageMenuProps {
   readonly onToggleFavorite: () => void;
   readonly onRename: () => void;
   readonly onMove: () => void;
+  /** `null` for the page of a row, which cannot contain a database. */
+  readonly onAddDatabase: (() => void) | null;
   readonly onTrash: () => void;
   readonly exports: ExportControls;
 }
@@ -74,6 +76,13 @@ export function PageMenu(props: PageMenuProps): ReactElement {
         ),
         menuItem('rename', 'pencil', 'Rename', props.onRename),
         menuItem('move', 'move', 'Move to…', props.onMove),
+        ...(props.onAddDatabase === null
+          ? []
+          : [
+              menuItem('add-database', 'database', 'Add database', props.onAddDatabase, {
+                disabled: usable === null,
+              }),
+            ]),
         ...EXPORT_FORMATS.map((format, index) =>
           menuItem(
             `export-${format}`,

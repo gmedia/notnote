@@ -31,7 +31,12 @@ export {
   upsertPage,
   withExpanded,
 } from './tree-model.js';
-export type { TreeKeyResult, TreeNavigationKey, VisibleTreeNode } from './tree-model.js';
+export type {
+  PlacedDatabase,
+  TreeKeyResult,
+  TreeNavigationKey,
+  VisibleTreeNode,
+} from './tree-model.js';
 export { createInitialShellState, transition } from './shell-state.js';
 export type { ShellEvent, ShellState } from './shell-state.js';
 export { createShellStore } from './shell-store.js';

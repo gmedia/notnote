@@ -5,30 +5,38 @@ import { fieldPlaceholder } from './control-labels.js';
 export interface DatabaseChoice {
   readonly dataSourceId: string;
   readonly title: string;
+  /** The page that contains it, as the server sent it. */
+  readonly parentId?: string;
 }
 
 export interface DatabaseNav {
   readonly status: 'loading' | 'ready' | 'error';
   readonly choices: readonly DatabaseChoice[];
   readonly selectedId: string;
+  /** The page that gets the database of the open form, or `null` for the top level. */
+  readonly newParentId: string | null;
 }
 
-const EMPTY: DatabaseNav = { status: 'loading', choices: [], selectedId: '' };
+const EMPTY: DatabaseNav = { status: 'loading', choices: [], selectedId: '', newParentId: null };
 
 function readPanel(root: HTMLElement): DatabaseNav {
   const select = root.querySelector<HTMLSelectElement>('#database-select');
   if (select === null) return EMPTY;
   const choices = Array.from(select.options)
     .filter((option) => option.value !== '')
-    .map((option) => ({ dataSourceId: option.value, title: option.textContent ?? '' }));
+    .map((option) => {
+      const { parentId } = option.dataset;
+      const choice = { dataSourceId: option.value, title: option.textContent ?? '' };
+      return parentId === undefined ? choice : { ...choice, parentId };
+    });
   // The panel disables this button while it loads the list of databases.
-  const create = root.querySelector<HTMLButtonElement>(
-    'form[aria-label="Create database"] button[type="submit"]',
-  );
+  const form = root.querySelector<HTMLFormElement>('form[aria-label="Create database"]');
+  const create = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
   const hasError = root.querySelector('[data-testid="db-error"]') !== null;
   const status =
     choices.length > 0 ? 'ready' : hasError ? 'error' : create?.disabled ? 'loading' : 'ready';
-  return { status, choices, selectedId: select.value };
+  const newParentId = form?.dataset['parentId'] ?? null;
+  return { status, choices, selectedId: select.value, newParentId };
 }
 
 /**
@@ -74,7 +82,7 @@ export function useDatabaseNav(rootRef: RefObject<HTMLElement | null>, scope: st
       childList: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ['disabled', 'data-state'],
+      attributeFilter: ['disabled', 'data-state', 'data-parent-id'],
     });
     root.addEventListener('change', update);
     update();

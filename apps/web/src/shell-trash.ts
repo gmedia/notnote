@@ -1,5 +1,6 @@
 import { formatRequestError } from './api.js';
 import type { ContentSaveTarget } from './content-save-outbox.js';
+import { databaseChanges } from './database-changes.js';
 import type { Outcome, PagesScope, ShellContext } from './shell-context.js';
 import { titleDraftKey, titleDrafts } from './title-drafts.js';
 import { trashErrorMessage } from './trash-messages.js';
@@ -93,7 +94,11 @@ export function createTrashCommands(
           return { ok: false, message: trashErrorMessage('restore', error) };
         }
       });
-      if (outcome.ok) await refreshPages(scope);
+      if (outcome.ok) {
+        await refreshPages(scope);
+        // While the page was in the trash, the databases inside it were listed at the top level.
+        databaseChanges.requestListRefresh(scope);
+      }
       return outcome;
     },
     deletePagePermanently: async (pageId) => {

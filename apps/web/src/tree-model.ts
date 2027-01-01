@@ -1,28 +1,52 @@
 import type { PageDto } from './types.js';
 
-export interface VisibleTreeNode {
+/** A database that is shown inside a page. */
+export interface PlacedDatabase {
+  readonly dataSourceId: string;
+  readonly title: string;
+  readonly parentId: string;
+}
+
+interface TreeNodeBase {
+  /** The ID of the page, or the data source ID of the database. */
   readonly id: string;
-  readonly page: PageDto;
   readonly depth: number;
   readonly parentId: string | null;
   readonly hasChildren: boolean;
   readonly isExpanded: boolean;
 }
 
-interface StackFrame {
+export interface VisiblePageNode extends TreeNodeBase {
+  readonly kind: 'page';
   readonly page: PageDto;
+}
+
+/** A leaf: the rows of a database are not in the tree. */
+export interface VisibleDatabaseNode extends TreeNodeBase {
+  readonly kind: 'database';
+  readonly database: PlacedDatabase;
+}
+
+export type VisibleTreeNode = VisiblePageNode | VisibleDatabaseNode;
+
+type StackFrame = {
   readonly depth: number;
   readonly structuralParentId: string | null;
-}
+} & (
+  | { readonly kind: 'page'; readonly page: PageDto }
+  | { readonly kind: 'database'; readonly database: PlacedDatabase }
+);
 
 /** A database row is a page, but it belongs to its table: search and links open it. */
 export function treePages(pages: readonly PageDto[]): readonly PageDto[] {
   return pages.filter((page) => page.kind !== 'database_row');
 }
 
+/** The databases of a page follow its child pages. One whose page is not in the list is left out. */
 export function flattenVisiblePages(
   all: readonly PageDto[],
   expandedIds: readonly string[],
+  databases: readonly PlacedDatabase[] = [],
 ): readonly VisibleTreeNode[] {
   const pages = treePages(all);
   const childrenByParent = new Map<string, PageDto[]>();
@@ -36,6 +60,13 @@ export function flattenVisiblePages(
     }
   }
 
+  const databasesByParent = new Map<string, PlacedDatabase[]>();
+  for (const database of databases) {
+    const siblings = databasesByParent.get(database.parentId) ?? [];
+    siblings.push(database);
+    databasesByParent.set(database.parentId, siblings);
+  }
+
   const expandedSet = new Set(expandedIds);
   const visited = new Set<string>();
   const result: VisibleTreeNode[] = [];
@@ -45,10 +76,26 @@ export function flattenVisiblePages(
     while (stack.length > 0) {
       const frame = stack.pop();
       if (frame === undefined) break;
-      const { page, depth, structuralParentId } = frame;
-      const hasChildren = (childrenByParent.get(page.id)?.length ?? 0) > 0;
+      const { depth, structuralParentId } = frame;
+      if (frame.kind === 'database') {
+        const { database } = frame;
+        result.push({
+          kind: 'database',
+          id: database.dataSourceId,
+          database,
+          depth,
+          parentId: structuralParentId,
+          hasChildren: false,
+          isExpanded: false,
+        });
+        continue;
+      }
+      const { page } = frame;
+      const inside = databasesByParent.get(page.id) ?? [];
+      const hasChildren = (childrenByParent.get(page.id)?.length ?? 0) + inside.length > 0;
       const isExpanded = hasChildren && expandedSet.has(page.id);
       result.push({
+        kind: 'page',
         id: page.id,
         page,
         depth,
@@ -57,12 +104,16 @@ export function flattenVisiblePages(
         isExpanded,
       });
       if (isExpanded) {
+        const place = { depth: depth + 1, structuralParentId: page.id };
+        for (const database of inside.toReversed()) {
+          stack.push({ kind: 'database', database, ...place });
+        }
         const children = childrenByParent.get(page.id) ?? [];
         for (let i = children.length - 1; i >= 0; i -= 1) {
           const child = children[i];
           if (child !== undefined && !visited.has(child.id)) {
             visited.add(child.id);
-            stack.push({ page: child, depth: depth + 1, structuralParentId: page.id });
+            stack.push({ kind: 'page', page: child, ...place });
           }
         }
       }
@@ -73,7 +124,7 @@ export function flattenVisiblePages(
     const page = pages[i];
     if (page !== undefined && (page.parentId === null || !idSet.has(page.parentId))) {
       visited.add(page.id);
-      stack.push({ page, depth: 0, structuralParentId: null });
+      stack.push({ kind: 'page', page, depth: 0, structuralParentId: null });
     }
   }
   drain();
@@ -94,7 +145,7 @@ export function flattenVisiblePages(
   for (const page of pages) {
     if (!reachableFromRoots.has(page.id) && !visited.has(page.id)) {
       visited.add(page.id);
-      stack.push({ page, depth: 0, structuralParentId: null });
+      stack.push({ kind: 'page', page, depth: 0, structuralParentId: null });
       drain();
     }
   }
@@ -148,11 +199,12 @@ export function reduceTreeKey(
   focusedId: string | null,
   selectedId: string | null,
   key: string,
+  databases: readonly PlacedDatabase[] = [],
 ): TreeKeyResult {
   if (!isTreeNavigationKey(key)) {
     return { expandedIds, focusedId, selectedId, handled: false };
   }
-  const visible = flattenVisiblePages(pages, expandedIds);
+  const visible = flattenVisiblePages(pages, expandedIds, databases);
   const effectiveId = resolveFocusedId(visible, focusedId);
   const index = visible.findIndex((node) => node.id === effectiveId);
   const node = visible[index];
@@ -203,6 +255,10 @@ export function reduceTreeKey(
       return { expandedIds, focusedId: effectiveId, selectedId, handled: true };
     }
     case 'Enter':
+      // Only a page can be the selected one. The tree opens a database itself.
+      if (node.kind === 'database') {
+        return { expandedIds, focusedId: effectiveId, selectedId, handled: true };
+      }
       return { expandedIds, focusedId: effectiveId, selectedId: effectiveId, handled: true };
   }
 }

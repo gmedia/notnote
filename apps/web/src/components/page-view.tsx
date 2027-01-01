@@ -4,11 +4,13 @@ import type { Editor } from '@tiptap/core';
 import type { PageExportSource } from '../page-export.js';
 import type { ShellStore } from '../shell-store.js';
 import { titleDraftKey } from '../title-drafts.js';
+import type { PlacedDatabase } from '../tree-model.js';
 import { PageAppearanceControls } from './page-appearance.js';
 import type { CommentSurface } from './editor/comment-surface.js';
 import { useEditorChanges } from './editor/use-editor.js';
 import { MarkdownImportPrompt } from './markdown-import-prompt.js';
 import { PageContentEditor } from './page-content-editor.js';
+import { PageDatabases } from './page-databases.js';
 import { PageTitle } from './page-title.js';
 
 export interface PageViewProps {
@@ -31,6 +33,9 @@ export interface PageViewProps {
   readonly isTitleLocked: boolean;
   readonly comments: CommentSurface | undefined;
   readonly onImportMarkdown?: () => void;
+  /** The databases inside this page. */
+  readonly databases: readonly PlacedDatabase[];
+  readonly onOpenDatabase: (dataSourceId: string) => void;
 }
 
 /** The toolbar shows icons; the name appears as a tooltip when the pointer reaches a button. */
@@ -110,6 +115,7 @@ export function PageView(props: PageViewProps): ReactElement {
                 />
               )}
             </div>
+            <PageDatabases databases={props.databases} onOpen={props.onOpenDatabase} />
             {isEmptyPage && props.onImportMarkdown !== undefined ? (
               <MarkdownImportPrompt variant="empty-page" onOpen={props.onImportMarkdown} />
             ) : null}
