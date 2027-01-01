@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import { searchOptions } from '../cell-value.js';
+import { optionColorOf } from '../property-config.js';
 import type { CellDraft, OptionItem } from '../cell-value.js';
 import type { AfterEdit } from '../use-cell-edits.js';
 import { editorKeyAction, isCellLeft } from './cell-editor-events.js';
@@ -23,13 +24,14 @@ function placeList(input: HTMLElement, list: HTMLElement): void {
 
 /** A list with search. Enter and Tab take the highlighted option, leaving takes the typed text. */
 export function OptionPicker({
-  column: { name, type },
+  column,
   cell,
   options,
   onDraft,
   onFinish,
   onCancel,
 }: CellEditorProps): ReactElement {
+  const { name, type } = column;
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
@@ -38,6 +40,7 @@ export function OptionPicker({
   const isMultiple = type === 'multi_select';
   const items = searchOptions(options, draft.text);
   const highlighted = items[highlight];
+  const colorOf = (label: string) => optionColorOf(column, label);
 
   useLayoutEffect(() => inputRef.current?.focus(), [focusRequest]);
 
@@ -105,7 +108,9 @@ export function OptionPicker({
       {draft.labels.length > 0 ? (
         <div className="nn-cell-labels" data-testid="chosen-options">
           {draft.labels.map((label) => (
-            <span key={label}>{label}</span>
+            <span key={label} className="nn-option-label" data-color={colorOf(label)}>
+              {label}
+            </span>
           ))}
         </div>
       ) : null}
@@ -157,6 +162,7 @@ export function OptionPicker({
               data-highlighted={index === highlight}
               onClick={() => pick(item)}
             >
+              <span className="nn-option-dot" data-color={colorOf(item.label)} aria-hidden="true" />
               {item.isNew ? `Add "${item.label}"` : item.label}
             </div>
           ))}

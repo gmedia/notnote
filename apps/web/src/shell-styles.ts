@@ -3,6 +3,7 @@ import { BASE_CSS } from './styles/base-styles.js';
 import { COMMENT_CSS } from './styles/comment-styles.js';
 import { DATABASE_CSS } from './styles/database-styles.js';
 import { GRID_CSS } from './styles/grid-styles.js';
+import { OPTION_CSS } from './styles/option-styles.js';
 import { OVERLAY_CSS } from './styles/overlay-styles.js';
 import { PAGE_CSS } from './styles/page-styles.js';
 import { ROW_CSS } from './styles/row-styles.js';
@@ -20,5 +21,6 @@ export const SHELL_CSS =
   COMMENT_CSS +
   DATABASE_CSS +
   GRID_CSS +
+  OPTION_CSS +
   ROW_CSS +
   VIEW_TABS_CSS;

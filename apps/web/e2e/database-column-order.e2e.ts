@@ -2,6 +2,12 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import {
+  columnMenuButton,
+  expectColumnMoveAvailability,
+  moveColumn,
+  moveColumnByKeyboard,
+} from './column-menu.ts';
 import { cellIn, leaveRow, openCell, setCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import {
@@ -72,27 +78,19 @@ async function openWorkspace(page: Page, wsId: string): Promise<void> {
 function columnUi(page: Page) {
   const panel = page.locator('section[aria-label="Databases"]');
   const table = panel.locator('table[aria-label="Database rows"]');
-  const moveButtons = table.locator('thead button');
+  const menuButtons = table.locator('thead button[data-column-menu]');
   const ui = {
     panel,
-    moveButtons,
+    menuButtons,
     select: panel.locator('#database-select'),
     count: panel.getByTestId('db-rows-count'),
     alert: panel.getByTestId('move-column-error'),
-    move: (name: string, direction: 'left' | 'right') =>
-      table.getByRole('button', { name: `Move column ${name} ${direction}`, exact: true }),
     expectOrder: async (names: readonly string[]) => {
       await expect(table.locator('thead th > span')).toHaveText([...names]);
       const cells = table.locator('tbody tr').first().locator('td');
       await expect(cells).toHaveCount(names.length + 1);
       const columns = await cells.evaluateAll((all) => all.map((td) => td.dataset['column']));
       expect(columns).toEqual([...names, 'actions']);
-    },
-    expectSettled: async (names: readonly string[]) => {
-      for (const [i, name] of names.entries()) {
-        await expect(ui.move(name, 'left')).toBeEnabled({ enabled: i > 0 });
-        await expect(ui.move(name, 'right')).toBeEnabled({ enabled: i < names.length - 1 });
-      }
     },
   };
   return ui;
@@ -148,11 +146,12 @@ test('moves a column to the right, keeps the state of the table, and survives a 
     const { pathname } = new URL(request.url());
     if (pathname.startsWith('/v1/')) sent.push(`${request.method()} ${pathname.split('/').pop()}`);
   });
-  await ui.move('Name', 'right').focus();
-  await page.keyboard.press('Enter');
-  await ui.expectSettled(['Notes', 'Name', 'Score']);
+  const moved = page.waitForResponse((response) => response.url().endsWith('/properties-order'));
+  await moveColumnByKeyboard(page, 'Name', 'right');
+  await moved;
   await ui.expectOrder(['Notes', 'Name', 'Score']);
-  await expect(ui.move('Name', 'right')).toBeFocused();
+  await expect(columnMenuButton(page, 'Name')).toBeFocused();
+  await expectColumnMoveAvailability(page, ['Notes', 'Name', 'Score']);
   await expect(ui.alert).toHaveCount(0);
   await expect.poll(() => sent).toEqual(['PUT properties-order', 'POST count']);
 
@@ -174,30 +173,28 @@ test('stops at both edges, blocks a second move, and keeps the focus on the colu
   page,
 }) => {
   const ui = await openTasks(page);
-  await ui.expectSettled(['Name', 'Notes', 'Score']);
+  await expectColumnMoveAvailability(page, ['Name', 'Notes', 'Score']);
   const gates = await holdRequests(page, ui.orderPath);
 
-  await ui.move('Notes', 'right').focus();
-  await page.keyboard.press('Space');
+  await moveColumnByKeyboard(page, 'Notes', 'right');
   await expect.poll(() => gates.length).toBe(1);
-  await expect(ui.moveButtons).toHaveCount(6);
-  for (const button of await ui.moveButtons.all()) await expect(button).toBeDisabled();
+  await expect(ui.menuButtons).toHaveCount(3);
+  for (const button of await ui.menuButtons.all()) await expect(button).toBeDisabled();
   await ui.expectOrder(['Name', 'Notes', 'Score']);
   gates.pop()?.();
-  await ui.expectSettled(['Name', 'Score', 'Notes']);
   await ui.expectOrder(['Name', 'Score', 'Notes']);
-  await expect(ui.move('Notes', 'left')).toBeFocused();
+  await expect(columnMenuButton(page, 'Notes')).toBeFocused();
 
-  await page.keyboard.press('Enter');
+  await moveColumnByKeyboard(page, 'Notes', 'left');
   await expect.poll(() => gates.length).toBe(1);
   gates.pop()?.();
-  await ui.expectSettled(['Name', 'Notes', 'Score']);
-  await expect(ui.move('Notes', 'left')).toBeFocused();
-  await page.keyboard.press('Enter');
+  await ui.expectOrder(['Name', 'Notes', 'Score']);
+  await expect(columnMenuButton(page, 'Notes')).toBeFocused();
+
+  await moveColumnByKeyboard(page, 'Notes', 'left');
   await expect.poll(() => gates.length).toBe(1);
   await ui.panel.getByLabel('New database title').focus();
   gates.pop()?.();
-  await ui.expectSettled(['Notes', 'Name', 'Score']);
   await ui.expectOrder(['Notes', 'Name', 'Score']);
   await expect(ui.panel.getByLabel('New database title')).toBeFocused();
 });
@@ -210,17 +207,15 @@ test('a failed move shows an alert and keeps the old order', async ({ page }) =>
       json: { error: { code: 'internal_error', message: 'Order failed' } },
     }),
   );
-  await ui.move('Score', 'left').focus();
-  await page.keyboard.press('Enter');
+  await moveColumnByKeyboard(page, 'Score', 'left');
   await expect(ui.alert).toHaveAttribute('role', 'alert');
   await expect(ui.alert).toHaveText('Column not moved: Order failed');
-  await ui.expectSettled(['Name', 'Notes', 'Score']);
   await ui.expectOrder(['Name', 'Notes', 'Score']);
-  await expect(ui.move('Score', 'left')).toBeFocused();
+  await expect(columnMenuButton(page, 'Score')).toBeFocused();
+  await expectColumnMoveAvailability(page, ['Name', 'Notes', 'Score']);
 
   await page.unroute(ui.orderPath);
-  await page.keyboard.press('Enter');
-  await ui.expectSettled(['Name', 'Score', 'Notes']);
+  await moveColumnByKeyboard(page, 'Score', 'left');
   await ui.expectOrder(['Name', 'Score', 'Notes']);
   await expect(ui.alert).toHaveCount(0);
 });
@@ -247,14 +242,13 @@ test('loads the columns again when another user added one, and the next try work
   });
   expect(checked.status).toBe(200);
 
-  await ui.move('Name', 'right').click();
+  await moveColumn(page, 'Name', 'right');
   await expect(ui.alert).toContainText('The columns were loaded again');
   await ui.expectOrder(['Name', 'Notes', 'Score', 'Done', 'Extra']);
-  await expect(ui.move('Name', 'right')).toBeFocused();
+  await expect(columnMenuButton(page, 'Name')).toBeFocused();
   await expect(draft).toHaveValue('unsaved');
 
-  await ui.move('Name', 'right').click();
-  await ui.expectSettled(['Notes', 'Name', 'Score', 'Done', 'Extra']);
+  await moveColumn(page, 'Name', 'right');
   await ui.expectOrder(['Notes', 'Name', 'Score', 'Done', 'Extra']);
   await expect(ui.alert).toHaveCount(0);
   await expect(draft).toHaveValue('unsaved');
@@ -293,7 +287,7 @@ test('a late response does not touch another database, workspace or user', async
     });
   });
   const startMove = async (name: string): Promise<void> => {
-    await ui.move(name, 'right').click();
+    await moveColumn(page, name, 'right');
     await expect.poll(() => gates.length).toBe(1);
   };
   const finishMove = async (fail: boolean): Promise<void> => {
@@ -307,7 +301,7 @@ test('a late response does not touch another database, workspace or user', async
     await startMove('Name');
     await ui.select.selectOption(otherDs);
     await expect(ui.count).toHaveText('1');
-    await ui.expectSettled(['Name', 'Notes', 'Score']);
+    await expectColumnMoveAvailability(page, ['Name', 'Notes', 'Score']);
     await finishMove(fail);
     await expect(ui.alert).toHaveCount(0);
     await ui.expectOrder(['Name', 'Notes', 'Score']);
@@ -350,5 +344,5 @@ test('a late response does not touch another database, workspace or user', async
   await expect(workspaceOption(page, ui.wsId)).toHaveCount(0);
   await finishMove(false);
   await expect(ui.alert).toHaveCount(0);
-  await expect(ui.moveButtons).toHaveCount(0);
+  await expect(ui.menuButtons).toHaveCount(0);
 });

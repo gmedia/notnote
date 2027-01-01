@@ -10,6 +10,7 @@ import {
   EMPTY_FILTER_CONTROLS,
   PLAIN_TAB_ID,
   cleanLayoutForColumns,
+  changeViewDraftOptions,
   clampColumnWidth,
   currentFiltersSorts,
   defaultViewDraft,
@@ -136,7 +137,7 @@ describe('view layout helpers', () => {
     expect(listItemForRow({ values }, visible, 'Name')).toEqual({
       title: 'Alpha',
       values: [
-        { column: 'Stage', text: 'Todo' },
+        { column: 'Stage', text: 'Todo', labels: [{ name: 'Todo', color: 'default' }] },
         { column: 'Score', text: '4' },
         { column: 'Done', text: 'false' },
       ],
@@ -246,6 +247,23 @@ describe('dirty and saved view settings', () => {
     const linesConfig = { filters: [savedFilter], sorts: [] };
     expect(currentFiltersSorts({ ...draft, linesConfig, view: range })).toEqual(linesConfig);
     expect(dirty(draft, range, { view: range, linesConfig })).toBe(true);
+  });
+
+  it('follows an option rename in a session view draft', () => {
+    const draft: ViewDraft = {
+      filter: { filterProp: 'Stage', op: 'eq', value: 'Todo', sortProp: '', order: 'asc' },
+      lines: { filters: [{ prop: 'Stage', op: 'eq', value: 'Todo' }], sorts: [] },
+      source: { query: { filters: [{ prop: 'Stage', op: 'eq', value: 'Todo' }], sorts: [] } },
+      layout: { type: 'table', hidden: [], widths: {} },
+    };
+    const changed = changeViewDraftOptions(draft, {
+      propertyName: 'Stage',
+      renames: [{ from: 'Todo', to: 'Doing' }],
+      removed: [],
+    });
+    expect(changed.filter.value).toBe('Doing');
+    expect(changed.lines.filters[0]?.value).toBe('Doing');
+    expect(changed.source.query?.filters[0]?.value).toBe('Doing');
   });
 
   it('compares filter and layout values without false differences', () => {

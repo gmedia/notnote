@@ -133,6 +133,27 @@ describe('CellSaves', () => {
     expect(saves.getState().values.size).toBe(0);
   });
 
+  it('follows option renames and removals in newer values', async () => {
+    const { saves, change, shown, answer } = setUp();
+    saves.save(change('Todo', { column: 'Stage', draft: { text: '', labels: ['Todo'] } }));
+    await answer(0);
+    saves.save(
+      change(['Todo', 'Done'], {
+        rowId: 'r2',
+        column: 'Stage',
+        draft: { text: '', labels: ['Todo', 'Done'] },
+      }),
+    );
+    await answer(1);
+    saves.changeOptions('ds', {
+      propertyName: 'Stage',
+      renames: [{ from: 'Todo', to: 'Doing' }],
+      removed: ['Done'],
+    });
+    expect(shown(0)).toMatchObject({ Name: 'One', Stage: 'Doing' });
+    expect(shown(1)).toMatchObject({ Name: 'Two', Stage: ['Doing'] });
+  });
+
   it('keeps newer values scoped to the origin that saved them', async () => {
     const { saves, change, answer } = setUp();
     saves.save(change(5, { origin: 'board-a' }));

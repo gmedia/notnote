@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import type { DatabaseRowDto } from '../database-client.js';
 import { listItemForRow } from '../view-tabs-model.js';
 import type { NamedColumn } from '../view-tabs-model.js';
+import { OptionLabels } from './option-labels.js';
 
 interface DatabaseListLayoutProps {
   rows: readonly DatabaseRowDto[];
@@ -42,7 +43,11 @@ export function DatabaseListLayout({ rows, columns, notice, onOpen }: DatabaseLi
                       data-testid="view-list-value"
                       data-column={value.column}
                     >
-                      {value.text}
+                      {value.labels === undefined || value.labels.length === 0 ? (
+                        value.text
+                      ) : (
+                        <OptionLabels labels={value.labels} />
+                      )}
                     </span>
                   ))}
                 </span>

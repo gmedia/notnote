@@ -310,7 +310,7 @@ describe('boardGroupSelection and boardCardItemForRow', () => {
     expect(item.values).toEqual([
       { column: 'A', text: 'one' },
       { column: 'B', text: '2' },
-      { column: 'C', text: 'three' },
+      { column: 'C', text: 'three', labels: [{ name: 'three', color: 'default' }] },
       { column: 'D', text: 'false' },
     ]);
   });
