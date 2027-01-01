@@ -31,6 +31,10 @@ export interface MenuProps {
   readonly openRequest?: number;
   /** Runs before the trigger takes the focus, to note where it was. */
   readonly onTriggerPointerDown?: () => void;
+  /** Reports opening and closing, for content that is only needed while the menu is open. */
+  readonly onOpenChange?: (isOpen: boolean) => void;
+  /** Content after the items, such as a list of headings and a summary. */
+  readonly afterItems?: (close: () => void) => ReactNode;
 }
 
 const MENU_WIDTH = 220;
@@ -67,6 +71,12 @@ export function Menu(props: MenuProps): ReactElement {
     const items = itemElements();
     const checked = items.find((item) => item.getAttribute('aria-checked') === 'true');
     (checked ?? items[0])?.focus({ preventScroll: true });
+  }, [isOpen]);
+
+  const onOpenChangeRef = useRef(props.onOpenChange);
+  onOpenChangeRef.current = props.onOpenChange;
+  useEffect(() => {
+    onOpenChangeRef.current?.(isOpen);
   }, [isOpen]);
 
   // A row that is shown again must not reopen for a request it already served.
@@ -169,6 +179,7 @@ export function Menu(props: MenuProps): ReactElement {
               {item.label}
             </button>
           ))}
+          {props.afterItems?.(close)}
         </div>
       ) : null}
     </>

@@ -1,6 +1,9 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Editor } from '@tiptap/core';
+import { editorScopeOf } from '../editor-scope.js';
+import { outlineLabel, revealHeading } from '../page-outline.js';
+import { pageStatsOf, pageStatsText } from '../page-stats.js';
 import { FORMAT_LABELS } from '../page-export.js';
 import type { PageExportFormat } from '../page-export.js';
 import { useEditorChanges } from './editor/use-editor.js';
@@ -9,10 +12,13 @@ import { Menu } from './menu.js';
 import { EXPORT_FORMATS } from './page-export.js';
 import type { ExportControls } from './page-export.js';
 import { menuItem } from './page-menu-items.js';
+import { useOutlineSide, usePageOutline } from './page-outline.js';
 
 export interface PageMenuProps {
   /** Null while the text of the page is not shown. */
   readonly editor: Editor | null;
+  /** The page the editor must belong to. */
+  readonly scopeKey: string;
   readonly isFavorite: boolean;
   readonly onToggleFavorite: () => void;
   readonly onRename: () => void;
@@ -25,6 +31,14 @@ export function PageMenu(props: PageMenuProps): ReactElement {
   const { editor } = props;
   useEditorChanges(editor);
   const usable = editor !== null && !editor.isDestroyed && editor.isEditable ? editor : null;
+  const scopedEditor =
+    editor !== null && !editor.isDestroyed && editorScopeOf(editor) === props.scopeKey
+      ? editor
+      : null;
+  const [isOpen, setIsOpen] = useState(false);
+  const isSide = useOutlineSide();
+  const headings = usePageOutline(scopedEditor, isOpen && !isSide, props.scopeKey);
+  const stats = isOpen && scopedEditor !== null ? pageStatsOf(scopedEditor.getJSON()) : null;
   /** The menu takes the focus, so an export gives the cursor back to the text. */
   const wasInTextRef = useRef(false);
 
@@ -43,6 +57,7 @@ export function PageMenu(props: PageMenuProps): ReactElement {
       onTriggerPointerDown={() => {
         wasInTextRef.current = editor !== null && !editor.isDestroyed && editor.isFocused;
       }}
+      onOpenChange={setIsOpen}
       items={[
         menuItem('undo', 'undo', 'Undo', () => usable?.commands.undo(), {
           disabled: usable === null || !usable.can().undo(),
@@ -73,6 +88,40 @@ export function PageMenu(props: PageMenuProps): ReactElement {
           startsGroup: true,
         }),
       ]}
+      afterItems={(close) => (
+        <>
+          {!isSide && headings.length >= 2 ? (
+            <div
+              className="nn-outline-menu"
+              role="group"
+              aria-label="Outline"
+              data-testid="page-outline-menu"
+            >
+              <div className="nn-menu-title">Outline</div>
+              {headings.map((heading, index) => (
+                <button
+                  key={index}
+                  type="button"
+                  role="menuitem"
+                  className="nn-menu-item nn-outline-item"
+                  data-level={heading.level}
+                  onClick={() => {
+                    close();
+                    if (scopedEditor !== null) revealHeading(scopedEditor, heading);
+                  }}
+                >
+                  {outlineLabel(heading.text)}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {stats !== null ? (
+            <div className="nn-page-stats" data-testid="page-stats">
+              {pageStatsText(stats)}
+            </div>
+          ) : null}
+        </>
+      )}
     />
   );
 }

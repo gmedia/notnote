@@ -16,6 +16,7 @@ import { MarkdownImportPanel } from './components/markdown-import-panel.js';
 import type { MarkdownImportStartRequest } from './components/markdown-import-panel.js';
 import { PageBreadcrumbs } from './components/page-breadcrumbs.js';
 import { PageDialogs } from './components/page-dialogs.js';
+import { PageOutline } from './components/page-outline.js';
 import { PageSharingPanel } from './components/page-sharing-panel.js';
 import { PageView } from './components/page-view.js';
 import { PendingContentSaveAlert } from './components/pending-content-save-alert.js';
@@ -103,6 +104,7 @@ export function App({ store }: { readonly store: ShellStore }) {
   const commands = usePageCommands(store, showPage);
   const isPageView = view === 'page';
   const hasPage = workspaceId !== null && selectedId !== null;
+  const pageScopeKey = hasPage ? `${workspaceId}:${selectedId}:${subject}` : null;
   const panelScope = `database:${workspaceId}:${subject}:${state.accessEndings}`;
   const databases = useDatabaseNav(databaseRef, panelScope);
   const isDrawerOpen = sidebar.isDrawer && sidebar.isVisible;
@@ -531,6 +533,10 @@ export function App({ store }: { readonly store: ShellStore }) {
               />
             </MentionEnvironmentContext.Provider>
           </div>
+          <PageOutline
+            editor={isPageView ? pageEditor : null}
+            scopeKey={isPageView ? pageScopeKey : null}
+          />
           {panel === null ? null : (
             <CommentsPanel
               key={JSON.stringify(panel.scope)}

@@ -5,7 +5,7 @@ import { PageExport } from './page-export.js';
 import { PageMenu } from './page-menu.js';
 import type { PageMenuProps } from './page-menu.js';
 
-export interface PageControls extends Omit<PageMenuProps, 'exports'> {
+export interface PageControls extends Omit<PageMenuProps, 'exports' | 'scopeKey'> {
   /** Another page starts without the export message of the last one. */
   readonly pageKey: string;
   readonly title: string;
@@ -77,6 +77,7 @@ export function TopBar(props: TopBarProps): ReactElement {
             {(exports) => (
               <PageMenu
                 editor={page.editor}
+                scopeKey={page.pageKey}
                 isFavorite={page.isFavorite}
                 onToggleFavorite={page.onToggleFavorite}
                 onRename={page.onRename}
