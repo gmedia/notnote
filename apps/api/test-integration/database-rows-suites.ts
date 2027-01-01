@@ -359,7 +359,14 @@ export async function listDatabasesTypesSuite(): Promise<void> {
   try {
     await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
     createdDb = true;
-    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002', '0003', '0004', '0005']);
+    assert.deepEqual(await applyMigrations(adminPool), [
+      '0001',
+      '0002',
+      '0003',
+      '0004',
+      '0005',
+      '0006',
+    ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
     );
@@ -546,7 +553,14 @@ export async function getSingleRowSuite(): Promise<void> {
   try {
     await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
     createdDb = true;
-    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002', '0003', '0004', '0005']);
+    assert.deepEqual(await applyMigrations(adminPool), [
+      '0001',
+      '0002',
+      '0003',
+      '0004',
+      '0005',
+      '0006',
+    ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
     );

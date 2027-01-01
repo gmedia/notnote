@@ -12,6 +12,7 @@ import type { PageDto, WorkspacePageStore } from '../src/repository';
 import {
   MEMBERSHIP_SQL,
   PAGES_WITH_LEVELS_SQL,
+  SEARCH_PAGES_WITH_LEVELS_SQL,
   createPostgresWorkspacePageStore,
 } from '../src/postgres-store';
 import { createApiServer } from '../src/server';
@@ -379,6 +380,7 @@ interface PgFakePage {
   title: string;
   parent_id: string | null;
   kind: string;
+  search_text?: string;
 }
 
 function fakePgSearch(opts: {
@@ -404,7 +406,7 @@ function fakePgSearch(opts: {
         const ok = opts.isMember === undefined ? member : opts.isMember;
         return rows(ok ? [{ one: 1 }] : []);
       }
-      if (sql === PAGES_WITH_LEVELS_SQL) {
+      if (sql === PAGES_WITH_LEVELS_SQL || sql === SEARCH_PAGES_WITH_LEVELS_SQL) {
         const ws = String(params[0]).toLowerCase();
         const uid = String(params[1]);
         return rows(
@@ -415,6 +417,7 @@ function fakePgSearch(opts: {
               title: r.title,
               parent_id: r.parent_id,
               kind: r.kind,
+              search_text: r.search_text ?? '',
               level: opts.grantsByWs?.get(ws)?.get(r.id)?.get(uid) ?? null,
             })),
         );
@@ -522,7 +525,7 @@ it('Postgres searchPages mirrors listPages SQL/ACL visibility, excludes database
     'BEGIN',
     SET_WORKSPACE_SQL,
     MEMBERSHIP_SQL,
-    PAGES_WITH_LEVELS_SQL,
+    SEARCH_PAGES_WITH_LEVELS_SQL,
     'COMMIT',
   ]);
   for (const q of f.queries) {
@@ -559,7 +562,7 @@ it('Postgres searchPages rejects bad workspace UUID before connect and non-membe
     MEMBERSHIP_SQL,
     'ROLLBACK',
   ]);
-  expect(f.queries.some((q) => q.sql === PAGES_WITH_LEVELS_SQL)).toBe(false);
+  expect(f.queries.some((q) => q.sql === SEARCH_PAGES_WITH_LEVELS_SQL)).toBe(false);
   expect(f.releases).toEqual([false]);
 });
 

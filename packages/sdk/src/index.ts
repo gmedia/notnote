@@ -171,7 +171,7 @@ export type {
   RowUpdate,
   WorkspaceDuplicateRowsOptions,
 } from './rows.js';
-export type { SearchApi, SearchResult } from './search.js';
+export type { SearchApi, SearchPage, SearchResult } from './search.js';
 export type { DatabaseView, DatabaseViewList, ViewInput, ViewsApi } from './views.js';
 export type { CreateWorkspaceInput, Workspace, WorkspacesApi } from './workspaces.js';
 

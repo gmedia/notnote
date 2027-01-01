@@ -49,6 +49,7 @@ import { createPostgresPageFilesStore } from './postgres-page-files-store.js';
 import { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
 import { createPostgresWorkspacePageStore } from './postgres-store.js';
 import { parsePageAppearance } from './page-features.js';
+import { MAX_SEARCH_TEXT_JSON_BODY_BYTES, parsePageSearchTextBody } from './page-search.js';
 import {
   DEFAULT_MAX_FILE_BYTES,
   UPLOAD_LIMIT_MS,
@@ -162,6 +163,7 @@ type RouteShape =
   | 'workspacePages'
   | 'workspaceBulkMovePages'
   | 'search'
+  | 'pageSearchText'
   | 'pageUpdates'
   | 'pageDuplicate'
   | 'pageBreadcrumbs'
@@ -409,6 +411,21 @@ function matchRoute(pathname: string): MatchedRoute | null {
       allow: 'GET',
       methods: ['GET'],
     };
+  }
+  const pageSearchTextMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/search-text$/.exec(
+    pathname,
+  );
+  if (pageSearchTextMatch !== null) {
+    const [, w, p] = pageSearchTextMatch;
+    if (w !== undefined && p !== undefined) {
+      return {
+        shape: 'pageSearchText',
+        param: w,
+        secondParam: p,
+        allow: 'PUT',
+        methods: ['PUT'],
+      };
+    }
   }
   const pageUpdatesMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/updates$/.exec(pathname);
   if (pageUpdatesMatch !== null) {
@@ -1496,6 +1513,37 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         }
         const pages = await searchFn.call(store, userId, workspaceId, query);
         sendJson(response, 200, { pages: [...pages] });
+        return;
+      }
+
+      if (route.shape === 'pageSearchText') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
+        const body = await readJsonObject(
+          request,
+          MAX_SEARCH_TEXT_JSON_BODY_BYTES,
+          'payload_too_large',
+          'Request body exceeds the 1 MiB JSON limit',
+        );
+        const text = parsePageSearchTextBody(body);
+        const setPageSearchText = store.setPageSearchText;
+        if (setPageSearchText === undefined) {
+          throw new NotNoteError('internal_error', 'Page search text is not supported');
+        }
+        try {
+          await setPageSearchText.call(store, userId, workspaceId, pageId, text);
+        } catch (error) {
+          const setRowPageSearchText = databaseRowsStore.setPageSearchText;
+          if (
+            setRowPageSearchText === undefined ||
+            !(error instanceof NotNoteError) ||
+            error.code !== 'page_not_found'
+          ) {
+            throw error;
+          }
+          await setRowPageSearchText.call(databaseRowsStore, userId, workspaceId, pageId, text);
+        }
+        sendNoContent(response);
         return;
       }
 

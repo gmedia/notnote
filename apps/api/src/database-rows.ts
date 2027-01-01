@@ -372,6 +372,8 @@ export interface DatabaseRowsStore {
   ): Promise<DuplicateDatabaseResult>;
   /** The level of the caller on a row page, for in-memory page updates. */
   pageAccessLevel?(userId: string, ws: string, pageId: string): Promise<AccessLevel>;
+  /** Stores search text for a row page, for in-memory page search text writes. */
+  setPageSearchText?(userId: string, ws: string, pageId: string, text: string): Promise<void>;
   listViews?(userId: string, ws: string, ds: string): Promise<readonly DatabaseViewDto[]>;
   reorderViews?(
     userId: string,

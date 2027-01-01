@@ -41,6 +41,7 @@ export type {
   PageDto,
   PageGrantDto,
   PageKind,
+  SearchPageDto,
   TrashedPageDto,
   UpdatePageInput,
   UpdatePageOptions,
@@ -48,6 +49,13 @@ export type {
   WorkspaceMemberDto,
   WorkspacePageStore,
 } from './repository.js';
+export {
+  MAX_PAGE_SEARCH_TEXT_LENGTH,
+  MAX_SEARCH_SNIPPET_LENGTH,
+  MAX_SEARCH_TEXT_JSON_BODY_BYTES,
+  buildSearchSnippet,
+  isValidSearchText,
+} from './page-search.js';
 export {
   canWriteUnderParent,
   effectivePageAccess,

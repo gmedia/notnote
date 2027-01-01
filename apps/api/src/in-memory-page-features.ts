@@ -30,6 +30,8 @@ export interface MemoryPage {
   trashRootId: string | null;
   /** Set only on the page that was put in the trash itself. */
   trashed: { readonly at: string; readonly by: string } | null;
+  /** Derived plain text for content search; never part of `PageDto`. */
+  searchText: string;
 }
 
 /** The only definition of "not in the trash" for this store, like `livePageSql` for Postgres. */

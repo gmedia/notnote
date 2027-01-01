@@ -64,7 +64,14 @@ test('comments over Postgres RLS', { timeout: 300_000 }, async (t) => {
     await maintenance.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
     await maintenance.end();
   });
-  assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002', '0003', '0004', '0005']);
+  assert.deepEqual(await applyMigrations(adminPool), [
+    '0001',
+    '0002',
+    '0003',
+    '0004',
+    '0005',
+    '0006',
+  ]);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();

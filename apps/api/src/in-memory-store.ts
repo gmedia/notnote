@@ -23,6 +23,7 @@ import {
 import { parsePageAppearance } from './page-features.js';
 import { childrenByParentOf, planPageCopy } from './page-duplicate.js';
 import {
+  assertPageUpdateAccess,
   canWriteUnderParent,
   effectivePageAccess,
   isAccessLevel,
@@ -32,6 +33,7 @@ import {
   visiblePageIds,
   type GrantsByPageId,
 } from './page-grants.js';
+import { assertValidSearchText, toSearchResultPage } from './page-search.js';
 import {
   EMPTY_PAGE_PATCH_MESSAGE,
   INVALID_TITLE_MESSAGE,
@@ -52,6 +54,7 @@ import {
   type PageDto,
   type PageGrantDto,
   type PageKind,
+  type SearchPageDto,
   type UpdatePageInput,
   type UpdatePageOptions,
   type WorkspaceDto,
@@ -190,6 +193,7 @@ export function createInMemoryWorkspacePageStore(
       cover: null,
       trashRootId: null,
       trashed: null,
+      searchText: '',
     });
   }
   for (const seed of pages.values()) {
@@ -490,12 +494,42 @@ export function createInMemoryWorkspacePageStore(
       userId: string,
       workspaceId: string,
       query: string,
-    ): Promise<readonly PageDto[]> {
+    ): Promise<readonly SearchPageDto[]> {
       const needle = query.trim().toLowerCase();
       const visible = await listVisiblePages(userId, workspaceId);
-      return visible
-        .filter((page) => page.kind === 'page' && page.title.toLowerCase().includes(needle))
-        .slice(0, 50);
+      const results: SearchPageDto[] = [];
+      for (const page of visible) {
+        if (page.kind !== 'page') continue;
+        const result = toSearchResultPage(page, pages.get(page.id)?.searchText ?? '', needle);
+        if (result === undefined) continue;
+        results.push(result);
+        if (results.length === 50) break;
+      }
+      return results;
+    },
+    async setPageSearchText(
+      userId: string,
+      workspaceId: string,
+      pageId: string,
+      text: string,
+    ): Promise<void> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      if (!isUuid(pageId)) {
+        throw new NotNoteError('invalid_page_id', 'Page ID must be a valid UUID');
+      }
+      assertValidSearchText(text);
+      const wsId = workspaceId.toLowerCase();
+      const pid = pageId.toLowerCase();
+      requireMembership(userId, wsId);
+      const page = findPage(pid);
+      if (page?.workspaceId !== wsId) {
+        throw new NotNoteError('page_not_found', 'Page not found');
+      }
+      const level = pageLevel(wsId, workspaceParentMap(wsId), pid, userId);
+      assertPageUpdateAccess(level, 'append');
+      page.searchText = text;
     },
     async pageAccessLevel(userId: string, wsId: string, pageId: string): Promise<AccessLevel> {
       const ws = wsId.toLowerCase();
@@ -554,6 +588,7 @@ export function createInMemoryWorkspacePageStore(
         cover,
         trashRootId: null,
         trashed: null,
+        searchText: '',
       };
       pages.set(id, page);
       return toPageDto(page);
@@ -650,6 +685,7 @@ export function createInMemoryWorkspacePageStore(
             cover: from.cover,
             trashRootId: null,
             trashed: null,
+            searchText: '',
           },
         });
       }
