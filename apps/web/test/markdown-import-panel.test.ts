@@ -93,6 +93,8 @@ function fakeFetch(options: FetchOptions = {}) {
       }
       return json(201, { seq: String(pageSeq), createdAt: '2026-01-01T00:00:00.000Z' });
     }
+    if (method === 'PUT' && path.endsWith('/search-text'))
+      return new Response(null, { status: 204 });
     return json(404, { error: { message: `Unexpected ${method} ${path}` } });
   };
 

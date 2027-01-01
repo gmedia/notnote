@@ -1,4 +1,4 @@
-import type { PageDto } from './types.js';
+import type { PageDto, SearchPageDto } from './types.js';
 
 const RESULT_LIMIT = 50;
 
@@ -7,10 +7,10 @@ const RESULT_LIMIT = 50;
  * rules, and it is the only other way to a row now that the tree does not show them.
  */
 export async function searchWithRows(
-  searchPages: () => Promise<readonly PageDto[]>,
+  searchPages: () => Promise<readonly SearchPageDto[]>,
   listPages: () => Promise<readonly PageDto[]>,
   query: string,
-): Promise<readonly PageDto[]> {
+): Promise<readonly SearchPageDto[]> {
   const needle = query.trim().toLowerCase();
   const [found, all] = await Promise.all([
     searchPages(),

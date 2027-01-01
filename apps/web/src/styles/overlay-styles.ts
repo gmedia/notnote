@@ -63,6 +63,8 @@ export const OVERLAY_CSS = `
 .nn-shell .nn-palette li button { display: flex; align-items: center; gap: ${spacing[2]}; }
 .nn-palette li:not(:has(button)) { padding: ${spacing[2]} ${spacing[3]}; }
 .nn-shell .nn-palette li button { width: 100%; min-height: 34px; border: 0; color: var(--nn-text); overflow: hidden; text-align: left; text-overflow: ellipsis; }
+.nn-search-result { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.nn-search-snippet { display: -webkit-box; overflow: hidden; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .nn-shell .nn-palette li button:focus-visible { background: var(--nn-hover); outline-offset: -2px; }
 
 .nn-share { position: absolute; top: 46px; right: ${spacing[3]}; z-index: 40; width: min(380px, calc(100% - 24px)); max-height: calc(100% - 58px); overflow: auto; padding: ${spacing[4]}; border-radius: ${radii.md}; background: var(--nn-background); box-shadow: var(--nn-shadow); }

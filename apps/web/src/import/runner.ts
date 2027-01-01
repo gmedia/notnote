@@ -7,6 +7,7 @@ import { planDatabaseProperties } from './csv-columns.js';
 import { isEmptyDocument, rewriteDocumentLinks } from './document-links.js';
 import { createHttpNotionExportTarget } from './http-target.js';
 import type { NotionExportTarget } from './http-target.js';
+import { indexImportedPage } from './search-text.js';
 import { planMarkdownExport } from './plan-markdown-export.js';
 import type {
   MarkdownExportFile,
@@ -352,6 +353,7 @@ export async function runNotionExportImport(
     (job) => !isEmptyDocument(job.doc) || job.attachments.length > 0,
   );
   let filesUploaded = 0;
+  let notSearchable = 0;
   const uploadedZipPaths = new Set<string>();
 
   for (const [index, job] of bodiesToWrite.entries()) {
@@ -411,7 +413,15 @@ export async function runNotionExportImport(
     } catch (error) {
       if (signal?.aborted === true) throw error;
       addWarning(`Page text of ${job.label} could not be saved: ${messageOf(error)}`);
+      continue;
     }
+    if (!(await indexImportedPage(target, job.pageId, document))) notSearchable += 1;
+    throwIfAborted(signal);
+  }
+  if (notSearchable > 0) {
+    addWarning(
+      `The search does not find the text of ${String(notSearchable)} imported page(s) yet; opening a page adds its text`,
+    );
   }
 
   let remainingSkipped = 0;

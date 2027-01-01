@@ -8,6 +8,8 @@ import type {
   MarkdownImportPlannedFile,
   MarkdownImportUnsupported,
 } from './markdown-files.js';
+import type { SearchTextResult } from '../search-text-client.js';
+import { indexImportedPage } from './search-text.js';
 import { documentToPageUpdates } from './yjs-content.js';
 
 /** A new imported page sends every part at once, so it can allow more parts than a live edit. */
@@ -19,6 +21,7 @@ export interface MarkdownImportTarget {
     readonly parentId: string | null;
   }) => Promise<{ readonly id: string }>;
   readonly appendPageUpdate: (pageId: string, encodedUpdate: string) => Promise<void>;
+  readonly setSearchText: (pageId: string, text: string) => Promise<SearchTextResult>;
 }
 
 export type MarkdownImportFileStatus = 'created' | 'refused' | 'failed' | 'cancelled';
@@ -336,13 +339,17 @@ export async function runMarkdownImport(
       });
       continue;
     }
+    const isSearchable =
+      updates === null || (await indexImportedPage(target, pageId, file.document));
     createdCount += 1;
     results.push({
       name: file.name,
       title: file.title,
       status: 'created',
       pageId,
-      message: null,
+      message: isSearchable
+        ? null
+        : 'the search does not find its text yet. Opening the page adds it.',
       unsupported: file.unsupported,
     });
   }

@@ -116,6 +116,27 @@ describe('createHttpSearchClient', () => {
     }
   });
 
+  it('keeps a snippet of text and ignores any other value', async () => {
+    const page = { id: 'p-1', title: 'Alpha', parentId: null, kind: 'page' };
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse({
+        pages: [
+          { ...page, snippet: '…zebra quokka…' },
+          { ...page, id: 'p-2' },
+          { ...page, id: 'p-3', snippet: 7 },
+          { ...page, id: 'p-4', snippet: null },
+        ],
+      }),
+    );
+    const client = createHttpSearchClient({ subject: 'alice', fetchImpl });
+    expect(await client.searchPages(ws, 'zebra')).toEqual([
+      { ...page, snippet: '…zebra quokka…' },
+      { ...page, id: 'p-2' },
+      { ...page, id: 'p-3' },
+      { ...page, id: 'p-4' },
+    ]);
+  });
+
   it('throws ApiClientError with status and code preserved for non-ok responses', async () => {
     const badQuery = recordingFetch(() =>
       jsonResponse({ error: { message: 'bad', code: 'invalid_query' } }, 400),

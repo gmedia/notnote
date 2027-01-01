@@ -1,5 +1,7 @@
 import { ApiClientError, isValidStubSubject, parseErrorMessage } from '../api.js';
 import type { AddColumnType } from '../add-column-model.js';
+import { createSearchTextClient } from '../search-text-client.js';
+import type { SearchTextResult } from '../search-text-client.js';
 
 export interface CreatedImportPage {
   readonly id: string;
@@ -29,6 +31,7 @@ export interface NotionExportTarget {
     values: Readonly<Record<string, unknown>>,
   ) => Promise<CreatedImportRow>;
   readonly appendPageUpdate: (pageId: string, encodedUpdate: string) => Promise<void>;
+  readonly setSearchText: (pageId: string, text: string) => Promise<SearchTextResult>;
 }
 
 export interface HttpNotionExportTargetOptions {
@@ -54,7 +57,8 @@ function nonEmptyString(value: unknown): string | null {
  *
  * Routes and bodies match `apps/web`: pages at `/v1/workspaces/:id/pages`, databases at
  * `/databases`, rows at `/data-sources/:dataSourceId/rows` with `{ values }`, and page bodies at
- * `/pages/:pageId/updates` with `{ update }` (base64).
+ * `/pages/:pageId/updates` with `{ update }` (base64). Their text for the search goes to
+ * `/pages/:pageId/search-text`.
  */
 export function createHttpNotionExportTarget(
   options: HttpNotionExportTargetOptions,
@@ -68,6 +72,7 @@ export function createHttpNotionExportTarget(
   const createSignal: AbortSignal | null =
     options.createSignal === undefined ? (signal ?? null) : options.createSignal;
 
+  const searchText = createSearchTextClient({ workspaceId, subject, baseUrl: base, fetchImpl });
   const wsPath = `/v1/workspaces/${encodeURIComponent(workspaceId)}`;
 
   const post = async (
@@ -148,5 +153,6 @@ export function createHttpNotionExportTarget(
         update: encodedUpdate,
       });
     },
+    setSearchText: (pageId, text) => searchText.send(pageId, text, signal),
   };
 }

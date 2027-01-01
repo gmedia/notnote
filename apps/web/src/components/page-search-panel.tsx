@@ -5,7 +5,7 @@ import { nextListIndex } from '../list-keys.js';
 import { createHttpSearchClient } from '../search-client.js';
 import { searchWithRows } from '../search-rows.js';
 import { pageDisplayTitle } from '../tree-model.js';
-import type { PageDto } from '../types.js';
+import type { SearchPageDto } from '../types.js';
 import { Icon } from './icons.js';
 import { PageGlyph } from './page-glyph.js';
 
@@ -29,7 +29,7 @@ export function PageSearchPanel({
   const pageList = useMemo(() => createHttpApiClient({ subject }), [subject]);
   const [draft, setDraft] = useState('');
   const [status, setStatus] = useState<SearchStatus>('idle');
-  const [results, setResults] = useState<readonly PageDto[]>([]);
+  const [results, setResults] = useState<readonly SearchPageDto[]>([]);
   const [errorMessage, setErrorMessage] = useState('');
   const reqIdRef = useRef(0);
   const mountedRef = useRef(true);
@@ -140,7 +140,7 @@ export function PageSearchPanel({
           aria-label="Search pages"
           data-testid="page-search-input"
           type="search"
-          placeholder="Search page titles…"
+          placeholder="Search pages…"
           autoComplete="off"
           value={draft}
           onChange={(event) => changeDraft(event.currentTarget.value)}
@@ -163,7 +163,14 @@ export function PageSearchPanel({
           <li key={page.id}>
             <button type="button" data-page-id={page.id} onClick={() => onSelectPage(page.id)}>
               <PageGlyph icon={page.icon} />
-              <span className="nn-option-title">{pageDisplayTitle(page.title)}</span>
+              <span className="nn-search-result">
+                <span className="nn-option-title">{pageDisplayTitle(page.title)}</span>
+                {page.snippet !== undefined ? (
+                  <span className="nn-search-snippet" data-testid="page-search-snippet">
+                    {page.snippet}
+                  </span>
+                ) : null}
+              </span>
             </button>
           </li>
         ))}
