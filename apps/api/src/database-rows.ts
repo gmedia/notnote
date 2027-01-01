@@ -185,6 +185,13 @@ export type DuplicateRowsResult = {
   /** Requested IDs that are not visible rows of this data source. */
   readonly skipped: number;
 };
+/** Read-only outcome of checking which requested rows `duplicateRows` would copy. */
+export type DuplicateRowsPreflight = {
+  /** Requested IDs that are visible rows of this data source. */
+  readonly copyable: number;
+  /** Requested IDs that are not visible rows of this data source. */
+  readonly skipped: number;
+};
 export type ListRowsFilterInput = { prop: string; op: string; value: string };
 export type ListRowsSortInput = { prop: string; order: string };
 export type ListRowsPage = { limit: number; offset: number };
@@ -318,6 +325,17 @@ export interface DatabaseRowsStore {
     ds: string,
     rowIds: readonly string[],
   ): Promise<DuplicateRowsResult>;
+  /**
+   * Read-only access and visibility check for `duplicateRows` with the same access errors and
+   * visible-row rule. Lets callers refuse a store without atomic content writes only when at least
+   * one row would be copied.
+   */
+  preflightDuplicateRows?(
+    userId: string,
+    ws: string,
+    ds: string,
+    rowIds: readonly string[],
+  ): Promise<DuplicateRowsPreflight>;
   listRows(userId: string, ws: string, ds: string, query: ListRowsQuery): Promise<ListRowsResult>;
   /** One page with `limit` up to 50,000. Access and filter/sort errors match `listRows`. */
   exportRows?(

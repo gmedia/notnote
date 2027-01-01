@@ -1971,6 +1971,20 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         const rowIds = parseDuplicateRowsBody(body);
         const duplicateRows = databaseRowsStore.duplicateRows;
         if (!duplicateRows) throw new NotNoteError('data_source_not_found', 'Not found');
+        const preflight = databaseRowsStore.preflightDuplicateRows;
+        if (preflight !== undefined) {
+          const plan = await preflight.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            dataSourceId,
+            rowIds,
+          );
+          if (plan.copyable === 0) {
+            sendJson(response, 201, { created: [], skipped: plan.skipped, failures: [] });
+            return;
+          }
+        }
         assertDuplicateUpdatesStore(pageUpdatesStore);
         const result = await duplicateRows.call(
           databaseRowsStore,

@@ -829,6 +829,31 @@ export function createPostgresDatabaseRowsStore(
       });
     },
 
+    async preflightDuplicateRows(userId, wsId, dsId, rowIds) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await shareColumns(client, [ws, ds], 'insert');
+        await dsProps(client, [ws, ds, userId], 'edit');
+        const ids = normalizeDuplicateRowIds(rowIds);
+        if (ids.length === 0) return { copyable: 0, skipped: 0 };
+        const found = await client.query<RowWithChain>(SELECT_ROWS_FOR_DUPLICATE_SQL, [
+          ws,
+          ds,
+          ids,
+          userId,
+        ]);
+        let copyable = 0;
+        for (const row of found.rows) {
+          if (!Array.isArray(row.page_chain) || row.page_chain.length === 0) continue;
+          if (pageLevelOf(row.page_chain, userId) === 'none') continue;
+          copyable += 1;
+        }
+        return { copyable, skipped: ids.length - copyable };
+      });
+    },
+
     async duplicateRows(userId, wsId, dsId, rowIds) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');

@@ -790,6 +790,21 @@ export function createInMemoryDatabaseRowsStore(
       return insertRow([userId, ws, ds], copy, original.links);
     },
 
+    async preflightDuplicateRows(userId, wsId, dsId, rowIds) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      await requireMembership(userId, ws);
+      requireDs(userId, ws, ds, 'edit');
+      const ids = normalizeDuplicateRowIds(rowIds);
+      let copyable = 0;
+      for (const rid of ids) {
+        const row = rows.get(key(ws, rid));
+        if (row === undefined || row.workspaceId !== ws || row.dataSourceId !== ds) continue;
+        copyable += 1;
+      }
+      return { copyable, skipped: ids.length - copyable };
+    },
+
     async duplicateRows(userId, wsId, dsId, rowIds) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');

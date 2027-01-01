@@ -340,6 +340,56 @@ describe('bulk row duplicate over HTTP (in-memory)', () => {
     expect(outcome(reply)).toEqual([501, 'duplicate_store_unsupported']);
     expect(store.snapshot()).toEqual(before);
   });
+
+  it('checks access and visibility before refusing a store without appendAll', async () => {
+    const base = createInMemoryPageUpdatesStore();
+    const updates: PageUpdatesStore = {
+      append: base.append.bind(base),
+      replay: base.replay.bind(base),
+    };
+    const { ws, made, otherRow, store, rows, path, call } = await seed([{ Name: 'one' }], updates);
+    const row = rows[0];
+    if (row === undefined) throw new Error('Expected a row');
+    const before = store.snapshot();
+
+    const missingDs = randomUUID();
+    const missingRead = await call('GET', rowsPath(ws, missingDs));
+    const missingReply = await call(
+      'POST',
+      rowsPath(ws, missingDs) + '/duplicate',
+      JSON.stringify({ rowIds: [row.id] }),
+    );
+    expect([missingReply.status, missingReply.text]).toEqual([
+      missingRead.status,
+      missingRead.text,
+    ]);
+    expect(outcome(missingReply)).toEqual([404, 'data_source_not_found']);
+
+    const missing = randomUUID();
+    const allUnknown = await call(
+      'POST',
+      path,
+      JSON.stringify({ rowIds: [missing, otherRow.id, missing.toUpperCase()] }),
+    );
+    expect(allUnknown.status).toBe(201);
+    expect(allUnknown.json).toEqual({ created: [], skipped: 2, failures: [] });
+    expect(store.snapshot()).toEqual(before);
+
+    for (const [level, expected] of [
+      ['none', [404, 'data_source_not_found']],
+      ['read', [403, 'forbidden']],
+      ['comment', [403, 'forbidden']],
+    ] as const) {
+      await store.putDatabaseGrant?.(ALICE, ws, made.id, BOB, level);
+      const reply = await call('POST', path, JSON.stringify({ rowIds: [row.id] }), 'bob');
+      expect(outcome(reply), level).toEqual(expected);
+      if (level === 'none') {
+        const read = await call('GET', rowsPath(ws, made.dataSourceId), undefined, 'bob');
+        expect([reply.status, reply.text], level).toEqual([read.status, read.text]);
+      }
+    }
+    expect(store.snapshot()).toEqual(before);
+  });
 });
 
 const [WS, DS, ROW, PAGE] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
@@ -405,6 +455,57 @@ function fakePostgres(options: FakeOptions = {}) {
 }
 
 describe('bulk row duplicate on Postgres (fake pool)', () => {
+  it('preflights access and visibility without writing', async () => {
+    const visible = fakePostgres();
+    expect(await visible.store.preflightDuplicateRows(ALICE, WS, DS, [ROW, randomUUID()])).toEqual({
+      copyable: 1,
+      skipped: 1,
+    });
+    expect(visible.writes()).toEqual([]);
+
+    const hidden = fakePostgres({ level: 'none' });
+    expect(await hidden.store.preflightDuplicateRows(ALICE, WS, DS, [ROW])).toEqual({
+      copyable: 0,
+      skipped: 1,
+    });
+    expect(hidden.writes()).toEqual([]);
+
+    const denied = fakePostgres({ database: 'read' });
+    await expect(denied.store.preflightDuplicateRows(ALICE, WS, DS, [ROW])).rejects.toThrow(
+      'Forbidden',
+    );
+    expect(denied.writes()).toEqual([]);
+  });
+
+  it('checks access and visibility before requiring appendAll over HTTP', async () => {
+    const base = createInMemoryPageUpdatesStore();
+    const updates: PageUpdatesStore = {
+      append: base.append.bind(base),
+      replay: base.replay.bind(base),
+    };
+    const path = rowsPath(WS, DS) + '/duplicate';
+    const visible = fakePostgres();
+    const visibleCall = await serve(visible.store, updates);
+    const skipped = await visibleCall(
+      'POST',
+      path,
+      JSON.stringify({ rowIds: [randomUUID(), ROW] }),
+    );
+    expect(outcome(skipped)).toEqual([501, 'duplicate_store_unsupported']);
+    expect(visible.writes()).toEqual([]);
+
+    const unknownCall = await serve(fakePostgres().store, updates);
+    const unknown = await unknownCall('POST', path, JSON.stringify({ rowIds: [randomUUID()] }));
+    expect(unknown.status).toBe(201);
+    expect(unknown.json).toEqual({ created: [], skipped: 1, failures: [] });
+
+    const denied = fakePostgres({ database: 'read' });
+    const deniedCall = await serve(denied.store, updates);
+    const forbidden = await deniedCall('POST', path, JSON.stringify({ rowIds: [ROW] }));
+    expect(outcome(forbidden)).toEqual([403, 'forbidden']);
+    expect(denied.writes()).toEqual([]);
+  });
+
   it('reads visible rows in one statement, writes like addRow, and skips hidden IDs', async () => {
     const fake = fakePostgres();
     const missing = randomUUID();

@@ -176,6 +176,7 @@ export async function copyDuplicatedRowContents(
   copies: readonly DuplicateRowContentCopy[],
   updates: PageUpdatesStore,
 ): Promise<DuplicateRowContentFailure[]> {
+  if (copies.length === 0) return [];
   assertDuplicateUpdatesStore(updates);
   const failures: DuplicateRowContentFailure[] = [];
   for (const { rowId, sourcePageId, pageId } of copies) {
