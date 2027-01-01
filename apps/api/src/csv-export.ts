@@ -2,6 +2,9 @@ import type { DatabasePropertyDto, DatabaseRowDto } from './database-rows.js';
 
 export const CSV_MIME_TYPE = 'text/csv; charset=utf-8';
 
+/** Cell text that marks a property absent from a row (escaped by doubling when text starts with it). */
+export const CSV_ABSENT_MARKER = '__notnote_absent__';
+
 const FORMULA_STARTS: ReadonlySet<string> = new Set(['=', '+', '-', '@', '\t', '\r']);
 const TEXT_VALUE_TYPES: ReadonlySet<string> = new Set([
   'title',
@@ -16,7 +19,11 @@ const FALLBACK_FILE_STEM = 'database';
 const MAX_FILE_STEM_LENGTH = 100;
 
 function guardFormula(text: string): string {
-  return FORMULA_STARTS.has(text.charAt(0)) ? `'${text}` : text;
+  const first = text.charAt(0);
+  const second = text.charAt(1);
+  if (FORMULA_STARTS.has(first)) return `'${text}`;
+  if (first === "'" && (FORMULA_STARTS.has(second) || second === "'")) return `'${text}`;
+  return text;
 }
 
 function csvField(text: string): string {
@@ -32,6 +39,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function textList(value: unknown): string {
   if (!Array.isArray(value)) return '';
   return value.filter((item): item is string => typeof item === 'string').join(', ');
+}
+
+function encodeMultiSelectLabel(label: string): string {
+  if (!label.includes(',') && !label.includes('"') && label === label.trim()) return label;
+  return `"${label.replaceAll('"', '""')}"`;
+}
+
+/** Joins labels with `, `, quoting labels that contain a comma, a quote, or outer whitespace. */
+function encodeMultiSelect(value: unknown): string {
+  if (!Array.isArray(value)) return '';
+  return value
+    .filter((item): item is string => typeof item === 'string')
+    .map(encodeMultiSelectLabel)
+    .join(', ');
+}
+
+/** Prefixes one marker when real text starts with the absent marker, so the encoding stays unambiguous. */
+function escapeAbsentMarker(text: string): string {
+  return text.startsWith(CSV_ABSENT_MARKER) ? CSV_ABSENT_MARKER + text : text;
 }
 
 function computedScalar(value: unknown, escape: boolean): string {
@@ -57,7 +83,7 @@ export function formatCsvValue(value: unknown, type: string, escape = true): str
     case 'checkbox':
       return typeof value === 'boolean' ? (value ? 'TRUE' : 'FALSE') : '';
     case 'multi_select': {
-      const text = textList(value);
+      const text = encodeMultiSelect(value);
       return escape ? guardFormula(text) : text;
     }
     case 'date':
@@ -86,6 +112,24 @@ function compareNames(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/**
+ * Export header per property name: formula-guarded and escaped further until it is unique and
+ * different from every other property name, so import can map exact names and guarded headers apart.
+ */
+export function csvHeaderNames(properties: readonly DatabasePropertyDto[]): Map<string, string> {
+  const names = properties.map((property) => property.name);
+  const nameSet = new Set(names);
+  const used = new Set<string>();
+  const headers = new Map<string, string>();
+  for (const name of [...new Set(names)].sort(compareNames)) {
+    let header = guardFormula(name);
+    while (used.has(header) || (header !== name && nameSet.has(header))) header = `'${header}`;
+    used.add(header);
+    headers.set(name, header);
+  }
+  return headers;
+}
+
 /** Title column first, then every other column by ascending `position` (name tie-break). */
 export function orderCsvProperties(
   properties: readonly DatabasePropertyDto[],
@@ -101,8 +145,10 @@ export function orderCsvProperties(
 }
 
 /**
- * RFC 4180 CSV with `\r\n` after every record, no byte order mark, and formula-guarded text cells
- * and headers unless `escape` is `false`. Repeating it on unchanged input gives the same string.
+ * RFC 4180 CSV with `\r\n` after every record, no byte order mark, formula-guarded text cells and
+ * headers unless `escape` is `false`, `CSV_ABSENT_MARKER` for absent properties (doubling the
+ * marker when a present value starts with it), and quoted labels for `multi_select` labels that
+ * need it. Repeating it on unchanged input gives the same string.
  */
 export function buildCsvExport(
   properties: readonly DatabasePropertyDto[],
@@ -111,16 +157,20 @@ export function buildCsvExport(
 ): string {
   const escape = options.escape ?? true;
   const ordered = orderCsvProperties(properties);
+  const headers = csvHeaderNames(properties);
   const header = ordered
-    .map((property) => csvField(escape ? guardFormula(property.name) : property.name))
+    .map((property) =>
+      csvField(
+        escape ? (headers.get(property.name) ?? guardFormula(property.name)) : property.name,
+      ),
+    )
     .join(',');
   const lines = rows.map((row) =>
     ordered
       .map((property) => {
-        const value = Object.hasOwn(row.values, property.name)
-          ? row.values[property.name]
-          : undefined;
-        return csvField(formatCsvValue(value, property.type, escape));
+        if (!Object.hasOwn(row.values, property.name)) return CSV_ABSENT_MARKER;
+        const text = formatCsvValue(row.values[property.name], property.type, escape);
+        return csvField(escapeAbsentMarker(text));
       })
       .join(','),
   );

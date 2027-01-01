@@ -4,6 +4,12 @@ import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
+  CSV_IMPORT_MAX_ROWS,
+  parseCsvCells,
+  planCsvImport,
+  toCsvImportResult,
+} from './csv-import.js';
+import {
   MAX_DUPLICATE_DATABASE_ROWS,
   assertDuplicateDatabaseRowLimit,
   buildDuplicateDatabaseInput,
@@ -81,6 +87,7 @@ import {
 } from './database-rows.js';
 import type {
   CreateDatabasePropertyInput,
+  CsvImportOptions,
   CreatedDatabaseDto,
   DatabaseGrantDto,
   DatabasePropertyDto,
@@ -986,6 +993,26 @@ export function createPostgresDatabaseRowsStore(
           rows,
           truncated: res.rows.length > page.limit,
         };
+      });
+    },
+
+    async importCsvRows(userId, wsId, dsId, csv: string, options: CsvImportOptions) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
+      if (typeof csv !== 'string') throw new NotNoteError('invalid_csv', 'CSV body must be text');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, userId);
+        await shareColumns(client, [ws, ds], 'insert');
+        const types = await dsProps(client, [ws, ds, userId], 'edit');
+        const propRows = await client.query<DbRow>(LIST_DATA_SOURCE_PROPERTIES_SQL, [ws, ds]);
+        const properties = toPropertyDtos(propRows.rows);
+        const records = parseCsvCells(csv, CSV_IMPORT_MAX_ROWS + 1);
+        const plan = planCsvImport(properties, records, options);
+        const result = toCsvImportResult(plan, options.atomic);
+        if (result.created > 0) {
+          await insertRows(client, [ws, ds, userId], types, plan.validItems);
+        }
+        return result;
       });
     },
 

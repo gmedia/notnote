@@ -23,7 +23,6 @@ import { createApiServer } from '../src/server';
 
 const ALICE = resolveStubUserId('dup-alice');
 const BOB = resolveStubUserId('dup-bob');
-const EVE = resolveStubUserId('dup-eve');
 const servers: Server[] = [];
 
 afterEach(async () => {
