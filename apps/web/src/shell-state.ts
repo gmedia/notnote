@@ -120,6 +120,8 @@ export type ShellEvent =
       readonly workspaceId: string;
       readonly kind: 'create' | 'rename' | 'move';
       readonly page: PageDto;
+      /** `false` keeps the open page open, for a page created from a mention. */
+      readonly opens?: boolean;
     }
   | {
       readonly type: 'page/trashed';
@@ -412,13 +414,13 @@ export function transition(state: ShellState, event: ShellEvent): ShellState {
       if (event.kind === 'create') {
         const created: ShellState = {
           ...next,
-          createDraftTitle: '',
+          ...(event.opens === false ? {} : { createDraftTitle: '' }),
           expandedIds:
             event.page.parentId !== null
               ? withExpanded(next.expandedIds, event.page.parentId)
               : next.expandedIds,
         };
-        if (!opensCreatedItem(state, event.mutationId)) return created;
+        if (event.opens === false || !opensCreatedItem(state, event.mutationId)) return created;
         return {
           ...created,
           selectedId: event.page.id,

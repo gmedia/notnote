@@ -7,9 +7,11 @@ import { BubbleToolbar } from './bubble-toolbar.js';
 import { CompactToolbar } from './compact-toolbar.js';
 import { FileNotice } from './file-notice.js';
 import { ImagePanel } from './image-panel.js';
+import { PageMentionMenu } from './page-mention-menu.js';
 import { SlashMenu } from './slash-menu.js';
 import { TableToolbar } from './table-toolbar.js';
 import { useCompactScreen } from './use-compact-screen.js';
+import type { MentionState } from '../../page-mentions.js';
 
 interface EditorToolsProps {
   readonly editor: Editor;
@@ -17,13 +19,19 @@ interface EditorToolsProps {
   readonly area: RefObject<HTMLElement | null>;
   /** Comments on the selected text; missing when the user may not comment. */
   readonly onComment: (() => void) | undefined;
+  readonly mentions?: MentionState;
 }
 
 /**
  * Everything that floats over the text. A page that is read-only shows none of it. The parent has to
  * render it again after every change of the editor.
  */
-export function EditorTools({ editor, area, onComment }: EditorToolsProps): ReactElement | null {
+export function EditorTools({
+  editor,
+  area,
+  onComment,
+  mentions,
+}: EditorToolsProps): ReactElement | null {
   const [isInsertingImage, setInsertingImage] = useState(false);
   // Before the first click the cursor is at the start, but the user did not put it there.
   const [wasFocused, setWasFocused] = useState(false);
@@ -58,6 +66,7 @@ export function EditorTools({ editor, area, onComment }: EditorToolsProps): Reac
         onInserted={() => setInsertingImage(false)}
       />
       <SlashMenu editor={editor} onAskForImage={() => setInsertingImage(true)} />
+      {mentions === undefined ? null : <PageMentionMenu editor={editor} mentions={mentions} />}
     </>
   );
 }
