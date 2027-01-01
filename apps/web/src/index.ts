@@ -17,7 +17,7 @@ export {
   formatRequestError,
   isValidStubSubject,
 } from './api.js';
-export type { HttpApiClientOptions, WorkspacePageApi } from './api.js';
+export type { ApiClientIssue, HttpApiClientOptions, WorkspacePageApi } from './api.js';
 export {
   collectDescendantIds,
   flattenVisiblePages,
@@ -92,21 +92,58 @@ export { RenameDatabaseForm } from './components/rename-database-form.js';
 export type { RenameDatabaseFormProps } from './components/rename-database-form.js';
 export {
   FILTER_OPERATOR_LABELS,
+  RELATIVE_DATE_LABELS,
+  RELATIVE_DATE_VALUES,
+  RELATIVE_DAY_VALUES,
   filterControlValue,
   filterOperatorLabel,
   filterOperatorsFor,
   filterValueControl,
+  isDateFilterType,
+  isRelativeDateValue,
   keepOrFirstOperator,
   operatorNeedsValue,
+  relativeDateValuesFor,
   resolveFilterValue,
 } from './filter-operators.js';
-export type { FilterOperator, FilterValueControl, FilterValueResult } from './filter-operators.js';
+export type {
+  FilterOperator,
+  FilterValueControl,
+  FilterValueResult,
+  RelativeDateValue,
+} from './filter-operators.js';
+export { FORMULA_FUNCTIONS, FORMULA_FUNCTION_NAMES } from './formula-functions.js';
+export type { FormulaFunctionHelp } from './formula-functions.js';
+export {
+  FORMULA_COLUMN_TYPES,
+  applyFormulaSuggestion,
+  formulaColumnChoices,
+  formulaSuggestions,
+  markFormulaError,
+} from './formula-editor.js';
+export type {
+  FormulaColumnChoice,
+  FormulaIssueMark,
+  FormulaSuggestion,
+  FormulaSuggestionSet,
+} from './formula-editor.js';
+export { buildFormulaPreview } from './formula-preview.js';
+export type {
+  FormulaPreview as FormulaPreviewData,
+  FormulaPreviewOptions,
+  FormulaPreviewRow,
+} from './formula-preview.js';
+export { FormulaEditor } from './components/formula-editor.js';
+export type { FormulaEditorProps } from './components/formula-editor.js';
+export { FormulaPreview } from './components/formula-preview.js';
+export type { FormulaPreviewProps } from './components/formula-preview.js';
 export { controlsToViewConfig, viewConfigToControls } from './saved-view-model.js';
 export type { ViewControlOptions, ViewControls, ViewControlsResult } from './saved-view-model.js';
 export {
   describeConfig,
   describeView,
   filterRequestFor,
+  hasRelativeDateFilter,
   isViewRefused,
   planView,
   rowsErrorMessage,

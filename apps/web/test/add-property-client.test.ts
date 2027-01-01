@@ -41,6 +41,29 @@ describe('addProperty', () => {
     expect(error).toMatchObject({ status: 409, code: 'property_name_conflict', message: 'Exists' });
   });
 
+  it('keeps the issues of an invalid formula with their positions', async () => {
+    const { client } = makeClient(400, {
+      error: {
+        code: 'invalid_body',
+        message: 'The formula of Total is not valid at position 4: There is no column "Prise".',
+        issues: [{ position: 4, message: 'There is no column "Prise".' }],
+      },
+    });
+    const error: unknown = await client
+      .addProperty('ds-1', {
+        name: 'Total',
+        type: 'formula',
+        config: { expression: '1 + prop("Prise")' },
+      })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiClientError);
+    expect(error).toMatchObject({
+      status: 400,
+      code: 'invalid_body',
+      issues: [{ position: 4, message: 'There is no column "Prise".' }],
+    });
+  });
+
   it('reports a network failure as network_error', async () => {
     const client = createDatabaseClient({
       workspaceId: 'ws-1',

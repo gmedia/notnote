@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { RefObject } from 'react';
+import type { ApiClientIssue } from './api.js';
 import { requestPropertyConfigChange } from './column-config-client.js';
 import type { ColumnConfigSave } from './column-config-client.js';
 import { changeProperties, requestColumnChange } from './column-edit.js';
@@ -35,7 +36,12 @@ export type ColumnChangeOutcome = Pick<ColumnChangeResult, 'change' | 'error'>;
 
 export type ColumnConfigOutcome =
   | { readonly ok: true }
-  | { readonly ok: false; readonly error: string; readonly code: string | null };
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly code: string | null;
+      readonly issues: readonly ApiClientIssue[];
+    };
 
 interface ScopedError {
   readonly scope: string;
@@ -88,6 +94,13 @@ export function useColumnChange(options: ColumnChangeOptions) {
           ...database,
           properties: properties ?? changeProperties(database.properties, change),
         }));
+        if (change.to !== null && properties === null) {
+          const fresh = await client.listDatabases().catch(() => null);
+          const updated = fresh?.find((database) => database.dataSourceId === dataSourceId);
+          if (updated !== undefined && mountedRef.current && scopeRef.current === scopeKey) {
+            options.updateDatabase(dataSourceId, () => updated);
+          }
+        }
       } else if (properties !== null) {
         options.updateDatabase(dataSourceId, (database) => ({ ...database, properties }));
       }
@@ -132,7 +145,12 @@ export function useColumnChange(options: ColumnChangeOptions) {
           }));
         }
         setError(scopeKey, result.error, result.code);
-        return { ok: false, error: result.error, code: result.code };
+        return {
+          ok: false,
+          error: result.error,
+          code: result.code,
+          issues: result.issues,
+        };
       }
       options.updateDatabase(dataSourceId, (database) => ({
         ...database,
@@ -144,16 +162,19 @@ export function useColumnChange(options: ColumnChangeOptions) {
         removed: save.removed,
       };
       const hasOptionChange = save.renames.length > 0 || save.removed.length > 0;
+      const isFormula = typeof save.config.expression === 'string';
       if (!mountedRef.current || scopeRef.current !== scopeKey) return { ok: true };
       const isSameVisit = scopeEpochRef.current === epoch;
       if (hasOptionChange) {
         options.onApplyConfig(optionChange, isSameVisit);
         setLastOptionChange(optionChange);
       }
-      if (save.removed.length > 0 || (hasOptionChange && !isSameVisit)) {
+      if (save.removed.length > 0 || (hasOptionChange && !isSameVisit) || isFormula) {
         const reloadError = await options.reloadRows(dataSourceId);
         if (reloadError !== null) {
-          const message = `Column settings saved, but the table could not be reloaded: ${reloadError}`;
+          const message = isFormula
+            ? `Formula saved, but the table could not be reloaded: ${reloadError}`
+            : `Column settings saved, but the table could not be reloaded: ${reloadError}`;
           setError(scopeKey, message, null);
         }
       }

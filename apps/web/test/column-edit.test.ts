@@ -338,6 +338,21 @@ describe('requestColumnChange', () => {
     expect(result.error).toContain('a saved view filters or sorts by this column');
   });
 
+  it('names the reason when a formula or rollup uses the column', async () => {
+    const formula = fakeClient(
+      new ApiClientError('Property is used by a formula', 409, 'property_in_use'),
+    );
+    expect((await requestColumnChange(formula, 'ds', DELETION)).error).toContain(
+      'a formula uses this column',
+    );
+    const rollup = fakeClient(
+      new ApiClientError('Property is used by a rollup', 409, 'property_in_use'),
+    );
+    expect((await requestColumnChange(rollup, 'ds', DELETION)).error).toContain(
+      'a rollup uses this column',
+    );
+  });
+
   it('changes nothing after any other error', async () => {
     for (const failure of [
       new ApiClientError('Name taken', 409, 'property_name_conflict'),

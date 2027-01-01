@@ -31,6 +31,7 @@ export const RELATIVE_DATE_VALUES = [
   'past_30_days',
   'next_30_days',
 ] as const;
+export const RELATIVE_DAY_VALUES = ['today', 'yesterday', 'tomorrow'] as const;
 export type RelativeDateValue = (typeof RELATIVE_DATE_VALUES)[number];
 
 export const RELATIVE_DATE_LABELS: Readonly<Record<RelativeDateValue, string>> = {
@@ -54,6 +55,19 @@ export function isRelativeDateValue(value: string): value is RelativeDateValue {
   return RELATIVE_DATE_VALUES.some((known) => known === value);
 }
 
+export function isDateFilterType(type: string): boolean {
+  return type === 'date' || type === 'created_time' || type === 'last_edited_time';
+}
+
+export function relativeDateValuesFor(type: string, op: string): readonly RelativeDateValue[] {
+  if (!isDateFilterType(type)) return [];
+  if (op === 'within') return RELATIVE_DATE_VALUES;
+  if (op === 'eq' || op === 'gt' || op === 'gte' || op === 'lt' || op === 'lte') {
+    return RELATIVE_DAY_VALUES;
+  }
+  return [];
+}
+
 export type FilterOperator = keyof typeof FILTER_OPERATOR_LABELS;
 export type FilterValueControl = 'text' | 'number' | 'date' | 'boolean';
 export type FilterValueResult =
@@ -63,6 +77,7 @@ const EMPTY_OPS = ['is_empty', 'is_not_empty'] as const;
 const EQUAL_OPS = ['eq', 'neq', ...EMPTY_OPS] as const;
 const TEXT_OPS = ['eq', 'neq', 'contains', 'not_contains', 'starts_with', ...EMPTY_OPS] as const;
 const ORDERED_OPS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', ...EMPTY_OPS] as const;
+const DATE_OPS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'within', ...EMPTY_OPS] as const;
 const TIME_OPS = ['eq', 'gt', 'gte', 'lt', 'lte', 'within'] as const;
 const RELATION_OPS = ['contains', 'is_empty', 'is_not_empty'] as const;
 const NO_OPS: readonly FilterOperator[] = [];
@@ -76,7 +91,7 @@ const OPERATORS_BY_TYPE: Readonly<Record<AddColumnType, readonly FilterOperator[
   select: EQUAL_OPS,
   status: EQUAL_OPS,
   number: ORDERED_OPS,
-  date: ORDERED_OPS,
+  date: DATE_OPS,
   checkbox: EQUAL_OPS,
   multi_select: EMPTY_OPS,
   created_time: TIME_OPS,
@@ -151,6 +166,13 @@ export function resolveFilterValue(
       };
     }
     return { ok: true, value };
+  }
+  const relativeChoices = relativeDateValuesFor(type, known);
+  if (relativeChoices.length > 0) {
+    const relative = rawValue.trim();
+    if (relativeChoices.some((choice) => choice === relative)) {
+      return { ok: true, value: relative };
+    }
   }
   const value = filterControlValue(type, rawValue);
   if (

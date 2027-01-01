@@ -3,12 +3,18 @@ import { ADD_COLUMN_TYPES } from '../src/add-column-model.js';
 import type { AddColumnType } from '../src/add-column-model.js';
 import {
   FILTER_OPERATOR_LABELS,
+  RELATIVE_DATE_LABELS,
+  RELATIVE_DATE_VALUES,
+  RELATIVE_DAY_VALUES,
   filterControlValue,
   filterOperatorLabel,
   filterOperatorsFor,
   filterValueControl,
+  isDateFilterType,
+  isRelativeDateValue,
   keepOrFirstOperator,
   operatorNeedsValue,
+  relativeDateValuesFor,
   resolveFilterValue,
 } from '../src/filter-operators.js';
 import { controlsToViewConfig, viewConfigToControls } from '../src/saved-view-model.js';
@@ -24,6 +30,7 @@ const text = [
 ] as const;
 const equal = ['eq', 'neq', 'is_empty', 'is_not_empty'] as const;
 const ordered = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'is_empty', 'is_not_empty'] as const;
+const date = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'within', 'is_empty', 'is_not_empty'] as const;
 const time = ['eq', 'gt', 'gte', 'lt', 'lte', 'within'] as const;
 const relation = ['contains', 'is_empty', 'is_not_empty'] as const;
 const none: readonly string[] = [];
@@ -36,7 +43,7 @@ const expected: ReadonlyArray<[AddColumnType, readonly string[]]> = [
   ['select', equal],
   ['multi_select', ['is_empty', 'is_not_empty']],
   ['status', equal],
-  ['date', ordered],
+  ['date', date],
   ['url', text],
   ['email', text],
   ['phone', text],
@@ -182,7 +189,49 @@ describe('value rules', () => {
       ok: true,
       value: 'this_week',
     });
+    expect(resolveFilterValue('P', 'date', 'within', 'this_week')).toEqual({
+      ok: true,
+      value: 'this_week',
+    });
     expect(resolveFilterValue('P', 'last_edited_time', 'within', '2026-01-01').ok).toBe(false);
+  });
+
+  it('offers relative days for date filters and all ranges for within', () => {
+    for (const type of ['date', 'created_time', 'last_edited_time']) {
+      expect(isDateFilterType(type)).toBe(true);
+      expect(relativeDateValuesFor(type, 'within')).toEqual(RELATIVE_DATE_VALUES);
+      for (const op of ['eq', 'gt', 'gte', 'lt', 'lte']) {
+        expect(relativeDateValuesFor(type, op)).toEqual(RELATIVE_DAY_VALUES);
+        expect(resolveFilterValue('P', type, op, ' today ')).toEqual({ ok: true, value: 'today' });
+        expect(resolveFilterValue('P', type, op, 'yesterday')).toEqual({
+          ok: true,
+          value: 'yesterday',
+        });
+        expect(resolveFilterValue('P', type, op, 'tomorrow')).toEqual({
+          ok: true,
+          value: 'tomorrow',
+        });
+        expect(resolveFilterValue('P', type, op, 'this_week').ok).toBe(false);
+        expect(resolveFilterValue('P', type, op, 'Today').ok).toBe(false);
+      }
+      expect(relativeDateValuesFor(type, 'neq')).toEqual([]);
+    }
+    expect(isDateFilterType('text')).toBe(false);
+    expect(relativeDateValuesFor('text', 'within')).toEqual([]);
+    expect(relativeDateValuesFor('date', 'is_empty')).toEqual([]);
+    expect(resolveFilterValue('P', 'date', 'neq', 'today').ok).toBe(false);
+    expect(resolveFilterValue('P', 'date', 'eq', '2026-02-28')).toEqual({
+      ok: true,
+      value: '2026-02-28',
+    });
+  });
+
+  it('has a readable label for every relative date value', () => {
+    for (const value of RELATIVE_DATE_VALUES) {
+      expect(isRelativeDateValue(value)).toBe(true);
+      expect(RELATIVE_DATE_LABELS[value].length).toBeGreaterThan(0);
+    }
+    expect(isRelativeDateValue('soon')).toBe(false);
   });
 
   it('refuses a value that the control of the type cannot show', () => {

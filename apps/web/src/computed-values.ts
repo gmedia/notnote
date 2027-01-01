@@ -255,7 +255,7 @@ export function formatFormulaValue(value: unknown, locale?: string): FormattedVa
   if (type === 'error') {
     const code = value['code'];
     const reason = formulaErrorReason(typeof code === 'string' ? code : 'unknown');
-    return { text: '-', reason };
+    return { text: `Error: ${reason}`, reason };
   }
   const payload = value['value'];
   if (type === 'number') {

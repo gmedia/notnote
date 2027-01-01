@@ -186,6 +186,12 @@ export function changeRowsSource<T extends RowsSource>(source: T, change: Column
 
 function failureReason(error: unknown): string {
   if (error instanceof ApiClientError && error.code === 'property_in_use') {
+    if (error.message.toLowerCase().includes('formula')) {
+      return 'a formula uses this column. Change or delete the formula first.';
+    }
+    if (error.message.toLowerCase().includes('rollup')) {
+      return 'a rollup uses this column. Change or delete the rollup first.';
+    }
     return 'a saved view filters or sorts by this column. Change or delete this view first.';
   }
   return formatRequestError(error);

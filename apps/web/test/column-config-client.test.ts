@@ -120,6 +120,15 @@ describe('requestPropertyConfigChange', () => {
     );
   });
 
+  it('keeps the issues of an invalid formula with their positions', async () => {
+    const issues = [{ position: 4, message: 'There is no column "Prise".' }];
+    const client = fakeClient(new ApiClientError('Bad formula', 400, 'invalid_body', null, issues));
+    const result = await requestPropertyConfigChange(client, 'ds', 'Total', {
+      config: { expression: '1 + prop("Prise")' },
+    });
+    expect(result).toMatchObject({ ok: false, code: 'invalid_body', issues });
+  });
+
   it('keeps option_in_use so the caller can ask for confirmation', async () => {
     const client = fakeClient(new ApiClientError('Rows use it', 409, 'option_in_use'));
     const result = await requestPropertyConfigChange(client, 'ds', 'Stage', {

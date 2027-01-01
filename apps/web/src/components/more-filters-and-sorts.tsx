@@ -200,7 +200,7 @@ export function MoreFiltersAndSorts({
       <legend>More filters and sorts</legend>
       {active !== undefined ? (
         <div role="status" data-testid="active-lines-status">
-          {`These lines are active. ${describeConfig(active)}`}
+          {`These lines are active. ${describeConfig(active, columns)}`}
         </div>
       ) : null}
       {filters.map(filterRow)}

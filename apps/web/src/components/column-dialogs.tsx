@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
+import type { ApiClientIssue } from '../api.js';
 import type { ColumnConfigSave } from '../column-config-client.js';
 import { validateColumnRename } from '../column-edit.js';
+import { formulaConfigOf } from '../computed-values.js';
 import type { ColumnChangeOutcome, ColumnConfigOutcome } from '../use-column-change.js';
 import type { DatabasePropertyDto, DatabaseRowDto } from '../database-client.js';
 import {
@@ -29,6 +31,7 @@ import type {
   OptionsPlan,
 } from '../property-config.js';
 import { Icon } from './icons.js';
+import { FormulaEditor } from './formula-editor.js';
 import { Modal } from './modal.js';
 
 export type ColumnDialogState =
@@ -50,6 +53,7 @@ export interface ColumnDialogsProps {
     columnName: string,
     save: ColumnConfigSave,
   ) => Promise<ColumnConfigOutcome>;
+  readonly onFormulaSaved?: ((columnName: string) => void) | undefined;
 }
 
 function ErrorAlert({ message }: { readonly message: string | null }): ReactElement | null {
@@ -211,6 +215,7 @@ type SettingsConfirm =
 interface ColumnSettingsDialogProps {
   readonly column: DatabasePropertyDto | undefined;
   readonly columnName: string;
+  readonly columns: readonly DatabasePropertyDto[];
   readonly rows: readonly DatabaseRowDto[];
   readonly busy: boolean;
   readonly error: string | null;
@@ -220,17 +225,20 @@ interface ColumnSettingsDialogProps {
     columnName: string,
     save: ColumnConfigSave,
   ) => Promise<ColumnConfigOutcome>;
+  readonly onFormulaSaved?: ((columnName: string) => void) | undefined;
 }
 
 function ColumnSettingsDialog({
   column,
   columnName,
+  columns,
   rows,
   busy,
   error,
   onClose,
   onClearError,
   onSaveConfig,
+  onFormulaSaved,
 }: ColumnSettingsDialogProps): ReactElement {
   if (column === undefined) {
     return (
@@ -249,18 +257,21 @@ function ColumnSettingsDialog({
     <ColumnSettingsContent
       key={column.name}
       column={column}
+      columns={columns}
       rows={rows}
       busy={busy}
       error={error}
       onClose={onClose}
       onClearError={onClearError}
       onSaveConfig={onSaveConfig}
+      onFormulaSaved={onFormulaSaved}
     />
   );
 }
 
 interface ColumnSettingsContentProps {
   readonly column: DatabasePropertyDto;
+  readonly columns: readonly DatabasePropertyDto[];
   readonly rows: readonly DatabaseRowDto[];
   readonly busy: boolean;
   readonly error: string | null;
@@ -270,19 +281,23 @@ interface ColumnSettingsContentProps {
     columnName: string,
     save: ColumnConfigSave,
   ) => Promise<ColumnConfigOutcome>;
+  readonly onFormulaSaved?: ((columnName: string) => void) | undefined;
 }
 
 function ColumnSettingsContent({
   column,
+  columns,
   rows,
   busy,
   error,
   onClose,
   onClearError,
   onSaveConfig,
+  onFormulaSaved,
 }: ColumnSettingsContentProps): ReactElement {
   const isOptions = isOptionType(column.type);
   const isNumber = column.type === 'number';
+  const isFormula = column.type === 'formula';
   const originalOptions = propertyOptions(column);
   const [items, setItems] = useState<readonly OptionDraftItem[]>(() =>
     draftItemsFromProperty(column),
@@ -291,6 +306,10 @@ function ColumnSettingsContent({
     const stored = column.config?.format;
     return isNumberFormat(stored) ? stored : 'plain';
   });
+  const [formulaExpression, setFormulaExpression] = useState(
+    () => formulaConfigOf(column.config)?.expression ?? '',
+  );
+  const [formulaIssues, setFormulaIssues] = useState<readonly ApiClientIssue[]>([]);
   const [newName, setNewName] = useState('');
   const [newColor, setNewColor] = useState<OptionColor>(() => nextOptionColor(originalOptions));
   const [confirmedUsed, setConfirmedUsed] = useState<ReadonlySet<string>>(new Set());
@@ -404,6 +423,10 @@ function ColumnSettingsContent({
       void performNumberSave();
       return;
     }
+    if (isFormula) {
+      void performFormulaSave();
+      return;
+    }
     const planned = planOptionsChange(originalOptions, items);
     if (!planned.ok) {
       setLocalError(planned.message);
@@ -446,6 +469,33 @@ function ColumnSettingsContent({
     else setLocalError(outcome.error);
   };
 
+  const performFormulaSave = async (): Promise<void> => {
+    const expression = formulaExpression.trim();
+    if (expression === '') {
+      setLocalError('Enter a formula');
+      return;
+    }
+    onClearError();
+    setLocalError(null);
+    setFormulaIssues([]);
+    setPending(true);
+    const outcome = await onSaveConfig(column.name, {
+      config: { expression },
+      renames: [],
+      removed: [],
+      removeFromRows: false,
+    });
+    if (!mountedRef.current) return;
+    setPending(false);
+    if (outcome.ok) {
+      onFormulaSaved?.(column.name);
+      onClose();
+      return;
+    }
+    setFormulaIssues(outcome.issues);
+    setLocalError(outcome.error);
+  };
+
   const showError = confirm === null ? (localError ?? error) : localError;
 
   return (
@@ -472,6 +522,27 @@ function ColumnSettingsContent({
                 </option>
               ))}
             </select>
+          </div>
+        </div>
+      ) : null}
+      {isFormula ? (
+        <div className="nn-column-settings-section">
+          <div className="nn-field">
+            <label htmlFor="nn-formula-expression">Formula expression</label>
+            <FormulaEditor
+              id="nn-formula-expression"
+              label="Formula expression"
+              testId="column-formula-expression"
+              value={formulaExpression}
+              onChange={(value) => {
+                setFormulaExpression(value);
+                setFormulaIssues([]);
+                setLocalError(null);
+              }}
+              columns={columns}
+              issues={formulaIssues}
+              disabled={disabled}
+            />
           </div>
         </div>
       ) : null}
@@ -597,7 +668,7 @@ function ColumnSettingsContent({
           </div>
         </div>
       ) : null}
-      {!isOptions && !isNumber ? <p>This column has no settings.</p> : null}
+      {!isOptions && !isNumber && !isFormula ? <p>This column has no settings.</p> : null}
       {confirm !== null ? (
         <div className="nn-option-confirm" role="region" aria-label="Confirm removing used option">
           <p>{confirm.message}</p>
@@ -630,7 +701,7 @@ function ColumnSettingsContent({
         <button type="button" className="nn-button" disabled={pending} onClick={onClose}>
           Cancel
         </button>
-        {isOptions || isNumber ? (
+        {isOptions || isNumber || isFormula ? (
           <button
             type="button"
             className="nn-button nn-button-primary"
@@ -656,6 +727,7 @@ export function ColumnDialogs({
   onRename,
   onDelete,
   onSaveConfig,
+  onFormulaSaved,
 }: ColumnDialogsProps): ReactElement | null {
   if (dialog === null) return null;
   const column = columns.find((item) => item.name === dialog.columnName);
@@ -690,12 +762,14 @@ export function ColumnDialogs({
       key={`settings:${dialog.columnName}`}
       column={column}
       columnName={dialog.columnName}
+      columns={columns}
       rows={rows}
       busy={busy}
       error={error}
       onClose={onClose}
       onClearError={onClearError}
       onSaveConfig={onSaveConfig}
+      onFormulaSaved={onFormulaSaved}
     />
   );
 }

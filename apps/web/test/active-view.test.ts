@@ -6,6 +6,7 @@ import {
   ApiClientError,
   describeView,
   filterOperatorsFor,
+  hasRelativeDateFilter,
   isViewRefused,
   planView,
   rowsErrorMessage,
@@ -47,6 +48,18 @@ describe('planView', () => {
       { ...shown, value: '+2' },
       shown,
     ],
+    [
+      'a relative date range',
+      { filters: [{ prop: 'Due', op: 'within', value: 'this_week' }], sorts: [] },
+      { ...none, filterProp: 'Due', op: 'within', value: 'this_week' },
+      { ...none, filterProp: 'Due', op: 'within', value: 'this_week' },
+    ],
+    [
+      'a relative date day',
+      { filters: [{ prop: 'Due', op: 'eq', value: 'today' }], sorts: [] },
+      { ...none, filterProp: 'Due', op: 'eq', value: 'today' },
+      { ...none, filterProp: 'Due', op: 'eq', value: 'today' },
+    ],
   ])('uses the controls for %s', (_label, config, controls, params) => {
     expect(planView(config, options, props)).toEqual({ way: 'controls', controls, params });
   });
@@ -86,6 +99,42 @@ describe('describeView', () => {
     expect(describeView(view({ filters, sorts: [] }))).toContain(
       'Filters: Name within "x" and Name equals "".',
     );
+  });
+
+  it('uses readable relative date names in view descriptions', () => {
+    const relative = view({
+      filters: [
+        { prop: 'Due', op: 'within', value: 'this_week' },
+        { prop: 'Due', op: 'eq', value: 'today' },
+        { prop: 'Name', op: 'eq', value: 'today' },
+      ],
+      sorts: [],
+    });
+    expect(describeView(relative, props)).toContain(
+      'Filters: Due within This week and Due equals Today and Name equals "today".',
+    );
+    expect(
+      describeView(
+        view({ filters: [{ prop: 'Due', op: 'within', value: 'this_week' }], sorts: [] }),
+      ),
+    ).toContain('Due within This week');
+    const html = renderToStaticMarkup(
+      h(ActiveViewStatus, { view: relative, columns: props, onClear: () => {} }),
+    );
+    expect(html).toContain('Due within This week');
+    expect(hasRelativeDateFilter(relative.config, props)).toBe(true);
+    expect(
+      hasRelativeDateFilter(
+        { filters: [{ prop: 'Name', op: 'eq', value: 'today' }], sorts: [] },
+        props,
+      ),
+    ).toBe(false);
+    expect(
+      hasRelativeDateFilter(
+        { filters: [{ prop: 'Score', op: 'gt', value: '2' }], sorts: [] },
+        props,
+      ),
+    ).toBe(false);
   });
 
   it('is shown as a status with a button to clear the view', () => {

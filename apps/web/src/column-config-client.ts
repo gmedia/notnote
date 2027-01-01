@@ -1,4 +1,5 @@
 import { ApiClientError, formatRequestError } from './api.js';
+import type { ApiClientIssue } from './api.js';
 import { reloadColumns } from './column-order.js';
 import type {
   DatabaseClient,
@@ -29,6 +30,7 @@ export type PropertyConfigResult =
       readonly error: string;
       readonly code: string | null;
       readonly properties: readonly DatabasePropertyDto[] | null;
+      readonly issues: readonly ApiClientIssue[];
     };
 
 export async function requestPropertyConfigChange(
@@ -47,6 +49,7 @@ export async function requestPropertyConfigChange(
     const failure = 'Column settings not saved';
     const reason = formatRequestError(err);
     const code = err instanceof ApiClientError ? err.code : null;
+    const issues = err instanceof ApiClientError ? err.issues : [];
     if (err instanceof ApiClientError && err.code === 'property_not_found') {
       const reloaded = await reloadColumns(client, dataSourceId, failure, reason);
       return {
@@ -54,8 +57,9 @@ export async function requestPropertyConfigChange(
         error: reloaded.error ?? `${failure}: ${reason}`,
         code,
         properties: reloaded.properties,
+        issues,
       };
     }
-    return { ok: false, error: `${failure}: ${reason}`, code, properties: null };
+    return { ok: false, error: `${failure}: ${reason}`, code, properties: null, issues };
   }
 }

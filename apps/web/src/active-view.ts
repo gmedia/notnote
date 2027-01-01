@@ -8,7 +8,11 @@ import type {
 } from './database-client.js';
 import {
   FILTER_OPERATOR_LABELS,
+  RELATIVE_DATE_LABELS,
+  isDateFilterType,
+  isRelativeDateValue,
   operatorNeedsValue,
+  relativeDateValuesFor,
   resolveFilterValue,
 } from './filter-operators.js';
 import type { RowsSource } from './rows-source.js';
@@ -51,23 +55,60 @@ export function planView(
   return { way: 'controls', controls: shown.controls, params: request.params };
 }
 
-function describeFilter({ prop, op, value = '' }: DatabaseViewFilterDto): string {
+type DescribeColumn = { readonly name: string; readonly type: string };
+
+function relativeFilterValue(
+  filter: DatabaseViewFilterDto,
+  columns: readonly DescribeColumn[] | undefined,
+): string | null {
+  const { op, prop, value } = filter;
+  if (value === undefined || !isRelativeDateValue(value)) return null;
+  if (op === 'within') return RELATIVE_DATE_LABELS[value];
+  const type = columns?.find((column) => column.name === prop)?.type;
+  if (type === undefined || !isDateFilterType(type)) return null;
+  return relativeDateValuesFor(type, op).some((choice) => choice === value)
+    ? RELATIVE_DATE_LABELS[value]
+    : null;
+}
+
+function describeFilter(
+  filter: DatabaseViewFilterDto,
+  columns: readonly DescribeColumn[] | undefined,
+): string {
+  const { prop, op, value = '' } = filter;
   const label = new Map<string, string>(Object.entries(FILTER_OPERATOR_LABELS)).get(op) ?? op;
-  return operatorNeedsValue(op) ? `${prop} ${label} "${value}"` : `${prop} ${label}`;
+  if (!operatorNeedsValue(op)) return `${prop} ${label}`;
+  const relative = relativeFilterValue(filter, columns);
+  if (relative !== null) return `${prop} ${label} ${relative}`;
+  return `${prop} ${label} "${value}"`;
 }
 
 function describeSort({ prop, order }: DatabaseViewSortDto): string {
   return `${prop} ${order === 'desc' ? 'descending' : 'ascending'}`;
 }
 
-export function describeConfig(config: DatabaseViewConfigDto): string {
-  const filters = config.filters.map(describeFilter).join(' and ') || 'none';
+export function describeConfig(
+  config: DatabaseViewConfigDto,
+  columns?: readonly DescribeColumn[],
+): string {
+  const filters =
+    config.filters.map((filter) => describeFilter(filter, columns)).join(' and ') || 'none';
   const sorts = config.sorts.map(describeSort).join(', then ') || 'none';
   return `Filters: ${filters}. Sorts: ${sorts}.`;
 }
 
-export function describeView({ name, config }: DatabaseViewDto): string {
-  return `View "${name}" is active. ${describeConfig(config)}`;
+export function describeView(
+  { name, config }: DatabaseViewDto,
+  columns?: readonly DescribeColumn[],
+): string {
+  return `View "${name}" is active. ${describeConfig(config, columns)}`;
+}
+
+export function hasRelativeDateFilter(
+  config: DatabaseViewConfigDto,
+  columns?: readonly DescribeColumn[],
+): boolean {
+  return config.filters.some((filter) => relativeFilterValue(filter, columns) !== null);
 }
 
 /** After such an answer the rows on screen are no longer rows of the view, so they must go. */

@@ -300,9 +300,12 @@ function isViewDto(value: unknown): value is DatabaseViewDto {
   );
 }
 
-async function parseErrorMessage(
-  res: Response,
-): Promise<{ message: string; code: string | null; index: number | null }> {
+async function parseErrorMessage(res: Response): Promise<{
+  message: string;
+  code: string | null;
+  index: number | null;
+  issues: readonly { readonly position: number; readonly message: string }[];
+}> {
   const text = await res.text().catch(() => '');
   let parsed: unknown;
   try {
@@ -315,6 +318,24 @@ async function parseErrorMessage(
     const message = errorBody['message'];
     const code = errorBody['code'];
     const index = errorBody['index'];
+    const rawIssues = errorBody['issues'];
+    const issues = Array.isArray(rawIssues)
+      ? rawIssues.flatMap((item) => {
+          if (!isRecord(item)) return [];
+          const position = item['position'];
+          const issueMessage = item['message'];
+          if (
+            typeof position !== 'number' ||
+            !Number.isInteger(position) ||
+            position < 0 ||
+            typeof issueMessage !== 'string' ||
+            issueMessage === ''
+          ) {
+            return [];
+          }
+          return [{ position, message: issueMessage }];
+        })
+      : [];
     return {
       message:
         typeof message === 'string' && message.length > 0
@@ -322,9 +343,15 @@ async function parseErrorMessage(
           : `Request failed with status ${res.status}`,
       code: typeof code === 'string' ? code : null,
       index: typeof index === 'number' && Number.isInteger(index) && index >= 0 ? index : null,
+      issues,
     };
   }
-  return { message: `Request failed with status ${res.status}`, code: null, index: null };
+  return {
+    message: `Request failed with status ${res.status}`,
+    code: null,
+    index: null,
+    issues: [],
+  };
 }
 
 export function createDatabaseClient(options: DatabaseClientOptions): DatabaseClient {
@@ -356,7 +383,13 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     }
     if (!res.ok) {
       const failure = await parseErrorMessage(res);
-      throw new ApiClientError(failure.message, res.status, failure.code, failure.index);
+      throw new ApiClientError(
+        failure.message,
+        res.status,
+        failure.code,
+        failure.index,
+        failure.issues,
+      );
     }
     return res;
   };
