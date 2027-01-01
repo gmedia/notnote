@@ -1,18 +1,33 @@
+import { isReadOnlyColumnType } from './add-column-model.js';
 import { bulkValuesFor } from './bulk-rows.js';
 import type { DatabaseRowDto } from './database-client.js';
 import { imageUrl } from './editor/links.js';
 import { filterControlValue } from './filter-operators.js';
+import {
+  relationConfigOf,
+  relationLimitMax,
+  relationLinksEqual,
+  relationValueOf,
+} from './relation-model.js';
+import type { RelationLink } from './relation-model.js';
 import { initialEditDrafts } from './row-edit-model.js';
 import type { RowEditProperty } from './row-edit-model.js';
 
-/** What was typed in a cell. Only the types with a list of options use `labels`. */
+/** What was typed in a cell. Options use `labels` and relations use `links`. */
 export interface CellDraft {
   readonly text: string;
   readonly labels: readonly string[];
+  readonly links?: readonly RelationLink[] | undefined;
 }
 
 export type CellValueResult =
-  | { readonly ok: true; readonly value: unknown; readonly isChanged: boolean }
+  | {
+      readonly ok: true;
+      readonly value: unknown;
+      readonly isChanged: boolean;
+      /** What to show before the server answer arrives, when it differs from the sent value. */
+      readonly shownValue?: unknown;
+    }
   | { readonly ok: false; readonly message: string };
 
 const MAX_LABELS = 20;
@@ -33,6 +48,9 @@ function labelsOf(value: unknown): readonly string[] {
 }
 
 export function cellDraftOf(column: RowEditProperty, value: unknown): CellDraft {
+  if (column.type === 'relation') {
+    return { text: '', labels: [], links: relationValueOf(value).items };
+  }
   if (hasOptions(column.type)) return { text: '', labels: labelsOf(value) };
   const values = Object.fromEntries([[column.name, value]]);
   const text = initialEditDrafts({ values }, [column]).get(column.name);
@@ -40,11 +58,13 @@ export function cellDraftOf(column: RowEditProperty, value: unknown): CellDraft 
 }
 
 export function isSameDraft(a: CellDraft, b: CellDraft): boolean {
-  return a.text === b.text && JSON.stringify(a.labels) === JSON.stringify(b.labels);
+  if (a.text !== b.text || JSON.stringify(a.labels) !== JSON.stringify(b.labels)) return false;
+  return relationLinksEqual(a.links ?? [], b.links ?? []);
 }
 
-export function draftText({ text, labels }: CellDraft): string {
-  return [...labels, ...(text.trim() === '' ? [] : [text])].join(', ');
+export function draftText({ text, labels, links }: CellDraft): string {
+  const shownLinks = (links ?? []).map((link) => link.title);
+  return [...labels, ...shownLinks, ...(text.trim() === '' ? [] : [text])].join(', ');
 }
 
 function isEmail(value: string): boolean {
@@ -92,6 +112,40 @@ function readLabels({ type, name }: RowEditProperty, labels: readonly string[]):
   return { ok: true, value: labels.length === 0 ? null : value, isChanged: true };
 }
 
+function readRelationDraft(
+  { name, config }: RowEditProperty,
+  draft: CellDraft,
+  stored: unknown,
+): CellValueResult {
+  const links = draft.links ?? [];
+  const seen = new Set<string>();
+  for (const link of links) {
+    if (link.rowId === '') return { ok: false, message: `Row ${name} has an empty row ID` };
+    if (seen.has(link.rowId)) {
+      return { ok: false, message: `Row ${name} has the same row more than once` };
+    }
+    seen.add(link.rowId);
+  }
+  const storedValue = relationValueOf(stored);
+  const limit = relationConfigOf(config)?.limit ?? 'many';
+  const max = relationLimitMax(limit);
+  if (links.length + storedValue.hiddenCount > max) {
+    return { ok: false, message: `Row ${name} takes at most ${max} links, with the hidden ones` };
+  }
+  if (relationLinksEqual(links, storedValue.items)) {
+    return { ok: true, value: stored ?? null, isChanged: false };
+  }
+  return {
+    ok: true,
+    value: links.map((link) => link.rowId),
+    isChanged: true,
+    shownValue: {
+      items: links.map((link) => ({ rowId: link.rowId, title: link.title })),
+      hiddenCount: storedValue.hiddenCount,
+    },
+  };
+}
+
 /** Reads a draft for the API. An empty draft removes the value, which is `null` in a request. */
 export function readCellDraft(
   column: RowEditProperty,
@@ -101,6 +155,10 @@ export function readCellDraft(
   if (isSameDraft(draft, cellDraftOf(column, stored))) {
     return { ok: true, value: stored ?? null, isChanged: false };
   }
+  if (isReadOnlyColumnType(column.type)) {
+    return { ok: false, message: `Row ${column.name} cannot be changed` };
+  }
+  if (column.type === 'relation') return readRelationDraft(column, draft, stored);
   if (hasOptions(column.type)) return readLabels(column, draft.labels);
   const built = bulkValuesFor(column, draft.text);
   if (!built.ok) return built;

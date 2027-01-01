@@ -22,7 +22,11 @@ import type { NamedColumn } from '../view-tabs-model.js';
 import { RowPanel } from './row-panel.js';
 
 export interface DatabaseRowsProps {
-  readonly client: Pick<DatabaseClient, 'addRow' | 'deleteRow' | 'getRow'>;
+  readonly client: Pick<
+    DatabaseClient,
+    'addRow' | 'deleteRow' | 'getRow' | 'listDatabases' | 'listRowsPage'
+  >;
+  readonly onOpenRelatedRow: (targetDataSourceId: string, rowId: string) => Promise<string | null>;
   readonly workspaceId: string;
   readonly subject: string;
   readonly dataSourceId: string;
@@ -56,6 +60,7 @@ export interface DatabaseRowsProps {
   listColumns?: readonly NamedColumn[] | undefined;
   /** Set when the board shows and renders the shared save failures beside its cards. */
   readonly hideFailures?: boolean;
+  readonly onSideRowChange?: ((rowId: string | null) => void) | undefined;
 }
 
 const ROW_GONE = 'The open row was closed. It was deleted, or you no longer have access to it.';
@@ -69,11 +74,17 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
   const [deleting, setDeleting] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [relatedError, setRelatedError] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState(0);
   const [openRow, setOpenRow] = useState<DatabaseRowDto | null>(null);
   const [openNotice, setOpenNotice] = useState<string | null>(null);
   const openRowRef = useRef(openRow);
   openRowRef.current = openRow;
+  const setShownRow = (row: DatabaseRowDto | null): void => {
+    openRowRef.current = row;
+    setOpenRow(row);
+    props.onSideRowChange?.(row?.id ?? null);
+  };
   const openPlaceRef = useRef(0);
   const mountedRef = useRef(true);
   const edits = useCellEdits({
@@ -132,7 +143,7 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
         const { workspaceId, subject } = props;
         contentSaveOutbox.discardPage({ workspaceId, pageId: deleted.pageId, subject });
       }
-      setOpenRow((prev) => (prev?.id === rowId ? null : prev));
+      if (openRowRef.current?.id === rowId) setShownRow(null);
       await props.reloadAfterDelete();
       if (!mountedRef.current) return;
       setDeleteId(null);
@@ -145,7 +156,7 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
   };
 
   const showRow = (row: DatabaseRowDto | null, notice: string | null = null): void => {
-    setOpenRow(row);
+    setShownRow(row);
     setOpenNotice(notice);
   };
   const closeRow = (rowId: string, notice: string | null = null): void => {
@@ -157,6 +168,11 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
     showRow(null, notice);
     // For a row that is no longer in the table.
     setFocusRequest((count) => count + 1);
+  };
+  const openRelated = (targetDataSourceId: string, rowId: string): void => {
+    void props.onOpenRelatedRow(targetDataSourceId, rowId).then((message) => {
+      if (mountedRef.current) setRelatedError(message);
+    });
   };
   const openFullPage = async (row: DatabaseRowDto): Promise<void> => {
     const isWanted = (): boolean => mountedRef.current && openRowRef.current?.id === row.id;
@@ -222,6 +238,8 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
                 : (rowId) => showRow(rows.find(({ id }) => id === rowId) ?? null)
             }
             columnMenu={props.columnMenu}
+            client={client}
+            onOpenRelatedRow={openRelated}
             hiddenColumns={props.hiddenColumns}
             columnWidths={props.columnWidths}
             onResizeColumn={props.onResizeColumn}
@@ -240,6 +258,11 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
           {error !== null ? (
             <div role="alert" data-testid="row-mutation-error">
               {error}
+            </div>
+          ) : null}
+          {relatedError !== null ? (
+            <div role="alert" data-testid="relation-open-error">
+              {relatedError}
             </div>
           ) : null}
           {deleteRow !== undefined ? (
@@ -295,6 +318,7 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
               onClose={() => closeRow(shownRow.id)}
               onGone={() => closeRow(shownRow.id, ROW_GONE)}
               onOpenPage={(row) => void openFullPage(row)}
+              onOpenRelatedRow={props.onOpenRelatedRow}
               onAccessEnded={rowHost.onAccessEnded}
             />,
             sideSlot,

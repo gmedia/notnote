@@ -21,6 +21,7 @@ export interface RowPanelProps extends OpenRowOptions {
   readonly onMove: (row: DatabaseRowDto) => void;
   readonly onClose: () => void;
   readonly onOpenPage: (row: DatabaseRowDto) => void;
+  readonly onOpenRelatedRow: (targetDataSourceId: string, rowId: string) => Promise<string | null>;
   readonly onAccessEnded: (pageId: string) => void;
 }
 
@@ -118,6 +119,8 @@ export function RowPanel(props: RowPanelProps): ReactElement {
           saves={props.saves}
           savesState={props.savesState}
           locked={locked}
+          client={props.client}
+          onOpenRelatedRow={props.onOpenRelatedRow}
           onEnter={() => editorRef.current?.commands.focus('start')}
         />
         <div className="nn-editor-frame">

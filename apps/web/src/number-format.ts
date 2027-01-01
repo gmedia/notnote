@@ -1,3 +1,4 @@
+import { formatComputedValue, formatRelationText } from './computed-values.js';
 import { renderCellValue } from './database-client.js';
 import type { NumberFormat } from './property-config.js';
 import { isNumberFormat } from './property-config.js';
@@ -53,6 +54,15 @@ export function formatCellValue(
   if (type === 'number' && typeof value === 'number' && Number.isFinite(value)) {
     const format = typeof config?.format === 'string' ? config.format : undefined;
     return formatNumber(value, format, locale);
+  }
+  if (type === 'relation') return formatRelationText(value);
+  if (
+    type === 'rollup' ||
+    type === 'formula' ||
+    type === 'created_time' ||
+    type === 'last_edited_time'
+  ) {
+    return formatComputedValue(type, value, locale).text;
   }
   return renderCellValue(value);
 }

@@ -4,18 +4,38 @@ import { renderCellValue } from '../database-client.js';
 import type { DatabasePropertyConfigDto } from '../database-client.js';
 import { formatNumber } from '../number-format.js';
 import { isOptionType, optionLabelsFor } from '../property-config.js';
+import { ComputedCell } from './computed-cell.js';
 import { Icon } from './editor/icons.js';
 import { OptionLabels } from './option-labels.js';
+import { RelationCell } from './relation-cell.js';
 
 interface CellContentProps {
   readonly name: string;
   readonly type: string;
   readonly value: unknown;
   readonly config?: DatabasePropertyConfigDto | undefined;
+  readonly onOpenRelation?: ((dataSourceId: string, rowId: string) => void) | undefined;
 }
 
 /** A value that is not being edited. Only the icon opens a link, so a click on the cell edits. */
-export function CellContent({ name, type, value, config }: CellContentProps): ReactElement {
+export function CellContent({
+  name,
+  type,
+  value,
+  config,
+  onOpenRelation,
+}: CellContentProps): ReactElement {
+  if (type === 'relation') {
+    return <RelationCell value={value} config={config} onOpen={onOpenRelation} />;
+  }
+  if (
+    type === 'rollup' ||
+    type === 'formula' ||
+    type === 'created_time' ||
+    type === 'last_edited_time'
+  ) {
+    return <ComputedCell type={type} value={value} />;
+  }
   const text = renderCellValue(value);
   if (isOptionType(type)) {
     const labels = optionLabelsFor({ type, config }, value);

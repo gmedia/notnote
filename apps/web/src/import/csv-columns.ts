@@ -1,5 +1,22 @@
-import { isAddColumnType } from '../add-column-model.js';
 import type { AddColumnType } from '../add-column-model.js';
+
+const CSV_COLUMN_TYPES: readonly string[] = [
+  'title',
+  'text',
+  'number',
+  'checkbox',
+  'select',
+  'multi_select',
+  'status',
+  'date',
+  'url',
+  'email',
+  'phone',
+];
+
+function isCsvColumnType(type: string): type is AddColumnType {
+  return CSV_COLUMN_TYPES.includes(type);
+}
 
 export interface PlannedColumnInput {
   readonly name: string;
@@ -18,7 +35,7 @@ export interface DatabasePropertiesPlan {
 
 /** Column types that the database API and the table UI both support. */
 export function mapCsvColumnType(type: string): AddColumnType {
-  return isAddColumnType(type) ? type : 'text';
+  return isCsvColumnType(type) ? type : 'text';
 }
 
 /**

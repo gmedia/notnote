@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FocusEvent, KeyboardEvent, MouseEvent, ReactElement } from 'react';
+import { isReadOnlyColumnType } from '../add-column-model.js';
 import {
   ACTIONS_STOP,
   HEAD_ROW,
@@ -12,6 +13,7 @@ import type { GridStop } from '../cell-grid.js';
 import { columnOptions, hasOptions } from '../cell-value.js';
 import type { DatabasePropertyDto, DatabaseRowDto } from '../database-client.js';
 import type { RowSelection } from '../bulk-rows.js';
+import type { RelationEditorClient } from '../relation-model.js';
 import type { useCellEdits } from '../use-cell-edits.js';
 import { CellEditor } from './cell-editor.js';
 import { isCellLeft } from './cell-editor-events.js';
@@ -37,6 +39,8 @@ export interface DatabaseGridProps {
   readonly onDeleteRow: (rowId: string) => void;
   readonly onOpenRow: ((rowId: string) => void) | null;
   readonly columnMenu: ColumnMenuActions;
+  readonly client: RelationEditorClient;
+  readonly onOpenRelatedRow?: ((dataSourceId: string, rowId: string) => void) | undefined;
   hiddenColumns?: readonly string[] | undefined;
   columnWidths?: Readonly<Record<string, number>> | undefined;
   onResizeColumn?: ((name: string, width: number) => void) | undefined;
@@ -83,6 +87,8 @@ export function DatabaseGrid({
   onDeleteRow,
   onOpenRow,
   columnMenu,
+  client,
+  onOpenRelatedRow,
   hiddenColumns,
   columnWidths,
   onResizeColumn,
@@ -137,12 +143,17 @@ export function DatabaseGrid({
         : [],
     [rows, openColumn, initialLabels],
   );
+  const editedRow = cell === null ? undefined : rows.find(({ id }) => id === cell.rowId);
+  const storedValue =
+    cell === null || openColumn === undefined ? undefined : editedRow?.values[openColumn.name];
   const editor =
     cell === null || openColumn === undefined ? null : (
       <CellEditor
         key={JSON.stringify([cell.rowId, cell.column])}
         column={openColumn}
         cell={cell}
+        client={client}
+        storedValue={storedValue}
         options={[...new Set([...options, ...cell.draft.labels])]}
         onDraft={edits.change}
         onFinish={edits.finish}
@@ -154,6 +165,7 @@ export function DatabaseGrid({
     const row = rows.find(({ id }) => id === rowId);
     const column = columns.find(({ name }) => columnStop(name) === stop);
     if (row === undefined || column === undefined) return false;
+    if (isReadOnlyColumnType(column.type)) return false;
     if (cell?.rowId === rowId && cell.column === column.name) return false;
     if (column.type === 'checkbox') edits.toggle(row, column.name);
     else edits.open(row, column.name);
@@ -167,11 +179,24 @@ export function DatabaseGrid({
     const { key } = event;
     const withCtrl = event.ctrlKey || event.metaKey;
     const isCell = 'cell' in element.dataset;
-    const link = isCell ? element.querySelector<HTMLElement>('a[href], [data-open-row]') : null;
+    const control =
+      isCell && event.target instanceof Element
+        ? event.target.closest<HTMLElement>('a[href], button, input, select, textarea')
+        : null;
+    const ownControl = control !== null && control !== element ? control : null;
+    const focusedLink =
+      ownControl === null
+        ? null
+        : ownControl.closest<HTMLElement>('a[href], [data-open-row], [data-relation-row]');
+    const link = isCell
+      ? (focusedLink ??
+        element.querySelector<HTMLElement>('a[href], [data-open-row], [data-relation-row]'))
+      : null;
     if (withCtrl && key === 'Enter' && link !== null) {
       event.preventDefault();
       return link.click();
     }
+    if (ownControl !== null && !withCtrl && (key === 'Enter' || key === ' ')) return;
     const isSpace = key === ' ' && element.dataset['type'] === 'checkbox';
     if (isCell && !withCtrl && (key === 'Enter' || key === 'F2' || isSpace)) {
       if (use(at)) event.preventDefault();
@@ -275,6 +300,7 @@ export function DatabaseGrid({
                 onToggle={toggleRow}
                 onDelete={deleteRow}
                 onOpen={onOpenRow === null ? null : openRow}
+                onOpenRelatedRow={onOpenRelatedRow}
               />
             );
           })}

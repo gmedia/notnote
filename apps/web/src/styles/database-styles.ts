@@ -34,6 +34,7 @@ ${PANEL} th { color: var(--nn-text-muted); font-size: ${fontSizes.xs}; font-weig
 ${PANEL} td[data-column='actions'] { white-space: nowrap; }
 .nn-shell ${PANEL} td button { min-height: 24px; margin-right: ${spacing[1]}; padding: 0 ${spacing[2]}; border-color: transparent; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }
 ${PANEL} label { display: inline-flex; align-items: center; gap: ${spacing[2]}; color: var(--nn-text-muted); }
+.nn-add-column-description { flex-basis: 100%; margin: 0; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }
 ${PANEL} [data-testid='database-board'] { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: ${spacing[2]}; }
 ${PANEL} [data-testid='board-status'] { color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }
 ${PANEL} [data-testid='board-total-count'] { margin-left: auto; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }

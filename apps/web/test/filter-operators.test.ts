@@ -24,6 +24,9 @@ const text = [
 ] as const;
 const equal = ['eq', 'neq', 'is_empty', 'is_not_empty'] as const;
 const ordered = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'is_empty', 'is_not_empty'] as const;
+const time = ['eq', 'gt', 'gte', 'lt', 'lte', 'within'] as const;
+const relation = ['contains', 'is_empty', 'is_not_empty'] as const;
+const none: readonly string[] = [];
 
 const expected: ReadonlyArray<[AddColumnType, readonly string[]]> = [
   ['title', text],
@@ -37,12 +40,19 @@ const expected: ReadonlyArray<[AddColumnType, readonly string[]]> = [
   ['url', text],
   ['email', text],
   ['phone', text],
+  ['created_time', time],
+  ['last_edited_time', time],
+  ['relation', relation],
+  ['rollup', none],
+  ['formula', none],
 ];
+
+const ROW_ID = '550e8400-e29b-41d4-a716-446655440000';
 
 describe('filterOperatorsFor', () => {
   it('is checked for every property type', () => {
     expect(expected.map(([type]) => type)).toEqual([...ADD_COLUMN_TYPES]);
-    expect(expected).toHaveLength(11);
+    expect(expected).toHaveLength(16);
   });
 
   it.each(expected)('offers the operators of the API for %s', (type, ops) => {
@@ -64,6 +74,7 @@ describe('labels', () => {
       lte: 'less than or equal to',
       is_empty: 'is empty',
       is_not_empty: 'is not empty',
+      within: 'within',
     });
     expect(filterOperatorLabel('gte')).toBe('greater than or equal to');
   });
@@ -77,6 +88,11 @@ describe('keepOrFirstOperator', () => {
     ['number', 'contains', 'eq'],
     ['multi_select', 'eq', 'is_empty'],
     ['text', 'unknown', 'eq'],
+    ['created_time', 'within', 'within'],
+    ['created_time', 'neq', 'eq'],
+    ['relation', 'contains', 'contains'],
+    ['relation', 'eq', 'contains'],
+    ['rollup', 'contains', 'is_empty'],
   ])('for %s turns %s into %s', (type, op, result) => {
     expect(keepOrFirstOperator(type, op)).toBe(result);
   });
@@ -103,6 +119,11 @@ describe('value rules', () => {
       ['url', 'text'],
       ['email', 'text'],
       ['phone', 'text'],
+      ['created_time', 'date'],
+      ['last_edited_time', 'date'],
+      ['relation', 'text'],
+      ['rollup', 'text'],
+      ['formula', 'text'],
     ]);
   });
 
@@ -122,21 +143,32 @@ describe('value rules', () => {
     ['checkbox', 'true', 'true'],
     ['checkbox', 'false', 'false'],
     ['checkbox', 'yes', ''],
+    ['created_time', '2026-02-28', '2026-02-28'],
+    ['created_time', 'today', ''],
+    ['last_edited_time', '2026-02-30', ''],
+    ['relation', ROW_ID, ROW_ID],
+    ['relation', 'not-a-row-id', ''],
   ])('for %s shows %j as %j', (type, raw, shown) => {
     expect(filterControlValue(type, raw)).toBe(shown);
   });
 
-  it.each(expected)('sends an empty value for the empty checks on %s', (type) => {
+  it.each(expected)('sends an empty value for the empty checks on %s', (type, ops) => {
     for (const op of ['is_empty', 'is_not_empty']) {
+      if (!ops.includes(op)) continue;
       expect(resolveFilterValue('P', type, op, 'typed before')).toEqual({ ok: true, value: '' });
     }
   });
 
   it.each(expected)('refuses an empty value on %s only where it must', (type) => {
-    const strict = ['number', 'date', 'checkbox'].includes(type);
+    const strict = ['number', 'date', 'checkbox', 'created_time', 'last_edited_time', 'relation'];
     for (const op of filterOperatorsFor(type).filter(operatorNeedsValue)) {
       const result = resolveFilterValue('P', type, op, '');
-      if (strict || op === 'starts_with') {
+      if (op === 'within') {
+        expect(result).toEqual({
+          ok: false,
+          message: 'The filter "P within" needs a relative date range',
+        });
+      } else if (strict.includes(type) || op === 'starts_with') {
         const message = `The filter "P ${filterOperatorLabel(op)}" needs a value`;
         expect(result).toEqual({ ok: false, message });
       } else {
@@ -145,10 +177,20 @@ describe('value rules', () => {
     }
   });
 
+  it('accepts only relative ranges for within', () => {
+    expect(resolveFilterValue('P', 'created_time', 'within', 'this_week')).toEqual({
+      ok: true,
+      value: 'this_week',
+    });
+    expect(resolveFilterValue('P', 'last_edited_time', 'within', '2026-01-01').ok).toBe(false);
+  });
+
   it('refuses a value that the control of the type cannot show', () => {
     expect(resolveFilterValue('P', 'number', 'eq', 'abc').ok).toBe(false);
     expect(resolveFilterValue('P', 'date', 'gte', 'soon').ok).toBe(false);
     expect(resolveFilterValue('P', 'checkbox', 'neq', '1').ok).toBe(false);
+    expect(resolveFilterValue('P', 'relation', 'contains', 'abc').ok).toBe(false);
+    expect(resolveFilterValue('P', 'created_time', 'eq', 'soon').ok).toBe(false);
   });
 
   it('refuses an operator that the type does not support', () => {
@@ -156,6 +198,11 @@ describe('value rules', () => {
       ok: false,
       message: 'The property "Tags" has no filter operator "eq"',
     });
+    expect(resolveFilterValue('Links', 'relation', 'eq', ROW_ID)).toEqual({
+      ok: false,
+      message: 'The property "Links" has no filter operator "eq"',
+    });
+    expect(resolveFilterValue('Total', 'rollup', 'contains', 'a').ok).toBe(false);
   });
 });
 

@@ -83,7 +83,7 @@ describe('renameProperty and deleteProperty', () => {
     expect(init?.body).toBeUndefined();
   });
 
-  it.each([null, {}, { name: 'New', type: 'text' }, { ...column, type: 'formula' }])(
+  it.each([null, {}, { name: 'New', type: 'text' }, { ...column, type: 'mystery' }])(
     'rejects the invalid column %j',
     async (payload) => {
       const { client } = makeClient(() => Response.json(payload));

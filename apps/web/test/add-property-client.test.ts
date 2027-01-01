@@ -58,7 +58,7 @@ describe('addProperty', () => {
     ['text position', { name: 'Priority', type: 'select', position: '3' }],
     ['fractional position', { name: 'Priority', type: 'select', position: 1.5 }],
     ['missing name', { type: 'select', position: 3 }],
-    ['unknown type', { name: 'Priority', type: 'formula', position: 3 }],
+    ['unknown type', { name: 'Priority', type: 'mystery', position: 3 }],
     ['not an object', null],
   ])('throws on a 201 body with %s', async (_label, payload) => {
     const { client } = makeClient(201, payload);

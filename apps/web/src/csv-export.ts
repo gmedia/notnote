@@ -1,4 +1,3 @@
-import { renderCellValue } from './database-client.js';
 import type { DatabaseRowDto } from './database-client.js';
 
 /** Without this mark, spreadsheet programs guess the encoding and show broken accents and emoji. */
@@ -26,9 +25,61 @@ function csvField(text: string): string {
   return `"${text.replaceAll('"', '""')}"`;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function computedItemText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
+  if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
+  return '';
+}
+
+function csvValue(value: unknown): { readonly text: string; readonly isNumber: boolean } {
+  if (typeof value === 'string') return { text: value, isNumber: false };
+  if (typeof value === 'number') {
+    return { text: Number.isFinite(value) ? String(value) : '', isNumber: true };
+  }
+  if (typeof value === 'boolean') return { text: value ? 'true' : 'false', isNumber: false };
+  if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+    return { text: value.join(', '), isNumber: false };
+  }
+  if (isRecord(value) && Array.isArray(value['items'])) {
+    const titles = value['items'].flatMap((item) =>
+      isRecord(item) && typeof item['title'] === 'string' ? [item['title']] : [],
+    );
+    return { text: titles.join(', '), isNumber: false };
+  }
+  if (isRecord(value) && typeof value['type'] === 'string' && Object.hasOwn(value, 'value')) {
+    const type = value['type'];
+    const payload = value['value'];
+    if (type === 'number' && typeof payload === 'number' && Number.isFinite(payload)) {
+      return { text: String(payload), isNumber: true };
+    }
+    if (type === 'text' && typeof payload === 'string') {
+      return { text: payload, isNumber: false };
+    }
+    if (type === 'checkbox' && typeof payload === 'boolean') {
+      return { text: payload ? 'TRUE' : 'FALSE', isNumber: false };
+    }
+    if (type === 'date' && typeof payload === 'string') {
+      return { text: payload, isNumber: false };
+    }
+    if (type === 'list' && Array.isArray(payload)) {
+      const text = payload
+        .map(computedItemText)
+        .filter((part) => part !== '')
+        .join(', ');
+      return { text, isNumber: false };
+    }
+  }
+  return { text: '', isNumber: false };
+}
+
 function csvCell(value: unknown): string {
-  const text = renderCellValue(value);
-  return csvField(typeof value === 'number' ? text : guardFormula(text));
+  const { text, isNumber } = csvValue(value);
+  return csvField(isNumber ? text : guardFormula(text));
 }
 
 /** The content of a CSV file (RFC 4180): a header with the column names, then one line per row. */

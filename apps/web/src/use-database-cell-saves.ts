@@ -25,8 +25,16 @@ export function useDatabaseCellSaves(options: DatabaseCellSavesOptions): CellSav
     (dsId: string, rowId: string, values: RowValues) => Promise<DatabaseRowDto>
   >(() => Promise.reject(new Error('The database panel is not ready')));
   const saves = useMemo(
-    () => new CellSaves((dsId, rowId, values) => saveRowRef.current(dsId, rowId, values)),
-    [api],
+    () =>
+      new CellSaves(
+        (dsId, rowId, values) => saveRowRef.current(dsId, rowId, values),
+        (dsId, column) => {
+          const database = databasesRef.current.find((item) => item.dataSourceId === dsId);
+          const property = database?.properties.find((item) => item.name === column);
+          return property?.type === 'rollup' || property?.type === 'formula';
+        },
+      ),
+    [api, databasesRef],
   );
   saveRowRef.current = async (dsId, rowId, values) => {
     const database = databasesRef.current.find((item) => item.dataSourceId === dsId);

@@ -35,6 +35,38 @@ function setUp() {
   return { saves, sent, change, shown, answer };
 }
 
+function changeOf(value: unknown, more: Partial<CellChange> = {}): CellChange {
+  return {
+    dataSourceId: 'ds',
+    rowId: 'r1',
+    rowLabel: 'One',
+    column: 'Score',
+    value,
+    draft: { text: String(value), labels: [] },
+    ...more,
+  };
+}
+
+function rowWith(values: Record<string, unknown>) {
+  return [{ id: 'r1', pageId: 'p1', values }];
+}
+
+function deferredSaves() {
+  let answer: (value: unknown) => void = () => {};
+  let started: () => void = () => {};
+  const requestStarted = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const saves = new CellSaves(
+    () =>
+      new Promise<unknown>((resolve) => {
+        answer = resolve;
+        started();
+      }),
+  );
+  return { saves, requestStarted, change: changeOf, answer: (value: unknown) => answer(value) };
+}
+
 const down = new ApiClientError('Down', 503, 'unavailable');
 
 describe('CellSaves', () => {
@@ -176,6 +208,211 @@ describe('CellSaves', () => {
       Score: 5,
     });
     expect(valuesForOrigin(saves.getState(), 'board-b').size).toBe(0);
+  });
+
+  it('shows computed values from the saved row and keeps the edited cell', async () => {
+    const saves = new CellSaves(async () => ({
+      id: 'r1',
+      pageId: 'p1',
+      values: {
+        Name: 'One',
+        Score: 99,
+        Total: { type: 'number', value: 10 },
+      },
+    }));
+    saves.save({
+      dataSourceId: 'ds',
+      rowId: 'r1',
+      rowLabel: 'One',
+      column: 'Score',
+      value: 5,
+      draft: { text: '5', labels: [] },
+    });
+    await saves.whenIdle();
+    expect(showNewerValues(ROWS, saves.getState().values)[0]?.values).toEqual({
+      Name: 'One',
+      Score: 5,
+      Total: { type: 'number', value: 10 },
+    });
+  });
+
+  it('does not overlay computed values from a save answered after a newer reload', async () => {
+    const { saves, requestStarted, change, answer } = deferredSaves();
+    saves.save(change(5));
+    await requestStarted;
+    saves.startLoad('ds')();
+    answer({
+      id: 'r1',
+      pageId: 'p1',
+      values: { Name: 'One', Score: 5, Total: { type: 'number', value: 99 } },
+    });
+    await saves.whenIdle();
+    expect(showNewerValues(ROWS, saves.getState().values)[0]?.values).toEqual({
+      Name: 'One',
+      Score: 5,
+    });
+  });
+
+  it('keeps newer values from a reload that began before the save was sent', async () => {
+    const { saves, requestStarted, change, answer } = deferredSaves();
+    const newerLinks = { items: [{ rowId: 'r9', title: 'Newer' }], hiddenCount: 0 };
+    const reloaded = rowWith({
+      Name: 'Newer title',
+      Score: 1,
+      Links: newerLinks,
+      Total: { type: 'number', value: 99 },
+    });
+    const finishLoad = saves.startLoad('ds');
+    saves.save(change(5));
+    await requestStarted;
+    finishLoad();
+    answer({
+      id: 'r1',
+      pageId: 'p1',
+      values: {
+        Name: 'One',
+        Score: 5,
+        Links: { items: [{ rowId: 'r2', title: 'Two' }], hiddenCount: 0 },
+        Total: { type: 'number', value: 10 },
+      },
+    });
+    await saves.whenIdle();
+    expect(showNewerValues(reloaded, saves.getState().values)[0]?.values).toEqual({
+      Name: 'Newer title',
+      Score: 5,
+      Links: newerLinks,
+      Total: { type: 'number', value: 99 },
+    });
+  });
+
+  it('does not overlay computed values while a reload is still running', async () => {
+    const { saves, requestStarted, change, answer } = deferredSaves();
+    const finishLoad = saves.startLoad('ds');
+    saves.save(change(5));
+    await requestStarted;
+    answer({
+      id: 'r1',
+      pageId: 'p1',
+      values: { Name: 'One', Score: 5, Total: { type: 'number', value: 10 } },
+    });
+    await saves.whenIdle();
+    finishLoad();
+    expect(showNewerValues(ROWS, saves.getState().values)[0]?.values.Total).toBeUndefined();
+  });
+
+  it('clears a computed value that the save answer returns as null', async () => {
+    const saves = new CellSaves(
+      async () => ({ id: 'r1', pageId: 'p1', values: { Name: 'One', Score: 5, Average: null } }),
+      (_dataSourceId, column) => column === 'Average',
+    );
+    saves.save(changeOf(5));
+    await saves.whenIdle();
+    const loaded = rowWith({ Name: 'One', Score: 1, Average: { type: 'number', value: 10 } });
+    expect(showNewerValues(loaded, saves.getState().values)[0]?.values).toEqual({
+      Name: 'One',
+      Score: 5,
+    });
+  });
+
+  it('waits for a pending save before starting a load so its fresh answer is kept', async () => {
+    const { saves, requestStarted, change, answer } = deferredSaves();
+    const links = [{ rowId: 'r2', title: 'Two' }];
+    saves.save(
+      change(['r2'], {
+        column: 'Links',
+        shown: { items: links, hiddenCount: 0 },
+        draft: { text: '', labels: [], links },
+      }),
+    );
+    await requestStarted;
+    let loadReady = false;
+    const pendingLoad = saves.startLoadAfterSaves('ds').then((finish) => {
+      loadReady = true;
+      return finish;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(loadReady).toBe(false);
+    answer({
+      id: 'r1',
+      pageId: 'p1',
+      values: {
+        Name: 'One',
+        Links: { items: links, hiddenCount: 0 },
+        Total: { type: 'number', value: 30 },
+      },
+    });
+    const finishLoad = await pendingLoad;
+    expect(loadReady).toBe(true);
+    expect(showNewerValues(ROWS, saves.getState().values)[0]?.values).toMatchObject({
+      Links: { items: links, hiddenCount: 0 },
+      Total: { type: 'number', value: 30 },
+    });
+    finishLoad();
+    expect(showNewerValues(ROWS, saves.getState().values)[0]?.values).toEqual({
+      Name: 'One',
+      Score: 1,
+    });
+  });
+
+  it('waits only for the saves of the database that is being loaded', async () => {
+    const { saves, change, answer } = deferredSaves();
+    saves.save(change(5));
+    const otherLoad = await saves.startLoadAfterSaves('other');
+    otherLoad();
+    let ready = false;
+    const sameLoad = saves.startLoadAfterSaves('ds').then((finish) => {
+      ready = true;
+      return finish;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(ready).toBe(false);
+    answer({ id: 'r1', pageId: 'p1', values: { Name: 'One', Score: 5 } });
+    const finish = await sameLoad;
+    expect(ready).toBe(true);
+    finish();
+  });
+
+  it('shows a relation object while saving instead of its row IDs', async () => {
+    const { saves, sent, change, shown, answer } = setUp();
+    const links = [{ rowId: 'r2', title: 'Two' }];
+    saves.save(
+      change(['r2'], {
+        column: 'Links',
+        shown: { items: links, hiddenCount: 0 },
+        draft: { text: '', labels: [], links },
+      }),
+    );
+    expect(shown()).toEqual({
+      Name: 'One',
+      Score: 1,
+      Links: { items: links, hiddenCount: 0 },
+    });
+    await answer(0);
+    expect(sent[0]?.values).toEqual({ Links: ['r2'] });
+    expect(shown()?.Links).toEqual({ items: links, hiddenCount: 0 });
+  });
+
+  it('takes the relation value from the saved row, including hidden links', async () => {
+    const { saves, requestStarted, change, answer } = deferredSaves();
+    const links = [{ rowId: 'r2', title: 'Two' }];
+    saves.save(
+      change(['r2'], {
+        column: 'Links',
+        shown: { items: links, hiddenCount: 2 },
+        draft: { text: '', labels: [], links },
+      }),
+    );
+    await requestStarted;
+    answer({
+      id: 'r1',
+      pageId: 'p1',
+      values: { Name: 'One', Links: { items: links, hiddenCount: 1 } },
+    });
+    await saves.whenIdle();
+    expect(showNewerValues(ROWS, saves.getState().values)[0]?.values.Links).toEqual({
+      items: links,
+      hiddenCount: 1,
+    });
   });
 
   it('tells the app about lost text when nobody shows failures any more', async () => {

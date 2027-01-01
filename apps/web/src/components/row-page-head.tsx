@@ -10,6 +10,7 @@ import { RowHead } from './row-head.js';
 export interface RowPageHeadProps extends Omit<OpenRowOptions, 'onGone'> {
   readonly host: RowHost;
   readonly slot: HTMLElement | null;
+  readonly onOpenRelatedRow: (targetDataSourceId: string, rowId: string) => Promise<string | null>;
   /** The table may show older values, because it was hidden. */
   readonly onLeave: () => void;
 }
@@ -40,6 +41,8 @@ export function RowPageHead(props: RowPageHeadProps): ReactElement | null {
       saves={props.saves}
       savesState={savesState}
       locked={props.locked}
+      client={props.client}
+      onOpenRelatedRow={props.onOpenRelatedRow}
       onEnter={() => {
         slot.closest('section')?.querySelector<HTMLElement>('.ProseMirror')?.focus();
       }}

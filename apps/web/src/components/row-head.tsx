@@ -1,10 +1,12 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactElement } from 'react';
+import { isReadOnlyColumnType } from '../add-column-model.js';
 import { rowLabel } from '../bulk-rows.js';
 import { columnStop } from '../cell-grid.js';
 import type { CellSaves, CellSavesState } from '../cell-saves.js';
 import { columnOptions, hasOptions } from '../cell-value.js';
 import type { DatabasePropertyDto, DatabaseRowDto } from '../database-client.js';
+import type { RelationEditorClient } from '../relation-model.js';
 import type { OpenRow } from '../use-open-row.js';
 import { CellContent } from './cell-content.js';
 import { CellEditor } from './cell-editor.js';
@@ -20,6 +22,9 @@ export interface RowHeadProps {
   readonly saves: CellSaves;
   readonly savesState: CellSavesState;
   readonly locked: boolean;
+  readonly client: RelationEditorClient;
+  /** Opens a linked row and returns why it could not be opened, or null. */
+  readonly onOpenRelatedRow: (targetDataSourceId: string, rowId: string) => Promise<string | null>;
   /** Enter in the title goes on to the text of the page. */
   readonly onEnter: () => void;
 }
@@ -93,10 +98,18 @@ function RowTitle({ open: { row, edits }, name, locked, onEnter }: RowTitleProps
 
 /** The title and the columns of a row, above the text of its page. */
 export function RowHead(props: RowHeadProps): ReactElement {
-  const { open, rows, columns, saves, savesState, locked } = props;
+  const { open, rows, columns, saves, savesState, locked, client } = props;
   const { row, edits, leave, loadError, retryLoad } = open;
   const { cell, focusRef } = edits;
   const ref = useRef<HTMLDivElement>(null);
+  const [relatedError, setRelatedError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const title = columns.find(({ type }) => type === 'title');
   const others = columns.filter((column) => column !== title);
 
@@ -111,12 +124,19 @@ export function RowHead(props: RowHeadProps): ReactElement {
 
   const use = (name: string | undefined): void => {
     const column = others.find((item) => item.name === name);
-    if (column === undefined || cell?.column === name) return;
+    if (column === undefined || isReadOnlyColumnType(column.type) || cell?.column === name) {
+      return;
+    }
     if (column.type === 'checkbox') edits.toggle(row, column.name);
     else edits.open(row, column.name);
   };
+  const openRelated = (targetDataSourceId: string, rowId: string): void => {
+    void props.onOpenRelatedRow(targetDataSourceId, rowId).then((message) => {
+      if (mountedRef.current) setRelatedError(message);
+    });
+  };
   const handleClick = (event: MouseEvent<HTMLTableElement>): void => {
-    if (!(event.target instanceof Element) || event.target.closest('a') !== null) return;
+    if (!(event.target instanceof Element) || event.target.closest('a, button') !== null) return;
     use(event.target.closest<HTMLElement>('[data-cell]')?.dataset['column']);
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLTableElement>): void => {
@@ -125,7 +145,7 @@ export function RowHead(props: RowHeadProps): ReactElement {
     if (event.altKey || event.shiftKey) return;
     const { key } = event;
     if (event.ctrlKey || event.metaKey) {
-      const link = element.querySelector<HTMLElement>('a[href]');
+      const link = element.querySelector<HTMLElement>('a[href], [data-relation-row]');
       if (key === 'Enter' && link !== null) {
         event.preventDefault();
         link.click();
@@ -146,7 +166,8 @@ export function RowHead(props: RowHeadProps): ReactElement {
     cells[cells.indexOf(element) + (key === 'ArrowDown' ? 1 : -1)]?.focus();
   };
 
-  const canEdit = (name: string): boolean => !locked && columns.some((item) => item.name === name);
+  const canEdit = (name: string): boolean =>
+    !locked && columns.some((item) => item.name === name && !isReadOnlyColumnType(item.type));
   return (
     <div ref={ref} className="nn-row-head" data-testid="row-head">
       {title === undefined ? (
@@ -156,6 +177,11 @@ export function RowHead(props: RowHeadProps): ReactElement {
       ) : (
         <RowTitle open={open} name={title.name} locked={locked} onEnter={props.onEnter} />
       )}
+      {relatedError !== null ? (
+        <div role="alert" className="nn-cell-failure" data-testid="relation-open-error">
+          {relatedError}
+        </div>
+      ) : null}
       {loadError !== null ? (
         <div role="alert" className="nn-cell-failure" data-testid="row-load-error">
           <div>{`The newest values of this row could not be loaded: ${loadError}`}</div>
@@ -198,6 +224,9 @@ export function RowHead(props: RowHeadProps): ReactElement {
                     data-type={type}
                     tabIndex={openCell === null ? 0 : -1}
                     {...(locked ? { 'aria-disabled': true } : {})}
+                    {...(isReadOnlyColumnType(type)
+                      ? { 'aria-readonly': true, 'data-readonly': '' }
+                      : {})}
                   >
                     {openCell === null ? (
                       <CellContent
@@ -205,11 +234,14 @@ export function RowHead(props: RowHeadProps): ReactElement {
                         type={type}
                         value={row.values[name]}
                         config={column.config}
+                        onOpenRelation={openRelated}
                       />
                     ) : (
                       <CellEditor
                         column={column}
                         cell={openCell}
+                        client={client}
+                        storedValue={row.values[name]}
                         options={[...new Set([...known, ...openCell.draft.labels])]}
                         onDraft={edits.change}
                         onFinish={edits.finish}

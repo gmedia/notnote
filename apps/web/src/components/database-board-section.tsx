@@ -52,6 +52,7 @@ export interface DatabaseBoardSectionProps {
   readonly columnChange: ColumnChange | null;
   readonly locked: boolean;
   readonly rowHost: RowHost | undefined;
+  readonly onOpenRelatedRow: (targetDataSourceId: string, rowId: string) => Promise<string | null>;
   readonly startAddingRow: () => (row: DatabaseRowDto) => boolean;
   readonly onGroupBy: (name: string) => void;
   readonly onRefresh: () => void;
@@ -563,6 +564,7 @@ export function DatabaseBoardSection(props: DatabaseBoardSectionProps): ReactEle
           setOpenNoticeState({ boardKey, message: ROW_GONE });
         }}
         onOpenPage={(row) => void openFullPage(row)}
+        onOpenRelatedRow={props.onOpenRelatedRow}
         onAccessEnded={rowHost?.onAccessEnded ?? noop}
       />
     ) : null;

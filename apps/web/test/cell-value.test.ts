@@ -54,6 +54,25 @@ describe('readCellDraft', () => {
     });
   });
 
+  it('writes only visible relation IDs and keeps hidden links in the shown value', () => {
+    const stored = { items: [{ rowId: 'r1', title: 'One' }], hiddenCount: 2 };
+    const column = { name: 'Links', type: 'relation', config: { dataSourceId: 'ds' } };
+    const links = [{ rowId: 'r2', title: 'Two' }];
+    expect(readCellDraft(column, { text: '', labels: [], links }, stored)).toEqual({
+      ok: true,
+      value: ['r2'],
+      isChanged: true,
+      shownValue: { items: links, hiddenCount: 2 },
+    });
+    expect(
+      readCellDraft(
+        column,
+        { text: '', labels: [], links: [{ rowId: 'r1', title: 'One' }] },
+        stored,
+      ),
+    ).toEqual({ ok: true, value: stored, isChanged: false });
+  });
+
   it('reads options, also with a comma in them', () => {
     expect(readLabels('select', ['a, b'])).toEqual({ ok: true, value: 'a, b', isChanged: true });
     expect(readLabels('multi_select', ['a', 'b'], ['a'])).toMatchObject({ value: ['a', 'b'] });
