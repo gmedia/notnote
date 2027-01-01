@@ -894,6 +894,8 @@ export type {
 } from './csv-table.js';
 export { documentToBlocks } from './document-blocks.js';
 export type { DocumentBlocks } from './document-blocks.js';
+export { documentOutline, documentStats } from './document-outline.js';
+export type { DocumentOutlineEntry, DocumentStats } from './document-outline.js';
 export { documentToText, findSnippets } from './document-text.js';
 export type {
   DocumentText,
