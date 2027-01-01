@@ -42,6 +42,7 @@ import {
   DELETE_VIEWS,
 } from '../test/database-delete-cases.ts';
 import { duplicateDatabaseSuite } from './database-duplicate-suite.ts';
+import { duplicateRowsSuite } from './row-duplicate-suite.ts';
 import { RENAME_CASES, RENAME_START } from '../test/database-rename-cases.ts';
 import { SORT_CASES } from '../test/database-sort-cases.ts';
 import {
@@ -66,7 +67,13 @@ import {
   ROLLUP_TARGETS,
   ROLLUP_TARGET_PROPS,
 } from '../test/rollup-cases.ts';
-import { COPY_INVALID, COPY_PROPS, COPY_TITLES, COPY_VALUES } from '../test/row-duplicate-cases.ts';
+import {
+  COPY_INVALID,
+  COPY_INVALID_EMPTY_TITLE,
+  COPY_PROPS,
+  COPY_TITLES,
+  COPY_VALUES,
+} from '../test/row-duplicate-cases.ts';
 import { QUERY_CASES, QUERY_PROPS, QUERY_ROWS } from '../test/row-query-cases.ts';
 import {
   RELATIVE_BAD_FILTERS,
@@ -6461,7 +6468,7 @@ test('row duplicate over Postgres RLS', { timeout: 120_000 }, async (t) => {
 
     await t.test('refuses stored values that are no longer valid', async () => {
       const row = await add({});
-      for (const [prop, value] of COPY_INVALID) {
+      for (const [prop, value] of [...COPY_INVALID, COPY_INVALID_EMPTY_TITLE]) {
         await adminPool.query('UPDATE rows SET values = $2::jsonb WHERE id = $1', [
           row.id,
           JSON.stringify({ ...COPY_VALUES, [prop]: value }),
@@ -8770,3 +8777,4 @@ test(
 );
 
 test('database duplicate over Postgres RLS', { timeout: 180_000 }, duplicateDatabaseSuite);
+test('rows duplicate over Postgres RLS', { timeout: 180_000 }, duplicateRowsSuite);

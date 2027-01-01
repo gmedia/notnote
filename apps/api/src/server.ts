@@ -19,6 +19,7 @@ import {
 } from './database-rows.js';
 import { isPlainObject, type DatabaseRowsStore } from './database-rows.js';
 import { parseDuplicateDatabaseBody } from './database-duplicate.js';
+import { parseDuplicateRowsBody } from './row-duplicate.js';
 import { CSV_MIME_TYPE, buildCsvExport, csvContentDisposition } from './csv-export.js';
 import { CSV_IMPORT_MAX_BYTES, CsvParseError, isCsvContentType } from './csv-import.js';
 import { InvalidFormulaError } from './formulas.js';
@@ -58,6 +59,7 @@ import { assertPageUpdateAccess, isAccessLevel } from './page-grants.js';
 import {
   assertDuplicateUpdatesStore,
   copyDuplicatedPageContents,
+  copyDuplicatedRowContents,
   copyPageUpdates,
   parseDuplicatePageBody,
 } from './page-duplicate.js';
@@ -182,6 +184,7 @@ type RouteShape =
   | 'databaseGrants'
   | 'databaseGrant'
   | 'dataSourceRows'
+  | 'dataSourceRowsDuplicate'
   | 'dataSourceRowsCsv'
   | 'dataSourceBulkRows'
   | 'dataSourceBulkUpdate'
@@ -644,6 +647,19 @@ function matchRoute(pathname: string): MatchedRoute | null {
     if (w !== undefined && ds !== undefined)
       return {
         shape: 'dataSourceRowsCount',
+        param: w,
+        secondParam: ds,
+        allow: 'POST',
+        methods: ['POST'],
+      };
+  }
+  const rowsDuplicateMatch =
+    /^\/v1\/workspaces\/([^/]+)\/data-sources\/([^/]+)\/rows\/duplicate$/.exec(pathname);
+  if (rowsDuplicateMatch !== null) {
+    const [, w, ds] = rowsDuplicateMatch;
+    if (w !== undefined && ds !== undefined)
+      return {
+        shape: 'dataSourceRowsDuplicate',
         param: w,
         secondParam: ds,
         allow: 'POST',
@@ -1937,6 +1953,57 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         }
         const created = await databaseRowsStore.addRow(userId, workspaceId, dataSourceId, values);
         sendJson(response, 201, created);
+        return;
+      }
+
+      if (route.shape === 'dataSourceRowsDuplicate') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const dataSourceId = decodeRouteParam(route.secondParam ?? '', 'invalid_data_source_id');
+        const body = await readJsonObject(
+          request,
+          undefined,
+          'invalid_body',
+          undefined,
+          'invalid_body',
+          'invalid_body',
+          true,
+        );
+        const rowIds = parseDuplicateRowsBody(body);
+        const duplicateRows = databaseRowsStore.duplicateRows;
+        if (!duplicateRows) throw new NotNoteError('data_source_not_found', 'Not found');
+        const preflight = databaseRowsStore.preflightDuplicateRows;
+        if (preflight !== undefined) {
+          const plan = await preflight.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            dataSourceId,
+            rowIds,
+          );
+          if (plan.copyable === 0) {
+            sendJson(response, 201, { created: [], skipped: plan.skipped, failures: [] });
+            return;
+          }
+        }
+        assertDuplicateUpdatesStore(pageUpdatesStore);
+        const result = await duplicateRows.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          dataSourceId,
+          rowIds,
+        );
+        const failures = await copyDuplicatedRowContents(
+          userId,
+          workspaceId,
+          result.created,
+          pageUpdatesStore,
+        );
+        sendJson(response, 201, {
+          created: result.created.map(({ rowId, pageId }) => ({ rowId, pageId })),
+          skipped: result.skipped,
+          failures,
+        });
         return;
       }
 

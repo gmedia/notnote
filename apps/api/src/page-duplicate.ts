@@ -154,6 +154,44 @@ export async function copyPageUpdates(
   }
 }
 
+export interface DuplicateRowContentCopy {
+  readonly rowId: string;
+  readonly sourcePageId: string;
+  readonly pageId: string;
+}
+
+export interface DuplicateRowContentFailure {
+  readonly rowId: string;
+  readonly reason: string;
+}
+
+/**
+ * Copies content of duplicated row pages through atomic `appendAll` batches, one per page. A row
+ * whose content read or write fails keeps its new row without content and is reported with a reason,
+ * without aborting the copies of the other rows.
+ */
+export async function copyDuplicatedRowContents(
+  userId: string,
+  workspaceId: string,
+  copies: readonly DuplicateRowContentCopy[],
+  updates: PageUpdatesStore,
+): Promise<DuplicateRowContentFailure[]> {
+  if (copies.length === 0) return [];
+  assertDuplicateUpdatesStore(updates);
+  const failures: DuplicateRowContentFailure[] = [];
+  for (const { rowId, sourcePageId, pageId } of copies) {
+    try {
+      const buffers = await readAllUpdates(userId, workspaceId, sourcePageId, updates);
+      if (buffers.length === 0) continue;
+      await updates.appendAll(userId, workspaceId, pageId, buffers);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      failures.push({ rowId, reason: reason.slice(0, 200) });
+    }
+  }
+  return failures;
+}
+
 /**
  * Copies content of already-created page copies through atomic `PageUpdatesStore.appendAll` batches,
  * one per page. A page whose content read or write fails keeps no partial content there and is
