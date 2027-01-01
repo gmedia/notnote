@@ -10,7 +10,12 @@ export interface DatabasePropertyOptionDto {
 }
 export interface DatabasePropertyConfigDto {
   readonly options?: readonly DatabasePropertyOptionDto[];
+  readonly format?: string;
   readonly [key: string]: unknown;
+}
+export interface PropertyConfigUpdateOptions {
+  readonly renames?: readonly { readonly from: string; readonly to: string }[];
+  readonly removeFromRows?: boolean;
 }
 export interface DatabasePropertyDto {
   readonly name: string;
@@ -145,6 +150,12 @@ export interface DatabaseClient {
     dataSourceId: string,
     propertyName: string,
     name: string,
+  ): Promise<DatabasePropertyDto>;
+  updatePropertyConfig(
+    dataSourceId: string,
+    propertyName: string,
+    config: DatabasePropertyConfigDto,
+    options?: PropertyConfigUpdateOptions,
   ): Promise<DatabasePropertyDto>;
   /** Deletes the values of the column in every row too. They cannot be restored. */
   deleteProperty(dataSourceId: string, propertyName: string): Promise<void>;
@@ -397,6 +408,17 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     }
     return view;
   };
+  const readProperty = (created: unknown, status: number): DatabasePropertyDto => {
+    if (!isPropertyDto(created)) {
+      throw new ApiClientError('The API returned an invalid column', status, 'invalid_response');
+    }
+    return {
+      name: created.name,
+      type: created.type,
+      position: created.position,
+      ...(created.config === undefined ? {} : { config: created.config }),
+    };
+  };
   const readRowsPage = (body: unknown): DatabaseRowsPage => {
     if (!isRowsPage(body)) {
       throw new ApiClientError('The API returned invalid rows', 200, 'invalid_response');
@@ -475,10 +497,7 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     addProperty: async (dataSourceId, input) => {
       const path = `${dataSourcePath(dataSourceId)}/properties`;
       const created = await requestJson<unknown>(path, 'POST', input);
-      if (!isPropertyDto(created)) {
-        throw new ApiClientError('The API returned an invalid column', 201, 'invalid_response');
-      }
-      return { name: created.name, type: created.type, position: created.position };
+      return readProperty(created, 201);
     },
     reorderProperties: async (dataSourceId, names) => {
       const path = `${dataSourcePath(dataSourceId)}/properties-order`;
@@ -492,10 +511,19 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
     renameProperty: async (dataSourceId, propertyName, name) => {
       const path = propertyPath(dataSourceId, propertyName);
       const renamed = await requestJson<unknown>(path, 'PATCH', { name });
-      if (!isPropertyDto(renamed)) {
-        throw new ApiClientError('The API returned an invalid column', 200, 'invalid_response');
-      }
-      return { name: renamed.name, type: renamed.type, position: renamed.position };
+      return readProperty(renamed, 200);
+    },
+    updatePropertyConfig: async (dataSourceId, propertyName, config, options) => {
+      const path = `${propertyPath(dataSourceId, propertyName)}/config`;
+      const body = {
+        ...config,
+        ...(options?.renames === undefined || options.renames.length === 0
+          ? {}
+          : { renames: options.renames }),
+        ...(options?.removeFromRows === true ? { removeFromRows: true } : {}),
+      };
+      const updated = await requestJson<unknown>(path, 'PUT', body);
+      return readProperty(updated, 200);
     },
     deleteProperty: async (dataSourceId, propertyName) =>
       requestVoid(propertyPath(dataSourceId, propertyName), 'DELETE'),

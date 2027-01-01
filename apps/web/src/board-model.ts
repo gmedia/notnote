@@ -1,4 +1,8 @@
 import { renderCellValue } from './database-client.js';
+import type { DatabasePropertyConfigDto } from './database-client.js';
+import { formatCellValue } from './number-format.js';
+import { optionLabelsFor } from './property-config.js';
+import type { OptionLabelView } from './property-config.js';
 
 export type BoardRowLike = {
   readonly id: string;
@@ -202,20 +206,32 @@ export function boardColumnKeyForRow(row: BoardRowLike, groupBy: string): string
 /** Title and up to four non-empty values of visible columns for one card. */
 export function boardCardItemForRow(
   row: BoardRowLike,
-  visibleColumns: readonly { readonly name: string; readonly type: string }[],
+  visibleColumns: readonly BoardValueColumn[],
   titleName: string | undefined,
 ) {
   const title = titleName === undefined ? '' : renderCellValue(row.values[titleName]);
-  const values: Array<{ column: string; text: string }> = [];
+  const values: Array<{
+    readonly column: string;
+    readonly text: string;
+    readonly labels?: readonly OptionLabelView[];
+  }> = [];
   for (const column of visibleColumns) {
     if (column.name === titleName) continue;
-    const text = renderCellValue(row.values[column.name]);
+    const raw = row.values[column.name];
+    const text = formatCellValue(column.type, column.config, raw);
     if (text === '') continue;
-    values.push({ column: column.name, text });
+    const labels = optionLabelsFor(column, raw);
+    values.push({ column: column.name, text, ...(labels.length === 0 ? {} : { labels }) });
     if (values.length === MAX_CARD_VALUES) break;
   }
   return { title, values };
 }
+
+export type BoardValueColumn = {
+  readonly name: string;
+  readonly type: string;
+  readonly config?: DatabasePropertyConfigDto | undefined;
+};
 
 export function pickBoardGroupProperty(
   properties: readonly { readonly name: string; readonly type: string }[],

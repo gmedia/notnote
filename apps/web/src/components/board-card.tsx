@@ -7,12 +7,15 @@ import type {
   ReactElement,
 } from 'react';
 import type { DatabaseRowDto } from '../database-client.js';
+import type { OptionLabelView } from '../property-config.js';
+import { OptionLabels } from './option-labels.js';
 import { exceedsDragThreshold } from '../board-interaction.js';
 import type { BoardDragEvent } from '../board-interaction.js';
 
 export interface BoardCardValueView {
   readonly column: string;
   readonly text: string;
+  readonly labels?: readonly OptionLabelView[] | undefined;
 }
 
 export interface BoardCardItemView {
@@ -230,7 +233,11 @@ export function BoardCard(props: BoardCardProps): ReactElement {
                   data-column={value.column}
                   className="nn-board-card-value"
                 >
-                  {value.text}
+                  {value.labels === undefined || value.labels.length === 0 ? (
+                    value.text
+                  ) : (
+                    <OptionLabels labels={value.labels} />
+                  )}
                 </div>
               ))}
             </div>

@@ -8,7 +8,6 @@ import type { RowSelection } from '../bulk-rows.js';
 import type { CellFailure, CellSaves, CellSavesState } from '../cell-saves.js';
 import { emptyRowValues } from '../cell-value.js';
 import type { ColumnChange } from '../column-edit.js';
-import type { ColumnMoveDirection } from '../column-order.js';
 import { contentSaveOutbox } from '../content-save-outbox.js';
 import type { DatabaseClient, DatabasePropertyDto, DatabaseRowDto } from '../database-client.js';
 import { neighbourRows } from '../open-row-model.js';
@@ -16,6 +15,7 @@ import type { RowHost } from '../open-row-model.js';
 import { useCellEdits } from '../use-cell-edits.js';
 import type { RowsReload } from '../use-cell-edits.js';
 import { CellSaveFailures } from './cell-save-failures.js';
+import type { ColumnMenuActions } from './column-menu.js';
 import { DatabaseGrid } from './database-grid.js';
 import { DatabaseListLayout } from './database-list-layout.js';
 import type { NamedColumn } from '../view-tabs-model.js';
@@ -41,7 +41,7 @@ export interface DatabaseRowsProps {
   readonly headsBusy: boolean;
   readonly reloadError: string | null;
   readonly onSelect: (update: (selection: RowSelection) => RowSelection) => void;
-  readonly onMoveColumn: (name: string, direction: ColumnMoveDirection) => void;
+  readonly columnMenu: ColumnMenuActions;
   readonly onRunningChange: (running: boolean) => void;
   /** The result puts a new row at the end, unless other rows are shown by then. */
   readonly startAddingRow: () => (row: DatabaseRowDto) => boolean;
@@ -221,7 +221,7 @@ export function DatabaseRows(props: DatabaseRowsProps): ReactElement {
                 ? null
                 : (rowId) => showRow(rows.find(({ id }) => id === rowId) ?? null)
             }
-            onMoveColumn={props.onMoveColumn}
+            columnMenu={props.columnMenu}
             hiddenColumns={props.hiddenColumns}
             columnWidths={props.columnWidths}
             onResizeColumn={props.onResizeColumn}

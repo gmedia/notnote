@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Pool } from 'pg';
+import { deleteColumn, renameColumn } from './column-menu.ts';
 import { addRow, cellIn, editCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import { chooseWorkspace, openDatabases, switchStubUser } from './shell-helpers.ts';
@@ -367,15 +368,12 @@ test('reloads after a change of a row or column use the active lines', async ({ 
   await expect.poll(() => queries.length).toBe(5);
   expect(queries).toEqual(Array(5).fill(query(RANGE)));
 
-  await control('Column to change').selectOption('Score');
-  await control('New column name').fill('Points');
-  await button('Rename column').click();
+  await renameColumn(page, 'Score', 'Points');
   await expect(control('Column of filter 2')).toHaveValue('Points');
   await expect(ui.active).toContainText('Points less than "241"');
   await button('Load more rows').click();
   await expect(ui.count).toHaveText(String(RANGE_NAMES.length - 1));
-  await button('Delete column').click();
-  await button('Confirm delete column').click();
+  await deleteColumn(page, 'Points');
   await expect(ui.active).toHaveText(
     'These lines are active. Filters: none. Sorts: Team descending.',
   );
@@ -396,9 +394,7 @@ test('reloads after a change of a row or column use the active lines', async ({ 
     .poll(async () => (await ui.views()).map((view) => view.config))
     .toEqual([withLayout(left)]);
 
-  await control('Column to change').selectOption('Due');
-  await button('Delete column').click();
-  await button('Confirm delete column').click();
+  await deleteColumn(page, 'Due');
   await expect(panel.getByRole('columnheader', { name: 'Due', exact: true })).toHaveCount(0);
   await expect.poll(() => queries.length).toBe(4);
   expect(queries.at(-1)).toEqual(query(left));
