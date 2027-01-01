@@ -3,6 +3,10 @@ import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
+  assertDuplicateDatabaseRowLimit,
+  buildDuplicateDatabaseInput,
+} from './database-duplicate.js';
+import {
   FORMULA_IN_USE_MESSAGE,
   formulaUses,
   renameInFormula,
@@ -66,6 +70,9 @@ import type {
   DatabasePropertyDto,
   DatabaseRowDto,
   DatabaseRowsStore,
+  DuplicateDatabaseOptions,
+  DuplicateDatabaseResult,
+  DuplicateDatabaseRowCopy,
   DatabaseViewConfigDto,
   DatabaseViewDto,
   DatabaseViewLayoutDto,
@@ -614,6 +621,96 @@ export function createInMemoryDatabaseRowsStore(
       return { id, dataSourceId: dsId, title: input.title, properties: dtos };
     },
 
+    async duplicateDatabase(userId, wsId, databaseId, options?: DuplicateDatabaseOptions) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      await requireMembership(userId, ws);
+      const rec = requireDatabase(userId, ws, dbId, 'read');
+      const source = databaseDto(ws, rec);
+      if (source === undefined) throw new NotNoteError('database_not_found', 'Database not found');
+      const input = buildDuplicateDatabaseInput(source.title, source.properties);
+      requireRelationTargets(userId, ws, input.properties);
+      requireRollups(userId, ws, input.properties, input.properties);
+      requireFormulas(input.properties, new Map(input.properties.map((p) => [p.name, p.type])));
+      const includeRows = options?.includeRows !== false;
+      const sourceRows = includeRows
+        ? [...rows.values()].filter(
+            (r) => r.workspaceId === ws && r.dataSourceId === source.dataSourceId,
+          )
+        : [];
+      if (includeRows) assertDuplicateDatabaseRowLimit(sourceRows.length);
+      const types = typeMap(ws, source.dataSourceId);
+      const stagedRows = includeRows
+        ? sourceRows.map((row) => {
+            const valid = validateRowValues(row.values, types);
+            const links = new Map<string, readonly string[]>(
+              [...row.links].map(([name, ids]) => [name, [...ids]]),
+            );
+            return {
+              sourcePageId: row.pageId,
+              values: structuredClone(valid.values),
+              pageTitle: valid.pageTitle,
+              links,
+            };
+          })
+        : [];
+      const reservedIds = new Set<string>();
+      const nextReservedId = (taken: (id: string) => boolean): string => {
+        const id = nextId((x) => taken(x) || reservedIds.has(x));
+        reservedIds.add(id);
+        return id;
+      };
+      const id = nextReservedId((x) => databases.has(key(ws, x)));
+      const dsId = nextReservedId((x) => x === id || dataSources.has(key(ws, x)));
+      const properties = input.properties.map((p, position): PropRec => {
+        return { ...p, config: p.config ?? {}, position, workspaceId: ws, dataSourceId: dsId };
+      });
+      const time = now();
+      const staged: { page: PageRec; row: RowRec }[] = [];
+      const pageCopies: DuplicateDatabaseRowCopy[] = [];
+      for (const item of stagedRows) {
+        const pageId = nextReservedId((x) => pages.has(key(ws, x)));
+        const rowId = nextReservedId((x) => x === pageId || rows.has(key(ws, x)));
+        staged.push({
+          page: {
+            id: pageId,
+            workspaceId: ws,
+            title: item.pageTitle,
+            parentId: null,
+            kind: 'database_row',
+          },
+          row: {
+            id: rowId,
+            workspaceId: ws,
+            dataSourceId: dsId,
+            pageId,
+            values: item.values,
+            times: { created_time: time, last_edited_time: time },
+            links: item.links,
+          },
+        });
+        pageCopies.push({ sourcePageId: item.sourcePageId, pageId });
+      }
+      const newDb: DbRec = { id, workspaceId: ws, title: input.title };
+      const newDs: DsRec = { id: dsId, workspaceId: ws, databaseId: id, title: input.title };
+      databases.set(key(ws, id), newDb);
+      dataSources.set(key(ws, dsId), newDs);
+      propsByDs.set(key(ws, dsId), properties);
+      for (const { page, row } of staged) {
+        pages.set(key(ws, page.id), page);
+        rows.set(key(ws, row.id), row);
+      }
+      const database = databaseDto(ws, newDb);
+      if (database === undefined) throw new Error('Duplicated database is missing');
+      const result: DuplicateDatabaseResult = {
+        database,
+        copiedRows: staged.length,
+        skipped: 0,
+        pageCopies,
+      };
+      return result;
+    },
+
     async addRow(userId, wsId, dsId, values) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const ds = requireUuid(dsId, 'invalid_data_source_id', 'Data source ID');
@@ -813,6 +910,19 @@ export function createInMemoryDatabaseRowsStore(
         if (dto !== undefined) out.push(dto);
       }
       return out;
+    },
+
+    async pageAccessLevel(userId, wsId, pageId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const pid = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      await requireMembership(userId, ws);
+      const page = pages.get(key(ws, pid));
+      if (page === undefined) throw new NotNoteError('page_not_found', 'Page not found');
+      const row = [...rows.values()].find((r) => r.workspaceId === ws && r.pageId === pid);
+      if (row === undefined) throw new NotNoteError('page_not_found', 'Page not found');
+      const dsRec = dataSources.get(key(ws, row.dataSourceId));
+      if (dsRec === undefined) throw new NotNoteError('page_not_found', 'Page not found');
+      return levelOf(userId, ws, dsRec.databaseId);
     },
 
     async getDatabase(userId, wsId, databaseId) {

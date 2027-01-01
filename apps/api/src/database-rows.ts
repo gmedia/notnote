@@ -160,6 +160,19 @@ export type CreatedDatabaseDto = {
   properties: DatabasePropertyDto[];
 };
 export type DatabaseRowDto = { id: string; pageId: string; values: RowValues };
+export type DuplicateDatabaseOptions = { readonly includeRows: boolean };
+/** One copied row page, paired with the source row page whose content it receives. */
+export type DuplicateDatabaseRowCopy = {
+  readonly sourcePageId: string;
+  readonly pageId: string;
+};
+export type DuplicateDatabaseResult = {
+  readonly database: CreatedDatabaseDto;
+  readonly copiedRows: number;
+  /** Rows not copied because the caller may not see them. Content failures are added by the route. */
+  readonly skipped: number;
+  readonly pageCopies: readonly DuplicateDatabaseRowCopy[];
+};
 export type ListRowsFilterInput = { prop: string; op: string; value: string };
 export type ListRowsSortInput = { prop: string; order: string };
 export type ListRowsPage = { limit: number; offset: number };
@@ -287,6 +300,18 @@ export interface DatabaseRowsStore {
     databaseId: string,
     body: unknown,
   ): Promise<CreatedDatabaseDto>;
+  /**
+   * Creates a copy of a readable database with the same properties and, unless `includeRows` is
+   * false, copies of the rows whose pages the caller may see. Writes nothing on any error.
+   */
+  duplicateDatabase?(
+    userId: string,
+    ws: string,
+    databaseId: string,
+    options?: DuplicateDatabaseOptions,
+  ): Promise<DuplicateDatabaseResult>;
+  /** The level of the caller on a row page, for in-memory page updates. */
+  pageAccessLevel?(userId: string, ws: string, pageId: string): Promise<AccessLevel>;
   listViews?(userId: string, ws: string, ds: string): Promise<readonly DatabaseViewDto[]>;
   reorderViews?(
     userId: string,
