@@ -33,6 +33,14 @@ export interface PageDto {
   readonly cover: string | null;
 }
 
+export interface SearchPageDto extends PageDto {
+  /**
+   * Present only when the title did not match and the stored page text did. At most 160 characters,
+   * with `…` where the stored text was cut.
+   */
+  readonly snippet?: string;
+}
+
 export interface TrashedPageDto {
   readonly id: string;
   readonly title: string;
@@ -224,7 +232,22 @@ export interface WorkspacePageStore {
     pageId: string,
     targetUserId: string,
   ): Promise<void>;
-  searchPages?(userId: string, workspaceId: string, query: string): Promise<readonly PageDto[]>;
+  searchPages?(
+    userId: string,
+    workspaceId: string,
+    query: string,
+  ): Promise<readonly SearchPageDto[]>;
+  /**
+   * Stores the plain text of a live page for content search. Needs `edit` on the page, with the
+   * same refusals as appending page content. `text` is at most 100,000 UTF-16 code units; `""`
+   * clears the content match. Does not change `updated_at`, because this text is derived data.
+   */
+  setPageSearchText?(
+    userId: string,
+    workspaceId: string,
+    pageId: string,
+    text: string,
+  ): Promise<void>;
   /** Threads on pages, and the inbox of each member. */
   readonly comments?: CommentStore;
 }

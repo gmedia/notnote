@@ -171,6 +171,15 @@ export interface PagesApi {
    */
   readonly bulkMove: (input: BulkMovePagesInput) => Promise<BulkMovePagesResult>;
   /**
+   * Stores the plain text of a page for content search. `text` is at most 100,000 characters; `""`
+   * clears the content match. `workspaceId` is required in `options`. Never repeated automatically.
+   */
+  readonly setSearchText: (
+    pageId: string,
+    text: string,
+    options: WorkspaceWriteOptions,
+  ) => Promise<void>;
+  /**
    * Permanently deletes trash entries the caller can delete, returning how many entries were
    * removed (`deleted`) and how many stayed (`skipped`). Cannot be undone and is never repeated.
    */
@@ -378,6 +387,28 @@ export function createPagesApi(send: SendRequest): PagesApi {
         { signal, timeoutMs },
       );
     },
+    async setSearchText(pageId, text, options) {
+      if (typeof options !== 'object' || options === null) {
+        throw new NotNoteError('invalid_input', 'options must be an object');
+      }
+      if (typeof text !== 'string') {
+        throw new NotNoteError('invalid_input', 'text must be a string');
+      }
+      const { workspaceId, signal, timeoutMs } = options;
+      const workspace = checkedId('workspaceId', workspaceId);
+      const page = checkedId('pageId', pageId);
+      return write(
+        send,
+        {
+          name: 'pages.setSearchText',
+          method: 'PUT',
+          path: `/v1/workspaces/${workspace}/pages/${page}/search-text`,
+          json: { text },
+          accepts: isEmpty,
+        },
+        { signal, timeoutMs },
+      );
+    },
   };
 }
 
@@ -404,7 +435,7 @@ function isTextOrNull(value: unknown): value is string | null {
   return value === null || typeof value === 'string';
 }
 
-function isPage(value: unknown): value is Page {
+export function isPage(value: unknown): value is Page {
   return (
     isRecord(value) &&
     typeof value['id'] === 'string' &&

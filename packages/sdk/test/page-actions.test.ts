@@ -407,4 +407,91 @@ describe('page actions', () => {
       }
     });
   });
+
+  describe('pages.setSearchText', () => {
+    it('sends PUT with only { text } and resolves on 204', async () => {
+      const fetchImpl = answering(() => new Response(null, { status: 204 }));
+      const result = await clientWith(fetchImpl).pages.setSearchText(
+        IDS.pageId,
+        'Roadmap body text',
+        { workspaceId: IDS.workspaceId },
+      );
+
+      expect(result).toBeUndefined();
+      const [request] = requestsOf(fetchImpl);
+      expect(request?.method).toBe('PUT');
+      expect(request?.url).toBe(
+        `${BASE_URL}/v1/workspaces/${IDS.workspaceId}/pages/${IDS.pageId}/search-text`,
+      );
+      expect(request?.headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
+      expect(request?.headers.get('content-type')).toBe('application/json');
+      expect(await request?.json()).toEqual({ text: 'Roadmap body text' });
+    });
+
+    it('never retries on 500, 503 or network failure and keeps API error causes readable', async () => {
+      vi.useFakeTimers();
+      try {
+        const opts = { workspaceId: IDS.workspaceId, maxRetries: 4, timeoutMs: 10_000 };
+        for (const status of [500, 503]) {
+          const failing = answering(
+            () =>
+              new Response('{"error":{"code":"internal_error"}}', {
+                status,
+                headers: { 'content-type': 'application/json' },
+              }),
+          );
+          const checked = errorOf(
+            clientWith(failing, { maxRetries: 4 }).pages.setSearchText(IDS.pageId, 'text', opts),
+          );
+          await vi.advanceTimersByTimeAsync(30_000);
+          const error = await checked;
+          expect(error).toMatchObject({ code: 'http_error', status });
+          expect(await errorBody(error)).toEqual({ error: { code: 'internal_error' } });
+          expect(failing).toHaveBeenCalledTimes(1);
+        }
+
+        const lost = vi.fn<typeof fetch>(async () => {
+          throw new TypeError('network down');
+        });
+        const checked = errorOf(
+          clientWith(lost, { maxRetries: 4 }).pages.setSearchText(IDS.pageId, 'text', opts),
+        );
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect((await checked).code).toBe('network_error');
+        expect(lost).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('rejects bad input and a wrong response shape before or without quoting', async () => {
+      const fetchImpl = answering(() => Response.json({ ok: true }));
+      const { pages } = clientWith(fetchImpl);
+      const badText = await errorOf(
+        Reflect.apply(pages.setSearchText, pages, [
+          IDS.pageId,
+          { text: 1 },
+          { workspaceId: IDS.workspaceId },
+        ]),
+      );
+      expect(badText.code).toBe('invalid_input');
+      const badWorkspace = await errorOf(
+        pages.setSearchText(IDS.pageId, 'text', { workspaceId: '../other' }),
+      );
+      expect(badWorkspace.code).toBe('invalid_id');
+      const badPage = await errorOf(
+        pages.setSearchText('a/b', 'text', { workspaceId: IDS.workspaceId }),
+      );
+      expect(badPage.code).toBe('invalid_id');
+      expect(fetchImpl).not.toHaveBeenCalled();
+
+      const wrongShape = await errorOf(
+        clientWith(fetchImpl).pages.setSearchText(IDS.pageId, 'text', {
+          workspaceId: IDS.workspaceId,
+        }),
+      );
+      expect(wrongShape.code).toBe('invalid_response');
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+  });
 });

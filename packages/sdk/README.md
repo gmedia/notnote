@@ -30,7 +30,7 @@ const { member, added } = await client.members.add(workspace.id, userId);
 
 ## Pages
 
-`list`, `create`, `update`, `rename`, `move`, `delete`, `trash`, `restore`, `deletePermanently`, `listTrash`, `breadcrumbs`, `duplicate`, `bulkMove` and `emptyTrash`.
+`list`, `create`, `update`, `rename`, `move`, `delete`, `trash`, `restore`, `deletePermanently`, `listTrash`, `breadcrumbs`, `duplicate`, `bulkMove`, `emptyTrash` and `setSearchText`.
 
 ```ts
 const plan = await client.pages.create(workspace.id, { title: 'Plan' });
@@ -110,9 +110,18 @@ await client.favorites.remove(workspace.id, plan.id);
 
 ```ts
 const { pages } = await client.search(workspace.id, 'notes');
+for (const page of pages) console.log(page.title, page.snippet);
 ```
 
-The API searches page titles and returns at most 50 pages.
+The API searches page titles and stored page text and returns at most 50 pages. A page that matched only in its text carries `snippet` (at most 160 characters, with `…` where the text was cut); a title match has no `snippet`.
+
+The web client pushes the plain text of a page for content search with `pages.setSearchText(pageId, text, { workspaceId })`. `text` is at most 100,000 characters; `""` clears the content match. It returns nothing on success, needs `edit` access, and is never retried automatically.
+
+```ts
+await client.pages.setSearchText(notes.id, 'Plan notes and next steps', {
+  workspaceId: workspace.id,
+});
+```
 
 ## Databases
 

@@ -16,6 +16,7 @@ import {
   validateRenameWorkspaceName,
 } from './database-rows.js';
 import {
+  assertPageUpdateAccess,
   canWriteUnderParent,
   effectivePageAccess,
   isAccessLevel,
@@ -23,6 +24,7 @@ import {
   requireManagerKept,
 } from './page-grants.js';
 import { parsePageAppearance } from './page-features.js';
+import { assertValidSearchText, toSearchResultPage } from './page-search.js';
 import { childrenByParentOf, planPageCopy } from './page-duplicate.js';
 import {
   ALL_PAGES_SQL,
@@ -33,6 +35,7 @@ import {
   hasMembership,
   loadPageTree,
   loadVisiblePages,
+  loadVisibleSearchPages,
   parentMapOf,
   parseGrantLevel,
   requirePageLevel,
@@ -61,6 +64,7 @@ import {
   type PageCopyBatch,
   type PageDto,
   type PageGrantDto,
+  type SearchPageDto,
   type UpdatePageInput,
   type UpdatePageOptions,
   type WorkspaceDto,
@@ -75,6 +79,8 @@ export {
   LOCK_WORKSPACE_SQL,
   MEMBERSHIP_SQL,
   PAGES_WITH_LEVELS_SQL,
+  SEARCH_ALL_PAGES_SQL,
+  SEARCH_PAGES_WITH_LEVELS_SQL,
   PAGE_ID_SQL,
   PAGE_TREE_SQL,
   WORKSPACE_USER_GRANTS_SQL,
@@ -136,6 +142,8 @@ export const LIST_PAGE_GRANTS_SQL =
   'SELECT page_id, user_id, level FROM grants WHERE workspace_id = $1 AND page_id = $2 AND user_id IS NOT NULL ORDER BY user_id ASC';
 export const DELETE_PAGE_GRANT_SQL =
   'DELETE FROM grants WHERE workspace_id = $1 AND page_id = $2 AND user_id = $3';
+export const UPDATE_PAGE_SEARCH_TEXT_SQL =
+  'UPDATE pages SET search_text = $3 WHERE workspace_id = $1 AND id = $2';
 
 export interface PostgresStoreOptions {
   readonly pool: Pool;
@@ -485,7 +493,7 @@ export function createPostgresWorkspacePageStore(
       userId: string,
       workspaceId: string,
       query: string,
-    ): Promise<readonly PageDto[]> {
+    ): Promise<readonly SearchPageDto[]> {
       const normalizedWorkspaceId = requireUuid(
         workspaceId,
         'invalid_workspace_id',
@@ -496,10 +504,50 @@ export function createPostgresWorkspacePageStore(
         if (!(await hasMembership(client, normalizedWorkspaceId, userId))) {
           throw new NotNoteError('workspace_not_found', 'Workspace not found');
         }
-        return (await listVisible(client, normalizedWorkspaceId, userId))
-          .map(toPageDto)
-          .filter((page) => page.kind === 'page' && page.title.toLowerCase().includes(needle))
-          .slice(0, 50);
+        const pages: SearchPageDto[] = [];
+        for (const row of await loadVisibleSearchPages(
+          client,
+          [normalizedWorkspaceId, userId],
+          options.enforcePageGrants,
+        )) {
+          if (row.kind !== 'page') continue;
+          const page = toSearchResultPage(toPageDto(row), row.search_text, needle);
+          if (page === undefined) continue;
+          pages.push(page);
+          if (pages.length === 50) break;
+        }
+        return pages;
+      });
+    },
+    async setPageSearchText(
+      userId: string,
+      workspaceId: string,
+      pageId: string,
+      text: string,
+    ): Promise<void> {
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const pid = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      assertValidSearchText(text);
+      await withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, userId))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        await client.query(LOCK_WORKSPACE_SQL, [wsId]);
+        const existing = await client.query(PAGE_ID_SQL, [wsId, pid]);
+        if (existing.rows.length === 0) {
+          throw new NotNoteError('page_not_found', 'Page not found');
+        }
+        if (shouldEnforcePageGrants(client, options.enforcePageGrants)) {
+          const access = await chainGrantsInTx(client, wsId, pid, userId);
+          if (access.pageIdChain.length === 0) {
+            throw new NotNoteError('page_not_found', 'Page not found');
+          }
+          assertPageUpdateAccess(
+            effectivePageAccess(access.grantsByPageId, access.pageIdChain, userId),
+            'append',
+          );
+        }
+        await client.query(UPDATE_PAGE_SEARCH_TEXT_SQL, [wsId, pid, text]);
       });
     },
     async pageAccessLevel(

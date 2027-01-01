@@ -1601,6 +1601,334 @@ test(
       );
 
       await t.test(
+        'workspace page content search stores text, requires edit, and respects ACL and updated_at',
+        async () => {
+          const subjectA = `content-search-a-${randomUUID()}`;
+          const subjectB = `content-search-b-${randomUUID()}`;
+          const subjectC = `content-search-c-${randomUUID()}`;
+          const userA = resolveStubUserId(subjectA);
+          const userB = resolveStubUserId(subjectB);
+          const userC = resolveStubUserId(subjectC);
+          await insertUser(adminPool!, userA, `stub:${subjectA}`, 'Content Search A');
+          await insertUser(adminPool!, userB, `stub:${subjectB}`, 'Content Search B');
+          await insertUser(adminPool!, userC, `stub:${subjectC}`, 'Content Search C');
+          const ws = randomUUID();
+          await seedWorkspace(
+            adminPool!,
+            ws,
+            'Content Search IT WS',
+            `content-search-${ws.slice(0, 8)}`,
+            [userA, userB],
+          );
+          const tokA = tokenFor(subjectA);
+          const tokB = tokenFor(subjectB);
+          const tokC = tokenFor(subjectC);
+          const pagesBase = `/v1/workspaces/${ws}/pages`;
+          const searchBase = `/v1/workspaces/${ws}/search`;
+          const searchTextUrl = (id: string) => `${pagesBase}/${id}/search-text`;
+          const errCodeOf = (body: unknown) => (body as { error: { code: string } }).error.code;
+          const createAsA = async (title: string): Promise<string> => {
+            const res = await requestJson(baseUrl, tokA, 'POST', pagesBase, { title });
+            assert.equal(res.status, 201);
+            return assertPageShape(res.json).id;
+          };
+
+          const pub = await createAsA('ContentSearchPublicTitle');
+          const secret = await createAsA('ContentSearchSecretTitle');
+          const trashed = await createAsA('ContentSearchTrashedTitle');
+          const none = await requestJson(
+            baseUrl,
+            tokA,
+            'PUT',
+            `/v1/workspaces/${ws}/pages/${secret}/grants/${userB}`,
+            { level: 'none' },
+          );
+          assert.equal(none.status, 200);
+
+          const before = await adminPool!.query<{ updated_at: Date | string }>(
+            'SELECT updated_at FROM pages WHERE workspace_id = $1 AND id = $2',
+            [ws, pub],
+          );
+          const bodyText = `${'Intro '.repeat(40)}ZebraUnicorn marker in body${' Outro'.repeat(40)}`;
+          const set = await requestJson(baseUrl, tokA, 'PUT', searchTextUrl(pub), {
+            text: bodyText,
+          });
+          assert.equal(set.status, 204);
+          assert.equal(set.text, '');
+          const stored = await adminPool!.query<{
+            search_text: string;
+            updated_at: Date | string;
+          }>('SELECT search_text, updated_at FROM pages WHERE workspace_id = $1 AND id = $2', [
+            ws,
+            pub,
+          ]);
+          assert.equal(stored.rows[0]?.search_text, bodyText);
+          assert.equal(
+            new Date(String(stored.rows[0]?.updated_at)).getTime(),
+            new Date(String(before.rows[0]?.updated_at)).getTime(),
+            'storing derived search text must not change updated_at',
+          );
+
+          const found = await requestJson(
+            baseUrl,
+            tokA,
+            'GET',
+            `${searchBase}?q=${encodeURIComponent('  ZEBRAUNICORN  ')}`,
+          );
+          assert.equal(found.status, 200);
+          const hits = (found.json as { pages: Record<string, unknown>[] }).pages;
+          assert.equal(hits.length, 1);
+          const hit = hits[0];
+          assert.ok(hit !== undefined);
+          assert.equal(hit['id'], pub);
+          assert.equal(typeof hit['snippet'], 'string');
+          const snippet = String(hit['snippet']);
+          assert.ok(snippet.length <= 160);
+          assert.ok(snippet.includes('ZebraUnicorn'));
+          assert.deepEqual(Object.keys(hit).sort(), [
+            'cover',
+            'icon',
+            'id',
+            'kind',
+            'parentId',
+            'snippet',
+            'title',
+          ]);
+          assert.equal('search_text' in hit, false);
+
+          const titleHit = await requestJson(
+            baseUrl,
+            tokA,
+            'GET',
+            `${searchBase}?q=ContentSearchPublicTitle`,
+          );
+          assert.equal(titleHit.status, 200);
+          const titlePages = (titleHit.json as { pages: PageShape[] }).pages;
+          assert.equal(titlePages.length, 1);
+          assertPageShape(titlePages[0]);
+
+          const secretMarker = `SecretZebraMarker${randomUUID()}`;
+          assert.equal(
+            (await requestJson(baseUrl, tokA, 'PUT', searchTextUrl(secret), { text: secretMarker }))
+              .status,
+            204,
+          );
+          const bSecret = await requestJson(
+            baseUrl,
+            tokB,
+            'GET',
+            `${searchBase}?q=${encodeURIComponent(secretMarker)}`,
+          );
+          assert.equal(bSecret.status, 200);
+          assert.deepEqual((bSecret.json as { pages: unknown[] }).pages, []);
+          assert.ok(!bSecret.text.includes(secretMarker));
+          assert.ok(!bSecret.text.includes(secret));
+          const aSecret = await requestJson(
+            baseUrl,
+            tokA,
+            'GET',
+            `${searchBase}?q=${encodeURIComponent(secretMarker)}`,
+          );
+          assert.equal(aSecret.status, 200);
+          assert.equal((aSecret.json as { pages: { id: string }[] }).pages[0]?.id, secret);
+
+          const bNone = await requestJson(baseUrl, tokB, 'PUT', searchTextUrl(secret), {
+            text: 'nope',
+          });
+          assert.equal(bNone.status, 404);
+          assert.equal(errCodeOf(bNone.json), 'page_not_found');
+          for (const level of ['read', 'comment']) {
+            const grant = await requestJson(
+              baseUrl,
+              tokA,
+              'PUT',
+              `/v1/workspaces/${ws}/pages/${pub}/grants/${userB}`,
+              { level },
+            );
+            assert.equal(grant.status, 200);
+            const refused = await requestJson(baseUrl, tokB, 'PUT', searchTextUrl(pub), {
+              text: 'nope',
+            });
+            assert.equal(refused.status, 403);
+            assert.deepEqual(refused.json, { error: 'forbidden' });
+          }
+          const nonMember = await requestJson(baseUrl, tokC, 'PUT', searchTextUrl(pub), {
+            text: 'nope',
+          });
+          assert.equal(nonMember.status, 404);
+          assert.equal(errCodeOf(nonMember.json), 'workspace_not_found');
+          const missing = await requestJson(baseUrl, tokA, 'PUT', searchTextUrl(randomUUID()), {
+            text: 'nope',
+          });
+          assert.equal(missing.status, 404);
+          assert.equal(errCodeOf(missing.json), 'page_not_found');
+          const trashedRes = await requestJson(baseUrl, tokA, 'POST', `/v1/pages/${trashed}/trash`);
+          assert.equal(trashedRes.status, 204);
+          const trashedSet = await requestJson(baseUrl, tokA, 'PUT', searchTextUrl(trashed), {
+            text: 'nope',
+          });
+          assert.equal(trashedSet.status, 404);
+          assert.equal(errCodeOf(trashedSet.json), 'page_not_found');
+
+          const badType = await requestJson(baseUrl, tokA, 'PUT', searchTextUrl(pub), { text: 5 });
+          assert.equal(badType.status, 400);
+          assert.equal(errCodeOf(badType.json), 'invalid_body');
+          const tooLong = await requestJson(baseUrl, tokA, 'PUT', searchTextUrl(pub), {
+            text: 'x'.repeat(100_001),
+          });
+          assert.equal(tooLong.status, 400);
+          assert.equal(errCodeOf(tooLong.json), 'invalid_body');
+          const wrongMethod = await requestJson(baseUrl, tokA, 'GET', searchTextUrl(pub));
+          assert.equal(wrongMethod.status, 405);
+          assert.equal(wrongMethod.headers.get('allow'), 'PUT');
+
+          assert.equal(
+            (await requestJson(baseUrl, tokA, 'PUT', searchTextUrl(pub), { text: '' })).status,
+            204,
+          );
+          const cleared = await requestJson(baseUrl, tokA, 'GET', `${searchBase}?q=zebraunicorn`);
+          assert.deepEqual((cleared.json as { pages: unknown[] }).pages, []);
+
+          const dbRow = randomUUID();
+          await adminPool!.query(
+            "INSERT INTO pages (workspace_id, id, title, parent_id, kind) VALUES ($1, $2, 'ContentRowCompanion', NULL, 'database_row')",
+            [ws, dbRow],
+          );
+          const rowSet = await requestJson(baseUrl, tokA, 'PUT', searchTextUrl(dbRow), {
+            text: 'RowOnlyZebra',
+          });
+          assert.equal(rowSet.status, 204);
+          const rowSearch = await requestJson(baseUrl, tokA, 'GET', `${searchBase}?q=RowOnlyZebra`);
+          assert.equal(rowSearch.status, 200);
+          assert.deepEqual((rowSearch.json as { pages: unknown[] }).pages, []);
+
+          const list = await requestJson(baseUrl, tokA, 'GET', pagesBase);
+          assert.equal(list.status, 200);
+          for (const p of list.json as PageShape[]) assertPageShape(p);
+        },
+      );
+
+      await t.test(
+        'search keeps JS toLowerCase parity for tricky Unicode and SQL lower() prefilter is unsafe',
+        async () => {
+          const subject = `unicode-search-${randomUUID()}`;
+          const user = resolveStubUserId(subject);
+          await insertUser(adminPool!, user, `stub:${subject}`, 'Unicode Search');
+          const ws = randomUUID();
+          await seedWorkspace(
+            adminPool!,
+            ws,
+            'Unicode Search IT WS',
+            `unicode-search-${ws.slice(0, 8)}`,
+            [user],
+          );
+          const tok = tokenFor(subject);
+          const pagesBase = `/v1/workspaces/${ws}/pages`;
+          const searchBase = `/v1/workspaces/${ws}/search`;
+          const create = async (title: string): Promise<string> => {
+            const res = await requestJson(baseUrl, tok, 'POST', pagesBase, { title });
+            assert.equal(res.status, 201);
+            return assertPageShape(res.json).id;
+          };
+          const titles = [
+            '100% Roadmap',
+            'under_score',
+            '\u0130stanbul',
+            'Stra\u00dfe',
+            'STRASSE',
+            'Smile \u{1F600} Emoji',
+            '\u039f\u03a3',
+          ];
+          for (const title of titles) await create(title);
+          const contentOnly = await create('TrickyBody');
+          const contentText =
+            '100% under_score \u0130stanbul Stra\u00dfe STRASSE \u{1F600} \u039f\u03a3';
+          const setContent = await requestJson(
+            baseUrl,
+            tok,
+            'PUT',
+            `${pagesBase}/${contentOnly}/search-text`,
+            { text: contentText },
+          );
+          assert.equal(setContent.status, 204);
+
+          const rows = (
+            await adminPool!.query<{ id: string; title: string; search_text: string }>(
+              "SELECT id, title, search_text FROM pages WHERE workspace_id = $1 AND kind = 'page' AND trash_root_id IS NULL ORDER BY created_at ASC, id ASC",
+              [ws],
+            )
+          ).rows;
+          const jsMatches = (needle: string): string[] =>
+            rows
+              .filter(
+                (row) =>
+                  row.title.toLowerCase().includes(needle) ||
+                  row.search_text.toLowerCase().includes(needle),
+              )
+              .map((row) => row.id);
+          const sqlPrefilterMatches = async (needle: string): Promise<Set<string>> => {
+            const result = await adminPool!.query<{ id: string }>(
+              "SELECT id FROM pages WHERE workspace_id = $1 AND kind = 'page' AND trash_root_id IS NULL AND (strpos(lower(title), $2) > 0 OR strpos(lower(search_text), $2) > 0)",
+              [ws, needle],
+            );
+            return new Set(result.rows.map((row) => row.id));
+          };
+
+          const queries = [
+            '%',
+            '_',
+            '100%',
+            'under_score',
+            'istanbul',
+            '\u0130',
+            '\u0130STANBUL',
+            '\u0130stanbul',
+            '\u00df',
+            '\u1e9e',
+            'SS',
+            'strasse',
+            'STRASSE',
+            '\u{1F600}',
+            'emoji',
+            '\u039f\u03a3',
+            '\u039f\u03a3'.toLowerCase(),
+            'nothing-matches',
+          ];
+          let sqlDroppedJsMatch = false;
+          for (const query of queries) {
+            const needle = query.trim().toLowerCase();
+            const expected = jsMatches(needle);
+            const response = await requestJson(
+              baseUrl,
+              tok,
+              'GET',
+              `${searchBase}?q=${encodeURIComponent(query)}`,
+            );
+            assert.equal(response.status, 200);
+            const actual = (response.json as { pages: { id: string }[] }).pages.map((p) => p.id);
+            assert.deepEqual(actual, expected, `query ${JSON.stringify(query)}`);
+            const sqlIds = await sqlPrefilterMatches(needle);
+            if (expected.some((id) => !sqlIds.has(id))) sqlDroppedJsMatch = true;
+          }
+          assert.equal(
+            sqlDroppedJsMatch,
+            true,
+            'SQL lower() prefilter drops rows JS toLowerCase() keeps; do not use it as a prefilter',
+          );
+          const dotted = '\u0130'.toLowerCase();
+          const dottedExpected = jsMatches(dotted);
+          assert.ok(dottedExpected.length > 0);
+          const dottedSql = await sqlPrefilterMatches(dotted);
+          assert.ok(dottedExpected.some((id) => !dottedSql.has(id)));
+          const finalSigma = '\u039f\u03a3'.toLowerCase();
+          const sigmaExpected = jsMatches(finalSigma);
+          assert.ok(sigmaExpected.length > 0);
+          const sigmaSql = await sqlPrefilterMatches(finalSigma);
+          assert.ok(sigmaExpected.some((id) => !sigmaSql.has(id)));
+        },
+      );
+
+      await t.test(
         'runtime left schema v0 ledger and object set untouched with no API DDL artifacts',
         async () => {
           await assertExactSchemaV0Objects();
@@ -1737,7 +2065,7 @@ test('page breadcrumbs ACL and ordering over Postgres RLS', { timeout: 120_000 }
     await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     createdDb = true;
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005']);
+    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006']);
 
     srvDone = runServer({
       env: {
@@ -2036,7 +2364,14 @@ test('workspace detail and rename over Postgres RLS', { timeout: 120_000 }, asyn
   try {
     await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     createdDb = true;
-    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002', '0003', '0004', '0005']);
+    assert.deepEqual(await applyMigrations(adminPool), [
+      '0001',
+      '0002',
+      '0003',
+      '0004',
+      '0005',
+      '0006',
+    ]);
 
     srvDone = runServer({
       env: {
@@ -2183,7 +2518,14 @@ test('workspace members over Postgres RLS', { timeout: 120_000 }, async () => {
   try {
     await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     createdDb = true;
-    assert.deepEqual(await applyMigrations(adminPool), ['0001', '0002', '0003', '0004', '0005']);
+    assert.deepEqual(await applyMigrations(adminPool), [
+      '0001',
+      '0002',
+      '0003',
+      '0004',
+      '0005',
+      '0006',
+    ]);
 
     srvDone = runServer({
       env: {
@@ -2508,7 +2850,14 @@ test(
       app = new Pool({ connectionString: appUrl, max: 10 });
       admin.on('error', (err: Error) => poolErrors.push(err));
       app.on('error', (err: Error) => poolErrors.push(err));
-      assert.deepEqual(await applyMigrations(admin), ['0001', '0002', '0003', '0004', '0005']);
+      assert.deepEqual(await applyMigrations(admin), [
+        '0001',
+        '0002',
+        '0003',
+        '0004',
+        '0005',
+        '0006',
+      ]);
 
       srvDone = runServer({
         env: {

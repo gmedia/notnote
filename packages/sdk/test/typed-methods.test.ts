@@ -532,6 +532,20 @@ const METHODS: readonly MethodCase[] = [
       client.pages.emptyTrash({ ...options, workspaceId: ids.workspaceId }),
   },
   {
+    name: 'pages.setSearchText',
+    verb: 'PUT',
+    path: `/v1/workspaces/${WORKSPACE_ID}/pages/${PAGE_ID}/search-text`,
+    body: { text: 'page body text' },
+    status: 204,
+    wrong: [null, { ok: true }],
+    ids: ['workspaceId', 'pageId'],
+    call: (client, ids, options) =>
+      client.pages.setSearchText(ids.pageId, 'page body text', {
+        ...options,
+        workspaceId: ids.workspaceId,
+      }),
+  },
+  {
     name: 'favorites.list',
     verb: 'GET',
     path: `/v1/workspaces/${WORKSPACE_ID}/favorites`,
@@ -577,7 +591,14 @@ const METHODS: readonly MethodCase[] = [
     path: `/v1/workspaces/${WORKSPACE_ID}/search?q=a%26b%2F..+%23`,
     status: 200,
     answer: { pages: [PAGE] },
-    wrong: [null, [PAGE], {}, ...WRONG_PAGES.map((item) => ({ pages: [item] }))],
+    wrong: [
+      null,
+      [PAGE],
+      {},
+      ...WRONG_PAGES.map((item) => ({ pages: [item] })),
+      { pages: [{ ...PAGE, snippet: 1 }] },
+      { pages: [{ ...PAGE, snippet: null }] },
+    ],
     ids: ['workspaceId'],
     call: (client, ids, options) => client.search(ids.workspaceId, 'a&b/.. #', options),
   },
@@ -1232,6 +1253,15 @@ describe('details of typed methods', () => {
     const client = clientWith(answering(() => Response.json({ pages: [page], total: 1 })));
 
     await expect(client.search(WORKSPACE_ID, 'plan')).resolves.toEqual({ pages: [page], total: 1 });
+  });
+
+  it('keeps the snippet of a content search result and accepts its absence', async () => {
+    const snippetPage = { ...PAGE, snippet: '…page body text…' };
+    const client = clientWith(answering(() => Response.json({ pages: [snippetPage, ROOT_ROW] })));
+
+    await expect(client.search(WORKSPACE_ID, 'body')).resolves.toEqual({
+      pages: [snippetPage, ROOT_ROW],
+    });
   });
 
   it('sends null to move a page to the root', async () => {

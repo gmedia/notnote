@@ -101,7 +101,8 @@ import type {
   ValidatedRowValues,
   ValidatedViewRowsQuery,
 } from './database-rows.js';
-import { requireManagerKept } from './page-grants.js';
+import { assertPageUpdateAccess, requireManagerKept } from './page-grants.js';
+import { assertValidSearchText } from './page-search.js';
 import { isUuid } from './repository.js';
 import {
   ROLLUP_IN_USE_MESSAGE,
@@ -123,7 +124,12 @@ type Rec = { id: string; workspaceId: string };
 type DbRec = Rec & { title: string };
 type DsRec = Rec & { databaseId: string; title: string };
 type PropRec = DatabasePropertyDto & { workspaceId: string; dataSourceId: string };
-type PageRec = Rec & { title: string; parentId: string | null; kind: 'database_row' };
+type PageRec = Rec & {
+  title: string;
+  parentId: string | null;
+  kind: 'database_row';
+  searchText: string;
+};
 type RowRec = Rec & {
   dataSourceId: string;
   pageId: string;
@@ -514,6 +520,7 @@ export function createInMemoryDatabaseRowsStore(
       title: pageTitle,
       parentId: null,
       kind: 'database_row',
+      searchText: '',
     };
     pages.set(key(ws, pageId), page);
     const time = now();
@@ -553,6 +560,7 @@ export function createInMemoryDatabaseRowsStore(
           title: vi.pageTitle,
           parentId: null,
           kind: 'database_row',
+          searchText: '',
         },
         row: {
           id,
@@ -733,6 +741,7 @@ export function createInMemoryDatabaseRowsStore(
             title: item.pageTitle,
             parentId: null,
             kind: 'database_row',
+            searchText: '',
           },
           row: {
             id: rowId,
@@ -843,6 +852,7 @@ export function createInMemoryDatabaseRowsStore(
             title: item.copy.pageTitle,
             parentId: null,
             kind: 'database_row',
+            searchText: '',
           },
           row: {
             id: rowId,
@@ -1035,6 +1045,21 @@ export function createInMemoryDatabaseRowsStore(
       const dsRec = dataSources.get(key(ws, row.dataSourceId));
       if (dsRec === undefined) throw new NotNoteError('page_not_found', 'Page not found');
       return levelOf(userId, ws, dsRec.databaseId);
+    },
+
+    async setPageSearchText(userId, wsId, pageId, text) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const pid = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      assertValidSearchText(text);
+      await requireMembership(userId, ws);
+      const page = pages.get(key(ws, pid));
+      if (page === undefined) throw new NotNoteError('page_not_found', 'Page not found');
+      const row = [...rows.values()].find((r) => r.workspaceId === ws && r.pageId === pid);
+      if (row === undefined) throw new NotNoteError('page_not_found', 'Page not found');
+      const dsRec = dataSources.get(key(ws, row.dataSourceId));
+      if (dsRec === undefined) throw new NotNoteError('page_not_found', 'Page not found');
+      assertPageUpdateAccess(levelOf(userId, ws, dsRec.databaseId), 'append');
+      pages.set(key(ws, pid), { ...page, searchText: text });
     },
 
     async getDatabase(userId, wsId, databaseId) {

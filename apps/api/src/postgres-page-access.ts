@@ -37,6 +37,8 @@ export const WORKSPACE_USER_GRANTS_SQL =
 // Pages and grants must come from one statement and so from one snapshot. Deleting a page also deletes
 // its grants, so two statements could read the page and then no longer find the grant that hides it.
 export const PAGES_WITH_LEVELS_SQL = `WITH levels AS (${WORKSPACE_USER_GRANTS_SQL}) SELECT p.id, p.title, p.parent_id, p.kind, p.icon, p.cover, l.level FROM pages p LEFT JOIN levels l ON l.page_id = p.id WHERE p.workspace_id = $1 AND ${livePageSql('p')} ORDER BY p.created_at ASC, p.id ASC`;
+export const SEARCH_ALL_PAGES_SQL = `SELECT id, title, parent_id, kind, icon, cover, search_text FROM pages WHERE workspace_id = $1 AND ${livePageSql('pages')} ORDER BY created_at ASC, id ASC`;
+export const SEARCH_PAGES_WITH_LEVELS_SQL = `WITH levels AS (${WORKSPACE_USER_GRANTS_SQL}) SELECT p.id, p.title, p.parent_id, p.kind, p.icon, p.cover, p.search_text, l.level FROM pages p LEFT JOIN levels l ON l.page_id = p.id WHERE p.workspace_id = $1 AND ${livePageSql('p')} ORDER BY p.created_at ASC, p.id ASC`;
 
 export type PageRow = {
   id: string;
@@ -47,6 +49,8 @@ export type PageRow = {
   cover: string | null;
 };
 
+export type SearchPageRow = PageRow & { search_text: string };
+
 export type ChainGrantRow = {
   page_id: string;
   depth: number | string;
@@ -54,6 +58,7 @@ export type ChainGrantRow = {
   database_level?: string | null;
 };
 type LeveledPageRow = PageRow & { level: string | null };
+type LeveledSearchPageRow = SearchPageRow & { level: string | null };
 
 export function parseGrantLevel(value: string): AccessLevel {
   if (!isAccessLevel(value)) throw new Error('Unexpected grant level in database row');
@@ -152,7 +157,7 @@ export async function hasMembership(
 export function shouldEnforcePageGrants(_client: PoolClient, explicit?: boolean): boolean {
   return explicit !== false;
 }
-function visibleRows(rows: readonly LeveledPageRow[], userId: string): readonly PageRow[] {
+function visibleRows<T extends LeveledPageRow>(rows: readonly T[], userId: string): readonly T[] {
   const grants = new Map<string, Map<string, AccessLevel>>();
   for (const { id, level } of rows)
     if (level !== null) grants.set(id.toLowerCase(), new Map([[userId, parseGrantLevel(level)]]));
@@ -169,5 +174,16 @@ export async function loadVisiblePages(
   if (!shouldEnforcePageGrants(client, enforcePageGrants))
     return (await client.query<PageRow>(ALL_PAGES_SQL, [ws])).rows;
   const pages = await client.query<LeveledPageRow>(PAGES_WITH_LEVELS_SQL, [ws, uid]);
+  return visibleRows(pages.rows, uid);
+}
+/** The pages a member may see in lists, with their stored search text. */
+export async function loadVisibleSearchPages(
+  client: PoolClient,
+  [ws, uid]: readonly [ws: string, uid: string],
+  enforcePageGrants?: boolean,
+): Promise<readonly SearchPageRow[]> {
+  if (!shouldEnforcePageGrants(client, enforcePageGrants))
+    return (await client.query<SearchPageRow>(SEARCH_ALL_PAGES_SQL, [ws])).rows;
+  const pages = await client.query<LeveledSearchPageRow>(SEARCH_PAGES_WITH_LEVELS_SQL, [ws, uid]);
   return visibleRows(pages.rows, uid);
 }
