@@ -6,6 +6,8 @@ import type { ShellStore } from '../shell-store.js';
 import { titleDraftKey } from '../title-drafts.js';
 import { PageAppearanceControls } from './page-appearance.js';
 import type { CommentSurface } from './editor/comment-surface.js';
+import { useEditorChanges } from './editor/use-editor.js';
+import { MarkdownImportPrompt } from './markdown-import-prompt.js';
 import { PageContentEditor } from './page-content-editor.js';
 import { PageTitle } from './page-title.js';
 
@@ -28,6 +30,7 @@ export interface PageViewProps {
   readonly headSlotRef: ((element: HTMLDivElement | null) => void) | null;
   readonly isTitleLocked: boolean;
   readonly comments: CommentSurface | undefined;
+  readonly onImportMarkdown?: () => void;
 }
 
 /** The toolbar shows icons; the name appears as a tooltip when the pointer reaches a button. */
@@ -42,16 +45,24 @@ export function PageView(props: PageViewProps): ReactElement {
   const { store, workspaceId, pageId, subject, onEditorChange } = props;
   const sectionRef = useRef<HTMLElement>(null);
   const editorRef = useRef<Editor | null>(null);
+  const [currentEditor, setCurrentEditor] = useState<Editor | null>(null);
   const contentKey = `${workspaceId}:${pageId}:${subject}`;
   const [readOnlyKey, setReadOnlyKey] = useState<string | null>(null);
+  useEditorChanges(currentEditor);
 
   // The next visit of the page asks the server again.
   useEffect(() => () => setReadOnlyKey(null), [contentKey]);
 
   const keepEditor = useRef((editor: Editor | null): void => {
     editorRef.current = editor;
+    setCurrentEditor(editor);
     onEditorChange(editor);
   }).current;
+  const isEmptyPage =
+    currentEditor !== null &&
+    !currentEditor.isDestroyed &&
+    currentEditor.isEditable &&
+    currentEditor.isEmpty;
 
   const focusTitle = (): void => {
     const field = sectionRef.current?.querySelector<HTMLTextAreaElement>('.nn-title textarea');
@@ -99,6 +110,9 @@ export function PageView(props: PageViewProps): ReactElement {
                 />
               )}
             </div>
+            {isEmptyPage && props.onImportMarkdown !== undefined ? (
+              <MarkdownImportPrompt variant="empty-page" onOpen={props.onImportMarkdown} />
+            ) : null}
             <div className="nn-editor-frame" onPointerOver={nameOnHover}>
               <PageContentEditor
                 key={contentKey}
