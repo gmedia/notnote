@@ -6,6 +6,7 @@ import { FORMULA_CSS } from './styles/formula-styles.js';
 import { GRID_CSS } from './styles/grid-styles.js';
 import { MARKDOWN_IMPORT_CSS } from './styles/markdown-import-styles.js';
 import { OPTION_CSS } from './styles/option-styles.js';
+import { OUTLINE_CSS } from './styles/outline-styles.js';
 import { OVERLAY_CSS } from './styles/overlay-styles.js';
 import { PAGE_CSS } from './styles/page-styles.js';
 import { ROW_CSS } from './styles/row-styles.js';
@@ -27,4 +28,5 @@ export const SHELL_CSS =
   OPTION_CSS +
   ROW_CSS +
   VIEW_TABS_CSS +
-  MARKDOWN_IMPORT_CSS;
+  MARKDOWN_IMPORT_CSS +
+  OUTLINE_CSS;

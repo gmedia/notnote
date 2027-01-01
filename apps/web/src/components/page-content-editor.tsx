@@ -46,6 +46,7 @@ import { PageContentStatus, ReadOnlyNotice } from './page-content-status.js';
 import type { ContentStatus, ReadOnlyState } from './page-content-status.js';
 import { registerContentFlush } from '../content-flush.js';
 import type { PageExportSource } from '../page-export.js';
+import { rememberEditorScope } from '../editor-scope.js';
 
 type Props = {
   readonly workspaceId: string;
@@ -345,6 +346,7 @@ export function PageContentEditor({
           onExitStart: () => onExitStartRef.current?.(),
         });
         const instance = editor;
+        rememberEditorScope(instance, `${workspaceId}:${pageId}:${subject}`);
         instance.on('beforeTransaction', ({ transaction }) => {
           editorOnlyChange = !transaction.docChanged || isChangeOrigin(transaction);
         });
