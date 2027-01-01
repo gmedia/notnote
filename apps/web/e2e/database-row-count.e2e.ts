@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page, Route } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { deleteColumn, moveColumn, renameColumn } from './column-menu.ts';
 import { addRow, cellIn, editCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import { chooseWorkspace, openDatabases, switchStubUser } from './shell-helpers.ts';
@@ -170,18 +171,14 @@ test('counts again after a row or a column was changed', async ({ page }) => {
   await panel.getByTestId('add-existing-column-submit').click();
   await expect(panel.getByRole('columnheader', { name: 'Notes', exact: true })).toBeVisible();
   await expect.poll(() => counts.length).toBe(6);
-  await button('Move column Notes left').click();
+  await moveColumn(page, 'Notes', 'left');
   await expect.poll(() => counts.length).toBe(7);
 
-  await control('Column to change').selectOption('Score');
-  await control('New column name').fill('Points');
-  await button('Rename column').click();
+  await renameColumn(page, 'Score', 'Points');
   await expect.poll(() => counts.length).toBe(8);
   expect(counts.at(-1)).toEqual(filterBy('Points'));
 
-  await control('Column to change').selectOption('Points');
-  await button('Delete column').click();
-  await button('Confirm delete column').click();
+  await deleteColumn(page, 'Points');
   await expect(total).toHaveText('Showing 200 of 205 rows');
   expect(counts).toHaveLength(9);
   expect(counts.at(-1)).toEqual([]);

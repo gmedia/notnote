@@ -2,6 +2,7 @@ import { formatRequestError } from './api.js';
 import type { CellDraft } from './cell-value.js';
 import type { ColumnChange } from './column-edit.js';
 import type { DatabaseRowDto, RowValues } from './database-client.js';
+import type { OptionChange } from './property-config.js';
 
 export interface CellChange {
   readonly dataSourceId: string;
@@ -182,6 +183,46 @@ export class CellSaves {
       }
       this.publish();
     };
+  }
+
+  /** Follows renamed or removed options in the values that were saved after the rows loaded. */
+  changeOptions(dataSourceId: string, change: OptionChange): void {
+    if (change.renames.length === 0 && change.removed.length === 0) return;
+    const renames = new Map(change.renames.map((rename) => [rename.from, rename.to] as const));
+    const removed = new Set(change.removed);
+    const transform = (value: unknown): unknown => {
+      if (typeof value === 'string') {
+        if (removed.has(value)) return null;
+        return renames.get(value) ?? value;
+      }
+      if (!Array.isArray(value)) return value;
+      let changed = false;
+      const next: unknown[] = [];
+      for (const item of value) {
+        if (typeof item !== 'string') {
+          next.push(item);
+          continue;
+        }
+        if (removed.has(item)) {
+          changed = true;
+          continue;
+        }
+        const renamed = renames.get(item) ?? item;
+        if (renamed !== item) changed = true;
+        next.push(renamed);
+      }
+      return changed ? next : value;
+    };
+    for (const [key, cell] of [...this.cells]) {
+      if (cell.dataSourceId !== dataSourceId || cell.column !== change.propertyName) continue;
+      const saved =
+        cell.saved === null ? null : { ...cell.saved, value: transform(cell.saved.value) };
+      const waiting =
+        cell.waiting === null ? null : { ...cell.waiting, value: transform(cell.waiting.value) };
+      if (saved === cell.saved && waiting === cell.waiting) continue;
+      this.put(key, { ...cell, saved, waiting });
+    }
+    this.publish();
   }
 
   /** Follows a renamed or deleted column. No request may be running. */

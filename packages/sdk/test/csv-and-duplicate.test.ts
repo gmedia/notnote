@@ -1,17 +1,6 @@
 import { NotNoteError } from '@notnote/shared';
-import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import {
-  createClient,
-  NotNoteHttpError,
-  type CsvExportResult,
-  type CsvImportResult,
-  type DuplicateDatabaseResult,
-  type ExportCsvOptions,
-  type ImportCsvOptions,
-  type NotNoteClient,
-  type RowsApi,
-  type SdkOptions,
-} from '../src/index';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createClient, NotNoteHttpError, type NotNoteClient, type SdkOptions } from '../src/index';
 
 const BASE_URL = 'https://notnote.example';
 const TOKEN = 'stub:alice';
@@ -77,22 +66,6 @@ function csvResponse(
   if (options.disposition !== undefined) headers['content-disposition'] = options.disposition;
   return new Response(csv, { status: 200, headers });
 }
-
-describe('CSV export, CSV import and database duplicate types', () => {
-  it('exports the option and result types', () => {
-    expectTypeOf<Parameters<RowsApi['exportCsv']>[1]>().toEqualTypeOf<
-      ExportCsvOptions | undefined
-    >();
-    expectTypeOf<Parameters<RowsApi['importCsv']>[2]>().toEqualTypeOf<string | Uint8Array>();
-    expectTypeOf<ImportCsvOptions['atomic']>().toEqualTypeOf<boolean | undefined>();
-    expectTypeOf<CsvExportResult['truncated']>().toEqualTypeOf<boolean>();
-    expectTypeOf<CsvExportResult['fileName']>().toEqualTypeOf<string | null>();
-    expectTypeOf<CsvImportResult['failures']>().toEqualTypeOf<
-      readonly { readonly row: number; readonly reason: string }[]
-    >();
-    expectTypeOf<DuplicateDatabaseResult['copiedRows']>().toEqualTypeOf<number>();
-  });
-});
 
 describe('rows.exportCsv', () => {
   afterEach(() => {

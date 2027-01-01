@@ -50,7 +50,8 @@ export const GridRow = memo(function GridRow({
         disabled={selectionDisabled}
         onToggle={() => onToggle(row.id)}
       />
-      {columns.map(({ name, type }) => {
+      {columns.map((column) => {
+        const { name, type } = column;
         const stop = columnStop(name);
         const isOpen = openColumn === name;
         const hasOpenButton = type === 'title' && !isOpen && onOpen !== null;
@@ -67,7 +68,16 @@ export const GridRow = memo(function GridRow({
             // Otherwise the name of the button would become a part of the name of the cell.
             {...(cellName === null ? {} : { 'aria-label': cellName })}
           >
-            {isOpen ? editor : <CellContent name={name} type={type} value={row.values[name]} />}
+            {isOpen ? (
+              editor
+            ) : (
+              <CellContent
+                name={name}
+                type={type}
+                value={row.values[name]}
+                config={column.config}
+              />
+            )}
             {hasOpenButton ? (
               // The style adds the visible word, so that the text of the cell stays its value.
               <button

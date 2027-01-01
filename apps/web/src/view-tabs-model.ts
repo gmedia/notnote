@@ -1,8 +1,18 @@
 import { planView } from './active-view.js';
 import { changeFilter, changeLines, changeRowsSource } from './column-edit.js';
+import {
+  changeOptionControls,
+  changeOptionLines,
+  changeOptionRowsSource,
+} from './property-config.js';
+import type { OptionChange } from './property-config.js';
 import type { ColumnChange } from './column-edit.js';
 import { renderCellValue } from './database-client.js';
+import { formatCellValue } from './number-format.js';
+import { optionLabelsFor } from './property-config.js';
+import type { OptionLabelView } from './property-config.js';
 import type {
+  DatabasePropertyConfigDto,
   DatabasePropertyDto,
   DatabaseViewConfigDto,
   DatabaseViewDto,
@@ -43,7 +53,11 @@ export interface ViewDraft {
 
 type FilterSorts = Pick<DatabaseViewConfigDto, 'filters' | 'sorts'>;
 
-export type NamedColumn = { name: string; type: string };
+export type NamedColumn = {
+  name: string;
+  type: string;
+  config?: DatabasePropertyConfigDto | undefined;
+};
 
 export const EMPTY_FILTER_CONTROLS: ViewControls = {
   filterProp: '',
@@ -138,7 +152,11 @@ export function visibleColumnsFor<T extends NamedColumn>(
   return columns.filter((c) => c.type === 'title' || !hidden.includes(c.name));
 }
 
-type ListValueItem = { column: string; text: string };
+type ListValueItem = {
+  column: string;
+  text: string;
+  labels?: readonly OptionLabelView[];
+};
 
 /** One line of a list layout: the title and up to three non-empty values of visible columns. */
 export function listItemForRow(
@@ -147,12 +165,14 @@ export function listItemForRow(
   titleName: string | undefined,
 ) {
   const title = titleName === undefined ? '' : renderCellValue(row.values[titleName]);
-  const values = [];
+  const values: ListValueItem[] = [];
   for (const column of visibleColumns) {
     if (column.name === titleName) continue;
-    const text = renderCellValue(row.values[column.name]);
+    const raw = row.values[column.name];
+    const text = formatCellValue(column.type, column.config, raw);
     if (text === '') continue;
-    values.push({ column: column.name, text });
+    const labels = optionLabelsFor(column, raw);
+    values.push({ column: column.name, text, ...(labels.length === 0 ? {} : { labels }) });
     if (values.length === 3) break;
   }
   return { title, values };
@@ -274,6 +294,16 @@ export function changeLayoutColumns(layout: ViewLayout, change: ColumnChange) {
       ? layout.hidden.filter((name) => name !== change.from)
       : layout.hidden.map((name) => (name === change.from ? to : name));
   return packLayout({ ...layout, groupBy, hidden, widths });
+}
+
+/** Follows an option rename in session drafts. */
+export function changeViewDraftOptions(draft: ViewDraft, change: OptionChange): ViewDraft {
+  return {
+    filter: changeOptionControls(draft.filter, change),
+    lines: changeOptionLines(draft.lines, change),
+    source: changeOptionRowsSource(draft.source, change),
+    layout: draft.layout,
+  };
 }
 
 /** Follows a column rename in session drafts. */

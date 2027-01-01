@@ -7,6 +7,8 @@ import type {
   DatabaseViewDto,
 } from './database-client.js';
 import type { ColumnChange } from './column-edit.js';
+import { changeOptionViews } from './property-config.js';
+import type { OptionChange } from './property-config.js';
 import { changeViews } from './column-edit.js';
 import { moveColumnName } from './column-order.js';
 import type { ColumnMoveDirection } from './column-order.js';
@@ -21,6 +23,7 @@ import {
   PLAIN_TAB_ID,
   changeLayoutColumns,
   changeViewDraft,
+  changeViewDraftOptions,
   clampColumnWidth,
   cleanLayoutForColumns,
   currentFiltersSorts,
@@ -59,6 +62,7 @@ interface UseViewTabsArgs {
   viewOptions: ViewControlOptions;
   locked: boolean;
   columnChange: ColumnChange | null;
+  optionChange?: OptionChange | null;
   controls: ViewControls;
   lines: ViewLines;
   linesConfig: DatabaseViewConfigDto | null;
@@ -288,6 +292,17 @@ export function useViewTabs(args: UseViewTabsArgs) {
       draftsRef.current = nextDrafts;
       setLayout((prev) => changeLayoutColumns(prev, change));
     }
+    const optionChange = args.optionChange ?? null;
+    if (optionChange !== null) {
+      setViewsState((prev) =>
+        prev.scope === scope ? { scope, items: changeOptionViews(prev.items, optionChange) } : prev,
+      );
+      const nextDrafts = new Map<string, ViewDraft>();
+      for (const [key, draft] of draftsRef.current) {
+        nextDrafts.set(key, changeViewDraftOptions(draft, optionChange));
+      }
+      draftsRef.current = nextDrafts;
+    }
     const columnChange = args.columnChange;
     const current = () => !cancelled && isScopeNow(scope) && seq === listSeqRef.current;
     const load = async () => {
@@ -318,7 +333,7 @@ export function useViewTabs(args: UseViewTabsArgs) {
     return () => {
       cancelled = true;
     };
-  }, [client, dataSourceId, scopeKey, args.columnChange]);
+  }, [client, dataSourceId, scopeKey, args.columnChange, args.optionChange]);
 
   const runAction = async <T>(
     request: () => Promise<T>,

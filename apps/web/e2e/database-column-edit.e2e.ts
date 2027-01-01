@@ -2,6 +2,15 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import {
+  chooseColumnMenuItem,
+  columnMenuButton,
+  deleteColumn,
+  openColumnMenu,
+  openRenameDialog,
+  renameColumn,
+  renameDialog,
+} from './column-menu.ts';
 import { addRow, cellIn, editCell, leaveRow, openCell } from './database-cells.ts';
 import { apiOrigin, pgAdminUrl } from './stack-config.ts';
 import {
@@ -86,7 +95,6 @@ async function openTasks(page: Page, rowCount = 3) {
   const dsPath = `/v1/workspaces/${wsId}/data-sources/${dsId}`;
   const panel = page.locator('section[aria-label="Databases"]');
   const table = panel.locator('table[aria-label="Database rows"]');
-  const form = panel.getByRole('form', { name: 'Change column', exact: true });
   const button = (name: string) => panel.getByRole('button', { name, exact: true });
   const control = (name: string) => panel.getByLabel(name, { exact: true });
   const ui = {
@@ -94,30 +102,24 @@ async function openTasks(page: Page, rowCount = 3) {
     dsId,
     dsPath,
     panel,
-    form,
     button,
     control,
     database: panel.locator('#database-select'),
     count: panel.getByTestId('db-rows-count'),
     alert: panel.getByTestId('change-column-error'),
-    confirm: panel.getByRole('region', { name: 'Confirm delete column', exact: true }),
     cells: (column: string) => table.locator(`tbody td[data-column="${column}"]`),
-    column: control('Column to change'),
-    newName: control('New column name'),
-    rename: async (from: string, to: string): Promise<void> => {
-      await ui.column.selectOption(from);
-      await ui.newName.fill(to);
-      await button('Rename column').click();
-    },
+    rename: (from: string, to: string): Promise<void> => renameColumn(page, from, to),
     expectColumns: async (names: readonly string[]): Promise<void> => {
       await expect(table.locator('thead th > span')).toHaveText([...names]);
-      await expect(ui.column.locator('option')).toHaveText(['Select a column', ...names]);
       for (const select of ['Filter property', 'Sort property']) {
         await expect(control(select).locator('option')).toHaveText([/^No /, ...names]);
       }
-      const cells = table.locator('tbody tr').first().locator('td[data-cell]');
-      const columns = await cells.evaluateAll((all) => all.map((td) => td.dataset['column']));
-      expect(columns).toEqual([...names]);
+      await expect
+        .poll(async () => {
+          const cells = table.locator('tbody tr').first().locator('td[data-cell]');
+          return cells.evaluateAll((all) => all.map((td) => td.dataset['column']));
+        })
+        .toEqual([...names]);
     },
     addView: (name: string, config: unknown) => seedPost(`${dsPath}/views`, { name, config }),
     reopen: async (): Promise<void> => {
@@ -184,11 +186,12 @@ test('renames a column with an active filter, drafts and a saved view, then relo
   page.on('request', (request) => {
     if (new URL(request.url()).pathname.endsWith('/rows')) rowRequests.push(request.method());
   });
-  await ui.rename('Notes', '  Remarks ');
+  const rename = await openRenameDialog(page, 'Notes');
+  await rename.getByLabel('New column name', { exact: true }).fill('  Remarks ');
+  await rename.getByRole('button', { name: 'Rename column', exact: true }).click();
   await expect.poll(() => gates.length).toBe(1);
+  await expect(rename.getByRole('button', { name: 'Rename column', exact: true })).toBeDisabled();
   for (const name of [
-    'Rename column',
-    'Delete column',
     'Apply filter and sort',
     'New',
     'Add view',
@@ -200,11 +203,9 @@ test('renames a column with an active filter, drafts and a saved view, then relo
   }
   gates.pop()?.();
 
+  await expect(rename).toHaveCount(0);
   await ui.expectColumns(['Name', 'Remarks', 'Score', 'a/b %']);
-  await expect(button('Rename column')).toBeEnabled();
   await expect(ui.alert).toHaveCount(0);
-  await expect(ui.column).toHaveValue('Remarks');
-  await expect(ui.newName).toHaveValue('');
   await expect(ui.count).toHaveText('205');
   expect(rowRequests).toEqual([]);
   expect(await ui.cells('Name').allTextContents()).toEqual(titles);
@@ -273,31 +274,39 @@ test('rejects an empty or unchanged name without a request and reports a name co
 }) => {
   const ui = await openTasks(page);
   const sent = recordChanges(page);
-  await expect(ui.button('Rename column')).toBeDisabled();
-  await ui.rename('Notes', '   ');
+  const dialog = await openRenameDialog(page, 'Notes');
+  const input = dialog.getByLabel('New column name', { exact: true });
+  const submit = dialog.getByRole('button', { name: 'Rename column', exact: true });
+  await input.fill('   ');
+  await submit.click();
   await expect(ui.alert).toHaveAttribute('role', 'alert');
   await expect(ui.alert).toHaveText('New column name must not be empty');
-  await ui.rename('Notes', ' Notes ');
+  await input.fill(' Notes ');
+  await submit.click();
   await expect(ui.alert).toHaveText('New column name must be different from the current name');
   expect(sent).toEqual([]);
 
-  await ui.rename('Notes', 'Score');
+  await input.fill('Score');
+  await submit.click();
   await expect(ui.alert).toHaveText(
     'Column not renamed: Property name already exists in data source',
   );
   expect(sent).toEqual(['PATCH Notes']);
-  await expect(ui.newName).toHaveValue('Score');
+  await expect(input).toHaveValue('Score');
   await ui.expectColumns(['Name', 'Notes', 'Score', 'a/b %']);
   await expect(ui.cells('Notes').first()).toContainText('note');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
 });
 
 test('deletes a column only after the confirmation and resets its filter', async ({ page }) => {
   const ui = await openTasks(page);
   const { control, button } = ui;
   const sent = recordChanges(page);
-  await ui.column.selectOption('Name');
-  await expect(button('Rename column')).toBeEnabled();
-  await expect(button('Delete column')).toBeDisabled();
+  const nameMenu = await openColumnMenu(page, 'Name');
+  await expect(nameMenu.getByRole('menuitem', { name: 'Rename', exact: true })).toBeEnabled();
+  await expect(nameMenu.getByRole('menuitem', { name: 'Delete', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
   await control('Filter property').selectOption('Notes');
   await control('Filter value').fill('note 1');
   await control('Sort property').selectOption('Score');
@@ -305,30 +314,29 @@ test('deletes a column only after the confirmation and resets its filter', async
   await button('Apply filter and sort').click();
   await expect(ui.count).toHaveText('1');
 
-  await ui.column.selectOption('Notes');
-  await button('Delete column').click();
-  await expect(ui.confirm).toContainText(
+  await chooseColumnMenuItem(page, 'Notes', 'Delete');
+  const confirm = page.getByRole('alertdialog', { name: 'Delete column', exact: true });
+  await expect(confirm).toContainText(
     'The values of this column are lost for all rows and cannot be restored.',
   );
-  await ui.confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await expect(ui.confirm).toHaveCount(0);
-  await button('Delete column').click();
-  await ui.column.selectOption('Score');
-  await expect(ui.confirm).toHaveCount(0);
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+  const scoreMenu = await openColumnMenu(page, 'Score');
+  await scoreMenu.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+  await expect(confirm).toHaveCount(1);
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(confirm).toHaveCount(0);
   expect(sent).toEqual([]);
   await ui.expectColumns(['Name', 'Notes', 'Score', 'a/b %']);
   await expect(ui.count).toHaveText('1');
 
-  await ui.column.selectOption('Notes');
-  await button('Delete column').click();
-  await button('Confirm delete column').click();
+  await deleteColumn(page, 'Notes');
   await ui.expectColumns(['Name', 'Score', 'a/b %']);
   await expect(ui.count).toHaveText('3');
   await expect(ui.cells('Score')).toHaveText(['2', '1', '0']);
   expect(sent).toEqual(['DELETE Notes']);
-  await expect(ui.confirm).toHaveCount(0);
+  await expect(confirm).toHaveCount(0);
   await expect(ui.alert).toHaveCount(0);
-  await expect(ui.column).toHaveValue('');
   await expect(control('Filter property')).toHaveValue('');
   await expect(control('Filter value')).toHaveValue('');
   await expect(control('Sort property')).toHaveValue('Score');
@@ -342,13 +350,15 @@ test('deletes a column only after the confirmation and resets its filter', async
 test('explains that a saved view uses the column', async ({ page }) => {
   const ui = await openTasks(page);
   await ui.addView('Sorted', { filters: [], sorts: [{ prop: 'Notes', order: 'asc' }] });
-  await ui.column.selectOption('Notes');
-  await ui.button('Delete column').click();
-  await ui.button('Confirm delete column').click();
+  await chooseColumnMenuItem(page, 'Notes', 'Delete');
+  const confirm = page.getByRole('alertdialog', { name: 'Delete column', exact: true });
+  await confirm.getByRole('button', { name: 'Confirm delete column', exact: true }).click();
   await expect(ui.alert).toHaveAttribute('role', 'alert');
   await expect(ui.alert).toContainText('a saved view filters or sorts by this column');
   await ui.expectColumns(['Name', 'Notes', 'Score', 'a/b %']);
   await expect(ui.cells('Notes').first()).toContainText('note');
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(confirm).toHaveCount(0);
 });
 
 test('renames and deletes a column named a/b %', async ({ page }) => {
@@ -358,12 +368,9 @@ test('renames and deletes a column named a/b %', async ({ page }) => {
   await ui.rename('a/b %', '50% / c?#');
   await ui.expectColumns(['Name', 'Notes', 'Score', '50% / c?#']);
   expect(await ui.cells('50% / c?#').allTextContents()).toEqual(values);
-  await expect(ui.button('Rename column')).toBeEnabled();
   await ui.rename('50% / c?#', 'a/b %');
   await ui.expectColumns(['Name', 'Notes', 'Score', 'a/b %']);
-  await expect(ui.button('Delete column')).toBeEnabled();
-  await ui.button('Delete column').click();
-  await ui.button('Confirm delete column').click();
+  await deleteColumn(page, 'a/b %');
   await ui.expectColumns(['Name', 'Notes', 'Score']);
   expect(sent).toEqual(['PATCH a%2Fb%20%25', 'PATCH 50%25%20%2F%20c%3F%23', 'DELETE a%2Fb%20%25']);
   await ui.reopen();
@@ -377,15 +384,20 @@ test('loads the columns again when another user renamed the column', async ({ pa
   await ui.button('Apply filter and sort').click();
   await expect(ui.count).toHaveText('1');
   await send('PATCH', `${ui.dsPath}/properties/Notes`, 200, { name: 'Theirs' });
-  await ui.rename('Notes', 'Mine');
+  const dialog = await openRenameDialog(page, 'Notes');
+  const input = dialog.getByLabel('New column name', { exact: true });
+  await input.fill('Mine');
+  await dialog.getByRole('button', { name: 'Rename column', exact: true }).click();
   await expect(ui.alert).toContainText('Column not renamed: Property not found');
   await expect(ui.alert).toContainText('The columns were loaded again');
   await ui.expectColumns(['Name', 'Theirs', 'Score', 'a/b %']);
   await expect(ui.count).toHaveText('3');
   await expect(ui.cells('Theirs').first()).toContainText('note');
   await expect(ui.control('Filter property')).toHaveValue('');
-  await expect(ui.newName).toHaveValue('Mine');
+  await expect(input).toHaveValue('Mine');
   await expect(ui.button('Create database')).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
   await ui.rename('Theirs', 'Mine');
   await ui.expectColumns(['Name', 'Mine', 'Score', 'a/b %']);
   await expect(ui.alert).toHaveCount(0);
@@ -410,8 +422,12 @@ test('a late response does not touch another database, workspace or user', async
   });
   const startRename = async (from: string, to: string): Promise<void> => {
     await expect(vt.addViewButton(page)).toBeEnabled();
-    await ui.rename(from, to);
+    const dialog = await openRenameDialog(page, from);
+    await dialog.getByLabel('New column name', { exact: true }).fill(to);
+    await dialog.getByRole('button', { name: 'Rename column', exact: true }).click();
     await expect.poll(() => gates.length).toBe(1);
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
   };
   const finish = async (fail: boolean): Promise<void> => {
     const response = page.waitForResponse((r) => r.url().includes('/properties/'));
@@ -425,7 +441,6 @@ test('a late response does not touch another database, workspace or user', async
     await expect(ui.count).toHaveText('1');
     await expect(ui.control('Edit Score')).toHaveValue('draft');
     await expect(ui.control('Filter property')).toHaveValue('Notes');
-    await expect(ui.newName).toHaveValue('');
   };
   const useOther = async (dsId: string): Promise<void> => {
     await ui.database.selectOption(dsId);
@@ -456,7 +471,7 @@ test('a late response does not touch another database, workspace or user', async
   await ui.database.selectOption(ui.dsId);
   await expect(ui.count).toHaveText('3');
   await expect(ui.button('New')).toBeDisabled();
-  await expect(ui.button('Rename column')).toBeDisabled();
+  await expect(columnMenuButton(page, 'Name')).toBeDisabled();
   await finish(false);
   await ui.expectColumns(['Name', 'Back', 'Score', 'a/b %']);
   await expect(ui.cells('Back').first()).toContainText('note');
@@ -479,6 +494,6 @@ test('a late response does not touch another database, workspace or user', async
   await expect(workspaceOption(page, ui.wsId)).toHaveCount(0);
   await finish(false);
   await expect(ui.alert).toHaveCount(0);
-  await expect(ui.form).toHaveCount(0);
+  await expect(renameDialog(page)).toHaveCount(0);
   await expect(page.getByText('Last', { exact: true })).toHaveCount(0);
 });

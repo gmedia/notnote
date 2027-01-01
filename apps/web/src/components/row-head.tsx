@@ -200,7 +200,12 @@ export function RowHead(props: RowHeadProps): ReactElement {
                     {...(locked ? { 'aria-disabled': true } : {})}
                   >
                     {openCell === null ? (
-                      <CellContent name={name} type={type} value={row.values[name]} />
+                      <CellContent
+                        name={name}
+                        type={type}
+                        value={row.values[name]}
+                        config={column.config}
+                      />
                     ) : (
                       <CellEditor
                         column={column}

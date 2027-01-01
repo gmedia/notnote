@@ -1,17 +1,29 @@
 import type { ReactElement } from 'react';
 import { cellLink } from '../cell-value.js';
 import { renderCellValue } from '../database-client.js';
+import type { DatabasePropertyConfigDto } from '../database-client.js';
+import { formatNumber } from '../number-format.js';
+import { isOptionType, optionLabelsFor } from '../property-config.js';
 import { Icon } from './editor/icons.js';
+import { OptionLabels } from './option-labels.js';
 
 interface CellContentProps {
   readonly name: string;
   readonly type: string;
   readonly value: unknown;
+  readonly config?: DatabasePropertyConfigDto | undefined;
 }
 
 /** A value that is not being edited. Only the icon opens a link, so a click on the cell edits. */
-export function CellContent({ name, type, value }: CellContentProps): ReactElement {
+export function CellContent({ name, type, value, config }: CellContentProps): ReactElement {
   const text = renderCellValue(value);
+  if (isOptionType(type)) {
+    const labels = optionLabelsFor({ type, config }, value);
+    if (labels.length > 0) return <OptionLabels labels={labels} />;
+  }
+  if (type === 'number' && typeof value === 'number' && Number.isFinite(value)) {
+    return <>{formatNumber(value, config?.format)}</>;
+  }
   if (type === 'checkbox') {
     return (
       <span

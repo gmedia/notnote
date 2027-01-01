@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
+import { columnMenuButton } from './column-menu.ts';
 import { cellIn, gridOf, leaveRow, openCell, setCell } from './database-cells.ts';
 import type { CellInput } from './database-cells.ts';
 import {
@@ -251,7 +252,7 @@ test('edits every type of cell with the keyboard only', async ({ page }) => {
   await keyboard.press('Control+Home');
   await expect(ui.grid.getByRole('checkbox', { name: 'Select all loaded rows' })).toBeFocused();
   await keyboard.press('ArrowRight');
-  await expect(ui.button('Move column Name right')).toBeFocused();
+  await expect(columnMenuButton(page, 'Name')).toBeFocused();
   await keyboard.press('Control+End');
   await expectTabStops(ui.grid, 1);
   await keyboard.press('Tab');

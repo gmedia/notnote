@@ -20,7 +20,7 @@ ${GRID} textarea.nn-cell-input { height: auto; min-height: 28px; max-height: 240
 ${GRID} .nn-cell-input[aria-invalid='true'] { border-color: var(--nn-danger); }
 ${GRID} .nn-cell-error { margin: ${spacing[1]} 0 0; padding: 0; background: none; color: var(--nn-danger); font-size: ${fontSizes.xs}; white-space: normal; }
 .nn-cell-labels { display: flex; flex-wrap: wrap; gap: ${spacing[1]}; margin-bottom: ${spacing[1]}; }
-.nn-cell-labels > span { padding: 0 6px; border-radius: ${radii.sm}; background: var(--nn-active); }
+.nn-cell-labels > span { display: inline-block; }
 ${GRID} .nn-cell-menu { width: 240px; max-width: calc(100vw - 16px); max-height: 240px; white-space: normal; }
 .nn-cell-menu .nn-option { overflow-wrap: anywhere; }
 .nn-cell-menu .nn-option:hover, .nn-cell-menu .nn-option[data-highlighted='true'] { background: var(--nn-hover); }

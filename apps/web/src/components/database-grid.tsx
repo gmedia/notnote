@@ -10,12 +10,12 @@ import {
 } from '../cell-grid.js';
 import type { GridStop } from '../cell-grid.js';
 import { columnOptions, hasOptions } from '../cell-value.js';
-import type { ColumnMoveDirection } from '../column-order.js';
 import type { DatabasePropertyDto, DatabaseRowDto } from '../database-client.js';
 import type { RowSelection } from '../bulk-rows.js';
 import type { useCellEdits } from '../use-cell-edits.js';
 import { CellEditor } from './cell-editor.js';
 import { isCellLeft } from './cell-editor-events.js';
+import type { ColumnMenuActions } from './column-menu.js';
 import { ColumnHeads } from './column-heads.js';
 import { GridRow } from './database-grid-row.js';
 import { SelectAllRowsHead } from './row-selection-cells.js';
@@ -36,7 +36,7 @@ export interface DatabaseGridProps {
   readonly onToggleRow: (rowId: string) => void;
   readonly onDeleteRow: (rowId: string) => void;
   readonly onOpenRow: ((rowId: string) => void) | null;
-  readonly onMoveColumn: (name: string, direction: ColumnMoveDirection) => void;
+  readonly columnMenu: ColumnMenuActions;
   hiddenColumns?: readonly string[] | undefined;
   columnWidths?: Readonly<Record<string, number>> | undefined;
   onResizeColumn?: ((name: string, width: number) => void) | undefined;
@@ -82,7 +82,7 @@ export function DatabaseGrid({
   onToggleRow,
   onDeleteRow,
   onOpenRow,
-  onMoveColumn,
+  columnMenu,
   hiddenColumns,
   columnWidths,
   onResizeColumn,
@@ -252,10 +252,10 @@ export function DatabaseGrid({
               onToggle={onToggleAll}
             />
           }
-          names={columns.map(({ name }) => name)}
+          columns={columns}
           busy={headsBusy}
           hasTabStop={rows.length === 0}
-          onMove={onMoveColumn}
+          actions={columnMenu}
         />
         <tbody>
           {rows.map((row) => {

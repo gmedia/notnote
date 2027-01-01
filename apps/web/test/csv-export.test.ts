@@ -57,6 +57,7 @@ describe('buildCsv', () => {
 
   it('leaves numbers and text with a later formula character unchanged', () => {
     expect(body(['A', 'B', 'C'], { A: -5, B: 'a=b', C: 0 })).toBe('A,B,C\r\n-5,a=b,0\r\n');
+    expect(body(['A', 'B'], { A: 1234.5, B: -0.25 })).toBe('A,B\r\n1234.5,-0.25\r\n');
   });
 });
 
