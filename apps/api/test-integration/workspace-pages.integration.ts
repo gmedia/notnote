@@ -2065,7 +2065,7 @@ test('page breadcrumbs ACL and ordering over Postgres RLS', { timeout: 120_000 }
     await maintenancePool.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     createdDb = true;
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006']);
+    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006', '0007']);
 
     srvDone = runServer({
       env: {
@@ -2371,6 +2371,7 @@ test('workspace detail and rename over Postgres RLS', { timeout: 120_000 }, asyn
       '0004',
       '0005',
       '0006',
+      '0007',
     ]);
 
     srvDone = runServer({
@@ -2525,6 +2526,7 @@ test('workspace members over Postgres RLS', { timeout: 120_000 }, async () => {
       '0004',
       '0005',
       '0006',
+      '0007',
     ]);
 
     srvDone = runServer({
@@ -2857,6 +2859,7 @@ test(
         '0004',
         '0005',
         '0006',
+        '0007',
       ]);
 
       srvDone = runServer({

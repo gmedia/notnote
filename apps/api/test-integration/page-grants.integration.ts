@@ -512,7 +512,7 @@ test('page grant list and revoke over Postgres RLS', { timeout: 120_000 }, async
   try {
     await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006']);
+    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006', '0007']);
     const srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     try {
       let base = '';
@@ -685,7 +685,7 @@ test('database user grants over Postgres RLS', { timeout: 120_000 }, async () =>
   try {
     await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006']);
+    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006', '0007']);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
 
     let base = '';
@@ -912,6 +912,7 @@ test('database grant revoke over Postgres RLS', { timeout: 120_000 }, async () =
       '0004',
       '0005',
       '0006',
+      '0007',
     ]);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     let base = '';

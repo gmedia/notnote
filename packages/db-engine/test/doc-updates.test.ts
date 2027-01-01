@@ -855,6 +855,7 @@ describe('0002_doc_updates SQL invariants', () => {
       { version: '0004', name: '0004_comments' },
       { version: '0005', name: '0005_files' },
       { version: '0006', name: '0006_page_search' },
+      { version: '0007', name: '0007_database_parent' },
     ]);
     expect(loaded[1]?.upSql).toBe(upSql);
     expect(loaded[1]?.downSql).toBe(downSql);

@@ -520,11 +520,14 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         const sortedResults = concurrentResults
           .map((r) => [...r])
           .sort((a, b) => a.length - b.length);
-        assert.deepEqual(sortedResults, [[], ['0001', '0002', '0003', '0004', '0005', '0006']]);
+        assert.deepEqual(sortedResults, [
+          [],
+          ['0001', '0002', '0003', '0004', '0005', '0006', '0007'],
+        ]);
         assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
         assert.equal(
           await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
-          6,
+          7,
         );
 
         await closeTrackedPool(adminPoolB);
@@ -532,11 +535,12 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         assert.deepEqual(await applyMigrations(adminPoolA), []);
         assert.equal(
           await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
-          6,
+          7,
         );
         assert.deepEqual(await runMigrations(adminPoolA, 'up'), []);
 
         assert.deepEqual(await runMigrations(adminPoolA, 'down'), [
+          '0007',
           '0006',
           '0005',
           '0004',
@@ -571,6 +575,7 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
           '0004',
           '0005',
           '0006',
+          '0007',
         ]);
         assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
         assert.deepEqual(await applyMigrations(adminPoolA), []);
@@ -579,7 +584,7 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
         );
         assert.deepEqual(
           ledger.rows.map((r) => r.version),
-          ['0001', '0002', '0003', '0004', '0005', '0006'],
+          ['0001', '0002', '0003', '0004', '0005', '0006', '0007'],
         );
       },
     );
@@ -653,7 +658,7 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
       );
       assert.deepEqual(
         ledger.rows.map((r) => r.version),
-        ['0001', '0003', '0004', '0005', '0006'],
+        ['0001', '0003', '0004', '0005', '0006', '0007'],
       );
       assert.equal(
         await countRows(
@@ -681,7 +686,7 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
       assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
       assert.equal(
         await countRows(adminPoolA, 'SELECT count(*)::int AS count FROM schema_migrations'),
-        6,
+        7,
       );
       const fnsAfterUp = await adminPoolA.query<{
         alloc: boolean;
@@ -895,13 +900,21 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
           ).rows.map((row) => row.version);
         try {
           await refusedByLock(() => rollbackMigrations(adminPoolA));
-          assert.deepEqual(await versions(), ['0001', '0002', '0003', '0004', '0005', '0006']);
+          assert.deepEqual(await versions(), [
+            '0001',
+            '0002',
+            '0003',
+            '0004',
+            '0005',
+            '0006',
+            '0007',
+          ]);
           assert.deepEqual(await publicTableNames(adminPoolA), ALL_TABLES);
 
           await adminPoolA.query(m3.downSql);
           await adminPoolA.query("DELETE FROM schema_migrations WHERE version = '0003'");
           await refusedByLock(() => applyMigrations(adminPoolA));
-          assert.deepEqual(await versions(), ['0001', '0002', '0004', '0005', '0006']);
+          assert.deepEqual(await versions(), ['0001', '0002', '0004', '0005', '0006', '0007']);
           assert.deepEqual(await applyMigrations(adminPoolA), ['0003'], 'a second try works');
           // The pool has one connection, so this is the session of the migration.
           const { rows } = await adminPoolA.query('SHOW lock_timeout');
@@ -1277,6 +1290,66 @@ test('schema v0 Postgres migration lifecycle and workspace RLS integration', asy
       assert.deepEqual(await applyMigrations(adminPoolA), ['0006']);
       await adminPoolA.query('DELETE FROM workspaces WHERE id = ANY($1::uuid[])', [[ws, otherWs]]);
     });
+
+    await t.test(
+      '0007 places databases under pages and its down drops only that column',
+      async () => {
+        const m7 = (await loadMigrations()).find((migration) => migration.version === '0007');
+        assert.ok(m7, '0007 migration pair must load');
+        const [ws, page, db] = [randomUUID(), randomUUID(), randomUUID()];
+        await adminPoolA.query("INSERT INTO workspaces (id, name, slug) VALUES ($1, 'W', $2)", [
+          ws,
+          ws,
+        ]);
+        await adminPoolA.query('INSERT INTO pages (workspace_id, id) VALUES ($1, $2)', [ws, page]);
+        await adminPoolA.query(
+          'INSERT INTO databases (workspace_id, id, title) VALUES ($1, $2, $3)',
+          [ws, db, 'D'],
+        );
+        const parentOf = async () =>
+          (
+            await adminPoolA.query<{ parent_page_id: string | null }>(
+              'SELECT parent_page_id FROM databases WHERE workspace_id = $1 AND id = $2',
+              [ws, db],
+            )
+          ).rows[0]?.parent_page_id;
+        assert.equal(await parentOf(), null);
+        const update =
+          'UPDATE databases SET parent_page_id = $3 WHERE workspace_id = $1 AND id = $2';
+        await withWorkspaceTransaction(appPool, ws, (client) =>
+          client.query(update, [ws, db, page]),
+        );
+        assert.equal(await parentOf(), page);
+        const privileges = await appPool.query<{ can_select: boolean; can_update: boolean }>(
+          "SELECT has_column_privilege('public.databases', 'parent_page_id', 'SELECT') AS can_select, has_column_privilege('public.databases', 'parent_page_id', 'UPDATE') AS can_update",
+        );
+        assert.deepEqual(privileges.rows[0], { can_select: true, can_update: true });
+        await adminPoolA.query('DELETE FROM pages WHERE workspace_id = $1 AND id = $2', [ws, page]);
+        assert.equal(await parentOf(), null, 'deleting the page returns the database to the root');
+
+        await adminPoolA.query(m7.downSql);
+        assert.equal(
+          (
+            await adminPoolA.query(
+              "SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'databases' AND column_name = 'parent_page_id'",
+            )
+          ).rows.length,
+          0,
+        );
+        assert.equal(
+          await countRows(
+            adminPoolA,
+            'SELECT count(*)::int AS count FROM databases WHERE id = $1',
+            [db],
+          ),
+          1,
+          '0007 down keeps databases and their data',
+        );
+        await adminPoolA.query("DELETE FROM schema_migrations WHERE version = '0007'");
+        assert.deepEqual(await applyMigrations(adminPoolA), ['0007']);
+        await adminPoolA.query('DELETE FROM workspaces WHERE id = $1', [ws]);
+      },
+    );
 
     const wsA = randomUUID();
     const wsB = randomUUID();
@@ -2641,7 +2714,7 @@ test('snapshot log reader and snapshot pointer CAS over RLS', { timeout: 120_000
     const appPool = trackSnapshotPool({ connectionString: snapshotAppUrl, max: 4 });
     assert.deepEqual(
       await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on temp DB'),
-      ['0001', '0002', '0003', '0004', '0005', '0006'],
+      ['0001', '0002', '0003', '0004', '0005', '0006', '0007'],
     );
 
     const wsA = randomUUID();
@@ -2877,7 +2950,7 @@ test('page_ancestors closure audit over RLS', { timeout: 120_000 }, async () => 
     const appPool = trackClosurePool({ connectionString: closureAppUrl, max: 4 });
     assert.deepEqual(
       await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on closure DB'),
-      ['0001', '0002', '0003', '0004', '0005', '0006'],
+      ['0001', '0002', '0003', '0004', '0005', '0006', '0007'],
     );
 
     const roleRow = await appPool.query<{ current_user: string }>('SELECT current_user');
@@ -3119,7 +3192,7 @@ test('snapshot pointer CAS delete and list over RLS', { timeout: 120_000 }, asyn
     const appPool = trackPrunePool({ connectionString: pruneAppUrl, max: 4 });
     assert.deepEqual(
       await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on prune DB'),
-      ['0001', '0002', '0003', '0004', '0005', '0006'],
+      ['0001', '0002', '0003', '0004', '0005', '0006', '0007'],
     );
 
     const ws1 = randomUUID();
@@ -3390,7 +3463,7 @@ test('byte budget doc_updates reader over RLS', { timeout: 120_000 }, async () =
     const appPool = trackBudgetPool({ connectionString: budgetAppUrl, max: 4 });
     assert.deepEqual(
       await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on budget DB'),
-      ['0001', '0002', '0003', '0004', '0005', '0006'],
+      ['0001', '0002', '0003', '0004', '0005', '0006', '0007'],
     );
 
     const w1 = randomUUID();
@@ -3585,7 +3658,7 @@ test('ancestor chain list over RLS', { timeout: 120_000 }, async () => {
     const appPool = trackAncestryPool({ connectionString: ancestryAppUrl, max: 4 });
     assert.deepEqual(
       await withDeadline(applyMigrations(adminPool), 60_000, 'apply migrations on ancestry DB'),
-      ['0001', '0002', '0003', '0004', '0005', '0006'],
+      ['0001', '0002', '0003', '0004', '0005', '0006', '0007'],
     );
 
     const roleResult = await appPool.query<{

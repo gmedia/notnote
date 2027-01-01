@@ -1,4 +1,4 @@
-import { withWorkspaceTransaction } from '@notnote/db-engine';
+import { livePageSql, withWorkspaceTransaction } from '@notnote/db-engine';
 import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
@@ -108,7 +108,8 @@ import type {
   ValidatedRowValues,
   ValidatedViewRowsQuery,
 } from './database-rows.js';
-import { requireManagerKept } from './page-grants.js';
+import { canWriteUnderParent, requireManagerKept } from './page-grants.js';
+import { loadVisiblePages } from './postgres-page-access.js';
 import { copyDuplicateRowValues, normalizeDuplicateRowIds } from './row-duplicate.js';
 import { isUuid } from './repository.js';
 import { ROLLUP_IN_USE_MESSAGE, requireRollupType, rollupTarget } from './rollups.js';
@@ -118,7 +119,9 @@ import {
   DELETE_PAGE_SQL,
   LOCK_WORKSPACE_SQL,
   MEMBERSHIP_SQL,
+  chainGrantsInTx,
   chainGrantsSql,
+  isPgCode,
   pageLevelOf,
 } from './postgres-store.js';
 import type { ChainGrantRow } from './postgres-store.js';
@@ -134,7 +137,7 @@ export const DATA_SOURCE_PROPERTIES_SQL =
 export const EXPORT_DATABASE_TITLE_SQL =
   'SELECT d.title FROM data_sources ds JOIN databases d ON d.workspace_id = ds.workspace_id AND d.id = ds.database_id WHERE ds.workspace_id = $1 AND ds.id = $2';
 export const INSERT_DATABASE_SQL =
-  'INSERT INTO databases (workspace_id, title) VALUES ($1, $2) RETURNING id';
+  'INSERT INTO databases (workspace_id, title, parent_page_id) VALUES ($1, $2, $3) RETURNING id';
 export const INSERT_DATA_SOURCE_SQL =
   'INSERT INTO data_sources (workspace_id, database_id, title) VALUES ($1, $2, $3) RETURNING id';
 export const INSERT_PROPERTY_SQL =
@@ -171,7 +174,7 @@ export const UPDATE_ROW_VALUES_SQL =
 export const SYNC_ROW_PAGE_TITLE_SQL =
   "UPDATE pages SET title = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2 AND kind = 'database_row'";
 export const LIST_DATABASES_SQL =
-  'SELECT id, title, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $2) AS access_level FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
+  'SELECT id, title, parent_page_id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $2) AS access_level FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
 export const LIST_DATA_SOURCES_SQL =
   'SELECT id, database_id FROM data_sources WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
 export const LIST_PROPERTIES_SQL =
@@ -179,11 +182,12 @@ export const LIST_PROPERTIES_SQL =
 export const LIST_DATA_SOURCE_PROPERTIES_SQL =
   'SELECT name, type, position FROM properties WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC, id ASC';
 export const SELECT_DATABASE_SQL =
-  'SELECT id, title, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2';
+  'SELECT id, title, parent_page_id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2';
 export const SELECT_DATABASE_FOR_UPDATE_SQL =
   'SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
+export const SELECT_DATABASE_PARENT_SQL = `SELECT kind FROM pages WHERE workspace_id = $1 AND id = $2 AND ${livePageSql('pages')}`;
 export const SELECT_DATABASE_DUPLICATE_SOURCE_SQL =
-  'SELECT id, title, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
+  'SELECT id, title, parent_page_id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
 export const COUNT_DATA_SOURCE_ROWS_SQL =
   'SELECT count(*)::int AS count FROM rows WHERE workspace_id = $1 AND data_source_id = $2';
 export const DATA_SOURCE_PROPERTY_IDS_SQL =
@@ -283,6 +287,8 @@ type DbRow = {
   values?: unknown;
   name?: unknown;
   type?: unknown;
+  kind?: unknown;
+  parent_page_id?: unknown;
   database_id?: unknown;
   data_source_id?: unknown;
   title?: unknown;
@@ -422,10 +428,17 @@ function toPropertyDtos(rows: readonly DbRow[]): DatabasePropertyDto[] {
   return out;
 }
 
+function parentPageIdOf(row: DbRow): string | null {
+  return isUuid(row.parent_page_id) ? row.parent_page_id.toLowerCase() : null;
+}
+
+const NO_PARENT_PAGES: ReadonlySet<string> = new Set();
+
 function toCreatedDatabaseDtos(
   dbs: readonly DbRow[],
   dss: readonly DbRow[],
   props: readonly DbRow[],
+  visibleParents: ReadonlySet<string> = NO_PARENT_PAGES,
 ): CreatedDatabaseDto[] {
   const dsByDb = new Map<string, string>();
   for (const r of dss) {
@@ -455,7 +468,16 @@ function toCreatedDatabaseDtos(
       .slice()
       .sort((a, b) => a.position - b.position)
       .map((p) => ({ name: p.name, type: p.type, position: p.position }));
-    out.push({ id, dataSourceId, title: String(r.title), properties });
+    const parentPageId = parentPageIdOf(r);
+    const parentId =
+      parentPageId !== null && visibleParents.has(parentPageId) ? parentPageId : undefined;
+    out.push({
+      id,
+      dataSourceId,
+      title: String(r.title),
+      properties,
+      ...(parentId === undefined ? {} : { parentId }),
+    });
   }
   return out;
 }
@@ -469,6 +491,50 @@ export function createPostgresDatabaseRowsStore(
   async function member(client: PoolClient, wsId: string, userId: string): Promise<void> {
     const res = await client.query(MEMBERSHIP_SQL, [wsId, userId]);
     if (res.rows.length === 0) throw new NotNoteError('workspace_not_found', 'Workspace not found');
+  }
+
+  async function readableParentIds(
+    client: PoolClient,
+    ws: string,
+    userId: string,
+    candidates: readonly string[],
+  ): Promise<ReadonlySet<string>> {
+    if (candidates.length === 0) return NO_PARENT_PAGES;
+    const wanted = new Set(candidates);
+    const pages = await loadVisiblePages(client, [ws, userId]);
+    const out = new Set<string>();
+    for (const page of pages) {
+      const id = String(page.id).toLowerCase();
+      if (page.kind === 'page' && wanted.has(id)) out.add(id);
+    }
+    return out;
+  }
+
+  async function requireParentPageEdit(
+    client: PoolClient,
+    [ws, parentId, userId]: readonly [ws: string, parentId: string, userId: string],
+  ): Promise<void> {
+    const page = (await client.query<DbRow>(SELECT_DATABASE_PARENT_SQL, [ws, parentId])).rows[0];
+    if (page === undefined || page.kind !== 'page')
+      throw new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
+    const chain = await chainGrantsInTx(client, ws, parentId, userId);
+    if (!canWriteUnderParent(chain.grantsByPageId, chain.pageIdChain, userId))
+      throw new NotNoteError('forbidden', 'Forbidden');
+  }
+
+  /** A concurrent permanent delete of the parent page can make the composite FK reject the insert. */
+  async function insertDatabase(
+    client: PoolClient,
+    [ws, title, parentId]: readonly [ws: string, title: string, parentId: string | null],
+  ): Promise<string> {
+    try {
+      const res = await client.query<DbRow>(INSERT_DATABASE_SQL, [ws, title, parentId]);
+      return oneId(res.rows);
+    } catch (error) {
+      if (isPgCode(error, '23503'))
+        throw new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
+      throw error;
+    }
   }
 
   /** Runs one database lookup; a missing and a denied database are the same to the caller. */
@@ -745,6 +811,7 @@ export function createPostgresDatabaseRowsStore(
     ws: string,
     dbId: string,
     dbRow: DbRow,
+    visibleParents: ReadonlySet<string>,
   ): Promise<CreatedDatabaseDto> {
     const dsRes = await client.query<DbRow>(DATABASE_DATA_SOURCES_SQL, [ws, dbId]);
     const firstDs = dsRes.rows[0];
@@ -753,7 +820,7 @@ export function createPostgresDatabaseRowsStore(
       firstDsId === ''
         ? { rows: [] as DbRow[] }
         : await client.query<DbRow>(DATABASE_PROPERTIES_SQL, [ws, firstDsId]);
-    const dto = toCreatedDatabaseDtos([dbRow], dsRes.rows, propRes.rows)[0];
+    const dto = toCreatedDatabaseDtos([dbRow], dsRes.rows, propRes.rows, visibleParents)[0];
     if (dto === undefined) throw new NotNoteError('database_not_found', 'Database not found');
     return dto;
   }
@@ -764,13 +831,14 @@ export function createPostgresDatabaseRowsStore(
       const input = validateCreateDatabaseInput(body);
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
+        const parentId = input.parentId ?? null;
+        if (parentId !== null) await requireParentPageEdit(client, [ws, parentId, userId]);
         if (input.properties.some(({ type }) => type === 'rollup'))
           await client.query(RENAME_LOCK_WORKSPACE_SQL, [ws]);
         await requireRelationTargets(client, [ws, userId], input.properties);
         await requireRollups(client, [ws, userId], input.properties, input.properties);
         requireFormulas(input.properties, typesOf(input.properties));
-        const dbRes = await client.query<DbRow>(INSERT_DATABASE_SQL, [ws, input.title]);
-        const databaseId = oneId(dbRes.rows);
+        const databaseId = await insertDatabase(client, [ws, input.title, parentId]);
         const dsRes = await client.query<DbRow>(INSERT_DATA_SOURCE_SQL, [
           ws,
           databaseId,
@@ -784,7 +852,13 @@ export function createPostgresDatabaseRowsStore(
         const properties = input.properties.map(({ name, type }, position) => {
           return { name, type, position };
         });
-        const database = { id: databaseId, dataSourceId, title: input.title, properties };
+        const database = {
+          id: databaseId,
+          dataSourceId,
+          title: input.title,
+          properties,
+          ...(parentId === null ? {} : { parentId }),
+        };
         await addConfigs(client, [ws, userId], [database]);
         return database;
       });
@@ -1153,9 +1227,13 @@ export function createPostgresDatabaseRowsStore(
         await member(client, ws, userId);
         const dbsRes = await client.query<DbRow>(LIST_DATABASES_SQL, [ws, userId]);
         const visible = dbsRes.rows.filter((r) => databaseAccessLevel(r.access_level) !== 'none');
+        const parentIds = [
+          ...new Set(visible.map(parentPageIdOf).filter((id): id is string => id !== null)),
+        ];
+        const visibleParents = await readableParentIds(client, ws, userId, parentIds);
         const dsRes = await client.query<DbRow>(LIST_DATA_SOURCES_SQL, [ws]);
         const propRes = await client.query<DbRow>(LIST_PROPERTIES_SQL, [ws]);
-        const databases = toCreatedDatabaseDtos(visible, dsRes.rows, propRes.rows);
+        const databases = toCreatedDatabaseDtos(visible, dsRes.rows, propRes.rows, visibleParents);
         return addConfigs(client, [ws, userId], databases);
       });
     },
@@ -1166,7 +1244,12 @@ export function createPostgresDatabaseRowsStore(
       return withWorkspaceTransaction(pool, ws, async (client) => {
         await member(client, ws, userId);
         const row = await findDatabase(client, SELECT_DATABASE_SQL, [ws, dbId, userId], 'read');
-        const database = await databaseDto(client, ws, dbId, row);
+        const parentId = parentPageIdOf(row);
+        const visibleParents =
+          parentId === null
+            ? NO_PARENT_PAGES
+            : await readableParentIds(client, ws, userId, [parentId]);
+        const database = await databaseDto(client, ws, dbId, row, visibleParents);
         await addConfigs(client, [ws, userId], [database]);
         return database;
       });
@@ -1182,7 +1265,12 @@ export function createPostgresDatabaseRowsStore(
         const storedTitle = validateRenameDatabaseTitle(body);
         await client.query(UPDATE_DATABASE_TITLE_SQL, [ws, dbId, storedTitle]);
         const row = await findDatabase(client, SELECT_DATABASE_SQL, target, 'edit');
-        const database = await databaseDto(client, ws, dbId, row);
+        const parentId = parentPageIdOf(row);
+        const visibleParents =
+          parentId === null
+            ? NO_PARENT_PAGES
+            : await readableParentIds(client, ws, userId, [parentId]);
+        const database = await databaseDto(client, ws, dbId, row, visibleParents);
         await addConfigs(client, [ws, userId], [database]);
         return database;
       });
@@ -1200,8 +1288,15 @@ export function createPostgresDatabaseRowsStore(
           [ws, dbId, userId],
           'read',
         );
-        const source = await databaseDto(client, ws, dbId, row);
+        const source = await databaseDto(client, ws, dbId, row, NO_PARENT_PAGES);
         await addConfigs(client, [ws, userId], [source]);
+        const sourceParentId = parentPageIdOf(row);
+        const copyParents =
+          sourceParentId === null
+            ? NO_PARENT_PAGES
+            : await readableParentIds(client, ws, userId, [sourceParentId]);
+        const copyParentId =
+          sourceParentId !== null && copyParents.has(sourceParentId) ? sourceParentId : null;
         const input = buildDuplicateDatabaseInput(source.title, source.properties);
         await requireRelationTargets(client, [ws, userId], input.properties);
         await requireRollups(client, [ws, userId], input.properties, input.properties);
@@ -1249,8 +1344,7 @@ export function createPostgresDatabaseRowsStore(
             skipped = total - copied.length;
           }
         }
-        const dbRes = await client.query<DbRow>(INSERT_DATABASE_SQL, [ws, input.title]);
-        const newDatabaseId = oneId(dbRes.rows);
+        const newDatabaseId = await insertDatabase(client, [ws, input.title, copyParentId]);
         const dsRes = await client.query<DbRow>(INSERT_DATA_SOURCE_SQL, [
           ws,
           newDatabaseId,
@@ -1347,10 +1441,13 @@ export function createPostgresDatabaseRowsStore(
             positions,
           ]);
         }
-        const database = await databaseDto(client, ws, newDatabaseId, {
-          id: newDatabaseId,
-          title: input.title,
-        });
+        const database = await databaseDto(
+          client,
+          ws,
+          newDatabaseId,
+          { id: newDatabaseId, title: input.title, parent_page_id: copyParentId },
+          copyParents,
+        );
         await addConfigs(client, [ws, userId], [database]);
         const result: DuplicateDatabaseResult = {
           database,

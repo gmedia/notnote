@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AccessLevel } from '@notnote/permissions';
+import { atLeast, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
@@ -104,6 +104,7 @@ import type {
 import { assertPageUpdateAccess, requireManagerKept } from './page-grants.js';
 import { assertValidSearchText } from './page-search.js';
 import { isUuid } from './repository.js';
+import type { PageDto } from './repository.js';
 import {
   ROLLUP_IN_USE_MESSAGE,
   computeRollup,
@@ -112,16 +113,23 @@ import {
 } from './rollups.js';
 
 export type DatabaseRowsMembershipChecker = (userId: string, wsId: string) => Promise<void> | void;
+export type DatabaseParentPages = {
+  listPages(userId: string, workspaceId: string): Promise<readonly PageDto[]>;
+  pageAccessLevel?(userId: string, workspaceId: string, pageId: string): Promise<AccessLevel>;
+};
+
 export type InMemoryDatabaseRowsStoreOptions = {
   checkMembership?: DatabaseRowsMembershipChecker;
   workspaces?: readonly { id: string; memberIds: readonly string[] }[];
   createId?: () => string;
   /** Every request that reads or changes rows reads it once, like the start of a transaction in Postgres. */
   now?: () => Date;
+  /** The page store that holds the pages a database can be placed under. */
+  pageStore?: DatabaseParentPages;
 };
 
 type Rec = { id: string; workspaceId: string };
-type DbRec = Rec & { title: string };
+type DbRec = Rec & { title: string; parentPageId: string | null };
 type DsRec = Rec & { databaseId: string; title: string };
 type PropRec = DatabasePropertyDto & { workspaceId: string; dataSourceId: string };
 type PageRec = Rec & {
@@ -301,6 +309,45 @@ export function createInMemoryDatabaseRowsStore(
     }
     requireDatabaseLevel(level, required);
     return rec;
+  }
+
+  const NO_PARENT_PAGES: ReadonlySet<string> = new Set();
+
+  async function visiblePageMap(userId: string, ws: string): Promise<ReadonlyMap<string, PageDto>> {
+    const ps = options.pageStore;
+    if (ps === undefined) return new Map();
+    return new Map((await ps.listPages(userId, ws)).map((page) => [page.id, page]));
+  }
+
+  async function visibleParentPageIds(userId: string, ws: string): Promise<ReadonlySet<string>> {
+    const pages = await visiblePageMap(userId, ws);
+    return new Set(
+      [...pages.values()].filter((page) => page.kind === 'page').map((page) => page.id),
+    );
+  }
+
+  async function requireParentPageEdit(
+    userId: string,
+    ws: string,
+    parentId: string,
+  ): Promise<void> {
+    const invalidParent = (): NotNoteError =>
+      new NotNoteError('invalid_parent', 'Parent page does not belong to this workspace');
+    const ps = options.pageStore;
+    if (ps === undefined || ps.pageAccessLevel === undefined) throw invalidParent();
+    // Row pages of this store are never a valid parent, even when the page store hides them.
+    if (pages.has(key(ws, parentId))) throw invalidParent();
+    let level: AccessLevel;
+    try {
+      level = await ps.pageAccessLevel(userId, ws, parentId);
+    } catch (error) {
+      if (error instanceof NotNoteError && error.code === 'page_not_found') throw invalidParent();
+      throw error;
+    }
+    const page = (await visiblePageMap(userId, ws)).get(parentId);
+    if (page !== undefined && page.kind !== 'page') throw invalidParent();
+    if (page === undefined) throw new NotNoteError('forbidden', 'Forbidden');
+    if (!atLeast(level, 'edit')) throw new NotNoteError('forbidden', 'Forbidden');
   }
 
   async function requireTargetMembership(wsId: string, targetId: string): Promise<void> {
@@ -648,7 +695,11 @@ export function createInMemoryDatabaseRowsStore(
     return validateStoredViewRowsQuery(typeMap(ws, ds), view.config, page, time);
   }
 
-  function databaseDto(ws: string, d: DbRec): CreatedDatabaseDto | undefined {
+  function databaseDto(
+    ws: string,
+    d: DbRec,
+    visibleParents: ReadonlySet<string> = NO_PARENT_PAGES,
+  ): CreatedDatabaseDto | undefined {
     let dataSourceId: string | undefined;
     for (const ds of dataSources.values()) {
       if (ds.workspaceId !== ws || ds.databaseId !== d.id) continue;
@@ -660,7 +711,15 @@ export function createInMemoryDatabaseRowsStore(
       .slice()
       .sort((a, b) => a.position - b.position)
       .map(propertyDto);
-    return { id: d.id, dataSourceId, title: d.title, properties };
+    const parentId =
+      d.parentPageId !== null && visibleParents.has(d.parentPageId) ? d.parentPageId : undefined;
+    return {
+      id: d.id,
+      dataSourceId,
+      title: d.title,
+      properties,
+      ...(parentId === undefined ? {} : { parentId }),
+    };
   }
 
   return {
@@ -668,6 +727,7 @@ export function createInMemoryDatabaseRowsStore(
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       const input = validateCreateDatabaseInput(body);
       await requireMembership(userId, ws);
+      if (input.parentId !== undefined) await requireParentPageEdit(userId, ws, input.parentId);
       requireRelationTargets(userId, ws, input.properties);
       requireRollups(userId, ws, input.properties, input.properties);
       requireFormulas(input.properties, new Map(input.properties.map((p) => [p.name, p.type])));
@@ -676,12 +736,23 @@ export function createInMemoryDatabaseRowsStore(
       const properties = input.properties.map((p, position): PropRec => {
         return { config: {}, ...p, position, workspaceId: ws, dataSourceId: dsId };
       });
-      databases.set(key(ws, id), { id, workspaceId: ws, title: input.title });
+      const rec: DbRec = {
+        id,
+        workspaceId: ws,
+        title: input.title,
+        parentPageId: input.parentId ?? null,
+      };
+      databases.set(key(ws, id), rec);
       const dsRec: DsRec = { id: dsId, workspaceId: ws, databaseId: id, title: input.title };
       dataSources.set(key(ws, dsId), dsRec);
       propsByDs.set(key(ws, dsId), properties);
-      const dtos = properties.map(propertyDto);
-      return { id, dataSourceId: dsId, title: input.title, properties: dtos };
+      const created = databaseDto(
+        ws,
+        rec,
+        input.parentId === undefined ? NO_PARENT_PAGES : new Set([input.parentId]),
+      );
+      if (created === undefined) throw new Error('Created database is missing');
+      return created;
     },
 
     async duplicateDatabase(userId, wsId, databaseId, options?: DuplicateDatabaseOptions) {
@@ -691,6 +762,10 @@ export function createInMemoryDatabaseRowsStore(
       const rec = requireDatabase(userId, ws, dbId, 'read');
       const source = databaseDto(ws, rec);
       if (source === undefined) throw new NotNoteError('database_not_found', 'Database not found');
+      const sourceParents =
+        rec.parentPageId === null ? NO_PARENT_PAGES : await visibleParentPageIds(userId, ws);
+      const copyParentId =
+        rec.parentPageId !== null && sourceParents.has(rec.parentPageId) ? rec.parentPageId : null;
       const input = buildDuplicateDatabaseInput(source.title, source.properties);
       requireRelationTargets(userId, ws, input.properties);
       requireRollups(userId, ws, input.properties, input.properties);
@@ -755,7 +830,12 @@ export function createInMemoryDatabaseRowsStore(
         });
         pageCopies.push({ sourcePageId: item.sourcePageId, pageId });
       }
-      const newDb: DbRec = { id, workspaceId: ws, title: input.title };
+      const newDb: DbRec = {
+        id,
+        workspaceId: ws,
+        title: input.title,
+        parentPageId: copyParentId,
+      };
       const newDs: DsRec = { id: dsId, workspaceId: ws, databaseId: id, title: input.title };
       databases.set(key(ws, id), newDb);
       dataSources.set(key(ws, dsId), newDs);
@@ -764,7 +844,11 @@ export function createInMemoryDatabaseRowsStore(
         pages.set(key(ws, page.id), page);
         rows.set(key(ws, row.id), row);
       }
-      const database = databaseDto(ws, newDb);
+      const database = databaseDto(
+        ws,
+        newDb,
+        copyParentId === null ? NO_PARENT_PAGES : new Set([copyParentId]),
+      );
       if (database === undefined) throw new Error('Duplicated database is missing');
       const result: DuplicateDatabaseResult = {
         database,
@@ -1025,10 +1109,11 @@ export function createInMemoryDatabaseRowsStore(
     async listDatabases(userId, wsId) {
       const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
       await requireMembership(userId, ws);
+      const visibleParents = await visibleParentPageIds(userId, ws);
       const out: CreatedDatabaseDto[] = [];
       for (const d of databases.values()) {
         if (d.workspaceId !== ws || levelOf(userId, ws, d.id) === 'none') continue;
-        const dto = databaseDto(ws, d);
+        const dto = databaseDto(ws, d, visibleParents);
         if (dto !== undefined) out.push(dto);
       }
       return out;
@@ -1067,7 +1152,9 @@ export function createInMemoryDatabaseRowsStore(
       const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
       await requireMembership(userId, ws);
       const rec = requireDatabase(userId, ws, dbId, 'read');
-      const dto = databaseDto(ws, rec);
+      const visibleParents =
+        rec.parentPageId === null ? NO_PARENT_PAGES : await visibleParentPageIds(userId, ws);
+      const dto = databaseDto(ws, rec, visibleParents);
       if (dto === undefined) throw new NotNoteError('database_not_found', 'Database not found');
       return dto;
     },
@@ -1080,7 +1167,9 @@ export function createInMemoryDatabaseRowsStore(
       const storedTitle = validateRenameDatabaseTitle(body);
       const updated: DbRec = { ...rec, title: storedTitle };
       databases.set(key(ws, dbId), updated);
-      const dto = databaseDto(ws, updated);
+      const visibleParents =
+        updated.parentPageId === null ? NO_PARENT_PAGES : await visibleParentPageIds(userId, ws);
+      const dto = databaseDto(ws, updated, visibleParents);
       if (dto === undefined) throw new NotNoteError('database_not_found', 'Database not found');
       return dto;
     },

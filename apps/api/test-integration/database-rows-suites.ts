@@ -366,6 +366,7 @@ export async function listDatabasesTypesSuite(): Promise<void> {
       '0004',
       '0005',
       '0006',
+      '0007',
     ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
@@ -560,6 +561,7 @@ export async function getSingleRowSuite(): Promise<void> {
       '0004',
       '0005',
       '0006',
+      '0007',
     ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
@@ -1424,5 +1426,221 @@ export async function csvImportSuite(t: TestContext): Promise<void> {
     await Promise.all([adminPool.end(), verifyPool.end()]);
     if (createdDb) await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
     await maint.end();
+  }
+}
+
+export async function databaseParentSuite(): Promise<void> {
+  const adminBase = process.env['DATABASE_ADMIN_URL'] ?? '';
+  const appBase = process.env['DATABASE_URL'] ?? '';
+  assert.ok(adminBase !== '' && appBase !== '', 'DATABASE_URL and DATABASE_ADMIN_URL required');
+  const testDb = 'notnote_api_dbparent_it_' + randomBytes(6).toString('hex');
+  const urlForDb = (base: string, db: string) =>
+    Object.assign(new URL(base), { pathname: `/${db}` }).href;
+  const maint = new Pool({ connectionString: adminBase, max: 1 });
+  const adminPool = new Pool({ connectionString: urlForDb(adminBase, testDb), max: 4 });
+  const appPool = new Pool({ connectionString: urlForDb(appBase, testDb), max: 2 });
+  const poolErrors: Error[] = [];
+  for (const pl of [maint, adminPool, appPool]) pl.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  let done: Promise<number> | undefined;
+  let createdDb = false;
+  const out: string[] = [];
+  const errs: string[] = [];
+  const bounded = async <T>(pr: Promise<T>, ms: number): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        pr,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('shutdown timed out')), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  try {
+    await maint.query('CREATE DATABASE "' + testDb + '" TEMPLATE template0');
+    createdDb = true;
+    assert.deepEqual(await applyMigrations(adminPool), [
+      '0001',
+      '0002',
+      '0003',
+      '0004',
+      '0005',
+      '0006',
+      '0007',
+    ]);
+    const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
+    const alice = resolveStubUserId('dbparent-alice');
+    const bob = resolveStubUserId('dbparent-bob');
+    for (const [id, name] of [
+      [alice, 'dbparent-alice'],
+      [bob, 'dbparent-bob'],
+    ] as const) {
+      await aq('INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)', [
+        id,
+        'stub:' + name,
+        name,
+      ]);
+    }
+    const ws = randomUUID();
+    await aq(WS_SQL, [ws, 'ParentWS', 'itdp-' + ws.slice(0, 8)]);
+    await aq(MEM_SQL, [ws, alice]);
+    await aq(MEM_SQL, [ws, bob]);
+    const env = {
+      API_PORT: '0',
+      DATABASE_URL: urlForDb(appBase, testDb),
+      DATABASE_ADMIN_URL: urlForDb(adminBase, testDb),
+    };
+    const running = runServer({
+      env,
+      signals,
+      stdout: { write: (s: string) => out.push(s) },
+      stderr: { write: (s: string) => errs.push(s) },
+      stopLimitMs: 2_000,
+    });
+    done = running;
+    for (let i = 0; i < 200 && !out.join('').includes('Listening on'); i += 1)
+      await new Promise((r) => setTimeout(r, 25));
+    const logText = out.join('');
+    const marker = 'Listening on http://';
+    const markerAt = logText.indexOf(marker);
+    const url =
+      markerAt === -1
+        ? ''
+        : (logText
+            .slice(markerAt + 'Listening on '.length)
+            .split('\n')[0]
+            ?.trim() ?? '');
+    assert.ok(url.startsWith('http://'), 'server listening URL not found: ' + logText);
+    const call = async (m: string, pth: string, subj: string, b?: unknown) => {
+      const headers: Record<string, string> = { authorization: 'Bearer stub:' + subj };
+      if (b !== undefined) headers['content-type'] = 'application/json';
+      const payload = b !== undefined && m !== 'GET' ? JSON.stringify(b) : undefined;
+      const init = { method: m, headers, ...(payload === undefined ? {} : { body: payload }) };
+      const res = await fetch(url + pth, init);
+      const text = await res.text();
+      const json: unknown = text === '' ? undefined : JSON.parse(text);
+      return { status: res.status, text, json };
+    };
+    type Dto = { id: string; parentId?: string };
+    type ListDto = { databases: Dto[] };
+    const props = [p('Name', 'title')];
+    const pageRes = await call('POST', `/v1/workspaces/${ws}/pages`, 'dbparent-alice', {
+      title: 'Parent',
+    });
+    assert.equal(pageRes.status, 201, pageRes.text);
+    const parent = (pageRes.json as { id: string }).id;
+    const made = await call('POST', dbP(ws), 'dbparent-alice', {
+      title: 'Placed',
+      properties: props,
+      parentId: parent,
+    });
+    assert.equal(made.status, 201, made.text);
+    const placed = made.json as Dto;
+    assert.equal(placed.parentId, parent);
+    const got = await call('GET', `${dbP(ws)}/${placed.id}`, 'dbparent-alice');
+    assert.equal(got.status, 200, got.text);
+    assert.equal((got.json as Dto).parentId, parent);
+    const listed = await call('GET', dbP(ws), 'dbparent-alice');
+    assert.equal(listed.status, 200, listed.text);
+    assert.equal(
+      (listed.json as ListDto).databases.find((d) => d.id === placed.id)?.parentId,
+      parent,
+    );
+    const duplicate = await call('POST', `${dbP(ws)}/${placed.id}/duplicate`, 'dbparent-alice', {});
+    assert.equal(duplicate.status, 201, duplicate.text);
+    assert.equal((duplicate.json as Dto).parentId, parent);
+
+    const grant = await call(
+      'PUT',
+      `/v1/workspaces/${ws}/pages/${parent}/grants/${bob}`,
+      'dbparent-alice',
+      { level: 'none' },
+    );
+    assert.equal(grant.status, 200, grant.text);
+    const bobCreate = await call('POST', dbP(ws), 'dbparent-bob', {
+      title: 'No',
+      properties: props,
+      parentId: parent,
+    });
+    assert.equal(bobCreate.status, 403, bobCreate.text);
+    assert.deepEqual(bobCreate.json, { error: 'forbidden' });
+    const bobList = await call('GET', dbP(ws), 'dbparent-bob');
+    assert.equal(bobList.status, 200, bobList.text);
+    const bobRow = (bobList.json as ListDto).databases.find((d) => d.id === placed.id);
+    assert.ok(bobRow !== undefined);
+    assert.equal(Object.hasOwn(bobRow, 'parentId'), false);
+    assert.ok(!bobList.text.includes(parent));
+    const bobDuplicate = await call(
+      'POST',
+      `${dbP(ws)}/${placed.id}/duplicate`,
+      'dbparent-bob',
+      {},
+    );
+    assert.equal(bobDuplicate.status, 201, bobDuplicate.text);
+    assert.equal(Object.hasOwn(bobDuplicate.json as object, 'parentId'), false);
+    const dbGrant = await call(
+      'PUT',
+      `/v1/workspaces/${ws}/databases/${placed.id}/grants/${bob}`,
+      'dbparent-alice',
+      { level: 'none' },
+    );
+    assert.equal(dbGrant.status, 200, dbGrant.text);
+    const bobHidden = await call('GET', dbP(ws), 'dbparent-bob');
+    assert.equal(
+      (bobHidden.json as ListDto).databases.some((d) => d.id === placed.id),
+      false,
+    );
+
+    const trash = await call('POST', `/v1/pages/${parent}/trash`, 'dbparent-alice');
+    assert.equal(trash.status, 204, trash.text);
+    const afterTrash = await call('GET', `${dbP(ws)}/${placed.id}`, 'dbparent-alice');
+    assert.equal(afterTrash.status, 200, afterTrash.text);
+    assert.equal(Object.hasOwn(afterTrash.json as object, 'parentId'), false);
+    const listAfterTrash = await call('GET', dbP(ws), 'dbparent-alice');
+    assert.ok((listAfterTrash.json as ListDto).databases.some((d) => d.id === placed.id));
+    const remove = await call('DELETE', `/v1/pages/${parent}?permanent=true`, 'dbparent-alice');
+    assert.equal(remove.status, 204, remove.text);
+    const stored = await aq(
+      'SELECT parent_page_id FROM databases WHERE workspace_id = $1 AND id = $2',
+      [ws, placed.id],
+    );
+    assert.deepEqual(stored.rows, [{ parent_page_id: null }]);
+    const afterDelete = await call('GET', `${dbP(ws)}/${placed.id}`, 'dbparent-alice');
+    assert.equal(afterDelete.status, 200, afterDelete.text);
+    assert.equal(Object.hasOwn(afterDelete.json as object, 'parentId'), false);
+
+    signals.emit('SIGTERM');
+    assert.equal(await bounded(running, 15_000), 0);
+    done = undefined;
+    assert.deepEqual(errs, []);
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    try {
+      if (done !== undefined) {
+        if (signals.listenerCount('SIGTERM') > 0) signals.emit('SIGTERM');
+        assert.equal(await bounded(done, 15_000), 0);
+      }
+    } finally {
+      try {
+        await Promise.all([appPool.end(), adminPool.end()]);
+      } finally {
+        try {
+          if (createdDb) {
+            await maint.query('DROP DATABASE IF EXISTS "' + testDb + '" WITH (FORCE)');
+          }
+          assert.equal(await countSql(maint, CNT + 'pg_database WHERE datname = $1', [testDb]), 0);
+          assert.equal(
+            await countSql(maint, CNT + 'pg_stat_activity WHERE datname = $1', [testDb]),
+            0,
+          );
+        } finally {
+          await maint.end();
+        }
+      }
+    }
   }
 }

@@ -181,6 +181,8 @@ const WRONG_DATABASES: readonly unknown[] = [
   { ...DATABASE, id: 1 },
   { ...DATABASE, dataSourceId: null },
   { ...DATABASE, title: [MARKER] },
+  { ...DATABASE, parentId: 1 },
+  { ...DATABASE, parentId: null },
   { ...DATABASE, properties: PROPERTY },
   ...WRONG_PROPERTIES.map((item) => ({ ...DATABASE, properties: [item] })),
 ];
@@ -1279,6 +1281,43 @@ describe('details of typed methods', () => {
 
     const bodies = await Promise.all(requestsOf(fetchImpl).map((request) => request.json()));
     expect(bodies).toEqual([{ title: '' }, { title: '', parentId: null }]);
+  });
+
+  it('leaves parentId out of a new database unless it is given', async () => {
+    const fetchImpl = answering(() => Response.json(DATABASE));
+    const { databases } = clientWith(fetchImpl);
+    await databases.create(WORKSPACE_ID, { title: 'Tasks', properties: DATABASE.properties });
+    await databases.create(WORKSPACE_ID, {
+      title: 'Tasks',
+      properties: DATABASE.properties,
+      parentId: PARENT_ID,
+    });
+    await databases.create(WORKSPACE_ID, {
+      title: 'Tasks',
+      properties: DATABASE.properties,
+      parentId: null,
+    });
+
+    const bodies = await Promise.all(requestsOf(fetchImpl).map((request) => request.json()));
+    expect(bodies).toEqual([
+      { title: 'Tasks', properties: DATABASE.properties },
+      { title: 'Tasks', properties: DATABASE.properties, parentId: PARENT_ID },
+      { title: 'Tasks', properties: DATABASE.properties, parentId: null },
+    ]);
+  });
+
+  it('keeps the parentId of a database and allows unknown fields', async () => {
+    const database = { ...DATABASE, parentId: PARENT_ID, extra: 'kept' };
+    const client = clientWith(answering(() => Response.json(database)));
+
+    await expect(client.databases.get(WORKSPACE_ID, DATABASE_ID)).resolves.toEqual(database);
+  });
+
+  it('accepts a database of an older API without parentId and adds nothing to it', async () => {
+    const client = clientWith(answering(() => Response.json(DATABASE)));
+
+    const database = await client.databases.get(WORKSPACE_ID, DATABASE_ID);
+    expect(Object.keys(database)).toEqual(['id', 'dataSourceId', 'title', 'properties']);
   });
 
   it('sends only the given fields of a page, and null as null', async () => {

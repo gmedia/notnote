@@ -1195,6 +1195,7 @@ function createInMemoryUpdatesForWorkspaceStore(
 
 function inMemoryRowsFor(store: WorkspacePageStore): DatabaseRowsStore {
   return createInMemoryDatabaseRowsStore({
+    pageStore: store,
     checkMembership: async (userId, workspaceId) => {
       const list = await store.listWorkspaces(userId);
       if (!list.some((w) => w.id.toLowerCase() === workspaceId))
@@ -1738,6 +1739,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           dataSourceId: database.dataSourceId,
           title: database.title,
           properties: database.properties,
+          ...(database.parentId === undefined ? {} : { parentId: database.parentId }),
           copiedRows: result.copiedRows,
           skipped: result.skipped,
         });
