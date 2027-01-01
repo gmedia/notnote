@@ -18,6 +18,11 @@ export interface PageDto {
   readonly cover?: string | null;
 }
 
+export interface SearchPageDto extends PageDto {
+  /** The text around the match. Missing if the title matched. */
+  readonly snippet?: string;
+}
+
 export interface TrashedPageDto {
   readonly id: string;
   readonly title: string;

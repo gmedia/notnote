@@ -49,6 +49,7 @@ interface FakeOptions {
   readonly failUpdateTitles?: ReadonlySet<string>;
   readonly abortAfterCreate?: () => void;
   readonly abortOnUpdate?: () => void;
+  readonly searchText?: (pageId: string) => Promise<'refused'>;
 }
 
 function createFakeTarget(options: FakeOptions = {}) {
@@ -59,6 +60,7 @@ function createFakeTarget(options: FakeOptions = {}) {
   }> = [];
   const docs = new Map<string, Y.Doc>();
   const updates: Array<{ readonly pageId: string; readonly update: string }> = [];
+  const searchTexts = new Map<string, string>();
   let seq = 0;
 
   const target: MarkdownImportTarget = {
@@ -82,9 +84,18 @@ function createFakeTarget(options: FakeOptions = {}) {
       Y.applyUpdate(must(docs.get(pageId)), decodeBase64(encodedUpdate));
       updates.push({ pageId, update: encodedUpdate });
     },
+    setSearchText: async (pageId, text) => {
+      // The text of a page that has no content yet would be wrong.
+      if (!updates.some((entry) => entry.pageId === pageId)) {
+        throw new Error(`No content was written to ${pageId}`);
+      }
+      if (options.searchText !== undefined) return options.searchText(pageId);
+      searchTexts.set(pageId, text);
+      return 'stored';
+    },
   };
 
-  return { target, pages, docs, updates };
+  return { target, pages, docs, updates, searchTexts };
 }
 
 const cleanups: Array<() => void> = [];
@@ -151,6 +162,32 @@ describe('runMarkdownImport', () => {
     expect(notes.text).toBe('Just a paragraph.');
     expect(fake.updates.some((entry) => entry.pageId === 'page-3')).toBe(false);
     expect(summary.files.map((entry) => entry.status)).toEqual(['created', 'created', 'created']);
+    expect(summary.files.map((entry) => entry.message)).toEqual([null, null, null]);
+    expect([...fake.searchTexts]).toEqual([
+      ['page-1', 'Hello bold text.\none\ntwo'],
+      ['page-2', 'Just a paragraph.'],
+    ]);
+  });
+
+  it('creates every page although the search does not take their text, and says so', async () => {
+    const answers: Array<() => Promise<'refused'>> = [
+      () => Promise.resolve('refused'),
+      () => Promise.reject(new ApiClientError('Down', 503, null)),
+    ];
+    for (const searchText of answers) {
+      const fake = createFakeTarget({ searchText });
+      const summary = await runMarkdownImport({
+        workspaceId: 'ws-1',
+        subject: 'alice',
+        parentId: null,
+        files: [file('one.md', 'First'), file('two.md', 'Second')],
+        target: fake.target,
+      });
+      expect(summary.createdCount).toBe(2);
+      expect(summary.failedCount).toBe(0);
+      expect(fake.updates).toHaveLength(2);
+      for (const entry of summary.files) expect(entry.message).toContain('the search');
+    }
   });
 
   it('reports refused and failed files per file and continues with the rest', async () => {
@@ -316,6 +353,7 @@ describe('runMarkdownImport', () => {
           headers: { 'content-type': 'application/json' },
         });
       }
+      if (path.endsWith('/search-text')) return new Response(null, { status: 204 });
       updateSignals.push(init?.signal ?? null);
       return new Response(JSON.stringify({ seq: '1' }), {
         status: 201,

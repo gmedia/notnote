@@ -38,6 +38,7 @@ interface FakeFailurePlan {
   readonly databaseTitles?: ReadonlySet<string>;
   readonly rowTitles?: ReadonlySet<string>;
   readonly updatePageIds?: ReadonlySet<string>;
+  readonly searchText?: (pageId: string) => Promise<'refused'>;
 }
 
 function createFakeTarget(failures: FakeFailurePlan = {}) {
@@ -56,6 +57,7 @@ function createFakeTarget(failures: FakeFailurePlan = {}) {
   }> = [];
   const docs = new Map<string, Y.Doc>();
   const updateCalls: string[] = [];
+  const searchTexts = new Map<string, string>();
   let seq = 0;
   let rowSeq = 0;
 
@@ -124,9 +126,16 @@ function createFakeTarget(failures: FakeFailurePlan = {}) {
       updateCalls.push(pageId);
       return Promise.resolve();
     },
+    setSearchText: (pageId, text) => {
+      // The text of a page that has no content yet would be wrong.
+      if (!updateCalls.includes(pageId)) throw new Error(`No content was written to ${pageId}`);
+      if (failures.searchText !== undefined) return failures.searchText(pageId);
+      searchTexts.set(pageId, text);
+      return Promise.resolve('stored');
+    },
   };
 
-  return { target, pages, databases, rows, docs, updateCalls };
+  return { target, pages, databases, rows, docs, updateCalls, searchTexts };
 }
 
 function openPageView(ydoc: Y.Doc): {
@@ -276,6 +285,55 @@ describe('runNotionExportImport', () => {
     expect(alphaView.text).not.toContain('Status: Done');
     expect(alphaView.text).not.toContain('Score: 10');
     expect(alphaView.links).toContain(pageUrl(other.id));
+
+    expect(fake.searchTexts.get(myPlan.id)).toBe(
+      'First imported paragraph with bold text.\nSecond paragraph links to Other Page.',
+    );
+    expect(fake.searchTexts.get(child.id)).toBe('Child body paragraph from export.');
+    expect(fake.searchTexts.get(alphaRow.pageId)).toBe('Alpha row body links to Other Page.');
+  });
+
+  it('reports pages that the search does not find in one warning and imports them anyway', async () => {
+    const files = [
+      { path: `Good Page ${PAGE_A}.md`, text: 'Body A' },
+      { path: `Other Page ${PAGE_B}.md`, text: 'Body B' },
+    ];
+    const answers: Array<() => Promise<'refused'>> = [
+      () => Promise.resolve('refused'),
+      () => Promise.reject(new ApiClientError('Down', 503, null)),
+    ];
+    for (const searchText of answers) {
+      const fake = createFakeTarget({ searchText });
+      const summary = await runNotionExportImport({
+        workspaceId: 'ws-1',
+        subject: 'alice',
+        files,
+        target: fake.target,
+        pageUrl,
+        databaseUrl,
+      });
+      expect(summary.pagesCreated).toBe(2);
+      expect(fake.updateCalls).toHaveLength(2);
+      expect(summary.warnings).toEqual([expect.stringContaining('text of 2 imported page(s)')]);
+    }
+  });
+
+  it('sends no search text for a page whose text was not saved', async () => {
+    const fake = createFakeTarget({ updatePageIds: new Set(['page-1']) });
+    const summary = await runNotionExportImport({
+      workspaceId: 'ws-1',
+      subject: 'alice',
+      files: [
+        { path: `Good Page ${PAGE_A}.md`, text: 'Body A' },
+        { path: `Other Page ${PAGE_B}.md`, text: 'Body B' },
+      ],
+      target: fake.target,
+      pageUrl,
+      databaseUrl,
+    });
+    expect(summary.pagesCreated).toBe(2);
+    expect([...fake.searchTexts]).toEqual([['page-2', 'Body B']]);
+    expect(summary.warnings).toHaveLength(1);
   });
 
   it('keeps going on page, database, row and update failures and never counts or writes failed items', async () => {

@@ -1,5 +1,5 @@
 import { ApiClientError, isValidStubSubject } from './api.js';
-import type { PageDto } from './types.js';
+import type { SearchPageDto } from './types.js';
 
 export interface HttpSearchClientOptions {
   readonly baseUrl?: string;
@@ -15,7 +15,7 @@ function isPageKind(value: unknown): value is 'page' | 'database_row' {
   return value === 'page' || value === 'database_row';
 }
 
-function parsePageDto(value: unknown): PageDto | null {
+function parsePageDto(value: unknown): SearchPageDto | null {
   if (!isRecord(value)) return null;
   const id = value['id'];
   const title = value['title'];
@@ -25,14 +25,22 @@ function parsePageDto(value: unknown): PageDto | null {
   if (parentId !== null && typeof parentId !== 'string') return null;
   if (!isPageKind(kind)) return null;
   const icon = value['icon'];
-  return { id, title, parentId, kind, ...(typeof icon === 'string' ? { icon } : {}) };
+  const snippet = value['snippet'];
+  return {
+    id,
+    title,
+    parentId,
+    kind,
+    ...(typeof icon === 'string' ? { icon } : {}),
+    ...(typeof snippet === 'string' ? { snippet } : {}),
+  };
 }
 
-function parseSearchResponse(value: unknown): readonly PageDto[] | null {
+function parseSearchResponse(value: unknown): readonly SearchPageDto[] | null {
   if (!isRecord(value)) return null;
   const pages = value['pages'];
   if (!Array.isArray(pages)) return null;
-  const parsed: PageDto[] = [];
+  const parsed: SearchPageDto[] = [];
   for (const item of pages) {
     const dto = parsePageDto(item);
     if (dto === null) return null;
@@ -65,7 +73,7 @@ async function parseErrorMessage(res: Response): Promise<{ message: string; code
 }
 
 export function createHttpSearchClient(options: HttpSearchClientOptions): {
-  searchPages(workspaceId: string, query: string): Promise<readonly PageDto[]>;
+  searchPages(workspaceId: string, query: string): Promise<readonly SearchPageDto[]>;
 } {
   const subject = options.subject;
   if (!isValidStubSubject(subject)) {
@@ -81,7 +89,7 @@ export function createHttpSearchClient(options: HttpSearchClientOptions): {
     options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
 
   return {
-    async searchPages(workspaceId: string, query: string): Promise<readonly PageDto[]> {
+    async searchPages(workspaceId: string, query: string): Promise<readonly SearchPageDto[]> {
       const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}/search?q=${encodeURIComponent(query)}`;
       let res: Response;
       try {

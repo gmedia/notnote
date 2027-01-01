@@ -290,6 +290,7 @@ function createFakeTarget() {
   const updateCalls: string[] = [];
   let seq = 0;
 
+  const searchTexts = new Map<string, string>();
   const docFor = (pageId: string): Y.Doc => {
     let doc = docs.get(pageId);
     if (doc === undefined) {
@@ -327,8 +328,12 @@ function createFakeTarget() {
       updateCalls.push(pageId);
       return Promise.resolve();
     },
+    setSearchText: (pageId, text) => {
+      searchTexts.set(pageId, text);
+      return Promise.resolve('stored');
+    },
   };
-  return { target, pages, rows, docs, updateCalls };
+  return { target, pages, rows, docs, updateCalls, searchTexts };
 }
 
 interface FakeUploaderOptions {

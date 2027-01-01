@@ -47,6 +47,8 @@ import type { ContentStatus, ReadOnlyState } from './page-content-status.js';
 import { registerContentFlush } from '../content-flush.js';
 import type { PageExportSource } from '../page-export.js';
 import { rememberEditorScope } from '../editor-scope.js';
+import { createSearchTextClient, searchTextOf } from '../search-text-client.js';
+import { SearchTextSync } from '../search-text-sync.js';
 
 type Props = {
   readonly workspaceId: string;
@@ -212,6 +214,22 @@ export function PageContentEditor({
     });
     const syncUnloadGuard = (): void => contentUnloadGuard.syncTracker(tracker, !cancelled);
     const saves = new PageSaves({ doc: ydoc, target, client, outbox: contentSaveOutbox });
+    /** The editor shows the whole stored page, not only text that was queued in this tab. */
+    let contentRead = false;
+    let hasEdited = false;
+    const searchTextClient = createSearchTextClient({ workspaceId, subject });
+    const searchText = new SearchTextSync({
+      target,
+      read: () =>
+        editor === undefined ||
+        !contentRead ||
+        pageDeleted ||
+        access.level !== 'edit' ||
+        tracker.hasUnsavedEdits
+          ? null
+          : searchTextOf(editor.getJSON()),
+      send: (text, signal) => searchTextClient.send(pageId, text, signal),
+    });
     const captureSave = (): PendingContentSaveInput => saves.capture(tracker.currentRevision);
     const tracker = new ContentSaveTracker<PendingContentSaveInput>({
       getEncoded: captureSave,
@@ -232,6 +250,7 @@ export function PageContentEditor({
         else if (!cancelled) setStatus(next === 'dirty' && saving ? 'saving' : next);
         else if (!saving) unsubscribeDiscard();
         if (!saving) autosave.resume();
+        if (next === 'saved') searchText.changed();
       },
     });
     const unsubscribeOutbox = contentSaveOutbox.subscribeEvents(({ type, input }) => {
@@ -292,9 +311,13 @@ export function PageContentEditor({
     const onDocUpdate = (_update: Uint8Array, origin: unknown): void => {
       if (!editorOnlyChange && isLocalEditOrigin(origin)) {
         exit.stay();
+        hasEdited = true;
         tracker.markDirty();
         autosave.edited();
         onLocalEditRef.current?.(pageId);
+      } else if (hasEdited) {
+        // Each of two people who type may send a text without the last words of the other one.
+        searchText.changed();
       }
       syncUnloadGuard();
     };
@@ -308,6 +331,8 @@ export function PageContentEditor({
         return client.replay(after, limit);
       };
       const loading = saves.load(fetchPage).then(() => {
+        contentRead = true;
+        searchText.changed();
         if (!cancelled) setLogRead(true);
       });
       const onLoadError = (error: unknown): void => {
@@ -395,6 +420,7 @@ export function PageContentEditor({
     void mount();
     return () => {
       cancelled = true;
+      searchText.stop();
       unregisterFlush();
       autosave.stop();
       unlisten();
