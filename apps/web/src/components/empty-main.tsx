@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type { ShellState } from '../shell-state.js';
+import { MarkdownImportPrompt } from './markdown-import-prompt.js';
 
 export interface EmptyMainProps {
   readonly state: ShellState;
@@ -7,6 +8,7 @@ export interface EmptyMainProps {
   readonly isCreating: boolean;
   readonly onNewPage: () => void;
   readonly onNewWorkspace: () => void;
+  readonly onImportMarkdown?: () => void;
 }
 
 /** What the page area says while no page is open. */
@@ -62,6 +64,9 @@ export function EmptyMain(props: EmptyMainProps): ReactElement | null {
       >
         Create a page
       </button>
+      {props.onImportMarkdown === undefined ? null : (
+        <MarkdownImportPrompt variant="empty-state" onOpen={props.onImportMarkdown} />
+      )}
     </div>
   );
 }

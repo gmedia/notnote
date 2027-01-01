@@ -17,6 +17,7 @@ interface WorkspaceSwitcherProps {
   /** The open dialog, so that the app can open one from its empty state too. */
   readonly dialog?: WorkspaceDialog | null;
   readonly onDialogChange?: (dialog: WorkspaceDialog | null) => void;
+  readonly onImportMarkdown?: () => void;
 }
 
 function CreateWorkspaceForm(props: {
@@ -93,6 +94,7 @@ function menuItems(
   store: ShellStore,
   selected: WorkspaceDto | undefined,
   open: (dialog: WorkspaceDialog) => void,
+  onImportMarkdown: (() => void) | undefined,
 ): readonly MenuItem[] {
   const choices = state.workspaces.map((workspace) => ({
     id: workspace.id,
@@ -130,7 +132,21 @@ function menuItems(
     ),
     onSelect: () => open('rename'),
   };
-  return [...choices, rename, create];
+  const items = [...choices, rename, create];
+  if (onImportMarkdown !== undefined) {
+    items.push({
+      id: 'import-markdown',
+      startsGroup: true,
+      label: (
+        <>
+          <Icon name="download" />
+          <span>Import Markdown</span>
+        </>
+      ),
+      onSelect: onImportMarkdown,
+    });
+  }
+  return items;
 }
 
 export function WorkspaceSwitcher(props: WorkspaceSwitcherProps): ReactElement {
@@ -191,7 +207,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps): ReactElement {
             <Icon name="chevronsUpDown" />
           </>
         }
-        items={menuItems(state, store, selectedWorkspace, setDialog)}
+        items={menuItems(state, store, selectedWorkspace, setDialog, props.onImportMarkdown)}
       />
       {selectedWorkspace !== undefined ? (
         <Modal

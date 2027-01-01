@@ -37,6 +37,8 @@ export interface HttpNotionExportTargetOptions {
   readonly baseUrl?: string;
   readonly fetchImpl?: typeof fetch;
   readonly signal?: AbortSignal;
+  /** `null` keeps page creation running after cancellation so a committed page is reported. */
+  readonly createSignal?: AbortSignal | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -63,10 +65,16 @@ export function createHttpNotionExportTarget(
   const base = rawBase.replace(/\/+$/, '');
   const fetchImpl: typeof fetch =
     options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+  const createSignal: AbortSignal | null =
+    options.createSignal === undefined ? (signal ?? null) : options.createSignal;
 
   const wsPath = `/v1/workspaces/${encodeURIComponent(workspaceId)}`;
 
-  const post = async (path: string, body: unknown): Promise<unknown> => {
+  const post = async (
+    path: string,
+    body: unknown,
+    requestSignal: AbortSignal | null = signal ?? null,
+  ): Promise<unknown> => {
     let res: Response;
     try {
       res = await fetchImpl(`${base}${path}`, {
@@ -77,10 +85,10 @@ export function createHttpNotionExportTarget(
           authorization: `Bearer stub:${subject}`,
         },
         body: JSON.stringify(body),
-        ...(signal !== undefined ? { signal } : {}),
+        ...(requestSignal !== null ? { signal: requestSignal } : {}),
       });
     } catch (error) {
-      if (signal?.aborted === true) throw error;
+      if (requestSignal?.aborted === true) throw error;
       throw new ApiClientError('Could not reach the API', 0, 'network_error');
     }
     if (!res.ok) {
@@ -98,10 +106,14 @@ export function createHttpNotionExportTarget(
 
   return {
     createPage: async (input) => {
-      const data = await post(`${wsPath}/pages`, {
-        title: input.title,
-        parentId: input.parentId,
-      });
+      const data = await post(
+        `${wsPath}/pages`,
+        {
+          title: input.title,
+          parentId: input.parentId,
+        },
+        createSignal,
+      );
       const id = isRecord(data) ? nonEmptyString(data['id']) : null;
       if (id === null) {
         throw new ApiClientError('The API did not return a page ID', 201, 'invalid_response');

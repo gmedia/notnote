@@ -12,6 +12,8 @@ import { MentionEnvironmentContext } from './components/editor/mention-context.j
 import { EmptyMain } from './components/empty-main.js';
 import { InboxDialog } from './components/inbox-dialog.js';
 import { LostDatabaseChangeAlert } from './components/lost-database-change-alert.js';
+import { MarkdownImportPanel } from './components/markdown-import-panel.js';
+import type { MarkdownImportStartRequest } from './components/markdown-import-panel.js';
 import { PageBreadcrumbs } from './components/page-breadcrumbs.js';
 import { PageDialogs } from './components/page-dialogs.js';
 import { PageSharingPanel } from './components/page-sharing-panel.js';
@@ -30,6 +32,7 @@ import { TrashToast } from './components/trash-toast.js';
 import { WorkspaceSwitcher } from './components/workspace-switcher.js';
 import type { WorkspaceDialog } from './components/workspace-switcher.js';
 import { ancestorPages } from './destinations.js';
+import { hasMarkdownFile, markdownFilesFromTransfer } from './import/markdown-input.js';
 import { watchInputModality } from './input-modality.js';
 import type { PageExportSource } from './page-export.js';
 import { createMentionAccessClient } from './page-mention-access.js';
@@ -71,6 +74,11 @@ export function App({ store }: { readonly store: ShellStore }) {
   const [pageEditor, setPageEditor] = useState<Editor | null>(null);
   const [exportSource, setExportSource] = useState<PageExportSource | null>(null);
   const [isTrashOpen, setIsTrashOpen] = useState(false);
+  const [isMarkdownImportOpen, setIsMarkdownImportOpen] = useState(false);
+  const [markdownImportStart, setMarkdownImportStart] = useState<MarkdownImportStartRequest | null>(
+    null,
+  );
+  const markdownImportRequestRef = useRef(0);
   const shareRef = useRef<HTMLButtonElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const navigationRef = useRef(0);
@@ -196,6 +204,22 @@ export function App({ store }: { readonly store: ShellStore }) {
     void store.refreshPages({ workspaceId, subject });
   };
 
+  const closeMarkdownImport = (): void => {
+    setIsMarkdownImportOpen(false);
+    setMarkdownImportStart(null);
+  };
+
+  const openMarkdownImport = (files?: readonly File[]): void => {
+    if (workspaceId === null) return;
+    if (files === undefined) {
+      setMarkdownImportStart(null);
+    } else {
+      markdownImportRequestRef.current += 1;
+      setMarkdownImportStart({ id: markdownImportRequestRef.current, files });
+    }
+    setIsMarkdownImportOpen(true);
+  };
+
   const closePage = (pageId: string): void => {
     if (workspaceId === null) return;
     void store.endPageAccess({ workspaceId, pageId, subject });
@@ -241,7 +265,11 @@ export function App({ store }: { readonly store: ShellStore }) {
 
   useDocumentTitle(isPageView ? (selectedPage ?? null) : null);
   useEffect(() => watchInputModality(), []);
-  useEffect(() => setIsTrashOpen(false), [workspaceId, subject]);
+  useEffect(() => {
+    setIsTrashOpen(false);
+    setIsMarkdownImportOpen(false);
+    setMarkdownImportStart(null);
+  }, [workspaceId, subject]);
 
   // A page that was opened by any way, also by creating it, is what the main area shows.
   useEffect(() => {
@@ -271,6 +299,10 @@ export function App({ store }: { readonly store: ShellStore }) {
   const openDatabaseTitle = databases.choices.find(
     (choice) => choice.dataSourceId === databases.selectedId,
   )?.title;
+  const openPageForImport =
+    workspaceId !== null && isPageView && selectedPage !== undefined
+      ? { id: selectedPage.id, title: selectedPage.title }
+      : null;
 
   return (
     <div className="nn-shell" data-sidebar={sidebar.isVisible ? 'open' : 'closed'}>
@@ -293,6 +325,10 @@ export function App({ store }: { readonly store: ShellStore }) {
             store={store}
             dialog={workspaceDialog}
             onDialogChange={setWorkspaceDialog}
+            onImportMarkdown={() => {
+              closeDrawer();
+              openMarkdownImport();
+            }}
           />
         }
       >
@@ -390,7 +426,34 @@ export function App({ store }: { readonly store: ShellStore }) {
           ) : null}
         </TopBar>
         <div className="nn-stage">
-          <div className="nn-scroll" {...(isCovered ? { inert: true } : {})}>
+          <div
+            className="nn-scroll"
+            {...(isCovered ? { inert: true } : {})}
+            onDragOverCapture={(event) => {
+              if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+            }}
+            onDropCapture={(event) => {
+              const hasFiles =
+                event.dataTransfer.types.includes('Files') || event.dataTransfer.files.length > 0;
+              if (!hasFiles) return;
+              const files = markdownFilesFromTransfer(event.dataTransfer);
+              if (files !== null && workspaceId !== null && hasMarkdownFile(files)) {
+                event.preventDefault();
+                event.stopPropagation();
+                openMarkdownImport(files);
+                return;
+              }
+              const target = event.target;
+              const editable =
+                target instanceof Element &&
+                target.closest('.ProseMirror[contenteditable="true"]') !== null;
+              if (editable) return;
+              event.preventDefault();
+              if (files === null || workspaceId === null) return;
+              event.stopPropagation();
+              openMarkdownImport(files);
+            }}
+          >
             <PendingContentSaveAlert subject={subject} />
             <KeptTitleAlert subject={subject} workspaceId={workspaceId} />
             <ShellAlerts state={state} isErrorInDialog={workspaceDialog !== null} />
@@ -430,6 +493,7 @@ export function App({ store }: { readonly store: ShellStore }) {
                   }}
                   headSlotRef={rowPage.headSlotRef}
                   isTitleLocked={rowPage.isLocating}
+                  onImportMarkdown={() => openMarkdownImport()}
                 />
               </MentionEnvironmentContext.Provider>
             ) : isPageView ? (
@@ -439,6 +503,7 @@ export function App({ store }: { readonly store: ShellStore }) {
                 isCreating={commands.isCreating}
                 onNewPage={() => commands.create(null)}
                 onNewWorkspace={() => setWorkspaceDialog('create')}
+                onImportMarkdown={() => openMarkdownImport()}
               />
             ) : null}
             {hasPage ? (
@@ -523,6 +588,17 @@ export function App({ store }: { readonly store: ShellStore }) {
           onRestored={(page) => openPage(page.id)}
           onClose={() => setIsTrashOpen(false)}
         />
+        {isMarkdownImportOpen && workspaceId !== null ? (
+          <MarkdownImportPanel
+            key={`markdown-import:${workspaceId}:${subject}`}
+            workspaceId={workspaceId}
+            subject={subject}
+            openPage={openPageForImport}
+            startRequest={markdownImportStart}
+            onImported={refreshPages}
+            onClose={closeMarkdownImport}
+          />
+        ) : null}
       </main>
       <TrashToast flow={trash} />
     </div>

@@ -1,29 +1,17 @@
+import * as Y from 'yjs';
 import { Editor } from '@tiptap/core';
-import type { JSONContent } from '@tiptap/core';
 import { Collaboration } from '@tiptap/extension-collaboration';
-import type { EditorDocument, EditorNode } from '@notnote/editor';
+import type { EditorDocument } from '@notnote/editor';
 import { documentExtensions } from '../editor/schema.js';
 import { storeSchemaVersion } from '../editor/schema-guard.js';
 import { MAX_UPDATE_BYTES, MAX_UPDATE_PARTS } from '../content-changes.js';
 import { CONTENT_FIELD, encodeBase64 } from '../page-content-sync.js';
-import { createDoc, encodeVisibleState } from '../safe-update.js';
-import { splitUpdate } from '../split-update.js';
+import { createDoc } from '../safe-update.js';
+import { buildPageUpdates } from './yjs-content-builder.js';
 
-function toJsonContent(node: EditorNode): JSONContent {
-  return {
-    type: node.type,
-    ...(node.text === undefined ? {} : { text: node.text }),
-    ...(node.attrs === undefined ? {} : { attrs: { ...node.attrs } }),
-    ...(node.marks === undefined || node.marks.length === 0
-      ? {}
-      : {
-          marks: node.marks.map((mark) => ({
-            type: mark.type,
-            ...(mark.attrs === undefined ? {} : { attrs: { ...mark.attrs } }),
-          })),
-        }),
-    ...(node.content === undefined ? {} : { content: node.content.map(toJsonContent) }),
-  };
+export interface PageUpdateOptions {
+  readonly maxBytes?: number;
+  readonly maxParts?: number;
 }
 
 /**
@@ -31,10 +19,18 @@ function toJsonContent(node: EditorNode): JSONContent {
  *
  * A detached TipTap editor bound with the collaboration extension to a fresh `Y.Doc` writes the
  * content into `CONTENT_FIELD` (`content`) with the exact node and mark encoding the page editor
- * expects. Returns `null` when the update is larger than the API can store.
+ * expects. Long text nodes are cut into pieces and large nodes are inserted in batches, so one
+ * insert call and one encoded update stay within the API limit. Returns `null` when a single item
+ * is larger than the API can store or the document needs more than `maxParts` updates.
  */
-export function documentToPageUpdates(doc: EditorDocument): readonly string[] | null {
+export function documentToPageUpdates(
+  doc: EditorDocument,
+  options: PageUpdateOptions = {},
+): readonly string[] | null {
+  const maxBytes = options.maxBytes ?? MAX_UPDATE_BYTES;
+  const maxParts = options.maxParts ?? MAX_UPDATE_PARTS;
   const ydoc = createDoc();
+  const vector = Y.encodeStateVector(ydoc);
   const host = globalThis.document.createElement('div');
   globalThis.document.body.append(host);
   const editor = new Editor({
@@ -46,11 +42,15 @@ export function documentToPageUpdates(doc: EditorDocument): readonly string[] | 
     ],
   });
   try {
-    editor.commands.setContent({ type: 'doc', content: doc.content.map(toJsonContent) });
     storeSchemaVersion(ydoc);
-    const bytes = encodeVisibleState(ydoc);
-    if (bytes.byteLength === 0) return null;
-    const parts = splitUpdate(bytes, MAX_UPDATE_BYTES, MAX_UPDATE_PARTS);
+    const parts = buildPageUpdates({
+      editor,
+      ydoc,
+      content: doc.content,
+      maxBytes,
+      maxParts,
+      vector,
+    });
     return parts === null ? null : parts.map(encodeBase64);
   } finally {
     editor.destroy();
