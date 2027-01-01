@@ -11,6 +11,12 @@ export interface DatabasePropertyOptionDto {
 export interface DatabasePropertyConfigDto {
   readonly options?: readonly DatabasePropertyOptionDto[];
   readonly format?: string;
+  readonly dataSourceId?: string;
+  readonly limit?: string;
+  readonly relation?: string;
+  readonly property?: string;
+  readonly function?: string;
+  readonly expression?: string;
   readonly [key: string]: unknown;
 }
 export interface PropertyConfigUpdateOptions {
@@ -140,7 +146,11 @@ export interface DatabaseClient {
   countViewRows(dataSourceId: string, viewId: string): Promise<number>;
   addProperty(
     dataSourceId: string,
-    input: { readonly name: string; readonly type: DatabaseType },
+    input: {
+      readonly name: string;
+      readonly type: DatabaseType;
+      readonly config?: DatabasePropertyConfigDto;
+    },
   ): Promise<DatabasePropertyDto>;
   reorderProperties(
     dataSourceId: string,

@@ -1,12 +1,4 @@
-import {
-  createElement as h,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactElement } from 'react';
 import { filterRequestFor, isViewRefused, planView, rowsErrorMessage } from '../active-view.js';
 import type { FilterRequest } from '../active-view.js';
@@ -29,7 +21,6 @@ import {
   filterOperatorLabel,
   filterOperatorsFor,
   keepOrFirstOperator,
-  operatorNeedsValue,
 } from '../filter-operators.js';
 import type { RowHost } from '../open-row-model.js';
 import { hasSort, keepRowOrder } from '../row-order.js';
@@ -48,6 +39,7 @@ import {
   loadFirstRows,
   loadRowsPage,
   loadRowsUpTo,
+  rowsSourceKey,
 } from '../rows-source.js';
 import type { RowsSource } from '../rows-source.js';
 import type { RowsReload } from '../use-cell-edits.js';
@@ -59,12 +51,14 @@ import {
 } from '../property-config.js';
 import type { OptionChange } from '../property-config.js';
 import { useColumnChange } from '../use-column-change.js';
+import { useOpenRelatedRow } from '../use-open-related.js';
 import { useColumnMove } from '../use-column-move.js';
 import { useDatabaseCellSaves } from '../use-database-cell-saves.js';
+import { usePanelViewOptions, useRenameDatabase } from '../use-database-panel.js';
 import { useBoardSource } from '../use-board-rows.js';
 import { useViewTabs } from '../use-view-tabs.js';
 import type { PanelViewApply } from '../use-view-tabs.js';
-import { NO_LINES, linesStatus, sortLineColumns, viewConfigToLines } from '../view-lines.js';
+import { NO_LINES, linesStatus } from '../view-lines.js';
 import { visibleColumnsFor } from '../view-tabs-model.js';
 import { ActiveViewStatus } from './active-view-status.js';
 import { AddColumnForm } from './add-column-form.js';
@@ -75,15 +69,17 @@ import type { ColumnDialogState } from './column-dialogs.js';
 import type { ColumnMenuActions } from './column-menu.js';
 import { CreateDatabaseForm } from './create-database-form.js';
 import { DatabaseBoardSection } from './database-board-section.js';
+import { DatabaseFilterControls } from './database-filter-controls.js';
 import { DatabaseRows } from './database-rows.js';
 import { ExportCsvButton } from './export-csv-button.js';
-import { FilterValueInput } from './filter-value-input.js';
 import { MoreFiltersAndSorts } from './more-filters-and-sorts.js';
+import { selectElement } from './panel-select.js';
 import { RenameDatabaseForm } from './rename-database-form.js';
 import { RowCountStatus } from './row-count-status.js';
 import { RowPageHead } from './row-page-head.js';
 import { ViewLayoutIssueNotice, ViewTabsBar } from './view-tabs.js';
 import { ViewTabDialogs } from './view-tab-dialogs.js';
+import { replaceDbUrlParam } from '../panel-url.js';
 
 export { boardCandidatesFor } from '../board-model.js';
 export type { GroupCandidate } from '../board-model.js';
@@ -94,6 +90,7 @@ type Props = {
   /** A database chosen outside the panel. `''` asks for the form of a new one. */
   readonly openRequest?: { readonly dataSourceId: string };
   readonly rowHost?: RowHost;
+  readonly pageKey: string;
 };
 type FilterState = Required<RowFilterParams>;
 type OptionPair = readonly [string, string];
@@ -113,33 +110,13 @@ const INIT_FILTER = { filterProp: '', op: 'eq', value: '', sortProp: '', order: 
 const pairOf = (vals: readonly string[]): OptionPair[] => vals.map((v) => [v, v] as const);
 const ORDER_OPTIONS = pairOf(['asc', 'desc']);
 
-type SelectArgs = [string, string, string, OptionPair[], (v: string) => void, boolean?];
-function selectElement(
-  ...[id, label, value, options, onChange, disabled = false]: SelectArgs
-): ReactElement {
-  return (
-    <select
-      key={id}
-      aria-label={label}
-      id={id}
-      value={value}
-      disabled={disabled}
-      onChange={(e) => onChange(e.target.value)}
-    >
-      {options.map(([v, l]) => h('option', { key: v, value: v }, l))}
-    </select>
-  );
-}
-
-function replaceDbUrlParam(dsId: string): void {
-  if (typeof window === 'undefined') return;
-  const url = new URL(window.location.href);
-  if (dsId === '') url.searchParams.delete('db');
-  else url.searchParams.set('db', dsId);
-  window.history.replaceState(null, '', url.toString());
-}
-
-export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Props): ReactElement {
+export function DatabasePanel({
+  workspaceId,
+  subject,
+  openRequest,
+  rowHost,
+  pageKey,
+}: Props): ReactElement {
   const api = useMemo(() => createDatabaseClient({ workspaceId, subject }), [workspaceId, subject]);
   const identity = JSON.stringify([workspaceId, subject]);
   const [databasesState, setDatabasesState] = useState<{
@@ -179,6 +156,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
   const [boardRefreshSeq, setBoardRefreshSeq] = useState(0);
   const [reloadError, setReloadError] = useState<string | null>(null);
   const [addingScopes, setAddingScopes] = useState<ReadonlySet<string>>(new Set());
+  const [sideRowId, setSideRowId] = useState<string | null>(null);
   const [columnDialog, setColumnDialog] = useState<{
     readonly scope: string;
     readonly dialog: ColumnDialogState;
@@ -196,7 +174,6 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
   const scopeRef = useRef(scopeKey);
   const scopeEpochRef = useRef(0);
   const lastScopeKeyRef = useRef(scopeKey);
-  const renameQueueRef = useRef(new Map<string, Promise<DatabaseItemDto>>());
   const databasesRef = useRef(databases);
   databasesRef.current = databases;
   const selectedDsRef = useRef(selectedDs);
@@ -225,6 +202,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
   scopeRef.current = scopeKey;
   useEffect(() => {
     setColumnDialog(null);
+    setSideRowId(null);
   }, [scopeKey]);
   useLayoutEffect(() => {
     const lost = (): void => databaseChanges.lose({ workspaceId, subject });
@@ -253,7 +231,8 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
     setPaging(startRowsRequest);
     const isWanted = options?.isWanted;
     if (isWanted === undefined) setError(null);
-    const finishLoad = saves.startLoad(dataSourceId);
+    const finishLoad = await saves.startLoadAfterSaves(dataSourceId);
+    if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
     try {
       const loaded = await loadRowsUpTo(api, dataSourceId, source, options?.rowCount ?? 0);
       if (!mountedRef.current || seq !== rowsSeqRef.current) return { status: 'superseded' };
@@ -506,26 +485,13 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
     }
   };
   const columnBusy = addingScopes.has(scopeKey) || move.moving || locked;
-  const renameDatabase = async (databaseId: string, title: string): Promise<void> => {
-    const send = (): Promise<DatabaseItemDto> => api.renameDatabase(databaseId, title);
-    const previous = renameQueueRef.current.get(databaseId);
-    const request = previous === undefined ? send() : previous.then(send, send);
-    renameQueueRef.current.set(databaseId, request);
-    const renamed = await request;
-    updateDatabase(renamed.dataSourceId, (d) => ({ ...d, title: renamed.title }));
-  };
+  const renameDatabase = useRenameDatabase(api, updateDatabase);
   const withEmpty = (text: string, rest: OptionPair[]): OptionPair[] => [['', text], ...rest];
   const dbOptions = withEmpty(
     'Select a database',
     databases.map((d) => [d.dataSourceId, d.title] as const),
   );
-  const viewOptions = useMemo(
-    () => ({
-      filterOps: new Map(orderedProps.map((p) => [p.name, filterOperatorsFor(p.type)] as const)),
-      sortProps: sortLineColumns(orderedProps),
-    }),
-    [orderedProps],
-  );
+  const viewOptions = usePanelViewOptions(orderedProps);
   const filterPropOptions = withEmpty('No filter', pairOf([...viewOptions.filterOps.keys()]));
   const sortPropOptions = withEmpty('No sort', pairOf(viewOptions.sortProps));
   const rowsBusy = paging.busy || rowPending || mutationBusy || columnBusy;
@@ -564,13 +530,8 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
   const controlsDisabled = activeView !== undefined || paging.query !== undefined;
   const controlsError =
     linesState.config !== null || filterRequest.ok ? linesState.error : filterRequest.message;
-  const filterSelects = [
-    ['filter-prop', 'Filter property', filter.filterProp, filterPropOptions, changeFilterProp],
-    ['filter-op', 'Filter operator', filter.op, filterOpOptions, setFilterOp],
-    ['sort-prop', 'Sort property', filter.sortProp, sortPropOptions, setFilterSortProp],
-    ['sort-order', 'Sort order', filter.order, ORDER_OPTIONS, setOrder],
-  ] as const;
   const listDatabasesLoading = listDatabasesPending || databasesState.scope !== identity;
+  const selectedFilterColumn = orderedProps.find((property) => property.name === filter.filterProp);
   const { boardSource, boardSourceKey, setBoardSource } = useBoardSource(scopeKey);
   const handleApplyToPanel = (apply: PanelViewApply) => {
     setFilter(apply.filter);
@@ -647,9 +608,34 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
     layoutType === 'list' && layoutIssue === null
       ? visibleColumnsFor(orderedProps, viewTabs.layout.hidden)
       : undefined;
+  const openRelated = useOpenRelatedRow({
+    client: api,
+    host: rowHost,
+    isCurrent: () => mountedRef.current && scopeRef.current === scopeKey,
+    navigation: {
+      scopeKey,
+      tabId: viewTabs.activeTabId,
+      layout: viewTabs.layout,
+      layoutType: viewTabs.layout.type,
+      viewId: activeView?.id ?? '',
+      viewMode,
+      rowPageId: rowHost?.page?.row.pageId ?? '',
+      pageKey,
+      filter,
+      lines,
+      sourceKey: rowsSourceKey(rowsSourceRef.current),
+      paging,
+      sideRowId,
+      rowCount: rows.length,
+    },
+  });
   return (
     <section aria-label="Databases">
-      {error !== null ? h('div', { role: 'alert', 'data-testid': 'db-error' }, error) : null}
+      {error !== null ? (
+        <div role="alert" data-testid="db-error">
+          {error}
+        </div>
+      ) : null}
       {columnDialogValue === null && columnEdit.error !== null ? (
         <div role="alert" data-testid="change-column-error">
           {columnEdit.error}
@@ -717,6 +703,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
           columnChange={columnEdit.lastChange}
           locked={locked}
           rowHost={rowHost}
+          onOpenRelatedRow={openRelated}
           startAddingRow={startAddingRow}
           onGroupBy={viewTabs.setGroupBy}
           onRefresh={() => setBoardRefreshSeq((n) => n + 1)}
@@ -756,28 +743,27 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
               onClear={clearView}
             />
           ) : null}
-          <div>
-            {filterSelects.map(([id, label, value, options, onChange]) =>
-              selectElement(id, label, value, options, onChange, controlsDisabled),
-            )}
-            <FilterValueInput
-              id="filter-value"
-              type={filterType}
-              value={filter.value}
-              label="Filter value"
-              disabled={controlsDisabled || !operatorNeedsValue(filter.op)}
-              onChange={setFilterValue}
-            />
-            {h(
-              'button',
-              { type: 'button', disabled: controlsDisabled || locked, onClick: applyFilterSort },
-              'Apply filter and sort',
-            )}
-            <div data-testid="db-rows-count">{rows.length}</div>
-            {paging.nextOffset !== null ? (
-              <span data-testid="db-rows-more">More rows are available</span>
-            ) : null}
-          </div>
+          <DatabaseFilterControls
+            filter={filter}
+            filterPropOptions={filterPropOptions}
+            filterOpOptions={filterOpOptions}
+            sortPropOptions={sortPropOptions}
+            orderOptions={ORDER_OPTIONS}
+            filterType={filterType}
+            filterColumn={selectedFilterColumn}
+            client={api}
+            databases={databases}
+            controlsDisabled={controlsDisabled}
+            locked={locked}
+            rowsCount={rows.length}
+            hasMore={paging.nextOffset !== null}
+            onFilterPropChange={changeFilterProp}
+            onFilterOpChange={setFilterOp}
+            onFilterValueChange={setFilterValue}
+            onSortPropChange={setFilterSortProp}
+            onSortOrderChange={setOrder}
+            onApply={applyFilterSort}
+          />
           <MoreFiltersAndSorts
             key={scopeKey}
             columns={orderedProps}
@@ -788,12 +774,16 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
             onChange={setLines}
             onApply={applyLines}
             onClear={clearView}
+            client={api}
+            databases={databases}
           />
           <AddColumnForm
             key={'add:' + scopeKey}
+            scopeKey={scopeKey}
             client={api}
             dataSourceId={selDb.dataSourceId}
             columns={orderedProps}
+            databases={databases}
             disabled={columnBusy}
             isCurrent={() => mountedRef.current && scopeRef.current === scopeKey}
             onDatabaseUpdated={(dsId, fresh) => updateDatabase(dsId, () => fresh)}
@@ -813,6 +803,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
         <DatabaseRows
           key={'rows:' + scopeKey}
           client={api}
+          onOpenRelatedRow={openRelated}
           workspaceId={workspaceId}
           subject={subject}
           dataSourceId={selDb.dataSourceId}
@@ -841,6 +832,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
           reloadAfterEdit={reloadAfterEdit}
           reloadAfterDelete={reloadAfterDelete}
           rowHost={rowHost}
+          onSideRowChange={setSideRowId}
         />
       ) : (
         <CellSaveFailures
@@ -864,6 +856,7 @@ export function DatabasePanel({ workspaceId, subject, openRequest, rowHost }: Pr
           saves={saves}
           savesState={savesState}
           locked={locked || rowPage.isReadOnly}
+          onOpenRelatedRow={openRelated}
           onLeave={() => {
             if (!mountedRef.current || rowPage.dataSourceId !== selectedDs) return;
             void reloadAfterEdit(() => true);

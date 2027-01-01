@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { isReadOnlyColumnType } from './add-column-model.js';
 import { boardFailureScopesFor, tableSaveOrigin } from './board-failures.js';
 import { rowLabel } from './bulk-rows.js';
 import { ACTIONS_STOP, columnStop, stepCell } from './cell-grid.js';
@@ -110,7 +111,14 @@ export function useCellEdits(options: CellEditsOptions) {
 
   const open = (row: DatabaseRowDto, name: string, typed?: CellDraft): void => {
     const column = latest.current.columns.find((item) => item.name === name);
-    if (column === undefined || latest.current.locked || !mayOpen()) return;
+    if (
+      column === undefined ||
+      isReadOnlyColumnType(column.type) ||
+      latest.current.locked ||
+      !mayOpen()
+    ) {
+      return;
+    }
     const initial = cellDraftOf(column, row.values[name]);
     const draft = typed ?? initial;
     setNotice(null);
@@ -119,7 +127,13 @@ export function useCellEdits(options: CellEditsOptions) {
     show({ ...place, draft, initial, error: null, focusRequest: 0 });
   };
 
-  const save = (row: DatabaseRowDto, column: string, value: unknown, draft: CellDraft): void => {
+  const save = (
+    row: DatabaseRowDto,
+    column: string,
+    value: unknown,
+    draft: CellDraft,
+    shown?: unknown,
+  ): void => {
     noteChange(row);
     latest.current.onChanged?.(row);
     saves.save(
@@ -129,6 +143,7 @@ export function useCellEdits(options: CellEditsOptions) {
         rowLabel: labelOf(row),
         column,
         value,
+        ...(shown === undefined ? {} : { shown }),
         draft,
       }),
     );
@@ -154,7 +169,9 @@ export function useCellEdits(options: CellEditsOptions) {
     if (error !== null || !read.ok) return show({ ...current, draft, error });
     // A reload may have brought the value of somebody else into a cell that was only opened.
     const isTouched = !isSameDraft(draft, current.initial);
-    if (isTouched && read.isChanged) save(row, name, read.value, draft);
+    if (isTouched && read.isChanged) {
+      save(row, name, read.value, draft, read.shownValue);
+    }
     show(null);
     if (after === 'leave') return;
     const from = { rowId, stop: columnStop(name) };

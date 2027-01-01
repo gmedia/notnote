@@ -117,8 +117,9 @@ test('add a column to an existing database, use it, and keep it after reload', a
   await expect(count).toHaveText('1');
   await expect(column.header('NewStatusCol')).toHaveCount(0);
   await expect(column.type.locator('option[value="status"]')).toHaveCount(1);
-  await expect(column.type.locator('option')).toHaveCount(11);
+  await expect(column.type.locator('option')).toHaveCount(16);
   await expect(column.type.locator('option[value="title"]')).toBeDisabled();
+  await expect(panel.getByTestId('add-existing-column-description')).not.toHaveText('');
 
   await column.name.fill('  NewStatusCol  ');
   await column.type.selectOption('status');
@@ -242,13 +243,13 @@ test('a slow add-column response does not leak onto another database', async ({ 
     });
   });
 
-  async function submitOnAThenDraftOnB(name: string): Promise<void> {
+  async function submitOnAThenDraftOnB(name: string, expectedOnB: string): Promise<void> {
     await column.name.fill(name);
     await column.submit.click();
     await expect.poll(() => gates.length).toBe(1);
     await expect(column.submit).toBeDisabled();
     await select.selectOption(dsB);
-    await expect(column.name).toHaveValue('');
+    await expect(column.name).toHaveValue(expectedOnB);
     await expect(column.submit).toBeEnabled();
     await expect(count).toHaveText('0');
     await column.name.fill('DraftB');
@@ -262,7 +263,7 @@ test('a slow add-column response does not leak onto another database', async ({ 
     await expect(count).toHaveText('0');
   }
 
-  await submitOnAThenDraftOnB('LateCol');
+  await submitOnAThenDraftOnB('LateCol', '');
   const refreshed = page.waitForResponse(
     (r) => r.request().method() === 'GET' && r.url().endsWith('/databases'),
   );
@@ -276,7 +277,7 @@ test('a slow add-column response does not leak onto another database', async ({ 
   await expect(column.name).toHaveValue('');
   await expect(count).toHaveText('1');
 
-  await submitOnAThenDraftOnB('FailCol');
+  await submitOnAThenDraftOnB('FailCol', 'DraftB');
   const failed = page.waitForResponse((r) => r.status() === 409);
   gates.pop()?.();
   await (await failed).finished();
@@ -284,5 +285,6 @@ test('a slow add-column response does not leak onto another database', async ({ 
 
   await select.selectOption(dsA);
   await expect(column.submit).toBeEnabled();
+  await expect(column.name).toHaveValue('FailCol');
   await expect(column.header('FailCol')).toHaveCount(0);
 });

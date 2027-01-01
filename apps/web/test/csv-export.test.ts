@@ -59,6 +59,29 @@ describe('buildCsv', () => {
     expect(body(['A', 'B', 'C'], { A: -5, B: 'a=b', C: 0 })).toBe('A,B,C\r\n-5,a=b,0\r\n');
     expect(body(['A', 'B'], { A: 1234.5, B: -0.25 })).toBe('A,B\r\n1234.5,-0.25\r\n');
   });
+
+  it('writes linked titles and computed values, never hidden links or errors', () => {
+    const relation = {
+      items: [
+        { rowId: 'r1', title: '=Alpha' },
+        { rowId: 'r2', title: 'Beta' },
+      ],
+      hiddenCount: 2,
+    };
+    const columns = ['Links', 'Sum', 'Count', 'Text', 'Bad', 'List', 'Empty'];
+    const row = {
+      Links: relation,
+      Sum: { type: 'number', value: 12.5 },
+      Count: { type: 'number', value: 0 },
+      Text: { type: 'text', value: '=1+1' },
+      Bad: { type: 'error', code: 'division_by_zero' },
+      List: { type: 'list', value: ['a', 2, true] },
+      Empty: null,
+    };
+    expect(body(columns, row)).toBe(
+      'Links,Sum,Count,Text,Bad,List,Empty\r\n"\'=Alpha, Beta",12.5,0,\'=1+1,,"a, 2, TRUE",\r\n',
+    );
+  });
 });
 
 describe('csvFileName', () => {

@@ -19,6 +19,7 @@ export interface DatabaseViewProps {
   } | null;
   readonly request: DatabaseRequest | null;
   readonly rowHost: RowHost;
+  readonly pageKey: string;
 }
 
 /**
@@ -46,6 +47,7 @@ export function DatabaseView(props: DatabaseViewProps): ReactElement {
           workspaceId={panel.workspaceId}
           subject={panel.subject}
           rowHost={props.rowHost}
+          pageKey={props.pageKey}
           {...(openRequest === undefined ? {} : { openRequest })}
         />
       ) : null}

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { ADD_COLUMN_TYPES, validateNewColumnDraft } from '../src/add-column-model.js';
+import {
+  ADD_COLUMN_DESCRIPTIONS,
+  ADD_COLUMN_TYPES,
+  isReadOnlyColumnType,
+  validateNewColumnDraft,
+} from '../src/add-column-model.js';
 
 const failure = (message: string) => ({ ok: false, message });
 
@@ -12,8 +17,8 @@ describe('validateNewColumnDraft', () => {
     });
   });
 
-  it('accepts each of the 11 editable types', () => {
-    expect(ADD_COLUMN_TYPES).toHaveLength(11);
+  it('accepts each of the 16 API types', () => {
+    expect(ADD_COLUMN_TYPES).toHaveLength(16);
     for (const type of ADD_COLUMN_TYPES) {
       expect(validateNewColumnDraft('Extra', type, [], [])).toEqual({
         ok: true,
@@ -21,6 +26,19 @@ describe('validateNewColumnDraft', () => {
         type,
       });
     }
+  });
+
+  it('gives every type a short description', () => {
+    for (const type of ADD_COLUMN_TYPES) {
+      expect(ADD_COLUMN_DESCRIPTIONS[type].length).toBeGreaterThan(0);
+    }
+    expect(ADD_COLUMN_DESCRIPTIONS.relation).toContain('Links');
+    expect(ADD_COLUMN_DESCRIPTIONS.rollup).toContain('Computes');
+  });
+
+  it('knows the read-only types', () => {
+    const readOnly = ADD_COLUMN_TYPES.filter((type) => isReadOnlyColumnType(type));
+    expect(readOnly).toEqual(['created_time', 'last_edited_time', 'rollup', 'formula']);
   });
 
   it('rejects blank names and names longer than 100 characters', () => {
@@ -47,8 +65,8 @@ describe('validateNewColumnDraft', () => {
     expect(validateNewColumnDraft('Heading', 'title', ['Score'], ['number']).ok).toBe(true);
   });
 
-  it('rejects types outside the editable list', () => {
-    for (const type of ['formula', 'relation', '']) {
+  it('rejects types outside the API list', () => {
+    for (const type of ['mystery', 'people', '']) {
       expect(validateNewColumnDraft('Total', type, [], [])).toEqual(failure('Unknown column type'));
     }
   });

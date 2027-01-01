@@ -1,7 +1,12 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { describeConfig } from '../active-view.js';
-import type { DatabasePropertyDto, DatabaseViewConfigDto } from '../database-client.js';
+import type {
+  DatabaseClient,
+  DatabaseItemDto,
+  DatabasePropertyDto,
+  DatabaseViewConfigDto,
+} from '../database-client.js';
 import {
   filterOperatorLabel,
   filterOperatorsFor,
@@ -17,8 +22,10 @@ import {
   moveLineUp,
   sortLineColumns,
 } from '../view-lines.js';
+import { relationConfigOf } from '../relation-model.js';
 import type { FilterLine, ViewLines } from '../view-lines.js';
 import { FilterValueInput } from './filter-value-input.js';
+import { RelationFilterInput } from './relation-filter-input.js';
 
 export interface MoreFiltersAndSortsProps {
   readonly columns: readonly DatabasePropertyDto[];
@@ -32,6 +39,8 @@ export interface MoreFiltersAndSortsProps {
   readonly onChange: (lines: ViewLines) => void;
   readonly onApply: (config: DatabaseViewConfigDto) => void;
   readonly onClear: () => void;
+  readonly client?: Pick<DatabaseClient, 'listRowsPage'> | undefined;
+  readonly databases?: readonly DatabaseItemDto[] | undefined;
 }
 
 interface ColumnSelectProps {
@@ -73,9 +82,12 @@ export function MoreFiltersAndSorts({
   onChange,
   onApply,
   onClear,
+  client,
+  databases,
 }: MoreFiltersAndSortsProps): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const { filters, sorts } = lines;
+  const filterable = columns.filter((column) => filterOperatorsFor(column.type).length > 0);
 
   const change = (patch: Partial<ViewLines>): void => {
     setError(null);
@@ -95,13 +107,18 @@ export function MoreFiltersAndSorts({
   };
 
   const filterRow = (line: FilterLine, index: number): ReactElement => {
-    const type = columns.find((column) => column.name === line.prop)?.type ?? 'text';
+    const column = columns.find((item) => item.name === line.prop);
+    const type = column?.type ?? 'text';
     const name = `filter ${index + 1}`;
+    const relationTarget =
+      type === 'relation' && line.op === 'contains' && column !== undefined
+        ? relationConfigOf(column.config)?.dataSourceId
+        : undefined;
     return (
       <div key={index} data-testid="filter-line">
         <ColumnSelect
           label={`Column of ${name}`}
-          names={columns.map((column) => column.name)}
+          names={filterable.map((item) => item.name)}
           value={line.prop}
           onChange={(prop) => changeFilter(index, changeFilterLineColumn(line, prop, columns))}
         />
@@ -116,13 +133,26 @@ export function MoreFiltersAndSorts({
             </option>
           ))}
         </select>
-        <FilterValueInput
-          type={type}
-          value={line.value}
-          label={`Value of ${name}`}
-          disabled={!operatorNeedsValue(line.op)}
-          onChange={(value) => changeFilter(index, { ...line, value })}
-        />
+        {relationTarget !== undefined && client !== undefined && databases !== undefined ? (
+          <RelationFilterInput
+            client={client}
+            targetDataSourceId={relationTarget}
+            databases={databases}
+            value={line.value}
+            label={`Value of ${name}`}
+            disabled={!operatorNeedsValue(line.op)}
+            onChange={(value) => changeFilter(index, { ...line, value })}
+          />
+        ) : (
+          <FilterValueInput
+            type={type}
+            value={line.value}
+            label={`Value of ${name}`}
+            op={line.op}
+            disabled={!operatorNeedsValue(line.op)}
+            onChange={(value) => changeFilter(index, { ...line, value })}
+          />
+        )}
         <button type="button" onClick={() => change({ filters: removeAt(filters, index) })}>
           {`Remove ${name}`}
         </button>

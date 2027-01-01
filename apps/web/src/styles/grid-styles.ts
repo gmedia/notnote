@@ -29,4 +29,17 @@ ${GRID} .nn-cell-menu { width: 240px; max-width: calc(100vw - 16px); max-height:
 .nn-cell-menu p { padding: ${spacing[1]} ${spacing[2]}; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }
 .nn-cell-failure { overflow-wrap: anywhere; }
 .nn-shell .nn-database .nn-cell-failure[role='alert'] > div { margin: 0 0 ${spacing[1]}; }
+${GRID} td[data-readonly=''] { cursor: default; }
+.nn-relation-cell { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 100%; }
+.nn-relation-label { display: inline-block; max-width: 100%; margin: 1px 2px 1px 0; padding: 0 6px; border: 0; border-radius: ${radii.sm}; background: var(--nn-active); color: var(--nn-text); font: inherit; line-height: 1.5; overflow-wrap: anywhere; text-align: left; }
+button.nn-relation-label { min-height: 22px; padding: 0 6px; font-size: inherit; cursor: pointer; }
+button.nn-relation-label:hover { background: var(--nn-hover); }
+.nn-shell .nn-database section[aria-label='Databases'] button.nn-relation-label { min-height: 22px; padding: 0 6px; font-size: inherit; }
+.nn-relation-hidden { display: inline-block; margin: 1px 2px; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; white-space: nowrap; }
+.nn-relation-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; margin: 1px 2px 1px 0; padding: 0 2px 0 6px; border-radius: ${radii.sm}; background: var(--nn-active); color: var(--nn-text); line-height: 1.5; overflow-wrap: anywhere; }
+.nn-relation-remove { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; min-height: 18px; padding: 0; border: 0; border-radius: ${radii.full}; background: transparent; color: var(--nn-text-muted); cursor: pointer; }
+.nn-relation-remove:hover { background: var(--nn-hover); color: var(--nn-text); }
+.nn-relation-hint { margin: 2px 0 0; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; white-space: normal; }
+.nn-computed-missing { color: var(--nn-text-muted); cursor: help; }
+.nn-computed-time { white-space: nowrap; }
 `;

@@ -31,6 +31,11 @@ const VALUES: Readonly<Record<AddColumnType, string>> = {
   url: 'https://example.com/?a=1',
   email: 'a@example.com',
   phone: '+62 21 555',
+  created_time: '2026-02-28',
+  last_edited_time: '2026-02-28',
+  relation: '550e8400-e29b-41d4-a716-446655440000',
+  rollup: '',
+  formula: '',
 };
 const SORT_TYPES: readonly AddColumnType[] = ['title', 'text', 'number'];
 const columns = ADD_COLUMN_TYPES.map((type, position) => ({ name: `My ${type}`, type, position }));
@@ -49,7 +54,10 @@ const view = (config: DatabaseViewConfigDto) => ({
 describe('lines and a view config', () => {
   it.each(columns)('convert in both directions for $type', ({ name, type }) => {
     const ops = filterOperatorsFor(type);
-    const value = (op: string) => (operatorNeedsValue(op) ? VALUES[type] : '');
+    const value = (op: string) => {
+      if (!operatorNeedsValue(op)) return '';
+      return op === 'within' ? 'this_week' : VALUES[type];
+    };
     const lines: ViewLines = {
       filters: ops.map((op) => ({ prop: name, op, value: value(op) })),
       sorts: SORT_TYPES.includes(type) ? [{ prop: name, order: 'desc' }, byTitle] : [byTitle],
@@ -58,7 +66,7 @@ describe('lines and a view config', () => {
       filters: ops.map((op) => ({
         prop: name,
         op,
-        ...(operatorNeedsValue(op) ? { value: VALUES[type] } : {}),
+        ...(operatorNeedsValue(op) ? { value: value(op) } : {}),
       })),
       sorts: lines.sorts,
     };

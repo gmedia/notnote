@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import type { ReactElement, ReactNode } from 'react';
+import { isReadOnlyColumnType } from '../add-column-model.js';
 import { rowLabel } from '../bulk-rows.js';
 import { ACTIONS_STOP, SELECTION_STOP, columnStop } from '../cell-grid.js';
 import { renderCellValue } from '../database-client.js';
@@ -23,6 +24,7 @@ export interface GridRowProps {
   readonly onDelete: (rowId: string) => void;
   /** Opens the row as a page. Without it, the title cell has no button for that. */
   readonly onOpen: ((rowId: string) => void) | null;
+  readonly onOpenRelatedRow?: ((dataSourceId: string, rowId: string) => void) | undefined;
 }
 
 /** Only rows that change are drawn again, because the focus moves with every arrow key. */
@@ -39,6 +41,7 @@ export const GridRow = memo(function GridRow({
   onToggle,
   onDelete,
   onOpen,
+  onOpenRelatedRow,
 }: GridRowProps): ReactElement {
   const label = rowLabel(row, columns);
   return (
@@ -54,6 +57,7 @@ export const GridRow = memo(function GridRow({
         const { name, type } = column;
         const stop = columnStop(name);
         const isOpen = openColumn === name;
+        const isReadOnly = isReadOnlyColumnType(type);
         const hasOpenButton = type === 'title' && !isOpen && onOpen !== null;
         const cellName = hasOpenButton ? renderCellValue(row.values[name]) || 'Untitled' : null;
         return (
@@ -65,6 +69,7 @@ export const GridRow = memo(function GridRow({
             data-type={type}
             tabIndex={tabStop === stop && !isOpen ? 0 : -1}
             {...(locked ? { 'aria-disabled': true } : {})}
+            {...(isReadOnly ? { 'aria-readonly': true, 'data-readonly': '' } : {})}
             // Otherwise the name of the button would become a part of the name of the cell.
             {...(cellName === null ? {} : { 'aria-label': cellName })}
           >
@@ -76,6 +81,7 @@ export const GridRow = memo(function GridRow({
                 type={type}
                 value={row.values[name]}
                 config={column.config}
+                onOpenRelation={onOpenRelatedRow}
               />
             )}
             {hasOpenButton ? (

@@ -3,15 +3,19 @@ import type { FocusEvent, KeyboardEvent, ReactElement } from 'react';
 import { hasOptions } from '../cell-value.js';
 import type { CellDraft } from '../cell-value.js';
 import type { DatabasePropertyDto } from '../database-client.js';
+import type { RelationEditorClient } from '../relation-model.js';
 import type { AfterEdit, OpenCell } from '../use-cell-edits.js';
 import { editorKeyAction, isCellLeft } from './cell-editor-events.js';
 import { OptionPicker } from './option-picker.js';
+import { RelationEditor } from './relation-editor.js';
 
 export interface CellEditorProps {
   readonly column: DatabasePropertyDto;
   readonly cell: OpenCell;
   /** The options of a column with a list. */
   readonly options: readonly string[];
+  readonly client?: RelationEditorClient | undefined;
+  readonly storedValue?: unknown;
   readonly onDraft: (draft: CellDraft) => void;
   /** `problem` tells that the control holds something that it cannot give as a value. */
   readonly onFinish: (draft: CellDraft, after: AfterEdit, problem?: string) => void;
@@ -82,6 +86,7 @@ function TextCellEditor({
 }
 
 export function CellEditor(props: CellEditorProps): ReactElement {
+  if (props.column.type === 'relation') return <RelationEditor {...props} />;
   return hasOptions(props.column.type) ? (
     <OptionPicker {...props} />
   ) : (

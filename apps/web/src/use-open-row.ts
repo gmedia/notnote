@@ -9,7 +9,7 @@ import { isRowGone } from './open-row-model.js';
 import { useCellEdits } from './use-cell-edits.js';
 
 export interface OpenRowOptions {
-  readonly client: Pick<DatabaseClient, 'getRow'>;
+  readonly client: Pick<DatabaseClient, 'getRow' | 'listDatabases' | 'listRowsPage'>;
   readonly dataSourceId: string;
   /** The row as it was when it was opened. */
   readonly opened: DatabaseRowDto;

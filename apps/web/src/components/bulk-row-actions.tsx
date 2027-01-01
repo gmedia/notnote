@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
+import { isReadOnlyColumnType } from '../add-column-model.js';
 import {
   BULK_CHANGE_DONE,
   NO_SELECTION,
@@ -73,7 +74,10 @@ export function BulkRowActions({
   const disabled = busy || running;
   const selected = rows.filter((row) => selection.has(row.id));
   const count = selected.length;
-  const editable = columns.filter((column) => column.type !== 'title');
+  const editable = columns.filter(
+    (column) =>
+      column.type !== 'title' && column.type !== 'relation' && !isReadOnlyColumnType(column.type),
+  );
   const column = editable.find(({ name }) => name === columnName);
 
   // A layout effect is cleaned up in the same commit that shows the other database.

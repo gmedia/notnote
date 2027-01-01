@@ -3,6 +3,7 @@ export type RowEditDraft = string | boolean;
 export interface RowEditProperty {
   readonly name: string;
   readonly type: string;
+  readonly config?: Readonly<Record<string, unknown>> | undefined;
 }
 
 export interface RowEditSource {

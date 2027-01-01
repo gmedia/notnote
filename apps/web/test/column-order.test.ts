@@ -58,7 +58,7 @@ describe('reorderProperties', () => {
     ['no properties', {}],
     ['properties that are not a list', { properties: 'Name' }],
     ['a column without a position', { properties: [{ name: 'Name', type: 'title' }] }],
-    ['an unknown type', { properties: [{ name: 'Name', type: 'formula', position: 0 }] }],
+    ['an unknown type', { properties: [{ name: 'Name', type: 'mystery', position: 0 }] }],
   ])('throws invalid_response for %s', async (_label, payload) => {
     const { client } = makeClient(200, payload);
     const error: unknown = await client.reorderProperties('ds', NAMES).catch((e: unknown) => e);

@@ -11,6 +11,8 @@ export interface CellChange {
   readonly column: string;
   /** `null` removes the value. */
   readonly value: unknown;
+  /** What to show while saving when it differs from the sent value, such as a relation object. */
+  readonly shown?: unknown;
   readonly draft: CellDraft;
   /** Identifies the board or table action that started this change, for late failure scoping. */
   readonly origin?: string;
@@ -38,12 +40,14 @@ export interface CellSavesState {
 interface WaitingCell {
   readonly id: number;
   readonly value: unknown;
+  readonly shown?: unknown;
   readonly origin?: string;
 }
 
 interface SavedCell {
   readonly at: number;
   readonly value: unknown;
+  readonly shown?: unknown;
   readonly origin?: string;
 }
 
@@ -61,6 +65,30 @@ const NO_SAVES: SourceSaves = { running: 0, settled: 0 };
 
 function cellKey(rowId: string, column: string): string {
   return JSON.stringify([rowId, column]);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isRelationAnswer(value: unknown): boolean {
+  return (
+    isRecord(value) && Array.isArray(value['items']) && typeof value['hiddenCount'] === 'number'
+  );
+}
+
+const COMPUTED_ANSWER_TYPES = new Set(['number', 'date', 'list', 'text', 'checkbox', 'error']);
+
+/** Rollup and formula answers are typed objects with a payload or an error code. */
+function isComputedAnswer(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const type = value['type'];
+  if (typeof type !== 'string' || !COMPUTED_ANSWER_TYPES.has(type)) return false;
+  return type === 'error' ? typeof value['code'] === 'string' : 'value' in value;
+}
+
+function shownOf(cell: WaitingCell | SavedCell): unknown {
+  return cell.shown !== undefined ? cell.shown : cell.value;
 }
 
 export function savesOf(state: CellSavesState, dataSourceId: string): SourceSaves {
@@ -95,13 +123,20 @@ export class CellSaves {
   private readonly listeners = new Set<() => void>();
   private readonly cells = new Map<string, CellRecord>();
   private readonly queues = new Map<string, Promise<void>>();
+  private readonly queueSources = new Map<string, string>();
+  private readonly loadEpochs = new Map<string, number>();
+  private readonly loadFinishedAt = new Map<string, number>();
+  private readonly runningLoads = new Map<string, number>();
   private failures: readonly CellFailure[] = [];
   private sources: ReadonlyMap<string, SourceSaves> = new Map();
   private state: CellSavesState = { values: new Map(), failures: [], sources: new Map() };
   private clock = 0;
   private onLost: (() => void) | null = null;
 
-  constructor(private readonly send: SendCell) {}
+  constructor(
+    private readonly send: SendCell,
+    private readonly isComputedColumn?: (dataSourceId: string, column: string) => boolean,
+  ) {}
 
   readonly getState = (): CellSavesState => this.state;
 
@@ -115,27 +150,27 @@ export class CellSaves {
     const key = cellKey(rowId, column);
     const id = ++this.clock;
     const saved = this.cells.get(key)?.saved ?? null;
+    const shown = change.shown === undefined ? {} : { shown: change.shown };
+    const origin = change.origin === undefined ? {} : { origin: change.origin };
     this.cells.set(key, {
       dataSourceId,
       rowId,
       column,
       saved,
-      waiting: {
-        id,
-        value,
-        ...(change.origin === undefined ? {} : { origin: change.origin }),
-      },
+      waiting: { id, value, ...shown, ...origin },
     });
     this.failures = this.failures.filter((failure) => !this.isSameCell(failure, change));
     this.count(dataSourceId, { running: 1, settled: 0 });
     const request = async (): Promise<void> => {
+      const loadEpoch = this.loadEpochs.get(dataSourceId) ?? 0;
+      const sentAt = ++this.clock;
       try {
-        await this.send(dataSourceId, rowId, Object.fromEntries([[column, value]]));
-        this.finish(key, id, {
-          at: ++this.clock,
-          value,
-          ...(change.origin === undefined ? {} : { origin: change.origin }),
-        });
+        const answer = await this.send(dataSourceId, rowId, Object.fromEntries([[column, value]]));
+        const at = ++this.clock;
+        this.finish(key, id, { at, value, ...shown, ...origin });
+        if (this.mayMergeAnswer(dataSourceId, loadEpoch, sentAt)) {
+          this.mergeAnswer(dataSourceId, rowId, column, answer, at, change.origin);
+        }
       } catch (error) {
         this.fail(key, id, change, formatRequestError(error));
       }
@@ -144,8 +179,11 @@ export class CellSaves {
     };
     const queue = (this.queues.get(rowId) ?? Promise.resolve()).then(request);
     this.queues.set(rowId, queue);
+    this.queueSources.set(rowId, dataSourceId);
     void queue.then(() => {
-      if (this.queues.get(rowId) === queue) this.queues.delete(rowId);
+      if (this.queues.get(rowId) !== queue) return;
+      this.queues.delete(rowId);
+      this.queueSources.delete(rowId);
     });
     this.publish();
   }
@@ -167,22 +205,49 @@ export class CellSaves {
     this.publish();
   }
 
-  /** Resolves when no request is running or waiting. */
-  async whenIdle(): Promise<void> {
-    while (this.queues.size > 0) await Promise.all(this.queues.values());
+  /** Resolves when no request is running or waiting, or only for one database when given. */
+  async whenIdle(dataSourceId?: string): Promise<void> {
+    for (;;) {
+      const waiting = [...this.queues].filter(
+        ([rowId]) => dataSourceId === undefined || this.queueSources.get(rowId) === dataSourceId,
+      );
+      if (waiting.length === 0) return;
+      await Promise.all(waiting.map(([, queue]) => queue));
+    }
+  }
+
+  /**
+   * Waits until running saves have settled, then starts a load. A load that overlaps a save can
+   * return values from before the save committed; waiting keeps the loaded rows newer than it.
+   */
+  async startLoadAfterSaves(dataSourceId: string): Promise<() => void> {
+    await this.whenIdle(dataSourceId);
+    return this.startLoad(dataSourceId);
   }
 
   /** Call the result when the rows were loaded: they contain what was saved before this call. */
   startLoad(dataSourceId: string): () => void {
     const startedAt = ++this.clock;
+    this.loadEpochs.set(dataSourceId, (this.loadEpochs.get(dataSourceId) ?? 0) + 1);
+    this.runningLoads.set(dataSourceId, (this.runningLoads.get(dataSourceId) ?? 0) + 1);
+    let done = false;
     return () => {
-      for (const [key, cell] of this.cells) {
-        if (cell.dataSourceId !== dataSourceId) continue;
-        if (cell.saved !== null && cell.saved.at < startedAt)
-          this.put(key, { ...cell, saved: null });
-      }
-      this.publish();
+      if (done) return;
+      done = true;
+      this.finishLoad(dataSourceId, startedAt);
     };
+  }
+
+  private finishLoad(dataSourceId: string, startedAt: number): void {
+    const running = (this.runningLoads.get(dataSourceId) ?? 1) - 1;
+    if (running > 0) this.runningLoads.set(dataSourceId, running);
+    else this.runningLoads.delete(dataSourceId);
+    this.loadFinishedAt.set(dataSourceId, ++this.clock);
+    for (const [key, cell] of this.cells) {
+      if (cell.dataSourceId !== dataSourceId) continue;
+      if (cell.saved !== null && cell.saved.at < startedAt) this.put(key, { ...cell, saved: null });
+    }
+    this.publish();
   }
 
   /** Follows renamed or removed options in the values that were saved after the rows loaded. */
@@ -244,6 +309,44 @@ export class CellSaves {
     return a.rowId === b.rowId && a.column === b.column;
   }
 
+  /** A save answer merges only when no reload began, returned or is running after it was sent. */
+  private mayMergeAnswer(dataSourceId: string, loadEpoch: number, sentAt: number): boolean {
+    if ((this.loadEpochs.get(dataSourceId) ?? 0) !== loadEpoch) return false;
+    if ((this.loadFinishedAt.get(dataSourceId) ?? 0) > sentAt) return false;
+    return (this.runningLoads.get(dataSourceId) ?? 0) === 0;
+  }
+
+  /** Merges only computed values and the canonical edited relation, never other columns. */
+  private mergeAnswer(
+    dataSourceId: string,
+    rowId: string,
+    editedColumn: string,
+    answer: unknown,
+    at: number,
+    origin: string | undefined,
+  ): void {
+    if (!isRecord(answer)) return;
+    const values = answer['values'];
+    if (!isRecord(values)) return;
+    const originField = origin === undefined ? {} : { origin };
+    for (const [column, value] of Object.entries(values)) {
+      const editedRelation = column === editedColumn && isRelationAnswer(value);
+      if (!editedRelation && !this.isComputedField(dataSourceId, column, value)) continue;
+      const key = cellKey(rowId, column);
+      const existing = this.cells.get(key);
+      const saved: SavedCell = { at, value, ...originField };
+      if (existing === undefined) {
+        this.cells.set(key, { dataSourceId, rowId, column, waiting: null, saved });
+      } else {
+        this.put(key, { ...existing, saved });
+      }
+    }
+  }
+
+  private isComputedField(dataSourceId: string, column: string, value: unknown): boolean {
+    return this.isComputedColumn?.(dataSourceId, column) ?? isComputedAnswer(value);
+  }
+
   private put(key: string, cell: CellRecord): void {
     if (cell.waiting === null && cell.saved === null) this.cells.delete(key);
     else this.cells.set(key, cell);
@@ -280,12 +383,13 @@ export class CellSaves {
     };
     for (const { rowId, column, waiting, saved } of this.cells.values()) {
       const row = values.get(rowId) ?? new Map<string, unknown>();
-      values.set(rowId, row.set(column, (waiting ?? saved)?.value));
-      if (waiting?.origin !== undefined) {
-        putOrigin(waiting.origin, rowId, column, waiting.value);
+      const current = waiting ?? saved;
+      values.set(rowId, row.set(column, current === null ? null : shownOf(current)));
+      if (waiting !== null && waiting.origin !== undefined) {
+        putOrigin(waiting.origin, rowId, column, shownOf(waiting));
       }
       if (saved !== null && saved.origin !== undefined && saved.origin !== waiting?.origin) {
-        putOrigin(saved.origin, rowId, column, saved.value);
+        putOrigin(saved.origin, rowId, column, shownOf(saved));
       }
     }
     this.state = { values, failures: this.failures, sources: this.sources, valuesByOrigin };

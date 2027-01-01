@@ -389,6 +389,7 @@ export function App({ store }: { readonly store: ShellStore }) {
               panel={workspaceId === null ? null : { scope: panelScope, workspaceId, subject }}
               request={databaseRequest}
               rowHost={rowPage.host}
+              pageKey={isPageView ? `page:${selectedId ?? ''}` : 'database'}
             />
           </div>
           {panel === null ? null : (
