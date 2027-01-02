@@ -3,14 +3,20 @@ import type { FormEvent, ReactElement } from 'react';
 import { isAccessDenied } from '../api.js';
 import { GRANT_LEVELS, createGrantClient, isGrantLevel } from '../grant-client.js';
 import type { GrantLevel } from '../grant-client.js';
+import { createWorkspaceAdminClient } from '../workspace-admin-client.js';
+import type { CreateWorkspaceAdminClient } from '../workspace-admin-client.js';
 import { CurrentGrantsList } from './current-grants-list.js';
 import type { CreateClientFn } from './current-grants-list.js';
+import { PageGroupGrants } from './page-group-grants.js';
 
 interface PageSharingPanelProps {
   readonly workspaceId: string;
   readonly pageId: string;
   readonly subject: string;
   readonly createClient?: CreateClientFn;
+  readonly createAdminClient?: CreateWorkspaceAdminClient;
+  /** Groups can change in the settings while the panel is closed, so they load when it opens. */
+  readonly isOpen?: boolean;
 }
 
 type GrantStatus = 'idle' | 'saving' | 'saved' | 'error';
@@ -35,6 +41,8 @@ export function PageSharingPanel({
   pageId,
   subject,
   createClient = (opts: { workspaceId: string; subject: string }) => createGrantClient(opts),
+  createAdminClient = createWorkspaceAdminClient,
+  isOpen = true,
 }: PageSharingPanelProps): ReactElement {
   const [userId, setUserId] = useState('');
   const [level, setLevel] = useState<GrantLevel>('read');
@@ -43,6 +51,8 @@ export function PageSharingPanel({
   const [pending, setPending] = useState(false);
   const [listReloadToken, setListReloadToken] = useState(0);
   const [refusedSaves, setRefusedSaves] = useState(0);
+  const [refusedRevokes, setRefusedRevokes] = useState(0);
+  const [refusedGroupChanges, setRefusedGroupChanges] = useState(0);
   const inFlightRef = useRef(false);
   const seqRef = useRef(0);
   const scopeKey = `${workspaceId}:${pageId}:${subject}`;
@@ -123,15 +133,26 @@ export function PageSharingPanel({
               ? message
               : ''}
       </div>
-      {/* Only managers may see grants. After a refusal the list starts again without its rows. */}
+      {/* Only managers may see grants. After a refusal the lists start again without their rows. */}
       <CurrentGrantsList
-        key={`${scopeKey}:${refusedSaves}`}
+        key={`${scopeKey}:${refusedSaves}:${refusedGroupChanges}`}
         workspaceId={workspaceId}
         pageId={pageId}
         subject={subject}
         scopeKey={scopeKey}
         reloadToken={listReloadToken}
         createClient={createClient}
+        onRefused={() => setRefusedRevokes((count) => count + 1)}
+      />
+      <PageGroupGrants
+        key={`groups:${scopeKey}:${refusedSaves}:${refusedRevokes}`}
+        isOpen={isOpen}
+        workspaceId={workspaceId}
+        pageId={pageId}
+        subject={subject}
+        createClient={createClient}
+        createAdminClient={createAdminClient}
+        onRefused={() => setRefusedGroupChanges((count) => count + 1)}
       />
     </>
   );

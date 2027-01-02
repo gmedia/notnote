@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { isValidStubSubject } from '../api.js';
+import type { WorkspaceMember } from '../workspace-admin-client.js';
 import { Icon } from './icons.js';
 import { ImportPanel } from './import-panel.js';
 import { Modal } from './modal.js';
+import { WorkspaceGroupsSection } from './workspace-groups-section.js';
+import { WorkspaceMembersSection } from './workspace-members-section.js';
 
 function SubjectForm(props: {
   readonly initialSubject: string;
@@ -39,6 +42,21 @@ function SubjectForm(props: {
       </button>
       {validationMessage !== null ? <p className="nn-form-error">{validationMessage}</p> : null}
     </form>
+  );
+}
+
+/** One list of members for both sections, so that a new member can join a group at once. */
+function WorkspaceAdmin(props: {
+  readonly isOpen: boolean;
+  readonly workspaceId: string;
+  readonly subject: string;
+}): ReactElement {
+  const [members, setMembers] = useState<readonly WorkspaceMember[] | null>(null);
+  return (
+    <>
+      <WorkspaceMembersSection {...props} onMembersChange={setMembers} />
+      <WorkspaceGroupsSection {...props} members={members} />
+    </>
   );
 }
 
@@ -80,6 +98,12 @@ export function SettingsDialog(props: SettingsDialogProps): ReactElement {
       />
       {props.workspaceId !== null ? (
         <>
+          <WorkspaceAdmin
+            key={`admin:${props.workspaceId}:${props.subject}`}
+            isOpen={props.isOpen}
+            workspaceId={props.workspaceId}
+            subject={props.subject}
+          />
           <h3>Import from Notion</h3>
           <ImportPanel
             key={`import:${props.workspaceId}:${props.subject}`}

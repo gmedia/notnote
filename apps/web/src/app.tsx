@@ -564,6 +564,7 @@ export function App({ store }: { readonly store: ShellStore }) {
                   workspaceId={workspaceId}
                   pageId={selectedId}
                   subject={subject}
+                  isOpen={isSharing && isPageView}
                 />
               </SharePopover>
             ) : null}

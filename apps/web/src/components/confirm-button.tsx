@@ -13,6 +13,9 @@ export function ConfirmButton(props: {
   readonly className: string;
   /** Without it the button submits its form. */
   readonly onConfirm?: () => void;
+  /** The accessible name, when the text alone does not say what it confirms. */
+  readonly label?: string;
+  readonly isDisabled?: boolean;
   readonly children: string;
 }): ReactElement {
   const [isReady, setIsReady] = useState(false);
@@ -24,6 +27,8 @@ export function ConfirmButton(props: {
     <button
       type={props.onConfirm === undefined ? 'submit' : 'button'}
       className={props.className}
+      aria-label={props.label}
+      disabled={props.isDisabled}
       aria-disabled={!isReady}
       onClick={(event) => {
         // A click from the keyboard has a `detail` of 0.
