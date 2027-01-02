@@ -23,6 +23,8 @@ interface CurrentGrantsListProps {
   readonly scopeKey: string;
   readonly reloadToken: number;
   readonly createClient: CreateClientFn;
+  /** The API refused a revoke, so the user may not see any grant of the page. */
+  readonly onRefused: () => void;
 }
 
 function formatErrorMessage(error: unknown): string {
@@ -36,6 +38,7 @@ export function CurrentGrantsList({
   scopeKey,
   reloadToken,
   createClient,
+  onRefused,
 }: CurrentGrantsListProps): ReactElement {
   const [listState, setListState] = useState<GrantsListState>('loading');
   const [listData, setListData] = useState<GrantsListData | null>(null);
@@ -116,7 +119,10 @@ export function CurrentGrantsList({
         if (!mountedRef.current) return;
         setRevokeError(targetUserId, formatErrorMessage(error));
         // The refusal removes all rows, and with them the place of the message above.
-        if (isAccessDenied(error)) showError(error);
+        if (isAccessDenied(error)) {
+          showError(error);
+          onRefused();
+        }
         return;
       }
       const fetchSeq = ++listFetchSeqRef.current;

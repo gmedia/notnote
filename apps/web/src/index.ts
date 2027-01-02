@@ -200,8 +200,26 @@ export {
   grantsVisibleForScope,
   isGrantLevel,
   parsePageGrantItems,
+  parsePageGrantList,
 } from './grant-client.js';
-export type { GrantLevel, PageGrantItem } from './grant-client.js';
+export type {
+  GrantLevel,
+  PageGrantItem,
+  PageGrantList,
+  PageGroupGrantItem,
+} from './grant-client.js';
+export { createWorkspaceAdminClient } from './workspace-admin-client.js';
+export type {
+  GroupMember,
+  WorkspaceAdminClient,
+  WorkspaceAdminClientOptions,
+  WorkspaceGroup,
+  WorkspaceMember,
+} from './workspace-admin-client.js';
+export { WorkspaceMembersSection } from './components/workspace-members-section.js';
+export type { WorkspaceMembersSectionProps } from './components/workspace-members-section.js';
+export { WorkspaceGroupsSection } from './components/workspace-groups-section.js';
+export type { WorkspaceGroupsSectionProps } from './components/workspace-groups-section.js';
 export { PageSharingPanel } from './components/page-sharing-panel.js';
 export { createHttpImportClient } from './import-client.js';
 export type {

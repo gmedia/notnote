@@ -71,16 +71,21 @@ export const OVERLAY_CSS = `
 .nn-share h2 { margin-bottom: ${spacing[3]}; font-size: ${fontSizes.sm}; font-weight: 600; }
 .nn-share form { display: flex; gap: ${spacing[2]}; }
 .nn-share form input { flex: 1; }
-.nn-share [data-testid='grant-status']:empty { display: none; }
-.nn-share [data-testid='grant-status'] { margin-top: ${spacing[2]}; }
-.nn-share [data-testid='grant-status'][data-state='error'] { color: var(--nn-danger); }
-.nn-share section[aria-label='Current grants'] { margin-top: ${spacing[4]}; padding-top: ${spacing[3]}; border-top: 1px solid var(--nn-line); }
-.nn-share section[aria-label='Current grants'] h2 { margin-bottom: ${spacing[1]}; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }
-.nn-share [data-testid='page-grants-status']:empty { display: none; }
-.nn-share [data-testid='page-grant-row'] { display: flex; flex-wrap: wrap; align-items: center; gap: ${spacing[2]}; padding: ${spacing[1]} 0; }
-.nn-share [data-testid='page-grant-row'] > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nn-share [data-testid='page-grant-level'] { color: var(--nn-text-muted); }
-.nn-share [data-testid='page-grants-empty'] { color: var(--nn-text-muted); }
+.nn-share :is([data-testid='grant-status'], [data-testid='group-grant-status']):empty { display: none; }
+.nn-share :is([data-testid='grant-status'], [data-testid='group-grant-status']) { margin-top: ${spacing[2]}; }
+.nn-share :is([data-testid='grant-status'], [data-testid='group-grant-status'])[data-state='error'] { color: var(--nn-danger); }
+.nn-share section { margin-top: ${spacing[4]}; padding-top: ${spacing[3]}; border-top: 1px solid var(--nn-line); }
+.nn-share form[aria-label='Set group grant'] { flex-wrap: wrap; }
+.nn-share form[aria-label='Set group grant'] select:first-child { flex: 1 1 140px; }
+.nn-share :is([data-testid='page-group-grants-list'], [data-testid='page-group-grants-empty'], section > p) { margin-top: ${spacing[2]}; }
+.nn-share [data-testid='page-group-grants-list']:empty { display: none; }
+.nn-share section > [role='alert'] { margin-top: ${spacing[2]}; }
+.nn-share section h2 { margin-bottom: ${spacing[1]}; color: var(--nn-text-muted); font-size: ${fontSizes.xs}; }
+.nn-share :is([data-testid='page-grants-status'], [data-testid='page-group-grants-status']):empty { display: none; }
+.nn-share :is([data-testid='page-grant-row'], [data-testid='page-group-grant-row']) { display: flex; flex-wrap: wrap; align-items: center; gap: ${spacing[2]}; padding: ${spacing[1]} 0; }
+.nn-share :is([data-testid='page-grant-row'], [data-testid='page-group-grant-row']) > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nn-share :is([data-testid='page-grant-level'], [data-testid='page-group-grant-level']) { color: var(--nn-text-muted); }
+.nn-share :is([data-testid='page-grants-empty'], [data-testid='page-group-grants-empty']) { color: var(--nn-text-muted); }
 
 section[aria-label='Import Notion'] { display: flex; flex-direction: column; align-items: flex-start; gap: ${spacing[2]}; }
 section[aria-label='Import Notion'] [data-testid='import-status']:empty { display: none; }

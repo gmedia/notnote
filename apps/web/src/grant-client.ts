@@ -32,6 +32,40 @@ export function parsePageGrantItems(value: unknown): PageGrantItem[] {
   return items;
 }
 
+export interface PageGroupGrantItem {
+  readonly pageId: string;
+  readonly groupId: string;
+  readonly level: AccessLevel;
+}
+
+export interface PageGrantList {
+  readonly grants: PageGrantItem[];
+  readonly groupGrants: PageGroupGrantItem[];
+}
+
+function parsePageGroupGrantItem(value: unknown, message: string): PageGroupGrantItem {
+  if (!isRecord(value)) throw new Error(message);
+  const pageId: unknown = value['pageId'];
+  const groupId: unknown = value['groupId'];
+  const level: unknown = value['level'];
+  if (typeof pageId !== 'string' || typeof groupId !== 'string' || !isGrantLevel(level)) {
+    throw new Error(message);
+  }
+  return { pageId, groupId, level };
+}
+
+/** An API from before groups sends no `groupGrants`. */
+export function parsePageGrantList(value: unknown): PageGrantList {
+  const message = 'Invalid page grants response';
+  const grants = parsePageGrantItems(value);
+  const groupGrants: unknown = isRecord(value) ? (value['groupGrants'] ?? []) : [];
+  if (!Array.isArray(groupGrants)) throw new Error(message);
+  return {
+    grants,
+    groupGrants: groupGrants.map((entry) => parsePageGroupGrantItem(entry, message)),
+  };
+}
+
 export function grantsVisibleForScope(
   state: { key: string; items: readonly PageGrantItem[] } | null,
   currentScopeKey: string,
@@ -55,6 +89,10 @@ interface GrantClient {
   ): Promise<{ pageId: string; userId: string; level: GrantLevel }>;
   listPageGrants(pageId: string): Promise<readonly PageGrantItem[]>;
   deletePageGrant(pageId: string, targetUserId: string): Promise<void>;
+  /** The grants of users and of groups, from one request. */
+  listPageGrantData(pageId: string): Promise<PageGrantList>;
+  setPageGroupGrant(pageId: string, groupId: string, level: string): Promise<PageGroupGrantItem>;
+  deletePageGroupGrant(pageId: string, groupId: string): Promise<void>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -74,34 +112,42 @@ export function createGrantClient(options: GrantClientOptions): GrantClient {
   const fetchImpl: typeof fetch =
     options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
 
+  const send = async (
+    path: string,
+    method: 'GET' | 'PUT' | 'DELETE',
+    body?: { readonly level: GrantLevel },
+  ): Promise<Response> => {
+    const headers: Record<string, string> = {
+      accept: 'application/json',
+      authorization: `Bearer stub:${subject}`,
+    };
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    let res: Response;
+    try {
+      res = await fetchImpl(`${base}/v1/workspaces/${encodeURIComponent(workspaceId)}${path}`, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    } catch {
+      throw new ApiClientError('Could not reach the API', 0, 'network_error');
+    }
+    if (!res.ok) {
+      const failure = await parseErrorMessage(res);
+      throw new ApiClientError(failure.message, res.status, failure.code);
+    }
+    return res;
+  };
+
+  const grantsPath = (pageId: string): string => `/pages/${encodeURIComponent(pageId)}/grants`;
+  const groupGrantPath = (pageId: string, groupId: string): string =>
+    `${grantsPath(pageId)}/group/${encodeURIComponent(groupId)}`;
+
   return {
-    async setPageGrant(
-      pageId: string,
-      userId: string,
-      level: string,
-    ): Promise<{ pageId: string; userId: string; level: GrantLevel }> {
+    async setPageGrant(pageId, userId, level) {
       if (!isGrantLevel(level)) throw new Error('Invalid grant level');
-      const url = `${base}/v1/workspaces/${encodeURIComponent(workspaceId)}/pages/${encodeURIComponent(pageId)}/grants/${encodeURIComponent(userId)}`;
-      const headers: Record<string, string> = {
-        accept: 'application/json',
-        'content-type': 'application/json',
-        authorization: `Bearer stub:${subject}`,
-      };
-      let res: Response;
-      try {
-        res = await fetchImpl(url, {
-          method: 'PUT',
-          headers,
-          body: JSON.stringify({ level }),
-        });
-      } catch {
-        throw new ApiClientError('Could not reach the API', 0, 'network_error');
-      }
-      if (!res.ok) {
-        const failure = await parseErrorMessage(res);
-        throw new ApiClientError(failure.message, res.status, failure.code);
-      }
-      const data: unknown = await res.json();
+      const path = `${grantsPath(pageId)}/${encodeURIComponent(userId)}`;
+      const data: unknown = await (await send(path, 'PUT', { level })).json();
       if (!isRecord(data)) throw new Error('Invalid grant response');
       return {
         pageId: String(data.pageId),
@@ -109,41 +155,25 @@ export function createGrantClient(options: GrantClientOptions): GrantClient {
         level: isGrantLevel(data.level) ? data.level : level,
       };
     },
-    async listPageGrants(pageId: string): Promise<readonly PageGrantItem[]> {
-      const url = `${base}/v1/workspaces/${encodeURIComponent(workspaceId)}/pages/${encodeURIComponent(pageId)}/grants`;
-      const headers: Record<string, string> = {
-        accept: 'application/json',
-        authorization: `Bearer stub:${subject}`,
-      };
-      let res: Response;
-      try {
-        res = await fetchImpl(url, { method: 'GET', headers });
-      } catch {
-        throw new ApiClientError('Could not reach the API', 0, 'network_error');
-      }
-      if (!res.ok) {
-        const failure = await parseErrorMessage(res);
-        throw new ApiClientError(failure.message, res.status, failure.code);
-      }
-      const data: unknown = await res.json();
+    async listPageGrants(pageId) {
+      const data: unknown = await (await send(grantsPath(pageId), 'GET')).json();
       return parsePageGrantItems(data);
     },
-    async deletePageGrant(pageId: string, targetUserId: string): Promise<void> {
-      const url = `${base}/v1/workspaces/${encodeURIComponent(workspaceId)}/pages/${encodeURIComponent(pageId)}/grants/${encodeURIComponent(targetUserId)}`;
-      const headers: Record<string, string> = {
-        accept: 'application/json',
-        authorization: `Bearer stub:${subject}`,
-      };
-      let res: Response;
-      try {
-        res = await fetchImpl(url, { method: 'DELETE', headers });
-      } catch {
-        throw new ApiClientError('Could not reach the API', 0, 'network_error');
-      }
-      if (!res.ok) {
-        const failure = await parseErrorMessage(res);
-        throw new ApiClientError(failure.message, res.status, failure.code);
-      }
+    async deletePageGrant(pageId, targetUserId) {
+      await send(`${grantsPath(pageId)}/${encodeURIComponent(targetUserId)}`, 'DELETE');
+    },
+    async listPageGrantData(pageId) {
+      const data: unknown = await (await send(grantsPath(pageId), 'GET')).json();
+      return parsePageGrantList(data);
+    },
+    async setPageGroupGrant(pageId, groupId, level) {
+      if (!isGrantLevel(level)) throw new Error('Invalid grant level');
+      const res = await send(groupGrantPath(pageId, groupId), 'PUT', { level });
+      const data: unknown = await res.json();
+      return parsePageGroupGrantItem(data, 'Invalid group grant response');
+    },
+    async deletePageGroupGrant(pageId, groupId) {
+      await send(groupGrantPath(pageId, groupId), 'DELETE');
     },
   };
 }
