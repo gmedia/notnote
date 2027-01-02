@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { atLeast, type AccessLevel } from '@notnote/permissions';
+import { atLeast, mergeSubjectGrants, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import { databaseAccessLevel, requireDatabaseLevel } from './database-access.js';
 import {
@@ -75,6 +75,7 @@ import type {
   CreatedDatabaseDto,
   CsvImportOptions,
   DatabaseGrantDto,
+  DatabaseGroupGrantDto,
   DatabasePropertyDto,
   DatabaseRowDto,
   DatabaseRowsStore,
@@ -104,7 +105,7 @@ import type {
 import { assertPageUpdateAccess, requireManagerKept } from './page-grants.js';
 import { assertValidSearchText } from './page-search.js';
 import { isUuid } from './repository.js';
-import type { PageDto } from './repository.js';
+import type { InMemoryGroupDirectory, PageDto } from './repository.js';
 import {
   ROLLUP_IN_USE_MESSAGE,
   computeRollup,
@@ -126,6 +127,8 @@ export type InMemoryDatabaseRowsStoreOptions = {
   now?: () => Date;
   /** The page store that holds the pages a database can be placed under. */
   pageStore?: DatabaseParentPages;
+  /** Group membership of the in-memory page store, when both stores are wired together. */
+  groupDirectory?: InMemoryGroupDirectory;
 };
 
 type Rec = { id: string; workspaceId: string };
@@ -153,6 +156,7 @@ type ViewRec = Rec & {
   position: number;
 };
 type DbGrantRec = DatabaseGrantDto & { workspaceId: string };
+type DbGroupGrantRec = DatabaseGroupGrantDto & { workspaceId: string };
 
 export type InMemoryDatabaseRowsSnapshot = {
   databases: DbRec[];
@@ -163,6 +167,8 @@ export type InMemoryDatabaseRowsSnapshot = {
 };
 export type InMemoryDatabaseRowsStore = DatabaseRowsStore & {
   snapshot(): InMemoryDatabaseRowsSnapshot;
+  isRestrictedByDatabase(workspaceId: string, userId: string): boolean;
+  forgetGroup(workspaceId: string, groupId: string): void;
 };
 
 function requireUuid(value: unknown, code: string, label: string): string {
@@ -263,9 +269,12 @@ export function createInMemoryDatabaseRowsStore(
   const rows = new Map<string, RowRec>();
   const views = new Map<string, ViewRec>();
   const databaseGrants = new Map<string, DbGrantRec>();
+  const databaseGroupGrants = new Map<string, DbGroupGrantRec>();
   const key = (wsId: string, id: string): string => `${wsId}:${id}`;
   const grantKey = (wsId: string, dbId: string, targetId: string): string =>
     `dbgrant:${wsId}:${dbId}:${targetId.toLowerCase()}`;
+  const groupGrantKey = (wsId: string, dbId: string, groupId: string): string =>
+    `dbgroupgrant:${wsId}:${dbId}:${groupId.toLowerCase()}`;
 
   async function requireMembership(userId: string, wsId: string): Promise<void> {
     if (options.checkMembership !== undefined) {
@@ -283,8 +292,46 @@ export function createInMemoryDatabaseRowsStore(
     return id;
   }
 
+  function groupIdsForUser(wsId: string, userId: string): readonly string[] {
+    return options.groupDirectory?.groupIdsForUser(wsId, userId) ?? [];
+  }
+
+  function groupExists(wsId: string, groupId: string): boolean {
+    return options.groupDirectory?.hasGroup(wsId, groupId) === true;
+  }
+
   function levelOf(userId: string, wsId: string, dbId: string): AccessLevel {
-    return databaseAccessLevel(databaseGrants.get(grantKey(wsId, dbId, userId))?.level);
+    const uid = userId.toLowerCase();
+    const userLevel = databaseGrants.get(grantKey(wsId, dbId, uid))?.level;
+    const groupLevels: AccessLevel[] = [];
+    for (const groupId of groupIdsForUser(wsId, uid)) {
+      const granted = databaseGroupGrants.get(groupGrantKey(wsId, dbId, groupId));
+      if (granted !== undefined) groupLevels.push(granted.level);
+    }
+    return databaseAccessLevel(mergeSubjectGrants(userLevel, groupLevels));
+  }
+
+  function isRestrictedByDatabase(wsId: string, userId: string): boolean {
+    const uid = userId.toLowerCase();
+    const groups = new Set(groupIdsForUser(wsId, uid));
+    const dbIds = new Set<string>();
+    for (const rec of databaseGrants.values()) {
+      if (rec.workspaceId === wsId && rec.userId === uid) dbIds.add(rec.databaseId);
+    }
+    for (const rec of databaseGroupGrants.values()) {
+      if (rec.workspaceId === wsId && groups.has(rec.groupId)) dbIds.add(rec.databaseId);
+    }
+    for (const dbId of dbIds) {
+      if (levelOf(uid, wsId, dbId) !== 'manage') return true;
+    }
+    return false;
+  }
+
+  function forgetGroup(wsId: string, groupId: string): void {
+    const gid = groupId.toLowerCase();
+    for (const [grant, rec] of databaseGroupGrants) {
+      if (rec.workspaceId === wsId && rec.groupId === gid) databaseGroupGrants.delete(grant);
+    }
   }
 
   function requireDs(userId: string, wsId: string, dsId: string, required: AccessLevel): void {
@@ -1621,9 +1668,81 @@ export function createInMemoryDatabaseRowsStore(
       const targetId = requireUuid(targetUserId, 'invalid_body', 'userId');
       await requireMembership(userId, ws);
       requireDatabase(userId, ws, dbId, 'manage');
-      // A member without a grant has `manage`, so removing their own grant locks nobody out.
-      databaseGrants.delete(grantKey(ws, dbId, targetId));
+      const key = grantKey(ws, dbId, targetId);
+      const removed = databaseGrants.get(key);
+      if (removed === undefined) return;
+      databaseGrants.delete(key);
+      if (targetId !== userId.toLowerCase()) return;
+      const left = levelOf(userId, ws, dbId);
+      if (left !== 'manage') {
+        databaseGrants.set(key, removed);
+        requireManagerKept(left);
+      }
     },
+
+    async putDatabaseGroupGrant(userId, wsId, databaseId, groupId, level) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      const gid = requireUuid(groupId, 'invalid_body', 'Group ID');
+      if (!isDatabaseGrantLevel(level))
+        throw new NotNoteError('invalid_body', 'level must be none, read, comment, edit, manage');
+      await requireMembership(userId, ws);
+      requireDatabase(userId, ws, dbId, 'manage');
+      if (!groupExists(ws, gid)) throw new NotNoteError('group_not_found', 'Group not found');
+      if (groupIdsForUser(ws, userId).includes(gid)) requireManagerKept(level);
+      const rec: DbGroupGrantRec = {
+        workspaceId: ws,
+        databaseId: dbId,
+        groupId: gid,
+        level,
+      };
+      databaseGroupGrants.set(groupGrantKey(ws, dbId, gid), rec);
+      return { databaseId: rec.databaseId, groupId: rec.groupId, level: rec.level };
+    },
+
+    async listDatabaseGroupGrants(userId, wsId, databaseId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      await requireMembership(userId, ws);
+      requireDatabase(userId, ws, dbId, 'manage');
+      return [...databaseGroupGrants.values()]
+        .filter(
+          (grant) =>
+            grant.workspaceId === ws &&
+            grant.databaseId === dbId &&
+            (options.groupDirectory === undefined ||
+              options.groupDirectory.hasGroup(ws, grant.groupId)),
+        )
+        .sort((a, b) => cmp(a.groupId, b.groupId))
+        .map((grant) => ({
+          databaseId: grant.databaseId,
+          groupId: grant.groupId,
+          level: grant.level,
+        }));
+    },
+
+    async deleteDatabaseGroupGrant(userId, wsId, databaseId, groupId) {
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const dbId = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      const gid = requireUuid(groupId, 'invalid_body', 'Group ID');
+      await requireMembership(userId, ws);
+      requireDatabase(userId, ws, dbId, 'manage');
+      if (!groupExists(ws, gid)) throw new NotNoteError('group_not_found', 'Group not found');
+      const inGroup = groupIdsForUser(ws, userId).includes(gid);
+      const key = groupGrantKey(ws, dbId, gid);
+      const removed = databaseGroupGrants.get(key);
+      if (removed === undefined) return;
+      databaseGroupGrants.delete(key);
+      if (!inGroup) return;
+      const left = levelOf(userId, ws, dbId);
+      if (left !== 'manage') {
+        databaseGroupGrants.set(key, removed);
+        requireManagerKept(left);
+      }
+    },
+
+    isRestrictedByDatabase,
+    forgetGroup,
 
     snapshot() {
       return {

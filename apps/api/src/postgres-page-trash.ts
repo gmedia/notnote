@@ -1,4 +1,9 @@
-import { livePageSql, withWorkspaceTransaction } from '@notnote/db-engine';
+import {
+  databaseGrantLevelSql,
+  livePageSql,
+  pageGrantLevelSql,
+  withWorkspaceTransaction,
+} from '@notnote/db-engine';
 import { atLeast, chainLevelsWithDatabases, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
@@ -43,8 +48,7 @@ export const PAGE_BY_ID_SQL = `SELECT ${PAGE_COLUMNS_SQL} FROM pages WHERE works
 export const TRASH_ENTRY_CHAIN_SQL = trashEntryChainSql('$2', '$3');
 // One statement, so an entry and the access to it come from the same snapshot.
 export const LIST_TRASH_SQL = `SELECT t.id, t.title, t.icon, t.parent_id, t.trashed_at, t.trashed_by, u.display_name, (SELECT COALESCE(json_agg(chain), '[]'::json) FROM (${trashEntryChainSql('t.id', '$2')}) chain) AS page_chain, EXISTS (SELECT 1 FROM pages p WHERE p.workspace_id = $1 AND p.id = t.parent_id AND NOT (${livePageSql('p')})) AS restores_to_root FROM pages t LEFT JOIN users u ON u.id = t.trashed_by WHERE t.workspace_id = $1 AND ${trashEntrySql('t')} ORDER BY t.trashed_at DESC, t.id ASC`;
-export const SUBTREE_GRANTS_SQL =
-  'SELECT p.id AS page_id, g.level, dg.level AS database_level FROM unnest($3::uuid[]) AS p (id) LEFT JOIN grants g ON g.workspace_id = $1 AND g.page_id = p.id AND g.user_id = $2 LEFT JOIN rows r ON r.workspace_id = $1 AND r.page_id = p.id LEFT JOIN data_sources ds ON ds.workspace_id = $1 AND ds.id = r.data_source_id LEFT JOIN grants dg ON dg.workspace_id = $1 AND dg.database_id = ds.database_id AND dg.user_id = $2';
+export const SUBTREE_GRANTS_SQL = `SELECT p.id AS page_id, ${pageGrantLevelSql('$1', 'p.id', '$2')} AS level, ${databaseGrantLevelSql('$1', 'ds.database_id', '$2')} AS database_level FROM unnest($3::uuid[]) AS p (id) LEFT JOIN rows r ON r.workspace_id = $1 AND r.page_id = p.id LEFT JOIN data_sources ds ON ds.workspace_id = $1 AND ds.id = r.data_source_id`;
 // Edits of a row lock the row before its page. Deleting a page locks them the other way round.
 export const LOCK_SUBTREE_ROWS_SQL =
   'SELECT id FROM rows WHERE workspace_id = $1 AND page_id = ANY($2::uuid[]) ORDER BY id FOR UPDATE';

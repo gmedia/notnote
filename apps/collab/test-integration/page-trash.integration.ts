@@ -120,3 +120,101 @@ test('sessions end when a parent page goes to the trash', { timeout: 60_000 }, a
   for (const id of [parent, child]) assert.equal(await staysOpen(await open(id)), true);
   assert.deepEqual(poolErrors, []);
 });
+
+test(
+  'collaboration sessions use group grants and close when the group loses edit',
+  { timeout: 60_000 },
+  async (t) => {
+    const database = `notnote_collab_groups_it_${randomBytes(6).toString('hex')}`;
+    const adminUrl = requireEnv('DATABASE_ADMIN_URL');
+    const maintenance = new Pool({ connectionString: adminUrl, max: 1 });
+    await maintenance.query(`CREATE DATABASE "${database}" TEMPLATE template0`);
+    const adminPool = new Pool({ connectionString: inDatabase(adminUrl, database), max: 1 });
+    const appPool = new Pool({
+      connectionString: inDatabase(requireEnv('DATABASE_URL'), database),
+      max: 4,
+    });
+    const poolErrors: Error[] = [];
+    for (const pool of [adminPool, appPool]) pool.on('error', (error) => poolErrors.push(error));
+    await applyMigrations(adminPool);
+    const collab = await createCollabServer({ port: 0, appPool });
+    const sockets: WebSocket[] = [];
+    t.after(async () => {
+      for (const socket of sockets) socket.terminate();
+      await collab.close();
+      await Promise.all([appPool.end(), adminPool.end()]);
+      await maintenance.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+      await maintenance.end();
+    });
+
+    const [ws, user, page, group] = Array.from({ length: 4 }, () => randomUUID());
+    assert.ok(ws && user && page && group);
+    await adminPool.query('INSERT INTO workspaces (id, name, slug) VALUES ($1, $2, $3)', [
+      ws,
+      'W',
+      ws,
+    ]);
+    await adminPool.query(
+      'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3)',
+      [user, `stub:${user}`, 'U'],
+    );
+    await adminPool.query('INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2)', [
+      ws,
+      user,
+    ]);
+    await adminPool.query("INSERT INTO pages (workspace_id, id, title) VALUES ($1, $2, 'P')", [
+      ws,
+      page,
+    ]);
+    await adminPool.query('INSERT INTO groups (workspace_id, id, name) VALUES ($1, $2, $3)', [
+      ws,
+      group,
+      'Editors',
+    ]);
+    await adminPool.query(
+      'INSERT INTO group_members (workspace_id, group_id, user_id) VALUES ($1, $2, $3)',
+      [ws, group, user],
+    );
+    await adminPool.query(
+      "INSERT INTO grants (workspace_id, page_id, group_id, level) VALUES ($1, $2, $3, 'edit')",
+      [ws, page, group],
+    );
+
+    const open = async () => {
+      const query = new URLSearchParams({ workspaceId: ws, pageId: page, subject: user });
+      const socket = new WebSocket(`ws://127.0.0.1:${collab.port}/collab?${query}`);
+      sockets.push(socket);
+      const closed = once(socket, 'close').then(([code]) => Number(code));
+      await once(socket, 'open');
+      return { socket, closed };
+    };
+    const staysOpen = (session: { closed: Promise<number> }) =>
+      Promise.race([
+        session.closed.then(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 1_000)),
+      ]);
+
+    const allowed = await open();
+    assert.equal(await staysOpen(allowed), true);
+
+    await adminPool.query(
+      "UPDATE grants SET level = 'read' WHERE workspace_id = $1 AND page_id = $2 AND group_id = $3",
+      [ws, page, group],
+    );
+    assert.equal(await allowed.closed, CLOSE_FORBIDDEN);
+
+    await adminPool.query(
+      "UPDATE grants SET level = 'edit' WHERE workspace_id = $1 AND page_id = $2 AND group_id = $3",
+      [ws, page, group],
+    );
+    const allowedAgain = await open();
+    assert.equal(await staysOpen(allowedAgain), true);
+
+    await adminPool.query(
+      "INSERT INTO grants (workspace_id, page_id, user_id, level) VALUES ($1, $2, $3, 'none')",
+      [ws, page, user],
+    );
+    assert.equal(await (await open()).closed, CLOSE_FORBIDDEN);
+    assert.deepEqual(poolErrors, []);
+  },
+);

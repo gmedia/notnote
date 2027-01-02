@@ -10,6 +10,7 @@ import { createCommentsApi, type CommentsApi } from './comments.js';
 import { createDatabasesApi, type DatabasesApi } from './databases.js';
 import { createFavoritesApi, type FavoritesApi } from './favorites.js';
 import { createFilesApi, type FilesApi } from './files.js';
+import { createGroupsApi, type GroupsApi } from './groups.js';
 import { createInboxApi, type InboxApi } from './inbox.js';
 import { createMembersApi, type MembersApi } from './members.js';
 import { createPagesApi, type PagesApi } from './pages.js';
@@ -66,6 +67,17 @@ export type {
   DuplicateDatabaseResult,
 } from './databases.js';
 export type { FavoriteList, FavoritesApi } from './favorites.js';
+export { ACCESS_LEVELS } from './grants.js';
+export type {
+  AccessLevel,
+  DatabaseGrant,
+  DatabaseGrantList,
+  DatabaseGroupGrant,
+  PageGrant,
+  PageGrantList,
+  PageGroupGrant,
+} from './grants.js';
+export type { GroupMember, GroupsApi, WorkspaceGroup, WorkspaceGroupList } from './groups.js';
 export type { DownloadedFile, FilesApi, PageFile, UploadFileInput } from './files.js';
 export type {
   AddedWorkspaceMember,
@@ -224,6 +236,7 @@ export interface NotNoteClient {
   health(options?: HealthOptions): Promise<HealthResponse>;
   readonly workspaces: WorkspacesApi;
   readonly members: MembersApi;
+  readonly groups: GroupsApi;
   readonly pages: PagesApi;
   readonly favorites: FavoritesApi;
   readonly search: SearchApi;
@@ -438,6 +451,7 @@ export function createClient(options: SdkOptions): NotNoteClient {
     },
     workspaces: createWorkspacesApi(send),
     members: createMembersApi(send, exchange),
+    groups: createGroupsApi(send),
     pages: createPagesApi(send),
     favorites: createFavoritesApi(send),
     search: createSearchApi(send),

@@ -51,7 +51,7 @@ export interface MemoryPageContext {
   isMember(userId: string, workspaceId: string): boolean;
   /** Throws for an invalid workspace ID and for a user who is not a member. */
   listVisiblePages(userId: string, workspaceId: string): Promise<readonly PageDto[]>;
-  grantsFor(workspaceId: string): GrantsByPageId;
+  grantsFor(workspaceId: string, userId: string): GrantsByPageId;
   /** Parents of all pages of the workspace, also of those in the trash. */
   parentsWithTrash(workspaceId: string): ReadonlyMap<string, string | null>;
   pageLevel(
@@ -129,7 +129,7 @@ export function createInMemoryPageTrash(
       if (restoresToRoot(page)) page.parentId = null;
       const chain = pageChainFromParents(context.parentsWithTrash(page.workspaceId), page.id);
       const hidden = isParentHidden(
-        context.grantsFor(page.workspaceId),
+        context.grantsFor(page.workspaceId, userId),
         chain,
         userId.toLowerCase(),
       );

@@ -134,6 +134,8 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   page_cycle: 409,
   page_has_children: 409,
   workspace_slug_conflict: 409,
+  group_name_conflict: 409,
+  group_not_found: 404,
   user_not_provisioned: 403,
   user_not_found: 404,
   view_name_conflict: 409,
@@ -172,6 +174,9 @@ type RouteShape =
   | 'workspaces'
   | 'workspaceDetail'
   | 'workspaceMembers'
+  | 'workspaceGroups'
+  | 'workspaceGroup'
+  | 'groupMember'
   | 'workspaceNotionApi'
   | 'workspacePages'
   | 'workspaceBulkMovePages'
@@ -193,11 +198,13 @@ type RouteShape =
   | 'favoritesOrder'
   | 'pageGrants'
   | 'pageGrant'
+  | 'pageGroupGrant'
   | 'workspaceDatabases'
   | 'workspaceDatabase'
   | 'databaseDuplicate'
   | 'databaseGrants'
   | 'databaseGrant'
+  | 'databaseGroupGrant'
   | 'dataSourceRows'
   | 'dataSourceRowsDuplicate'
   | 'dataSourceRowsCsv'
@@ -402,6 +409,42 @@ function matchRoute(pathname: string): MatchedRoute | null {
       methods: ['GET', 'POST'],
     };
   }
+  const groupsMatch = /^\/v1\/workspaces\/([^/]+)\/groups$/.exec(pathname);
+  if (groupsMatch?.[1] !== undefined) {
+    return {
+      shape: 'workspaceGroups',
+      param: groupsMatch[1],
+      allow: 'GET, POST',
+      methods: ['GET', 'POST'],
+    };
+  }
+  const groupMemberMatch = /^\/v1\/workspaces\/([^/]+)\/groups\/([^/]+)\/members\/([^/]+)$/.exec(
+    pathname,
+  );
+  if (groupMemberMatch !== null) {
+    const [, w, g, u] = groupMemberMatch;
+    if (w !== undefined && g !== undefined && u !== undefined)
+      return {
+        shape: 'groupMember',
+        param: w,
+        secondParam: g,
+        thirdParam: u,
+        allow: 'PUT, DELETE',
+        methods: ['PUT', 'DELETE'],
+      };
+  }
+  const groupMatch = /^\/v1\/workspaces\/([^/]+)\/groups\/([^/]+)$/.exec(pathname);
+  if (groupMatch !== null) {
+    const [, w, g] = groupMatch;
+    if (w !== undefined && g !== undefined)
+      return {
+        shape: 'workspaceGroup',
+        param: w,
+        secondParam: g,
+        allow: 'PATCH, DELETE',
+        methods: ['PATCH', 'DELETE'],
+      };
+  }
   const notionApiMatch = /^\/v1\/workspaces\/([^/]+)\/notion-api$/.exec(pathname);
   if (notionApiMatch?.[1] !== undefined) {
     return {
@@ -541,6 +584,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
         methods: ['GET'],
       };
   }
+  const pageGroupGrantMatch =
+    /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/grants\/group\/([^/]+)$/.exec(pathname);
+  if (pageGroupGrantMatch !== null) {
+    const [, w, p, g] = pageGroupGrantMatch;
+    if (w !== undefined && p !== undefined && g !== undefined)
+      return {
+        shape: 'pageGroupGrant',
+        param: w,
+        secondParam: p,
+        thirdParam: g,
+        allow: 'PUT, DELETE',
+        methods: ['PUT', 'DELETE'],
+      };
+  }
   const gm = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/grants\/([^/]+)$/.exec(pathname);
   if (gm !== null) {
     const [, w, p, u] = gm;
@@ -598,6 +655,20 @@ function matchRoute(pathname: string): MatchedRoute | null {
         secondParam: db,
         allow: 'GET',
         methods: ['GET'],
+      };
+  }
+  const dbGroupGrantMatch =
+    /^\/v1\/workspaces\/([^/]+)\/databases\/([^/]+)\/grants\/group\/([^/]+)$/.exec(pathname);
+  if (dbGroupGrantMatch !== null) {
+    const [, w, db, g] = dbGroupGrantMatch;
+    if (w !== undefined && db !== undefined && g !== undefined)
+      return {
+        shape: 'databaseGroupGrant',
+        param: w,
+        secondParam: db,
+        thirdParam: g,
+        allow: 'PUT, DELETE',
+        methods: ['PUT', 'DELETE'],
       };
   }
   const dbGrantMatch = /^\/v1\/workspaces\/([^/]+)\/databases\/([^/]+)\/grants\/([^/]+)$/.exec(
@@ -1220,14 +1291,20 @@ function createInMemoryUpdatesForWorkspaceStore(
 }
 
 function inMemoryRowsFor(store: WorkspacePageStore): DatabaseRowsStore {
-  return createInMemoryDatabaseRowsStore({
+  const rows = createInMemoryDatabaseRowsStore({
     pageStore: store,
+    ...(store.groupDirectory === undefined ? {} : { groupDirectory: store.groupDirectory }),
     checkMembership: async (userId, workspaceId) => {
       const list = await store.listWorkspaces(userId);
       if (!list.some((w) => w.id.toLowerCase() === workspaceId))
         throw new NotNoteError('workspace_not_found', 'Workspace not found');
     },
   });
+  store.groupDirectory?.setDatabaseGroupHooks?.({
+    isRestricted: (workspaceId, userId) => rows.isRestrictedByDatabase(workspaceId, userId),
+    forgetGroup: (workspaceId, groupId) => rows.forgetGroup(workspaceId, groupId),
+  });
+  return rows;
 }
 
 function inMemorySyntheticImportFor(store: WorkspacePageStore): SyntheticImportService {
@@ -1504,6 +1581,71 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         }
         const { member, added } = await addWorkspaceMember.call(store, userId, workspaceId, body);
         sendJson(response, added ? 201 : 200, member);
+        return;
+      }
+
+      if (route.shape === 'workspaceGroups') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        if (method === 'GET') {
+          request.resume();
+          const listGroups = store.listGroups;
+          if (listGroups === undefined) {
+            throw new NotNoteError('workspace_not_found', 'Workspace not found');
+          }
+          const groups = await listGroups.call(store, userId, workspaceId);
+          sendJson(response, 200, { groups: [...groups] });
+          return;
+        }
+        const body = await readJsonObject(request);
+        const createGroup = store.createGroup;
+        if (createGroup === undefined) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        sendJson(response, 201, await createGroup.call(store, userId, workspaceId, body));
+        return;
+      }
+
+      if (route.shape === 'workspaceGroup') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const groupId = decodeRouteParam(route.secondParam ?? '', 'invalid_body');
+        if (method === 'DELETE') {
+          request.resume();
+          const deleteGroup = store.deleteGroup;
+          if (deleteGroup === undefined) {
+            throw new NotNoteError('group_not_found', 'Group not found');
+          }
+          await deleteGroup.call(store, userId, workspaceId, groupId);
+          sendNoContent(response);
+          return;
+        }
+        const body = await readJsonObject(request);
+        const renameGroup = store.renameGroup;
+        if (renameGroup === undefined) {
+          throw new NotNoteError('group_not_found', 'Group not found');
+        }
+        sendJson(response, 200, await renameGroup.call(store, userId, workspaceId, groupId, body));
+        return;
+      }
+
+      if (route.shape === 'groupMember') {
+        request.resume();
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const groupId = decodeRouteParam(route.secondParam ?? '', 'invalid_body');
+        const targetUserId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        if (method === 'PUT') {
+          const addGroupMember = store.addGroupMember;
+          if (addGroupMember === undefined) {
+            throw new NotNoteError('group_not_found', 'Group not found');
+          }
+          await addGroupMember.call(store, userId, workspaceId, groupId, targetUserId);
+        } else {
+          const removeGroupMember = store.removeGroupMember;
+          if (removeGroupMember === undefined) {
+            throw new NotNoteError('group_not_found', 'Group not found');
+          }
+          await removeGroupMember.call(store, userId, workspaceId, groupId, targetUserId);
+        }
+        sendNoContent(response);
         return;
       }
 
@@ -1849,7 +1991,17 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
             workspaceId,
             databaseId,
           );
-          sendJson(response, 200, { grants: [...grants] });
+          const listDatabaseGroupGrants = databaseRowsStore.listDatabaseGroupGrants;
+          const groupGrants =
+            listDatabaseGroupGrants === undefined
+              ? []
+              : await listDatabaseGroupGrants.call(
+                  databaseRowsStore,
+                  userId,
+                  workspaceId,
+                  databaseId,
+                );
+          sendJson(response, 200, { grants: [...grants], groupGrants: [...groupGrants] });
           return;
         }
         request.resume();
@@ -1911,6 +2063,50 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         sendErrorEnvelope(response, 405, 'method_not_allowed', 'Method not allowed', {
           allow: 'PUT, DELETE',
         });
+        return;
+      }
+
+      if (route.shape === 'databaseGroupGrant') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const databaseId = decodeRouteParam(route.secondParam ?? '', 'invalid_body');
+        const groupId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        if (method === 'DELETE') {
+          request.resume();
+          const deleteDatabaseGroupGrant = databaseRowsStore.deleteDatabaseGroupGrant;
+          if (!deleteDatabaseGroupGrant)
+            throw new NotNoteError('database_not_found', 'Database not found');
+          await deleteDatabaseGroupGrant.call(
+            databaseRowsStore,
+            userId,
+            workspaceId,
+            databaseId,
+            groupId,
+          );
+          sendNoContent(response);
+          return;
+        }
+        const body = await readJsonObject(request);
+        const level: unknown = body['level'];
+        if (
+          !isPlainObject(body) ||
+          Object.keys(body).length !== 1 ||
+          !Object.hasOwn(body, 'level') ||
+          !isAccessLevel(level)
+        ) {
+          throw new NotNoteError('invalid_body', 'Body must be an object with only a valid level');
+        }
+        const putDatabaseGroupGrant = databaseRowsStore.putDatabaseGroupGrant;
+        if (!putDatabaseGroupGrant)
+          throw new NotNoteError('database_not_found', 'Database not found');
+        const granted = await putDatabaseGroupGrant.call(
+          databaseRowsStore,
+          userId,
+          workspaceId,
+          databaseId,
+          groupId,
+          level,
+        );
+        sendJson(response, 200, granted);
         return;
       }
 
@@ -2473,7 +2669,11 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         if (store.listPageGrants === undefined)
           throw new NotNoteError('page_not_found', 'Page not found');
         const grants = await store.listPageGrants(userId, workspaceId, pageId);
-        sendJson(response, 200, { grants: [...grants] });
+        const groupGrants =
+          store.listPageGroupGrants === undefined
+            ? []
+            : await store.listPageGroupGrants(userId, workspaceId, pageId);
+        sendJson(response, 200, { grants: [...grants], groupGrants: [...groupGrants] });
         return;
       }
 
@@ -2497,6 +2697,35 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         if (store.putPageGrant === undefined)
           throw new NotNoteError('page_not_found', 'Page not found');
         const granted = await store.putPageGrant(userId, workspaceId, pageId, targetUserId, level);
+        sendJson(response, 200, granted);
+        return;
+      }
+
+      if (route.shape === 'pageGroupGrant') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
+        const groupId = decodeRouteParam(route.thirdParam ?? '', 'invalid_body');
+        if (method === 'DELETE') {
+          request.resume();
+          if (store.deletePageGroupGrant === undefined)
+            throw new NotNoteError('page_not_found', 'Page not found');
+          await store.deletePageGroupGrant(userId, workspaceId, pageId, groupId);
+          sendNoContent(response);
+          return;
+        }
+        const body = await readJsonObject(request);
+        const level: unknown = body['level'];
+        if (
+          !isPlainObject(body) ||
+          Object.keys(body).length !== 1 ||
+          !Object.hasOwn(body, 'level') ||
+          !isAccessLevel(level)
+        ) {
+          throw new NotNoteError('invalid_body', 'Body must be an object with only a valid level');
+        }
+        if (store.putPageGroupGrant === undefined)
+          throw new NotNoteError('page_not_found', 'Page not found');
+        const granted = await store.putPageGroupGrant(userId, workspaceId, pageId, groupId, level);
         sendJson(response, 200, granted);
         return;
       }

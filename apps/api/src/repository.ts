@@ -1,4 +1,5 @@
 import type { AccessLevel } from '@notnote/permissions';
+import { NotNoteError } from '@notnote/shared';
 import type { CommentStore } from './comments.js';
 
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -127,6 +128,37 @@ export interface PageGrantDto {
   readonly userId: string;
   readonly level: AccessLevel;
 }
+export interface PageGroupGrantDto {
+  readonly pageId: string;
+  readonly groupId: string;
+  readonly level: AccessLevel;
+}
+export interface GroupMemberDto {
+  readonly userId: string;
+  readonly displayName: string;
+}
+export interface WorkspaceGroupDto {
+  readonly id: string;
+  readonly name: string;
+  readonly members: readonly GroupMemberDto[];
+}
+
+/**
+ * Database-side hooks of the in-memory stores: database grants can restrict a member from managing
+ * groups, and deleting a group drops its database group grants.
+ */
+export interface InMemoryDatabaseGroupHooks {
+  isRestricted(workspaceId: string, userId: string): boolean;
+  forgetGroup(workspaceId: string, groupId: string): void;
+}
+
+/** Synchronous group membership lookup that the in-memory stores share. */
+export interface InMemoryGroupDirectory {
+  groupIdsForUser(workspaceId: string, userId: string): readonly string[];
+  hasGroup(workspaceId: string, groupId: string): boolean;
+  /** Set by the in-memory server wiring, so group mutations see its database grants. */
+  setDatabaseGroupHooks?(hooks: InMemoryDatabaseGroupHooks): void;
+}
 export interface WorkspaceMemberDto {
   readonly userId: string;
   readonly displayName: string;
@@ -139,6 +171,8 @@ export interface AddWorkspaceMemberResult {
 }
 
 export interface WorkspacePageStore {
+  /** Set only by the in-memory store, so the in-memory database store shares its group members. */
+  readonly groupDirectory?: InMemoryGroupDirectory;
   listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]>;
   createWorkspace(userId: string, input: CreateWorkspaceInput): Promise<WorkspaceDto>;
   getWorkspace?(userId: string, workspaceId: string): Promise<WorkspaceDto>;
@@ -232,6 +266,45 @@ export interface WorkspacePageStore {
     pageId: string,
     targetUserId: string,
   ): Promise<void>;
+  listGroups?(userId: string, workspaceId: string): Promise<readonly WorkspaceGroupDto[]>;
+  createGroup?(userId: string, workspaceId: string, body: unknown): Promise<WorkspaceGroupDto>;
+  renameGroup?(
+    userId: string,
+    workspaceId: string,
+    groupId: string,
+    body: unknown,
+  ): Promise<WorkspaceGroupDto>;
+  deleteGroup?(userId: string, workspaceId: string, groupId: string): Promise<void>;
+  addGroupMember?(
+    userId: string,
+    workspaceId: string,
+    groupId: string,
+    targetUserId: string,
+  ): Promise<void>;
+  removeGroupMember?(
+    userId: string,
+    workspaceId: string,
+    groupId: string,
+    targetUserId: string,
+  ): Promise<void>;
+  putPageGroupGrant?(
+    userId: string,
+    workspaceId: string,
+    pageId: string,
+    groupId: string,
+    level: AccessLevel,
+  ): Promise<PageGroupGrantDto>;
+  listPageGroupGrants?(
+    userId: string,
+    workspaceId: string,
+    pageId: string,
+  ): Promise<readonly PageGroupGrantDto[]>;
+  deletePageGroupGrant?(
+    userId: string,
+    workspaceId: string,
+    pageId: string,
+    groupId: string,
+  ): Promise<void>;
   searchPages?(
     userId: string,
     workspaceId: string,
@@ -279,6 +352,34 @@ export function isValidWorkspaceInput(input: {
     isValidWorkspaceField(input.slug) &&
     input.slug.length <= MAX_WORKSPACE_SLUG_LENGTH
   );
+}
+
+export const MAX_GROUP_NAME_LENGTH = 100;
+export const INVALID_GROUP_NAME_MESSAGE =
+  'name must be a string of 1 to 100 characters after trimming, without control characters';
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Validates the body of a group create or rename and returns the trimmed name. */
+export function validateGroupName(body: unknown): string {
+  if (!isPlainRecord(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, 'name')) {
+    throw new NotNoteError('invalid_body', 'Body must be an object with only name');
+  }
+  const raw = body['name'];
+  if (typeof raw !== 'string') {
+    throw new NotNoteError('invalid_body', INVALID_GROUP_NAME_MESSAGE);
+  }
+  const name = raw.trim();
+  if (
+    name.length < 1 ||
+    name.length > MAX_GROUP_NAME_LENGTH ||
+    /[\u0000-\u001f\u007f-\u009f]/.test(name)
+  ) {
+    throw new NotNoteError('invalid_body', INVALID_GROUP_NAME_MESSAGE);
+  }
+  return name;
 }
 
 export function sortByCreatedThenId<T extends { readonly createdAt: string; readonly id: string }>(

@@ -153,9 +153,16 @@ describe('postgres RLS ports', () => {
     expect(await joined).toBe(allowed);
   });
 
-  it('reads the grant on the database of a row page with the chain', () => {
-    expect(CHAIN_GRANTS_CTE_SQL).toContain('dg.level AS database_level');
-    expect(CHAIN_GRANTS_CTE_SQL).toContain('dg.database_id = ds.database_id AND dg.user_id = $3');
+  it('merges user and group grants for pages and the database of a row page', () => {
+    expect(CHAIN_GRANTS_CTE_SQL).toContain(
+      'COALESCE((SELECT ug.level FROM grants ug WHERE ug.workspace_id = $1 AND ug.page_id = pc.id AND ug.user_id = $3), (SELECT gg.level FROM grants gg JOIN group_members gm',
+    );
+    expect(CHAIN_GRANTS_CTE_SQL).toContain('gg.page_id = pc.id');
+    expect(CHAIN_GRANTS_CTE_SQL).toContain('AS database_level');
+    expect(CHAIN_GRANTS_CTE_SQL).toContain(
+      'JOIN group_members gm ON gm.workspace_id = gg.workspace_id AND gm.group_id = gg.group_id AND gm.user_id = $3',
+    );
+    expect(CHAIN_GRANTS_CTE_SQL).toContain('gg.database_id = ds.database_id');
   });
 
   it('denies non-members, missing pages, explicit none, and read-only grants', async () => {
@@ -476,8 +483,9 @@ describe('pages in the trash', () => {
   it('are missing for the page check and denied in the access chain', async () => {
     expect(PAGE_SQL).toContain('pages.trash_root_id IS NULL');
     expect(CHAIN_GRANTS_CTE_SQL).toContain(
-      "CASE WHEN pc.trash_root_id IS NULL THEN g.level ELSE 'none' END AS level",
+      'CASE WHEN pc.trash_root_id IS NULL THEN COALESCE((SELECT ug.level FROM grants ug WHERE ug.workspace_id = $1 AND ug.page_id = pc.id AND ug.user_id = $3)',
     );
+    expect(CHAIN_GRANTS_CTE_SQL).toContain("ELSE 'none' END AS level");
     // The page check runs first, so a page that goes to the trash in between is still refused.
     const db = makeFakePool((sql) => {
       if (sql === MEMBERSHIP_SQL) return { rows: [{ ok: 1 }] };

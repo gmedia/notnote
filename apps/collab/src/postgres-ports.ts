@@ -1,4 +1,9 @@
-import { livePageSql, withWorkspaceTransaction } from '@notnote/db-engine';
+import {
+  databaseGrantLevelSql,
+  livePageSql,
+  pageGrantLevelSql,
+  withWorkspaceTransaction,
+} from '@notnote/db-engine';
 import {
   ACCESS_LEVELS,
   atLeast,
@@ -25,7 +30,7 @@ export const MEMBERSHIP_SQL = 'SELECT 1 FROM memberships WHERE workspace_id = $1
 export const PAGE_SQL = `SELECT id FROM pages WHERE workspace_id = $1 AND id = $2 AND ${livePageSql('pages')}`;
 // A page in the trash has the level `none`, whatever grants it has.
 // `database_level` is the caller's grant on the database of a row page; see chainLevelsWithDatabases.
-export const CHAIN_GRANTS_CTE_SQL = `WITH RECURSIVE page_chain AS (SELECT id, parent_id, trash_root_id, 0 AS depth FROM pages WHERE workspace_id = $1 AND id = $2 UNION ALL SELECT p.id, p.parent_id, p.trash_root_id, pc.depth + 1 FROM pages p INNER JOIN page_chain pc ON p.id = pc.parent_id WHERE p.workspace_id = $1) SELECT pc.id AS page_id, pc.depth, CASE WHEN ${livePageSql('pc')} THEN g.level ELSE 'none' END AS level, dg.level AS database_level FROM page_chain pc LEFT JOIN grants g ON g.workspace_id = $1 AND g.page_id = pc.id AND g.user_id = $3 AND g.page_id IS NOT NULL LEFT JOIN rows r ON r.workspace_id = $1 AND r.page_id = pc.id LEFT JOIN data_sources ds ON ds.workspace_id = $1 AND ds.id = r.data_source_id LEFT JOIN grants dg ON dg.workspace_id = $1 AND dg.database_id = ds.database_id AND dg.user_id = $3 ORDER BY pc.depth ASC`;
+export const CHAIN_GRANTS_CTE_SQL = `WITH RECURSIVE page_chain AS (SELECT id, parent_id, trash_root_id, 0 AS depth FROM pages WHERE workspace_id = $1 AND id = $2 UNION ALL SELECT p.id, p.parent_id, p.trash_root_id, pc.depth + 1 FROM pages p INNER JOIN page_chain pc ON p.id = pc.parent_id WHERE p.workspace_id = $1) SELECT pc.id AS page_id, pc.depth, CASE WHEN ${livePageSql('pc')} THEN ${pageGrantLevelSql('$1', 'pc.id', '$3')} ELSE 'none' END AS level, ${databaseGrantLevelSql('$1', 'ds.database_id', '$3')} AS database_level FROM page_chain pc LEFT JOIN rows r ON r.workspace_id = $1 AND r.page_id = pc.id LEFT JOIN data_sources ds ON ds.workspace_id = $1 AND ds.id = r.data_source_id ORDER BY pc.depth ASC`;
 export const INSERT_DOC_UPDATE_SQL =
   'INSERT INTO doc_updates (workspace_id, page_id, update) VALUES ($1, $2, $3)';
 export const SELECT_DOC_UPDATES_SQL =

@@ -1,5 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { COMPUTED_PROPERTY_TYPES, livePageSql } from '@notnote/db-engine';
+import {
+  COMPUTED_PROPERTY_TYPES,
+  databaseGrantLevelSql,
+  livePageSql,
+  pageGrantLevelSql,
+} from '@notnote/db-engine';
 import type { FormulaErrorCode } from '@notnote/db-engine';
 import { ACCESS_LEVELS, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
@@ -273,6 +278,11 @@ export type DatabaseGrantDto = {
   readonly userId: string;
   readonly level: AccessLevel;
 };
+export type DatabaseGroupGrantDto = {
+  readonly databaseId: string;
+  readonly groupId: string;
+  readonly level: AccessLevel;
+};
 export type ParsedViewBody = { name: string; hasConfig: boolean; config: unknown };
 
 export interface DatabaseRowsStore {
@@ -465,6 +475,24 @@ export interface DatabaseRowsStore {
     ws: string,
     databaseId: string,
     targetUserId: string,
+  ): Promise<void>;
+  putDatabaseGroupGrant?(
+    userId: string,
+    ws: string,
+    databaseId: string,
+    groupId: string,
+    level: string,
+  ): Promise<DatabaseGroupGrantDto>;
+  listDatabaseGroupGrants?(
+    userId: string,
+    ws: string,
+    databaseId: string,
+  ): Promise<readonly DatabaseGroupGrantDto[]>;
+  deleteDatabaseGroupGrant?(
+    userId: string,
+    ws: string,
+    databaseId: string,
+    groupId: string,
   ): Promise<void>;
 }
 
@@ -2361,9 +2389,9 @@ function sortFragment(sort: ListRowsSort, bind: (v: unknown) => string): string 
  */
 function visibleRowSql(reader: string): string {
   const withoutOwnGrant = (page: string): string =>
-    `NOT EXISTS (SELECT 1 FROM grants o WHERE o.workspace_id = $1 AND o.page_id = ${page} AND o.user_id = ${reader})`;
-  const deniedPages = `SELECT g.page_id FROM grants g WHERE g.workspace_id = $1 AND g.user_id = ${reader} AND g.level = 'none' AND g.page_id IS NOT NULL`;
-  const deniedDatabases = `SELECT dr.page_id FROM grants dg JOIN data_sources ds ON ds.workspace_id = $1 AND ds.database_id = dg.database_id JOIN rows dr ON dr.workspace_id = $1 AND dr.data_source_id = ds.id WHERE dg.workspace_id = $1 AND dg.user_id = ${reader} AND dg.level = 'none' AND EXISTS (SELECT 1 FROM pages c WHERE c.workspace_id = $1 AND c.parent_id = dr.page_id) AND ${withoutOwnGrant('dr.page_id')}`;
+    `(${pageGrantLevelSql('$1', page, reader)} IS NULL)`;
+  const deniedPages = `SELECT p.id AS page_id FROM pages p WHERE p.workspace_id = $1 AND ${pageGrantLevelSql('$1', 'p.id', reader)} = 'none'`;
+  const deniedDatabases = `SELECT dr.page_id FROM rows dr JOIN data_sources ds ON ds.workspace_id = $1 AND ds.id = dr.data_source_id WHERE dr.workspace_id = $1 AND ${databaseGrantLevelSql('$1', 'ds.database_id', reader)} = 'none' AND EXISTS (SELECT 1 FROM pages c WHERE c.workspace_id = $1 AND c.parent_id = dr.page_id) AND ${withoutOwnGrant('dr.page_id')}`;
   const children = `SELECT p.id FROM pages p WHERE p.workspace_id = $1 AND p.parent_id = d.id AND ${withoutOwnGrant('p.id')} OFFSET 0`;
   return ` AND r.page_id NOT IN (SELECT unnest(ARRAY(WITH RECURSIVE denied (id) AS (SELECT unnest(ARRAY(${deniedPages} UNION ALL ${deniedDatabases})) UNION SELECT c.id FROM denied d CROSS JOIN LATERAL (${children}) c) SELECT id FROM denied UNION ALL SELECT t.id FROM pages t WHERE t.workspace_id = $1 AND t.kind = 'database_row' AND NOT (${livePageSql('t')}))))`;
 }
@@ -2373,7 +2401,7 @@ function visibleRowSql(reader: string): string {
  * the database first, but a link can lead to another one, so its level is part of this condition.
  */
 export function visibleTargetSql(reader: string): string {
-  return ` AND NOT EXISTS (SELECT 1 FROM data_sources ds JOIN grants g ON g.workspace_id = $1 AND g.database_id = ds.database_id WHERE ds.workspace_id = $1 AND ds.id = r.data_source_id AND g.user_id = ${reader} AND g.level = 'none')${visibleRowSql(reader)}`;
+  return ` AND NOT EXISTS (SELECT 1 FROM data_sources ds WHERE ds.workspace_id = $1 AND ds.id = r.data_source_id AND ${databaseGrantLevelSql('$1', 'ds.database_id', reader)} = 'none')${visibleRowSql(reader)}`;
 }
 
 /** Binds `limit + 1` (the extra row only tells that more exist) and `offset`. */

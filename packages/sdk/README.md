@@ -28,9 +28,42 @@ const { member, added } = await client.members.add(workspace.id, userId);
 
 `add` takes the ID of an existing user. `added` is `false` when the user already was a member.
 
+## Groups
+
+`list`, `create`, `rename`, `remove`, `addMember` and `removeMember`.
+
+```ts
+const { groups } = await client.groups.list(workspace.id);
+const group = await client.groups.create(workspace.id, 'Editors');
+await client.groups.rename(workspace.id, group.id, 'Reviewers');
+await client.groups.addMember(workspace.id, group.id, userId);
+await client.groups.removeMember(workspace.id, group.id, userId);
+await client.groups.remove(workspace.id, group.id);
+```
+
+A group belongs to one workspace and its members are workspace members. `addMember` and `removeMember` are idempotent and return nothing. All group changes need an unrestricted member (a member with no grant below `manage`, including grants received through groups); any member may list groups. Deleting a group also removes its members and its grants.
+
+### Group grants
+
+Pages and databases accept grants for a group as well as for a user. A user's explicit grant at a target wins over group grants; without one, the highest-ranked group grant wins (`none` ranks lowest, so `none` in one group does not override a positive grant in another group).
+
+```ts
+await client.pages.setGroupGrant(pageId, groupId, 'read', { workspaceId: workspace.id });
+await client.pages.removeGroupGrant(pageId, groupId, { workspaceId: workspace.id });
+const { grants, groupGrants } = await client.pages.listGrants(pageId, {
+  workspaceId: workspace.id,
+});
+
+await client.databases.setGroupGrant(workspace.id, databaseId, groupId, 'edit');
+await client.databases.removeGroupGrant(workspace.id, databaseId, groupId);
+const databaseGrants = await client.databases.listGrants(workspace.id, databaseId);
+```
+
+`groupGrants` is optional in the list types because an older API leaves it out. `setGroupGrant` needs `manage` on the page or database and is never repeated automatically.
+
 ## Pages
 
-`list`, `create`, `update`, `rename`, `move`, `delete`, `trash`, `restore`, `deletePermanently`, `listTrash`, `breadcrumbs`, `duplicate`, `bulkMove`, `emptyTrash` and `setSearchText`.
+`list`, `create`, `update`, `rename`, `move`, `delete`, `trash`, `restore`, `deletePermanently`, `listTrash`, `breadcrumbs`, `duplicate`, `bulkMove`, `emptyTrash`, `setSearchText`, `listGrants`, `setGroupGrant` and `removeGroupGrant`.
 
 ```ts
 const plan = await client.pages.create(workspace.id, { title: 'Plan' });
@@ -125,7 +158,7 @@ await client.pages.setSearchText(notes.id, 'Plan notes and next steps', {
 
 ## Databases
 
-`list`, `create`, `get`, `rename`, `duplicate`, `addProperty`, `reorderProperties`, `renameProperty`, `updateProperty` and `deleteProperty`. A database has a data source, and the methods for its properties, rows and views take the `dataSourceId`.
+`list`, `create`, `get`, `rename`, `duplicate`, `addProperty`, `reorderProperties`, `renameProperty`, `updateProperty`, `deleteProperty`, `listGrants`, `setGroupGrant` and `removeGroupGrant`. A database has a data source, and the methods for its properties, rows and views take the `dataSourceId`.
 
 ```ts
 const tasks = await client.databases.create(workspace.id, {

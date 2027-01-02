@@ -18,6 +18,14 @@ import {
   type DatabasePropertyChange,
   type DatabasePropertyInput,
 } from './property-config.js';
+import {
+  readDatabaseGrants,
+  removeDatabaseGroupGrant,
+  writeDatabaseGroupGrant,
+  type AccessLevel,
+  type DatabaseGrantList,
+  type DatabaseGroupGrant,
+} from './grants.js';
 
 export interface Database {
   readonly id: string;
@@ -120,6 +128,27 @@ export interface DatabasesApi {
     workspaceId: string,
     dataSourceId: string,
     name: string,
+    options?: SdkWriteOptions,
+  ) => Promise<void>;
+  /** Lists the user grants and group grants of a database. */
+  readonly listGrants: (
+    workspaceId: string,
+    databaseId: string,
+    options?: SdkReadOptions,
+  ) => Promise<DatabaseGrantList>;
+  /** Sets the grant of a group on a database. */
+  readonly setGroupGrant: (
+    workspaceId: string,
+    databaseId: string,
+    groupId: string,
+    level: AccessLevel,
+    options?: SdkWriteOptions,
+  ) => Promise<DatabaseGroupGrant>;
+  /** Removes the grant of a group from a database. */
+  readonly removeGroupGrant: (
+    workspaceId: string,
+    databaseId: string,
+    groupId: string,
     options?: SdkWriteOptions,
   ) => Promise<void>;
 }
@@ -254,6 +283,15 @@ export function createDatabasesApi(send: SendRequest): DatabasesApi {
         },
         options,
       );
+    },
+    async listGrants(workspaceId, databaseId, options) {
+      return readDatabaseGrants(send, workspaceId, databaseId, options);
+    },
+    async setGroupGrant(workspaceId, databaseId, groupId, level, options) {
+      return writeDatabaseGroupGrant(send, workspaceId, databaseId, groupId, level, options);
+    },
+    async removeGroupGrant(workspaceId, databaseId, groupId, options) {
+      return removeDatabaseGroupGrant(send, workspaceId, databaseId, groupId, options);
     },
   };
 }
