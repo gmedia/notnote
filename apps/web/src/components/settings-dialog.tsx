@@ -4,6 +4,7 @@ import { formatRequestError, isValidStubSubject } from '../api.js';
 import type { SessionProfile } from '../auth-client.js';
 import { useAction } from '../use-action.js';
 import type { WorkspaceMember } from '../workspace-admin-client.js';
+import { ApiTokensSection } from './api-tokens-section.js';
 import { Icon } from './icons.js';
 import { ImportPanel } from './import-panel.js';
 import { Modal } from './modal.js';
@@ -142,6 +143,7 @@ export function SettingsDialog(props: SettingsDialogProps): ReactElement {
           }}
         />
       ) : null}
+      <ApiTokensSection subject={props.subject} isOpen={props.isOpen} />
       {props.workspaceId !== null ? (
         <>
           <WorkspaceAdmin
