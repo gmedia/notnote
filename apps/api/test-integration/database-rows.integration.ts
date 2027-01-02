@@ -127,6 +127,7 @@ test('database and row API on Postgres RLS', { timeout: 120_000 }, async (t) => 
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
     for (const u of ['alice', 'bob', 'carol']) {
@@ -183,7 +184,17 @@ test('database and row API on Postgres RLS', { timeout: 120_000 }, async (t) => 
       assert.equal(await countSql(appPool, sql, []), 5);
       const vSql = 'SELECT version FROM schema_migrations ORDER BY version';
       const vr = (await aq(vSql, [])).rows.map((x) => x.version);
-      assert.deepEqual(vr, ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008']);
+      assert.deepEqual(vr, [
+        '0001',
+        '0002',
+        '0003',
+        '0004',
+        '0005',
+        '0006',
+        '0007',
+        '0008',
+        '0009',
+      ]);
     });
 
     await t.test('5-table RLS inserts and negatives', async () => {
@@ -1020,6 +1031,7 @@ test('database row update and delete over Postgres RLS', { timeout: 120_000 }, a
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
     for (const u of ['rm-alice', 'rm-outsider']) {
@@ -1588,6 +1600,7 @@ test('database property column add over Postgres RLS', { timeout: 120_000 }, asy
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
@@ -1865,6 +1878,7 @@ test('database detail get and rename over Postgres RLS', { timeout: 120_000 }, a
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
@@ -2136,6 +2150,7 @@ test('bulk row creation atomicity over Postgres RLS', { timeout: 120_000 }, asyn
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
@@ -2423,6 +2438,7 @@ test('get single database view over Postgres RLS', { timeout: 120_000 }, async (
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
@@ -2635,6 +2651,7 @@ test('data source properties list over Postgres RLS', { timeout: 120_000 }, asyn
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
@@ -2876,6 +2893,7 @@ test('duplicate database view over Postgres RLS', { timeout: 120_000 }, async ()
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
@@ -3247,6 +3265,7 @@ test('database view reorder over Postgres RLS', { timeout: 120_000 }, async () =
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
@@ -3570,6 +3589,7 @@ test('property column reorder over Postgres RLS', { timeout: 120_000 }, async ()
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     for (const subj of ['porder-alice', 'porder-bob'])
       await adminPool.query(
@@ -3777,6 +3797,7 @@ test('database row paging over Postgres RLS', { timeout: 120_000 }, async () => 
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     for (const subj of ['paging-alice', 'paging-bob'])
       await adminPool.query(
@@ -3972,6 +3993,7 @@ test('saved view rows over Postgres RLS', { timeout: 120_000 }, async () => {
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     for (const subj of ['viewrows-alice', 'viewrows-bob'])
       await adminPool.query(
@@ -4183,6 +4205,7 @@ test('saved view row paging over Postgres RLS', { timeout: 120_000 }, async () =
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     for (const subj of ['viewpaging-alice', 'viewpaging-bob'])
       await adminPool.query(
@@ -4401,6 +4424,7 @@ test('sorting by all single-value types over Postgres RLS', { timeout: 120_000 }
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     for (const subj of ['sorting-alice'])
       await adminPool.query(
@@ -4864,6 +4888,7 @@ test('database property rename over Postgres RLS', { timeout: 120_000 }, async (
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     for (const subj of ['prename-alice', 'prename-bob'])
       await adminPool.query(
@@ -5251,6 +5276,7 @@ test('database property delete over Postgres RLS', { timeout: 120_000 }, async (
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     for (const subj of ['pdelete-alice', 'pdelete-bob'])
       await adminPool.query(

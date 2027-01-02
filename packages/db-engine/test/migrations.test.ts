@@ -1031,6 +1031,8 @@ describe('migration SQL parsing and schema invariants', () => {
       '0007_database_parent.up.sql',
       '0008_group_members.down.sql',
       '0008_group_members.up.sql',
+      '0009_api_tokens.down.sql',
+      '0009_api_tokens.up.sql',
     ]);
     expect(parseMigrationFileNames(sqlFiles)).toEqual([
       { version: '0001', name: '0001_schema_v0' },
@@ -1041,6 +1043,7 @@ describe('migration SQL parsing and schema invariants', () => {
       { version: '0006', name: '0006_page_search' },
       { version: '0007', name: '0007_database_parent' },
       { version: '0008', name: '0008_group_members' },
+      { version: '0009', name: '0009_api_tokens' },
     ]);
     const loaded = await loadMigrations();
     expect(loaded.map((migration) => migration.version)).toEqual([
@@ -1052,6 +1055,7 @@ describe('migration SQL parsing and schema invariants', () => {
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     expect(loaded[0]?.name).toBe('0001_schema_v0');
     expect(loaded[1]?.name).toBe('0002_doc_updates');

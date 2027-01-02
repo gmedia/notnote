@@ -512,7 +512,17 @@ test('page grant list and revoke over Postgres RLS', { timeout: 120_000 }, async
   try {
     await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008']);
+    assert.deepEqual(applied, [
+      '0001',
+      '0002',
+      '0003',
+      '0004',
+      '0005',
+      '0006',
+      '0007',
+      '0008',
+      '0009',
+    ]);
     const srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     try {
       let base = '';
@@ -693,7 +703,17 @@ test('database user grants over Postgres RLS', { timeout: 120_000 }, async () =>
   try {
     await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008']);
+    assert.deepEqual(applied, [
+      '0001',
+      '0002',
+      '0003',
+      '0004',
+      '0005',
+      '0006',
+      '0007',
+      '0008',
+      '0009',
+    ]);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
 
     let base = '';
@@ -923,6 +943,7 @@ test('database grant revoke over Postgres RLS', { timeout: 120_000 }, async () =
       '0006',
       '0007',
       '0008',
+      '0009',
     ]);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     let base = '';
@@ -1318,7 +1339,17 @@ test('workspace groups and group grants over Postgres', { timeout: 180_000 }, as
   try {
     await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008']);
+    assert.deepEqual(applied, [
+      '0001',
+      '0002',
+      '0003',
+      '0004',
+      '0005',
+      '0006',
+      '0007',
+      '0008',
+      '0009',
+    ]);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     let base = '';
     for (let i = 0; i < 200 && base === ''; i += 1) {

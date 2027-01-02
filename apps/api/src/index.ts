@@ -18,6 +18,20 @@ export {
 } from './notion-proxy.js';
 export { resolveStubUserId, uuidV8 } from './auth.js';
 export {
+  PERSONAL_TOKEN_PATTERN,
+  PERSONAL_TOKEN_PREFIX,
+  createInMemoryPersonalTokenStore,
+  createPostgresPersonalTokenStore,
+  hashPersonalToken,
+  parsePersonalTokenName,
+  parseBearerPersonalToken,
+  type PersonalTokenDto,
+  type PersonalTokenStore,
+  type CreatedPersonalToken,
+  type InMemoryPersonalTokenStoreOptions,
+  type PostgresPersonalTokenStoreOptions,
+} from './api-tokens.js';
+export {
   DEFAULT_OIDC_POST_LOGIN_REDIRECT,
   DEFAULT_OIDC_PROVIDER_NAME,
   DEFAULT_OIDC_SCOPES,
