@@ -9,6 +9,14 @@ import {
   resolveAuthOptions,
   sessionUserIdFromCookie,
 } from './auth-routes.js';
+import {
+  API_TOKEN_PREFIX,
+  createInMemoryApiTokenStore,
+  createPostgresApiTokenStore,
+  parseApiTokenName,
+  parseBearerApiToken,
+  type ApiTokenStore,
+} from './api-tokens.js';
 import { readAuthSettings, type AuthOptions, type AuthSettings } from './oidc.js';
 import { parseBulkMoveBody } from './bulk-move.js';
 import { limitBodyTime } from './body-time-limit.js';
@@ -112,6 +120,8 @@ const POOL_CLOSE_GRACE_MAX_MS = 250;
 
 const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   invalid_token: 401,
+  invalid_token_id: 400,
+  token_not_found: 404,
   forbidden: 403,
   invalid_workspace_id: 400,
   invalid_page_id: 400,
@@ -182,6 +192,8 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
 };
 
 type RouteShape =
+  | 'authTokens'
+  | 'authToken'
   | 'workspaces'
   | 'workspaceDetail'
   | 'workspaceMembers'
@@ -280,6 +292,7 @@ export interface ApiServerOptions {
   readonly files?: PageFiles;
   /** OIDC and signed-session settings. Without it the server uses the stub bearer only. */
   readonly auth?: AuthOptions;
+  readonly apiTokenStore?: ApiTokenStore;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -302,6 +315,7 @@ export interface RunServerOptions {
   readonly pageUpdatesStore?: PageUpdatesStore;
   readonly databaseRowsStore?: DatabaseRowsStore;
   readonly syntheticImportService?: SyntheticImportService;
+  readonly apiTokenStore?: ApiTokenStore;
   readonly createPool?: (config: {
     readonly connectionString: string;
     readonly connectionTimeoutMillis: number;
@@ -401,6 +415,18 @@ function readCorsOrigin(raw: string | undefined): string | undefined {
 }
 
 function matchRoute(pathname: string): MatchedRoute | null {
+  if (pathname === '/v1/auth/tokens') {
+    return { shape: 'authTokens', allow: 'GET, POST', methods: ['GET', 'POST'] };
+  }
+  const authTokenMatch = /^\/v1\/auth\/tokens\/([^/]+)$/.exec(pathname);
+  if (authTokenMatch?.[1] !== undefined) {
+    return {
+      shape: 'authToken',
+      param: authTokenMatch[1],
+      allow: 'DELETE',
+      methods: ['DELETE'],
+    };
+  }
   if (/^\/v1\/workspaces$/.test(pathname)) {
     return { shape: 'workspaces', allow: 'GET, POST', methods: ['GET', 'POST'] };
   }
@@ -1051,6 +1077,14 @@ function decodeRouteParam(raw: string, code: string): string {
   return decoded.toLowerCase();
 }
 
+function isApiTokenCandidate(authorization: string | undefined): boolean {
+  if (authorization === undefined) {
+    return false;
+  }
+  const match = /^[^\s]+ +([^\s]+)$/.exec(authorization);
+  return match?.[1]?.startsWith(API_TOKEN_PREFIX) === true;
+}
+
 function readJsonObject(
   request: IncomingMessage,
   maxBytes = MAX_JSON_BODY_BYTES,
@@ -1403,6 +1437,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
   const corsOrigin = options.corsOrigin;
   const store = options.store ?? createInMemoryWorkspacePageStore();
   const auth = resolveAuthOptions(options.auth);
+  const apiTokenStore = options.apiTokenStore ?? createInMemoryApiTokenStore();
   const authHandler = createAuthRouteHandler({ auth, store });
   const databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
   const pageUpdatesStore =
@@ -1526,30 +1561,49 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         auth.now(),
       );
       let userId: string;
+      let authMethod: 'session' | 'stub' | 'api_token';
       if (sessionUserId !== null) {
         userId = sessionUserId;
+        authMethod = 'session';
       } else {
         const distinctAuthLines = request.headersDistinct?.authorization?.length ?? 1;
-        const rawSubject = auth.stubEnabled
-          ? parseStubSubject(request.headers.authorization, distinctAuthLines)
-          : null;
-        if (rawSubject === null) {
-          request.resume();
-          sendErrorEnvelope(
-            response,
-            401,
-            'invalid_token',
-            auth.stubEnabled
-              ? 'Missing or malformed stub bearer token'
-              : 'Missing or invalid session cookie',
-            {
+        const authorization = request.headers.authorization;
+        if (isApiTokenCandidate(authorization)) {
+          const token = parseBearerApiToken(authorization, distinctAuthLines);
+          const tokenUserId = token === null ? null : await apiTokenStore.resolve(token);
+          if (tokenUserId === null) {
+            request.resume();
+            sendErrorEnvelope(response, 401, 'invalid_token', 'Invalid API token', {
               'www-authenticate': 'Bearer',
               connection: 'close',
-            },
-          );
-          return;
+            });
+            return;
+          }
+          userId = tokenUserId;
+          authMethod = 'api_token';
+        } else {
+          const rawSubject = auth.stubEnabled
+            ? parseStubSubject(authorization, distinctAuthLines)
+            : null;
+          if (rawSubject === null) {
+            request.resume();
+            sendErrorEnvelope(
+              response,
+              401,
+              'invalid_token',
+              auth.stubEnabled
+                ? 'Missing or malformed stub bearer token'
+                : 'Missing or invalid session cookie',
+              {
+                'www-authenticate': 'Bearer',
+                connection: 'close',
+              },
+            );
+            return;
+          }
+          userId = resolveStubUserId(rawSubject);
+          authMethod = 'stub';
         }
-        userId = resolveStubUserId(rawSubject);
       }
 
       if (request.method === undefined || !route.methods.includes(request.method)) {
@@ -1561,6 +1615,34 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
       }
 
       const method = request.method;
+
+      if (route.shape === 'authTokens' || route.shape === 'authToken') {
+        if (authMethod === 'api_token') {
+          request.resume();
+          throw new NotNoteError('forbidden', 'Forbidden');
+        }
+        if (route.shape === 'authTokens') {
+          if (method === 'GET') {
+            request.resume();
+            const tokens = await apiTokenStore.list(userId);
+            sendJson(response, 200, { tokens: [...tokens] });
+            return;
+          }
+          const body = await readJsonObject(request);
+          const name = parseApiTokenName(body);
+          const created = await apiTokenStore.create(userId, name);
+          sendJson(response, 201, { token: created.token, apiToken: created.apiToken });
+          return;
+        }
+        request.resume();
+        const tokenId = decodeRouteParam(route.param ?? '', 'invalid_token_id');
+        const revoked = await apiTokenStore.revoke(userId, tokenId);
+        if (!revoked) {
+          throw new NotNoteError('token_not_found', 'Token not found');
+        }
+        sendNoContent(response);
+        return;
+      }
 
       if (route.shape === 'workspaces') {
         if (method === 'GET') {
@@ -2924,6 +3006,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   let store: WorkspacePageStore;
   let pageUpdatesStore: PageUpdatesStore;
   let databaseRowsStore: DatabaseRowsStore;
+  let apiTokenStore: ApiTokenStore;
   let syntheticImportService = options.syntheticImportService;
   let files: PageFiles | undefined;
   let startCleanup: (() => () => Promise<void>) | undefined;
@@ -2933,6 +3016,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
     pageUpdatesStore =
       options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
+    apiTokenStore = options.apiTokenStore ?? createInMemoryApiTokenStore();
   } else if (typeof databaseUrl === 'string' && databaseUrl.trim() !== '') {
     const adminUrlRaw = env['DATABASE_ADMIN_URL'];
     const adminDatabaseUrl =
@@ -2959,6 +3043,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     store = createPostgresWorkspacePageStore({ pool, adminPool, workspaceIds });
     pageUpdatesStore = options.pageUpdatesStore ?? createPostgresPageUpdatesStore({ pool });
     databaseRowsStore = options.databaseRowsStore ?? createPostgresDatabaseRowsStore({ pool });
+    apiTokenStore = options.apiTokenStore ?? createPostgresApiTokenStore({ adminPool });
     syntheticImportService =
       options.syntheticImportService ?? createPostgresSyntheticImportService({ pool });
     const { storage: s3, maxBytes, cleanupSeconds } = fileSettings;
@@ -2977,6 +3062,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
     pageUpdatesStore =
       options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
+    apiTokenStore = options.apiTokenStore ?? createInMemoryApiTokenStore();
   }
 
   const server = createApiServer({
@@ -2985,6 +3071,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     auth: authSettings,
     pageUpdatesStore,
     databaseRowsStore,
+    apiTokenStore,
     ...(syntheticImportService === undefined ? {} : { syntheticImportService }),
     ...(files === undefined ? {} : { files }),
   });

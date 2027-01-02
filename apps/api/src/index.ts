@@ -18,6 +18,20 @@ export {
 } from './notion-proxy.js';
 export { resolveStubUserId, uuidV8 } from './auth.js';
 export {
+  API_TOKEN_PATTERN,
+  API_TOKEN_PREFIX,
+  createInMemoryApiTokenStore,
+  createPostgresApiTokenStore,
+  hashApiToken,
+  parseApiTokenName,
+  parseBearerApiToken,
+  type ApiTokenDto,
+  type ApiTokenStore,
+  type CreatedApiToken,
+  type InMemoryApiTokenStoreOptions,
+  type PostgresApiTokenStoreOptions,
+} from './api-tokens.js';
+export {
   DEFAULT_OIDC_POST_LOGIN_REDIRECT,
   DEFAULT_OIDC_PROVIDER_NAME,
   DEFAULT_OIDC_SCOPES,

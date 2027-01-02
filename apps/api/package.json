@@ -22,7 +22,7 @@
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run --passWithNoTests",
     "clean": "rm -rf dist .turbo",
-    "test:integration": "pnpm --filter @notnote/api... build && node --test test-integration/workspace-pages.integration.ts test-integration/page-features.integration.ts test-integration/comments.integration.ts test-integration/page-files.integration.ts test-integration/oidc.integration.ts",
+    "test:integration": "pnpm --filter @notnote/api... build && node --test test-integration/workspace-pages.integration.ts test-integration/page-features.integration.ts test-integration/comments.integration.ts test-integration/page-files.integration.ts test-integration/oidc.integration.ts test-integration/api-tokens.integration.ts",
     "test:integration:updates": "pnpm --filter @notnote/api... build && node --test test-integration/page-updates.integration.ts",
     "test:integration:database": "pnpm --filter @notnote/api... build && node --test test-integration/database-rows.integration.ts",
     "test:integration:grants": "pnpm --filter @notnote/api... build && node --test test-integration/page-grants.integration.ts",
