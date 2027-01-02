@@ -3,6 +3,13 @@ import { isIPv6 } from 'node:net';
 import { NotNoteError } from '@notnote/shared';
 import { Pool } from 'pg';
 import { parseStubSubject, resolveStubUserId } from './auth.js';
+import {
+  createAuthRouteHandler,
+  isAuthRoutePath,
+  resolveAuthOptions,
+  sessionUserIdFromCookie,
+} from './auth-routes.js';
+import { readAuthSettings, type AuthOptions, type AuthSettings } from './oidc.js';
 import { parseBulkMoveBody } from './bulk-move.js';
 import { limitBodyTime } from './body-time-limit.js';
 import {
@@ -168,6 +175,10 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   range_not_satisfiable: 416,
   storage_not_configured: 501,
   storage_unavailable: 503,
+  oidc_not_configured: 404,
+  invalid_oidc_callback: 400,
+  oidc_login_failed: 502,
+  oidc_unavailable: 502,
 };
 
 type RouteShape =
@@ -267,6 +278,8 @@ export interface ApiServerOptions {
   readonly notionTimeoutMs?: number;
   /** Without it the server has no file storage and says so. */
   readonly files?: PageFiles;
+  /** OIDC and signed-session settings. Without it the server uses the stub bearer only. */
+  readonly auth?: AuthOptions;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -1389,6 +1402,8 @@ function sendErrorEnvelope(
 export function createApiServer(options: ApiServerOptions = {}): Server {
   const corsOrigin = options.corsOrigin;
   const store = options.store ?? createInMemoryWorkspacePageStore();
+  const auth = resolveAuthOptions(options.auth);
+  const authHandler = createAuthRouteHandler({ auth, store });
   const databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
   const pageUpdatesStore =
     options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
@@ -1465,6 +1480,10 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
     }
 
     const pathname = request.url?.split('?', 1)[0] ?? '';
+    if (isAuthRoutePath(pathname)) {
+      await authHandler(request, response, pathname);
+      return;
+    }
     if (pathname !== HEALTH_PATH) {
       const route = matchRoute(pathname);
       if (route === null) {
@@ -1501,21 +1520,36 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         return;
       }
 
-      const distinctAuthLines = request.headersDistinct?.authorization?.length ?? 1;
-      const rawSubject = parseStubSubject(request.headers.authorization, distinctAuthLines);
-      if (rawSubject === null) {
-        request.resume();
-        sendErrorEnvelope(
-          response,
-          401,
-          'invalid_token',
-          'Missing or malformed stub bearer token',
-          {
-            'www-authenticate': 'Bearer',
-            connection: 'close',
-          },
-        );
-        return;
+      const sessionUserId = sessionUserIdFromCookie(
+        auth,
+        request.headersDistinct?.cookie ?? request.headers.cookie,
+        auth.now(),
+      );
+      let userId: string;
+      if (sessionUserId !== null) {
+        userId = sessionUserId;
+      } else {
+        const distinctAuthLines = request.headersDistinct?.authorization?.length ?? 1;
+        const rawSubject = auth.stubEnabled
+          ? parseStubSubject(request.headers.authorization, distinctAuthLines)
+          : null;
+        if (rawSubject === null) {
+          request.resume();
+          sendErrorEnvelope(
+            response,
+            401,
+            'invalid_token',
+            auth.stubEnabled
+              ? 'Missing or malformed stub bearer token'
+              : 'Missing or invalid session cookie',
+            {
+              'www-authenticate': 'Bearer',
+              connection: 'close',
+            },
+          );
+          return;
+        }
+        userId = resolveStubUserId(rawSubject);
       }
 
       if (request.method === undefined || !route.methods.includes(request.method)) {
@@ -1526,7 +1560,6 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         return;
       }
 
-      const userId = resolveStubUserId(rawSubject);
       const method = request.method;
 
       if (route.shape === 'workspaces') {
@@ -2873,10 +2906,12 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   let settings: ServerSettings;
   let workspaceIds: readonly string[];
   let fileSettings: FileSettings;
+  let authSettings: AuthSettings;
   try {
     settings = readSettings(env);
     fileSettings = readFileSettings(env);
     workspaceIds = readWorkspaceIds(env);
+    authSettings = readAuthSettings(env);
   } catch (error) {
     if (!(error instanceof NotNoteError)) {
       throw error;
@@ -2947,6 +2982,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   const server = createApiServer({
     ...(settings.corsOrigin === undefined ? {} : { corsOrigin: settings.corsOrigin }),
     store,
+    auth: authSettings,
     pageUpdatesStore,
     databaseRowsStore,
     ...(syntheticImportService === undefined ? {} : { syntheticImportService }),

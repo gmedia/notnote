@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { UUID_PATTERN } from './repository.js';
 
-const URL_NAMESPACE_UUID = '6ba7b811-9dad-11d1-80b4-00c04fd430c8';
+export const URL_NAMESPACE_UUID = '6ba7b811-9dad-11d1-80b4-00c04fd430c8';
 const SUBJECT_NAME_PREFIX = 'notnote:stub-user:';
 
 function uuidToBytes(uuid: string): Buffer {

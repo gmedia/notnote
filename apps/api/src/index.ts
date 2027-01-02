@@ -17,6 +17,40 @@ export {
   type NotionProxyResponse,
 } from './notion-proxy.js';
 export { resolveStubUserId, uuidV8 } from './auth.js';
+export {
+  DEFAULT_OIDC_POST_LOGIN_REDIRECT,
+  DEFAULT_OIDC_PROVIDER_NAME,
+  DEFAULT_OIDC_SCOPES,
+  DEFAULT_SESSION_TTL_SECONDS,
+  buildAuthorizeUrl,
+  createOidcClient,
+  createPkcePair,
+  oidcUserFromClaims,
+  readAuthSettings,
+  resolveOidcUserId,
+  type AuthOptions,
+  type AuthSettings,
+  type OidcClient,
+  type OidcConfig,
+  type OidcLoginRequest,
+  type OidcProviderMetadata,
+  type OidcUserIdentity,
+  type VerifiedIdTokenClaims,
+} from './oidc.js';
+export {
+  OIDC_STATE_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  clearOidcStateCookie,
+  clearSessionCookie,
+  readCookie,
+  sessionCookie,
+  signOidcStateToken,
+  signSessionToken,
+  verifyOidcStateToken,
+  verifySessionToken,
+  type OidcStatePayload,
+  type SessionPayload,
+} from './session.js';
 export { createInMemoryWorkspacePageStore } from './in-memory-store.js';
 export type { InMemoryStoreOptions, InMemoryWorkspaceSeed } from './in-memory-store.js';
 export type { InMemoryPageGrantSeed, InMemoryPageSeed } from './in-memory-store.js';
@@ -58,10 +92,12 @@ export type {
   PageDto,
   PageGrantDto,
   PageKind,
+  ProvisionOidcUserInput,
   SearchPageDto,
   TrashedPageDto,
   UpdatePageInput,
   UpdatePageOptions,
+  UserProfile,
   WorkspaceDto,
   WorkspaceMemberDto,
   WorkspacePageStore,

@@ -67,9 +67,11 @@ import {
   type PageDto,
   type PageGrantDto,
   type PageGroupGrantDto,
+  type ProvisionOidcUserInput,
   type SearchPageDto,
   type UpdatePageInput,
   type UpdatePageOptions,
+  type UserProfile,
   type WorkspaceDto,
   type WorkspaceGroupDto,
   type WorkspaceMemberDto,
@@ -135,6 +137,9 @@ export const DELETE_ANCESTORS_SQL =
   'DELETE FROM page_ancestors WHERE workspace_id = $1 AND page_id = $2';
 export const PROVISION_USER_SQL =
   'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING';
+export const PROVISION_OIDC_USER_SQL =
+  'INSERT INTO users (id, oidc_subject, display_name, email) VALUES ($1, $2, $3, $4) ON CONFLICT (oidc_subject) DO UPDATE SET display_name = EXCLUDED.display_name, email = EXCLUDED.email, updated_at = now() RETURNING id, display_name, email';
+export const GET_USER_PROFILE_SQL = 'SELECT id, display_name, email FROM users WHERE id = $1';
 export const ADMIN_WORKSPACES_FOR_USER_SQL =
   'SELECT w.id, w.name, w.slug FROM memberships m JOIN workspaces w ON w.id = m.workspace_id WHERE m.user_id = $1';
 // Only names the workspace to look in; every caller then reads the page there with its own checks.
@@ -210,6 +215,7 @@ type PageWorkspaceRow = {
 type PageGrantListRow = { page_id: unknown; user_id: unknown; level: unknown };
 type PageGroupGrantListRow = { page_id: unknown; group_id: unknown; level: unknown };
 type GroupRow = { id: unknown; name: unknown; user_id?: unknown; display_name?: unknown };
+type UserProfileRow = { id: unknown; display_name: unknown; email: unknown };
 export function isPgCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
@@ -233,6 +239,24 @@ function toMemberDto(row: MemberRow): WorkspaceMemberDto {
     userId: String(row.user_id).toLowerCase(),
     displayName: row.display_name,
     createdAt: toIsoString(row.created_at),
+  };
+}
+
+function toUserProfile(row: UserProfileRow | undefined): UserProfile | null {
+  if (row === undefined) {
+    return null;
+  }
+  if (
+    typeof row.id !== 'string' ||
+    typeof row.display_name !== 'string' ||
+    (row.email !== null && typeof row.email !== 'string')
+  ) {
+    throw new Error('Unexpected user row in database result');
+  }
+  return {
+    userId: row.id.toLowerCase(),
+    displayName: row.display_name,
+    email: row.email,
   };
 }
 
@@ -431,6 +455,36 @@ export function createPostgresWorkspacePageStore(
       }
 
       return created;
+    },
+
+    async provisionOidcUser(input: ProvisionOidcUserInput): Promise<UserProfile> {
+      const id = requireUuid(input.userId, 'invalid_body', 'userId');
+      let rows: UserProfileRow[];
+      try {
+        const result = await adminPool.query<UserProfileRow>(PROVISION_OIDC_USER_SQL, [
+          id,
+          input.oidcSubject,
+          input.displayName,
+          input.email,
+        ]);
+        rows = result.rows;
+      } catch (error) {
+        if (isPgCode(error, '23505')) {
+          throw new NotNoteError('oidc_login_failed', 'OIDC login failed');
+        }
+        throw error;
+      }
+      const profile = toUserProfile(rows[0]);
+      if (profile === null) {
+        throw new NotNoteError('oidc_login_failed', 'OIDC login failed');
+      }
+      return profile;
+    },
+
+    async getUserProfile(userId: string): Promise<UserProfile | null> {
+      const id = requireUuid(userId, 'invalid_body', 'userId');
+      const result = await adminPool.query<UserProfileRow>(GET_USER_PROFILE_SQL, [id]);
+      return toUserProfile(result.rows[0]);
     },
 
     async getWorkspace(userId: string, workspaceId: string): Promise<WorkspaceDto> {
