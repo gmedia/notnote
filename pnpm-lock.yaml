@@ -208,7 +208,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2))
+        version: 4.1.12(@types/node@24.19.2)(jsdom@31.3.0)(vite@8.3.7(@types/node@24.19.2))
 
   apps/collab:
     dependencies:
@@ -251,7 +251,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2))
+        version: 4.1.12(@types/node@24.19.2)(jsdom@31.3.0)(vite@8.3.7(@types/node@24.19.2))
 
   apps/importer:
     dependencies:
@@ -270,7 +270,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2))
+        version: 4.1.12(@types/node@24.19.2)(jsdom@31.3.0)(vite@8.3.7(@types/node@24.19.2))
 
   apps/web:
     dependencies:
@@ -320,8 +320,8 @@ importers:
         specifier: ^3.35.3
         version: 3.35.3
       katex:
-        specifier: ^0.16.47
-        version: 0.16.47
+        specifier: ^0.18.2
+        version: 0.18.10
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -386,7 +386,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2))
+        version: 4.1.12(@types/node@24.19.2)(jsdom@31.3.0)(vite@8.3.7(@types/node@24.19.2))
 
   packages/db-engine:
     dependencies:
@@ -408,7 +408,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2))
+        version: 4.1.12(@types/node@24.19.2)(jsdom@31.3.0)(vite@8.3.7(@types/node@24.19.2))
 
   packages/editor:
     dependencies:
@@ -424,7 +424,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2))
+        version: 4.1.12(@types/node@24.19.2)(jsdom@31.3.0)(vite@8.3.7(@types/node@24.19.2))
 
   packages/notion-import:
     dependencies:
@@ -443,7 +443,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2))
+        version: 4.1.12(@types/node@24.19.2)(jsdom@31.3.0)(vite@8.3.7(@types/node@24.19.2))
 
   packages/permissions:
     dependencies:
@@ -459,7 +459,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2))
+        version: 4.1.12(@types/node@24.19.2)(jsdom@31.3.0)(vite@8.3.7(@types/node@24.19.2))
 
   packages/sdk:
     dependencies:
@@ -475,7 +475,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2))
+        version: 4.1.12(@types/node@24.19.2)(jsdom@31.3.0)(vite@8.3.7(@types/node@24.19.2))
 
   packages/shared:
     devDependencies:
@@ -487,7 +487,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2))
+        version: 4.1.12(@types/node@24.19.2)(jsdom@31.3.0)(vite@8.3.7(@types/node@24.19.2))
 
   packages/ui:
     devDependencies:
@@ -499,7 +499,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2))
+        version: 4.1.12(@types/node@24.19.2)(jsdom@31.3.0)(vite@8.3.7(@types/node@24.19.2))
 
 packages:
 
@@ -926,9 +926,9 @@ packages:
   character-entities@2.0.2:
     resolution: {integrity: sha512-shx7oQ0Awen/BRIdkjkvz54PnEEI/EjwXDSIZp86/KKdbafHh1Df/RYGBhn4hbe2+uKC9FnT5UCEdyPz3ai9hQ==}
 
-  commander@8.3.0:
-    resolution: {integrity: sha512-OkTL9umf+He2DZkUq8f8J9of7yL6RJKI24dVITBmNfZBmri9zYZQrKkuXiKhyfPSu8tUhnVBB1iKXevvnlR4Ww==}
-    engines: {node: '>= 12'}
+  commander@15.1.0:
+    resolution: {integrity: sha512-cgnQ88TRrWcC7pVq46RzJVRMktu3W2RcbnoidnfBsl1bmDCBwJS/udcIZpKoCrbAYYaCqsz1yZCVIgbIaU3ddQ==}
+    engines: {node: '>=22.12.0'}
 
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
@@ -1003,8 +1003,8 @@ packages:
       '@napi-rs/canvas':
         optional: true
 
-  katex@0.16.47:
-    resolution: {integrity: sha512-Eeo8Ys1doU1z+x8AZsPpQu+p/QcZBI5PeOo7QGQdy2x2m0MU/hYagBbGOmXwr5KVbEfVuWv9LpnQWeehogurjg==}
+  katex@0.18.10:
+    resolution: {integrity: sha512-/B6p9eY9DX7aHBfpkHdpirDTZ5QH9xTwL9y837PWuzuv41O5jFdqNQwVQEQsimY0/iVNkwBY4+4hMfhQ7d4Dbw==}
     hasBin: true
 
   lib0@0.2.121:
@@ -1851,7 +1851,7 @@ snapshots:
 
   character-entities@2.0.2: {}
 
-  commander@8.3.0: {}
+  commander@15.1.0: {}
 
   convert-source-map@2.0.0: {}
 
@@ -1928,9 +1928,9 @@ snapshots:
     transitivePeerDependencies:
       - '@noble/hashes'
 
-  katex@0.16.47:
+  katex@0.18.10:
     dependencies:
-      commander: 8.3.0
+      commander: 15.1.0
 
   lib0@0.2.121:
     dependencies:
@@ -2274,33 +2274,6 @@ snapshots:
     optionalDependencies:
       '@types/node': 24.19.2
       jsdom: 31.3.0
-    transitivePeerDependencies:
-      - msw
-
-  vitest@4.1.12(@types/node@24.19.2)(vite@8.3.7(@types/node@24.19.2)):
-    dependencies:
-      '@vitest/expect': 4.1.12
-      '@vitest/mocker': 4.1.12(vite@8.3.7(@types/node@24.19.2))
-      '@vitest/pretty-format': 4.1.12
-      '@vitest/runner': 4.1.12
-      '@vitest/snapshot': 4.1.12
-      '@vitest/spy': 4.1.12
-      '@vitest/utils': 4.1.12
-      es-module-lexer: 2.3.2
-      expect-type: 1.4.0
-      magic-string: 0.30.21
-      obug: 2.2.1
-      pathe: 2.0.3
-      picomatch: 4.0.7
-      std-env: 4.3.0
-      tinybench: 2.9.0
-      tinyexec: 1.3.1
-      tinyglobby: 0.2.17
-      tinyrainbow: 3.2.0
-      vite: 8.3.7(@types/node@24.19.2)
-      why-is-node-running: 2.3.0
-    optionalDependencies:
-      '@types/node': 24.19.2
     transitivePeerDependencies:
       - msw
 
