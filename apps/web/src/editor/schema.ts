@@ -11,6 +11,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { ColorMark } from './color-mark.js';
 import { Callout, Toggle } from './container-blocks.js';
 import { Column, Columns } from './columns.js';
+import { Audio, Breadcrumb, Equation, Pdf, TableOfContents, Video } from './content-blocks.js';
 import { isAllowedLink } from './links.js';
 import {
   Bookmark,
@@ -35,8 +36,9 @@ import { Mention, SyncedBlock } from './planned-blocks.js';
  * 1: the starter kit of TipTap. Pages of this version have no version in them.
  * 2: tasks, tables, toggles, callouts, images, colors, and the planned blocks.
  * 3: uploaded images and files: `name`, `fileId`, `pageId` and `uploadId`, and the `size` of a file.
+ * 4: table of contents, breadcrumb, equation, video, audio and PDF.
  */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const NODE_NAMES = [
   'doc',
@@ -67,6 +69,12 @@ export const NODE_NAMES = [
   'column',
   'syncedBlock',
   'childPage',
+  'tableOfContents',
+  'breadcrumb',
+  'equation',
+  'video',
+  'audio',
+  'pdf',
 ] as const;
 
 export const MARK_NAMES = [
@@ -109,6 +117,12 @@ export const documentExtensions: Extensions = [
   Column,
   SyncedBlock,
   ChildPage,
+  TableOfContents,
+  Breadcrumb,
+  Equation,
+  Video,
+  Audio,
+  Pdf,
   ColorMark,
 ];
 

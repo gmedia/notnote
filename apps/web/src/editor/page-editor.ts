@@ -6,6 +6,7 @@ import type * as Y from 'yjs';
 import { CONTENT_FIELD } from '../page-content-sync.js';
 import type { PageFileAccess } from '../page-file-access.js';
 import { BlockKeys } from './block-keys.js';
+import { BreadcrumbViews } from './breadcrumb.js';
 import { ChildPageViews } from './child-page.js';
 import { CommentHighlights } from './comment-highlights.js';
 import { FileHandling } from './file-handling.js';
@@ -55,7 +56,11 @@ function collaboration(doc: Y.Doc): Extensions {
 
 function pageViews(pages: MentionState | undefined): Extensions {
   if (pages === undefined) return [];
-  return [PageMentionViews.configure({ state: pages }), ChildPageViews.configure({ pages })];
+  return [
+    PageMentionViews.configure({ state: pages }),
+    ChildPageViews.configure({ pages }),
+    BreadcrumbViews.configure({ pages }),
+  ];
 }
 
 export interface PageEditorOptions {
@@ -65,7 +70,7 @@ export interface PageEditorOptions {
   /** The uploaded files of the page. Without it they are only named. */
   readonly files?: PageFileAccess;
   readonly onExitStart?: () => void;
-  /** Titles, access and opening of the pages that mentions and child page blocks name. */
+  /** Titles, access and opening of the pages that mentions, child pages and breadcrumbs name. */
   readonly mentions?: MentionState;
 }
 

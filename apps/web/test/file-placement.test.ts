@@ -54,7 +54,7 @@ describe('placeInStoredPage', () => {
     expect(file?.getAttributes()).toEqual({ ...stored, size: 7 });
     expect((box?.get(1) as Y.XmlElement).getAttributes()).toEqual({ ...stored, alt: 'x' });
     expect(untouched?.getAttributes()).toEqual({ name: 'b', uploadId: 'v' });
-    expect(after.getMap('schema').toJSON()).toEqual({ '3': true });
+    expect(after.getMap('schema').toJSON()).toEqual({ '4': true });
   });
 
   it('changes nothing without such a block, and in a page of a newer version', async () => {

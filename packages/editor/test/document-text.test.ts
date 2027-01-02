@@ -74,6 +74,13 @@ const CASES: readonly (readonly [name: string, input: JsonNode, expected: string
   ['file', leaf('file', { url: URL, name: 'a.pdf' }), 'a.pdf'],
   ['file that shows its address', leaf('file', { url: URL, name: '' }), URL],
   ['childPage', leaf('childPage', { pageId: 'x', title: 'Plan' }), 'Plan'],
+  ['equation', leaf('equation', { expression: 'E = mc^2\n+ 1' }), 'E = mc^2 + 1'],
+  ['equation without a formula', leaf('equation', { expression: null }), ''],
+  ['tableOfContents', leaf('tableOfContents', {}), ''],
+  ['breadcrumb', leaf('breadcrumb', {}), ''],
+  ['video', leaf('video', { src: URL, caption: 'Tour' }), 'Tour'],
+  ['audio', leaf('audio', { src: URL, caption: 'Song' }), 'Song'],
+  ['pdf', leaf('pdf', { src: URL, name: 'a.pdf' }), 'a.pdf'],
   ['columns and column', node('columns', node('column', p('a')), node('column', p('b'))), 'a\nb'],
   ['syncedBlock', node('syncedBlock', p('a')), 'a'],
   [

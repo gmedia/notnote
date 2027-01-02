@@ -233,6 +233,28 @@ const CASES: readonly Case[] = [
     [{ type: 'child_page', text: [span('Plan')] }],
   ],
   [
+    'video',
+    { type: 'video', attrs: { src: URL, caption: 'a' } },
+    [{ type: 'video', text: [span('a')], url: URL }],
+  ],
+  [
+    'audio without a caption',
+    { type: 'audio', attrs: { src: URL, caption: null } },
+    [{ type: 'audio', text: [], url: URL }],
+  ],
+  [
+    'pdf',
+    { type: 'pdf', attrs: { src: URL, name: 'a.pdf' } },
+    [{ type: 'pdf', text: [span('a.pdf')], url: URL }],
+  ],
+  [
+    'equation',
+    { type: 'equation', attrs: { expression: 'x^2' } },
+    [{ type: 'equation', expression: 'x^2' }],
+  ],
+  ['tableOfContents', { type: 'tableOfContents' }, [{ type: 'table_of_contents' }]],
+  ['breadcrumb', { type: 'breadcrumb' }, [{ type: 'breadcrumb' }]],
+  [
     'columns and column',
     node('columns', node('column', p('a')), node('column', p('b'))),
     [
@@ -313,6 +335,51 @@ describe('uploaded images and files', () => {
       [span('[image that is not in this export: cat.png]')],
     ]);
     expect([...unsupported]).toEqual([['image', 1]]);
+  });
+});
+
+describe('the blocks with other content than text', () => {
+  const blocks = [
+    { type: 'tableOfContents' },
+    { type: 'breadcrumb' },
+    { type: 'equation', attrs: { expression: 'a < b' } },
+    { type: 'video', attrs: { src: URL, caption: 'Tour' } },
+    { type: 'audio', attrs: { src: 'javascript:alert(1)', caption: 'Song' } },
+    { type: 'pdf', attrs: { src: URL, name: null } },
+  ];
+
+  it('are written as formulas and links, or named and counted', () => {
+    const markdown = blocksToMarkdown(read(...blocks).blocks);
+    expect(markdown.markdown).toBe(
+      [
+        ...['<!-- table_of_contents -->', '<!-- breadcrumb -->', '$$\na < b\n$$'],
+        ...[`[Tour](${URL})`, 'Song (javascript:alert(1))', `[https://example.com/a](${URL})\n`],
+      ].join('\n\n'),
+    );
+    expect([...markdown.unsupported]).toEqual([
+      ['table_of_contents', 1],
+      ['breadcrumb', 1],
+    ]);
+    const html = blocksToHtml(read(...blocks).blocks);
+    expect(html.html).toBe(
+      [
+        '<p>[table_of_contents]</p><p>[breadcrumb]</p><p><code>a &lt; b</code></p>',
+        `<p><a href="${URL}">Tour</a></p><p>Song</p><p><a href="${URL}">${URL}</a></p>`,
+      ].join(''),
+    );
+    expect([...html.unsupported]).toEqual([
+      ['table_of_contents', 1],
+      ['breadcrumb', 1],
+      ['audio', 1],
+    ]);
+  });
+
+  it('leave their text and address in a table, and are counted', () => {
+    const cell = { type: 'tableCell', content: blocks };
+    const { blocks: read1, unsupported } = read(node('table', node('tableRow', cell)));
+    const text = (read1[0]?.children?.[0]?.cells?.[0] ?? []).map((part) => part.text).join('');
+    expect(text).toBe(`a < b\nTour\nSong\n${URL}`);
+    expect([...unsupported.keys()].sort()).toEqual(blocks.map(({ type }) => type).sort());
   });
 });
 

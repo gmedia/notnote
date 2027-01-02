@@ -90,11 +90,11 @@ describe('slash menu', () => {
         group.getAttribute('aria-label'),
       ),
     ).toEqual(['Text', 'Lists', 'Containers', 'Layout', 'Media']);
-    expect(menu?.querySelectorAll('svg')).toHaveLength(17);
+    expect(menu?.querySelectorAll('svg')).toHaveLength(22);
     const { dom } = editor.view;
     expect(highlighted()).toBe('paragraph');
     press(dom, 'ArrowUp');
-    expect(highlighted()).toBe('table');
+    expect(highlighted()).toBe('tableOfContents');
     press(dom, 'ArrowDown');
     press(dom, 'ArrowDown');
     expect(dom.getAttribute('aria-activedescendant')).toBe('nn-slash-heading1');
@@ -184,6 +184,126 @@ describe('bookmark form', () => {
       description: null,
     });
   });
+});
+
+describe('equation form', () => {
+  const type = (value: string): void =>
+    act(() => {
+      const field = host.querySelector('textarea');
+      if (field === null) throw new Error('No field');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
+        field,
+        value,
+      );
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  const openNew = (): Editor => {
+    const editor = show(p());
+    change(() => editor.commands.insertContent('/equation'));
+    press(editor.view.dom, 'Enter');
+    return editor;
+  };
+
+  it('shows a preview while typing, and inserts the equation', () => {
+    const editor = openNew();
+    expect(outline(editor.state.doc)).toEqual(['paragraph']);
+    click('Insert equation');
+    expect(find('equation-form')?.querySelector('[role="alert"]')).not.toBeNull();
+    type('\\frac{a}');
+    expect(find('equation-preview')?.textContent).toContain('not valid');
+    type(' x^2 ');
+    expect(find('equation-preview')?.querySelector('.katex')).not.toBeNull();
+    press(host.querySelector('textarea') ?? host, 'Enter', { ctrlKey: true });
+    expect(outline(editor.state.doc)).toEqual(['equation', 'paragraph']);
+    expect(editor.state.doc.child(0).attrs).toEqual({ expression: 'x^2' });
+    expect(find('equation-form')).toBeNull();
+  });
+
+  it('inserts nothing when it is cancelled, and is not lost with a click beside it', () => {
+    const editor = openNew();
+    const outside = (): void =>
+      act(() => void document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })));
+    type('x');
+    outside();
+    expect(find('equation-form')).not.toBeNull();
+    press(find('equation-form') ?? host, 'Escape');
+    expect(find('equation-form')).toBeNull();
+    expect(outline(editor.state.doc)).toEqual(['paragraph']);
+    change(() => editor.commands.insertContent('/equation'));
+    press(editor.view.dom, 'Enter');
+    outside();
+    expect(find('equation-form')).toBeNull();
+  });
+
+  it('changes an equation, and keeps it after Cancel', () => {
+    const editor = show(other('equation', { expression: 'x' })(), p('a'));
+    const edit = (): void =>
+      act(() =>
+        editor.view.dom.querySelector<HTMLElement>('[aria-label="Edit equation x"]')?.click(),
+      );
+    edit();
+    expect(host.querySelector('textarea')?.value).toBe('x');
+    type('y');
+    click('Cancel');
+    expect(editor.state.doc.child(0).attrs).toEqual({ expression: 'x' });
+    edit();
+    type('y');
+    click('Save equation');
+    expect(editor.state.doc.child(0).attrs).toEqual({ expression: 'y' });
+    expect(editor.view.dom.querySelector('.katex')?.textContent).toContain('y');
+  });
+});
+
+describe('forms of media', () => {
+  it.each([
+    ['video', 'Video address', 'Caption (optional)', 'Insert video', 'caption'],
+    ['audio', 'Audio address', 'Caption (optional)', 'Insert audio', 'caption'],
+    ['pdf', 'PDF address', 'Name (optional)', 'Insert PDF', 'name'],
+  ])('%s: refuses a script, and inserts an address of the web', (type, field, text, add, attr) => {
+    const editor = show(p());
+    change(() => editor.commands.insertContent(`/${type}`));
+    press(editor.view.dom, 'Enter');
+    for (const wrong of ['javascript:alert(1)', 'data:text/html,x', '']) {
+      fill(field, wrong);
+      click(add);
+      expect(find(`${type}-form`)?.querySelector('[role="alert"]')?.textContent).toContain(
+        'https://',
+      );
+      expect(outline(editor.state.doc)).toEqual(['paragraph']);
+    }
+    fill(field, 'https://example.com/a');
+    fill(text, ' Tour ');
+    click(add);
+    expect(outline(editor.state.doc)).toEqual([type, 'paragraph']);
+    expect(editor.state.doc.child(0).attrs).toEqual({
+      src: 'https://example.com/a',
+      [attr]: 'Tour',
+    });
+    expect(find(`${type}-form`)).toBeNull();
+  });
+
+  it('opens one form at a time, for the block whose button was pressed', () => {
+    const src = 'https://example.com/a';
+    const editor = show(other('video', { src })(), other('pdf', { src, name: 'R' })(), p('x'));
+    const edit = (name: string): void =>
+      act(() => editor.view.dom.querySelector<HTMLElement>(`[aria-label="${name}"]`)?.click());
+    edit(`Edit video ${src}`);
+    expect(find('video-form')).not.toBeNull();
+    edit('Edit PDF R');
+    expect(find('video-form')).toBeNull();
+    fill('Name (optional)', '');
+    click('Save PDF');
+    expect(editor.state.doc.child(1).attrs).toEqual({ src, name: null });
+    expect(editor.state.doc.child(0).attrs).toEqual({ src, caption: null });
+  });
+});
+
+it('inserts a table of contents from the menu, and takes the query out of the line', () => {
+  const editor = show(p('a'));
+  change(() => editor.commands.setTextSelection(2));
+  change(() => editor.commands.insertContent(' /toc'));
+  press(editor.view.dom, 'Enter');
+  expect(outline(editor.state.doc)).toEqual(['paragraph a', 'tableOfContents', 'paragraph']);
 });
 
 describe('columns toolbar', () => {

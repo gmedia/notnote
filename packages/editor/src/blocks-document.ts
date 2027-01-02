@@ -28,7 +28,7 @@ export interface BlocksDocument {
   /**
    * How many blocks of each type are only text, because the editor has no node for them, and how
    * many marks of each type are lost: links and colors that are not allowed, marks next to `code`,
-   * and marks in code blocks and in the captions of `image`, `file`, `bookmark` and `child_page`.
+   * and marks in code blocks, formulas and captions.
    */
   readonly unsupported: ReadonlyMap<string, number>;
 }
@@ -61,14 +61,14 @@ const DEFAULT_COLORS: ReadonlySet<string> = new Set(['default', 'default_backgro
 /**
  * Writes blocks as the JSON of a TipTap document that fits the schema of the web app.
  *
- * No text is dropped: a type without a node leaves its text, its formula and its address in a
- * paragraph and is counted in `unsupported`. The first row of a table is its header, because blocks
+ * No text is dropped: a type without a node leaves its text and its address in a paragraph and is
+ * counted in `unsupported`. The first row of a table is its header, because blocks
  * do not say which cells are headers and Markdown always has one.
  *
  * `documentToBlocks(blocksToDocument(blocks).document).blocks` returns the same blocks, except:
- * - The types without a node become a `paragraph`, or nothing when they have no text: `equation`,
- *   `video`, `audio`, `pdf`, `embed`, `link_preview`, `child_database`, `template`, `tabs`, `tab`,
- *   `table_of_contents`, `breadcrumb`, `link_to_page`, `meeting_notes` and `unsupported`.
+ * - The types without a node become a `paragraph`, or nothing when they have no text: `embed`,
+ *   `link_preview`, `child_database`, `template`, `tabs`, `tab`, `link_to_page`, `meeting_notes` and
+ *   `unsupported`. So do a `video`, an `audio` and a `pdf` without an address.
  * - Children of a block that cannot contain others follow it. Those of a `table_row`, and children
  *   of a `table` that are not a `table_row`, follow the table. A `bookmark` only keeps the text of
  *   a paragraph that is its first child.
@@ -76,8 +76,9 @@ const DEFAULT_COLORS: ReadonlySet<string> = new Set(['default', 'default_backgro
  *   `columns` get a `column`.
  * - What the schema does not allow to be empty is filled: a list of blocks, a `column` and a
  *   `synced_block` with a paragraph, `columns` with a `column`, and a `table` with a row.
- * - Text that a `divider`, `table`, `columns`, `column` or `synced_block` has itself becomes a
- *   paragraph, and text of a `table_row` becomes a cell.
+ * - Text that a `divider`, `table`, `columns`, `column`, `synced_block`, `table_of_contents` or
+ *   `breadcrumb` has itself becomes a paragraph, and text of a `table_row` becomes a cell. The text
+ *   of an `equation` is its formula if it has no other one, and otherwise a paragraph below it.
  * - The schema allows no other mark on `code`. With a link only the `code` is lost, because the
  *   address is worth more than the font, and otherwise only the `code` is kept.
  * - The formatting of a code block and of a caption, colors that Notion does not have, and links
@@ -102,6 +103,12 @@ export function blocksToDocument(blocks: readonly MarkdownBlock[]): BlocksDocume
     containers.push(lead);
     open(nested, lead, inColumns);
     return lead;
+  };
+  /** Writes a block without a node as its text. Its children follow it. */
+  const addAsText = (block: MarkdownBlock, out: EditorNode[]): void => {
+    count(unsupported, block.type);
+    out.push(...ownText(allText(block), unsupported));
+    open(block.children ?? [], out);
   };
   const document: EditorDocument = { type: 'doc', content: inside(blocks) };
 
@@ -211,6 +218,36 @@ export function blocksToDocument(blocks: readonly MarkdownBlock[]): BlocksDocume
         open(rest, out);
         break;
       }
+      case 'video':
+      case 'audio':
+      case 'pdf': {
+        if (url.trim() === '') {
+          addAsText(block, out);
+          break;
+        }
+        const label = unformatted(text, unsupported) || null;
+        const attrs = type === 'pdf' ? { src: url, name: label } : { src: url, caption: label };
+        out.push({ type, attrs });
+        open(children, out);
+        break;
+      }
+      case 'equation': {
+        const { expression = '' } = block;
+        const plain = plainText(text);
+        const formula = expression === '' ? unformatted(text, unsupported) : expression;
+        out.push({ type, attrs: { expression: formula || null } });
+        if (plain !== formula) out.push(...ownText(text, unsupported));
+        // With no expression, `formula` already counted the marks of the text.
+        else if (expression !== '') unformatted(text, unsupported);
+        open(children, out);
+        break;
+      }
+      case 'table_of_contents':
+      case 'breadcrumb':
+        out.push(...ownText(text, unsupported));
+        out.push({ type: type === 'breadcrumb' ? type : 'tableOfContents' });
+        open(children, out);
+        break;
       case 'table':
       case 'table_row': {
         const { rows, rest } = splitTable(block);
@@ -237,9 +274,7 @@ export function blocksToDocument(blocks: readonly MarkdownBlock[]): BlocksDocume
         break;
       }
       default:
-        count(unsupported, type);
-        out.push(...ownText(allText(block), unsupported));
-        open(children, out);
+        addAsText(block, out);
     }
   }
 
@@ -313,13 +348,10 @@ function splitDescription(children: readonly MarkdownBlock[]): {
   };
 }
 
-/** Everything that a reader needs from a block without a node: its text, formula and address. */
-function allText({ text = [], expression = '', url = '' }: MarkdownBlock): Spans {
+/** Everything that a reader needs from a block without a node: its text and address. */
+function allText({ text = [], url = '' }: MarkdownBlock): Spans {
   const plain = plainText(text);
   const spans = plain === '' ? [] : [...text];
-  if (expression !== '' && expression !== plain) {
-    spans.unshift(plainSpan(plain === '' ? expression : `${expression}\n`));
-  }
   if (url.trim() === '') return spans;
   const link = isSafeLink(url) ? url : null;
   if (link !== null && plain.trim() !== '' && spans.every((span) => span.link === null)) {

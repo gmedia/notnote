@@ -226,6 +226,7 @@ export type {
   EditorColumns,
   EditorDocument,
   EditorDocumentResult,
+  EditorEquation,
   EditorFile,
   EditorHeading,
   EditorImage,

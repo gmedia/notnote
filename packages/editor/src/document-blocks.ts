@@ -78,7 +78,18 @@ const ANNOTATION_MARKS: ReadonlyMap<string, Partial<RichTextAnnotations>> = new 
 export const TEXT_BLOCKS: ReadonlySet<string> = new Set(['paragraph', 'heading', 'codeBlock']);
 
 /** Blocks without content. The attributes hold what a reader sees. */
-const LEAF_BLOCKS: ReadonlySet<string> = new Set(['image', 'bookmark', 'file', 'childPage']);
+const LEAF_BLOCKS: ReadonlySet<string> = new Set([
+  'image',
+  'bookmark',
+  'file',
+  'childPage',
+  'video',
+  'audio',
+  'pdf',
+  'equation',
+  'tableOfContents',
+  'breadcrumb',
+]);
 
 const KNOWN_BLOCKS: ReadonlySet<string> = new Set([
   ...TEXT_BLOCKS,
@@ -174,6 +185,12 @@ export function documentToBlocks(document: unknown): DocumentBlocks {
       case 'bookmark':
       case 'file':
       case 'childPage':
+      case 'video':
+      case 'audio':
+      case 'pdf':
+      case 'equation':
+      case 'tableOfContents':
+      case 'breadcrumb':
         if (isUploaded(node)) {
           count(unsupported, type);
           out.push({ type: 'paragraph', text: plainSpans(uploadedText(node)) });
@@ -290,6 +307,13 @@ function readLeaf({ type, attrs }: DocumentNode): { readonly label: string; read
       return { label: textOf(attrs.alt), url: textOf(attrs.src) };
     case 'file':
       return { label: textOf(attrs.name), url: textOf(attrs.url) };
+    case 'video':
+    case 'audio':
+      return { label: textOf(attrs.caption), url: textOf(attrs.src) };
+    case 'pdf':
+      return { label: textOf(attrs.name), url: textOf(attrs.src) };
+    case 'equation':
+      return { label: textOf(attrs.expression), url: '' };
     default:
       return { label: textOf(attrs.title), url: textOf(attrs.url) };
   }
@@ -302,8 +326,22 @@ function plainSpans(text: string): readonly RichTextSpan[] {
 function leafBlock(node: DocumentNode): MarkdownBlock {
   const { label, url } = readLeaf(node);
   const text = plainSpans(label);
-  if (node.type === 'childPage') return { type: 'child_page', text };
-  if (node.type === 'image' || node.type === 'file') return { type: node.type, text, url };
+  switch (node.type) {
+    case 'childPage':
+      return { type: 'child_page', text };
+    case 'image':
+    case 'file':
+    case 'video':
+    case 'audio':
+    case 'pdf':
+      return { type: node.type, text, url };
+    case 'equation':
+      return { type: 'equation', expression: label };
+    case 'tableOfContents':
+      return { type: 'table_of_contents' };
+    case 'breadcrumb':
+      return { type: 'breadcrumb' };
+  }
   const description = plainSpans(textOf(node.attrs.description));
   const children: MarkdownBlock[] =
     description.length === 0 ? [] : [{ type: 'paragraph', text: description }];

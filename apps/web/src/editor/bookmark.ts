@@ -1,15 +1,13 @@
 import type { Editor } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
-import { NodeSelection } from '@tiptap/pm/state';
 import type { NodeView } from '@tiptap/pm/view';
-import { deleteBlockCommand } from './block-commands.js';
+import { createBlockActions } from './block-actions.js';
 import type { Block } from './block-tree.js';
 import { textOf } from './file-blocks.js';
 import { createLeafView } from './file-box.js';
-import { insertLeafAt } from './insert-blocks.js';
+import { insertLeaf, updateLeaf } from './insert-blocks.js';
 import { createLineIcon } from './line-icon.js';
 import { imageUrl, readLinkInput } from './links.js';
-import { CONTROL_CLASS, createControl } from './view-controls.js';
 
 type Attributes = Readonly<Record<string, unknown>>;
 
@@ -72,24 +70,12 @@ export function bookmarkText(attrs: Attributes): string {
 }
 
 export function insertBookmark(editor: Editor, pos: number, attrs: BookmarkAttributes): boolean {
-  const { bookmark } = editor.schema.nodes;
-  return bookmark !== undefined && insertLeafAt(editor, pos, bookmark.create({ ...attrs }));
+  return insertLeaf(editor, pos, 'bookmark', { ...attrs });
 }
 
-/** Changes a bookmark that is still the same as when the user began to edit it. */
 export function updateBookmark(editor: Editor, block: Block, attrs: BookmarkAttributes): boolean {
-  const { pos, node } = block;
-  if (editor.isDestroyed || !editor.isEditable) return false;
-  if (editor.state.doc.nodeAt(pos) !== node) return false;
-  const { tr } = editor.state;
-  tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...attrs });
-  editor.view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, pos)));
-  editor.view.focus();
-  return true;
+  return updateLeaf(editor, block, { ...attrs });
 }
-
-/** Says in a transaction that the user wants to edit the selected bookmark. */
-export const EDIT_BOOKMARK = 'editBookmark';
 
 function part(className: string, text: string): HTMLElement {
   const element = document.createElement('span');
@@ -107,30 +93,7 @@ export function createBookmarkView(
   dom.className = 'nn-bookmark';
   dom.dataset['type'] = 'bookmark';
 
-  const edit = createControl('', CONTROL_CLASS);
-  edit.textContent = 'Edit';
-  edit.addEventListener('click', () => {
-    const pos = getPos();
-    if (pos === undefined || !editor.isEditable) return;
-    const { tr } = editor.state;
-    tr.setSelection(NodeSelection.create(tr.doc, pos)).setMeta(EDIT_BOOKMARK, true);
-    editor.view.dispatch(tr);
-  });
-  const remove = createControl('', CONTROL_CLASS);
-  remove.textContent = 'Remove';
-  remove.addEventListener('click', () => {
-    const pos = getPos();
-    const node = pos === undefined ? null : editor.state.doc.nodeAt(pos);
-    if (pos !== undefined && node !== null) deleteBlockCommand(editor, { pos, node });
-  });
-  const actions = document.createElement('span');
-  actions.className = 'nn-bookmark-actions';
-  for (const control of [edit, remove]) {
-    control.disabled = !editor.options.editable;
-    control.addEventListener('mousedown', (event) => event.preventDefault());
-    actions.append(control);
-  }
-
+  const actions = createBlockActions(editor, getPos);
   const render = ({ attrs }: ProseMirrorNode): void => {
     const { href, title, description, place } = bookmarkDisplay(attrs);
     const body = document.createElement(href === null ? 'div' : 'a');
@@ -150,9 +113,8 @@ export function createBookmarkView(
       line,
     );
     dom.dataset['state'] = href === null ? 'broken' : 'link';
-    edit.setAttribute('aria-label', `Edit bookmark ${title}`);
-    remove.setAttribute('aria-label', `Remove bookmark ${title}`);
-    dom.replaceChildren(body, actions);
+    actions.nameBlock(`bookmark ${title}`);
+    dom.replaceChildren(body, actions.dom);
   };
 
   const { view } = createLeafView(dom, render, () => undefined, initial);

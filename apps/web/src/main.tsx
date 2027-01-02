@@ -1,3 +1,4 @@
+import 'katex/dist/katex.min.css';
 import { createRoot } from 'react-dom/client';
 import { createHttpApiClient } from './api.js';
 import { App } from './app.js';

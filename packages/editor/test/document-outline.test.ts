@@ -92,6 +92,20 @@ describe('documentOutline', () => {
     ]);
   });
 
+  it('passes over blocks without text, which count no words either', () => {
+    const others = [
+      { type: 'tableOfContents' },
+      { type: 'breadcrumb' },
+      { type: 'equation', attrs: { expression: 'x^2' } },
+      { type: 'video', attrs: { src: 'https://example.com/a', caption: 'Tour' } },
+    ];
+    expect(compact(outlineOf(...others, h(1, 'A'), ...others, h(2, 'B')))).toEqual([
+      { level: 1, text: 'A', path: [4], children: 1 },
+      { level: 2, text: 'B', path: [9], children: 0 },
+    ]);
+    expect(documentStats(doc(...others)).words).toBe(0);
+  });
+
   it('nests a heading deeper than the previous one as its child', () => {
     expect(compact(outlineOf(h(1, 'A'), h(2, 'B'), h(3, 'C')))).toEqual([
       { level: 1, text: 'A', path: [0], children: 1 },

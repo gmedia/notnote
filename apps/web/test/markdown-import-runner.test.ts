@@ -206,7 +206,7 @@ describe('runMarkdownImport', () => {
         { name: 'binary.md', size: invalid.byteLength, bytes: invalid },
         file('broken.md', '# Broken\n\nBody'),
         file('no-text.md', '# No text\n\nBody'),
-        file('loss.md', '# Loss\n\n$$x$$'),
+        file('loss.md', '# Loss\n\n**`x`**'),
       ],
       target: fake.target,
     });
@@ -229,7 +229,7 @@ describe('runMarkdownImport', () => {
     expect(failedText.message).toContain('was created');
     expect(failedText.message).toContain('could not be saved');
     expect(failedText.pageId).not.toBeNull();
-    expect(summary.files[5]?.unsupported).toEqual([{ kind: 'equation', count: 1 }]);
+    expect(summary.files[5]?.unsupported).toEqual([{ kind: 'bold', count: 1 }]);
     expect(fake.pages.map((page) => page.title)).toEqual(['Good', 'No text', 'Loss']);
   });
 

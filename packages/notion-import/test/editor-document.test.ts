@@ -955,7 +955,7 @@ describe('blocksToEditorDocument and the editor', () => {
   });
 
   it('notices a node, a mark and an attribute that the schema does not have', () => {
-    expect(isInSchema('NODE_NAMES', 'video')).toBe(false);
+    expect(isInSchema('NODE_NAMES', 'linkPreview')).toBe(false);
     expect(isInSchema('MARK_NAMES', 'highlight')).toBe(false);
     expect(hasAttribute('image', 'width')).toBe(false);
     expect(hasAttribute('bookmark', 'name')).toBe(false);

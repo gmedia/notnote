@@ -36,6 +36,16 @@ describe('inspectDocument', () => {
       'color.tone',
     ],
     [
+      'a block of a later version beside the ones of this version',
+      doc(other('equation', { expression: 'x' })(), other('whiteboard', { src: 'x' })()),
+      'whiteboard',
+    ],
+    [
+      'an attribute that a later version gives a video',
+      doc(other('video', { src: 'https://example.com/a', start: 5 })()),
+      'video.start',
+    ],
+    [
       'a block deep inside',
       doc(other('toggle')(p('a'), other('callout')(other('poll')()))),
       'poll',
@@ -79,19 +89,19 @@ describe('storeSchemaVersion', () => {
     page.on('update', updates);
     storeSchemaVersion(page);
     expect(updates).not.toHaveBeenCalled();
-    expect(Object.keys(page.getMap(SCHEMA_FIELD).toJSON()).sort()).toEqual(['1', '3']);
+    expect(Object.keys(page.getMap(SCHEMA_FIELD).toJSON()).sort()).toEqual(['1', '4']);
     expect(inspectDocument(page)).toBeNull();
   });
 
   it('keeps the newest version when two tabs store different ones at the same time', () => {
     const a = createDoc();
     const b = createDoc();
-    storeSchemaVersion(a, 3);
-    storeSchemaVersion(b, 4);
+    storeSchemaVersion(a, 4);
+    storeSchemaVersion(b, 5);
     Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
     Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
-    expect(inspectDocument(a)).toEqual({ kind: 'version', version: 4 });
-    expect(inspectDocument(b)).toEqual({ kind: 'version', version: 4 });
+    expect(inspectDocument(a)).toEqual({ kind: 'version', version: 5 });
+    expect(inspectDocument(b)).toEqual({ kind: 'version', version: 5 });
   });
 
   it('refuses a version that is no number', () => {
@@ -143,9 +153,9 @@ describe('SchemaGuard', () => {
       Y.applyUpdate(page, update);
       if (page.getXmlFragment('content').length > 0) expect(reason()).not.toBeNull();
     });
-    storeSchemaVersion(newer, 4);
+    storeSchemaVersion(newer, 5);
     newer.getXmlFragment('content').insert(0, [new Y.XmlElement('paragraph')]);
-    expect(reason()).toEqual({ kind: 'version', version: 4 });
+    expect(reason()).toEqual({ kind: 'version', version: 5 });
   });
 
   it('says nothing about known changes, and nothing after it is stopped', () => {

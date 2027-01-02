@@ -135,6 +135,11 @@ export interface EditorChildPage {
   readonly attrs: { readonly pageId: string | null; readonly title: string | null };
 }
 
+export interface EditorEquation {
+  readonly type: 'equation';
+  readonly attrs: { readonly expression: string | null };
+}
+
 export interface EditorSyncedBlock {
   readonly type: 'syncedBlock';
   readonly attrs: { readonly sourceId: string | null };
@@ -157,6 +162,7 @@ export type EditorNode =
   | EditorFile
   | EditorBookmark
   | EditorChildPage
+  | EditorEquation
   | EditorSyncedBlock
   | { readonly type: 'horizontalRule' };
 

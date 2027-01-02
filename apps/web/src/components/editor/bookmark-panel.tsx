@@ -1,21 +1,10 @@
-import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Editor } from '@tiptap/core';
-import { NodeSelection } from '@tiptap/pm/state';
-import type { Transaction } from '@tiptap/pm/state';
-import { findAgain } from '../../editor/block-tree.js';
-import type { Block } from '../../editor/block-tree.js';
-import {
-  EDIT_BOOKMARK,
-  insertBookmark,
-  readBookmark,
-  updateBookmark,
-} from '../../editor/bookmark.js';
-import { blockElement } from '../../editor/drop-target.js';
+import { insertBookmark, readBookmark, updateBookmark } from '../../editor/bookmark.js';
 import { textOf } from '../../editor/file-blocks.js';
 import type { TrackedPlace } from '../../editor/insert-blocks.js';
 import { AddressForm } from './address-form.js';
-import { textBox, useClickOutside, useFloating } from './use-editor.js';
+import { useBlockForm } from './use-block-form.js';
 
 interface BookmarkPanelProps {
   readonly editor: Editor;
@@ -24,43 +13,14 @@ interface BookmarkPanelProps {
   readonly onInserted: () => void;
 }
 
+const isBookmark = (name: string): boolean => name === 'bookmark';
+
 /** Asks for the address and the texts of a bookmark, for a new one and for one in the page. */
 export function BookmarkPanel(props: BookmarkPanelProps): ReactElement | null {
   const { editor, place, onInserted } = props;
-  const [edited, setEdited] = useState<Block | null>(null);
-  useEffect(() => {
-    const onTransaction = ({ transaction }: { readonly transaction: Transaction }): void => {
-      const { selection } = transaction;
-      if (transaction.getMeta(EDIT_BOOKMARK) !== true) return;
-      if (selection instanceof NodeSelection) {
-        setEdited({ pos: selection.from, node: selection.node });
-      }
-    };
-    editor.on('transaction', onTransaction);
-    return () => {
-      editor.off('transaction', onTransaction);
-    };
-  }, [editor]);
-  useEffect(() => {
-    if (place !== null) setEdited(null);
-  }, [place]);
-
-  const block = edited === null ? null : findAgain(editor.state.doc, edited);
-  const { ref, style } = useFloating<HTMLDivElement>({
-    anchor: () => {
-      if (place !== null) return textBox(editor, place.pos, place.pos);
-      if (block === null) return null;
-      return blockElement(editor.view, block.pos)?.getBoundingClientRect() ?? null;
-    },
-    prefer: 'below',
-  });
-  const isOpen = editor.isEditable && (place !== null || block !== null);
-  const end = (): void => {
-    setEdited(null);
-    onInserted();
-  };
-  useClickOutside(ref, end, isOpen);
-  if (!isOpen) return null;
+  const form = useBlockForm({ editor, isFor: isBookmark, place, onEnd: onInserted });
+  const { block, end } = form;
+  if (!form.isOpen) return null;
 
   const save = (url: string, title: string, description: string): boolean => {
     const attrs = readBookmark({ url, title, description });
@@ -70,11 +30,11 @@ export function BookmarkPanel(props: BookmarkPanelProps): ReactElement | null {
     end();
     return true;
   };
-  const values = place === null ? (block?.node.attrs ?? {}) : {};
+  const values = block?.node.attrs ?? {};
   return (
-    <div ref={ref} className="nn-floating nn-panel" style={style}>
+    <div ref={form.ref} className="nn-floating nn-panel" style={form.style}>
       <AddressForm
-        key={place === null ? `edit ${edited?.pos}` : 'new'}
+        key={form.key}
         label="Bookmark"
         testId="bookmark-form"
         address={{

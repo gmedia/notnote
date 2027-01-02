@@ -66,11 +66,28 @@ describe('buildPageFile', () => {
 
   it('counts everything that a format cannot show', () => {
     const editor = openPage(pageOf(FULL_DOCUMENT));
-    const planned = { mention: 1, columns: 1, column: 2, synced_block: 1, child_page: 1 };
+    const planned = {
+      ...{ mention: 1, columns: 1, column: 2, synced_block: 1, child_page: 1 },
+      ...{ table_of_contents: 1, breadcrumb: 1 },
+    };
     const countsOf = (format: 'markdown' | 'html') =>
       Object.fromEntries(buildPageFile(editor, 'Page', format).incomplete);
     expect(countsOf('markdown')).toEqual({ ...planned, underline: 1, color: 2 });
     expect(countsOf('html')).toEqual(planned);
+  });
+
+  it('writes equations as TeX, and media as links without a player', () => {
+    const editor = openPage(pageOf(FULL_DOCUMENT));
+    const markdown = buildPageFile(editor, 'Page', 'markdown').content;
+    expect(markdown).toContain('$$\nE = mc^2\n$$');
+    expect(markdown).toContain('[Tour](https://example.com/a.mp4)');
+    expect(markdown).toContain('[Talk](https://example.com/a.mp3)');
+    expect(markdown).toContain('[b.pdf](https://example.com/b.pdf)');
+    const html = buildPageFile(editor, 'Page', 'html').content;
+    expect(html).toContain('<code>E = mc^2</code>');
+    expect(html).toContain('<a href="https://example.com/a.mp4">Tour</a>');
+    expect(html).toContain('<a href="https://example.com/b.pdf">b.pdf</a>');
+    expect(html).not.toMatch(/<(?:video|audio|iframe|object|embed|script)/);
   });
 
   it('names uploaded files, which are not in the export', () => {

@@ -179,6 +179,9 @@ export class FileContent {
 
 type Render = () => void;
 
+/** What handles its own clicks and keys in a block without text. */
+const CONTROLS = 'a, button, video, audio';
+
 /** A block without text whose view can also change when its attributes stay the same. */
 export function createLeafView(
   dom: HTMLElement,
@@ -198,7 +201,7 @@ export function createLeafView(
     },
     ignoreMutation: () => true,
     stopEvent: (event) =>
-      event.target instanceof Element && event.target.closest('a, button') !== null,
+      event.target instanceof Element && event.target.closest(CONTROLS) !== null,
     destroy,
   };
   return { view, renderAgain: () => render(node) };
