@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Editor } from '@tiptap/core';
 import { themeCss } from '@notnote/ui';
+import type { SessionProfile } from './auth-client.js';
 import { CommentsButton } from './components/comments/comments-button.js';
 import { CommentsPanel } from './components/comments/comments-panel.js';
 import { UnsentComments } from './components/comments/unsent-comments.js';
@@ -55,7 +56,15 @@ import { useSidebar } from './use-sidebar.js';
 import { useTrash } from './use-trash.js';
 import { useView } from './use-view.js';
 
-export function App({ store }: { readonly store: ShellStore }) {
+export interface AppProps {
+  readonly store: ShellStore;
+  /** Who is signed in. Without one, the user is the stub subject of the store. */
+  readonly sessionUser?: SessionProfile | null;
+  readonly onSignOut?: () => Promise<void>;
+  readonly showStubLogin?: boolean;
+}
+
+export function App({ store, sessionUser = null, onSignOut, showStubLogin = true }: AppProps) {
   const state = useSyncExternalStore(
     (callback) => store.subscribe(callback),
     () => store.getState(),
@@ -612,6 +621,9 @@ export function App({ store }: { readonly store: ShellStore }) {
           isOpen={isSettingsOpen}
           workspaceId={workspaceId}
           subject={subject}
+          sessionUser={sessionUser}
+          {...(onSignOut === undefined ? {} : { onSignOut })}
+          showStubLogin={showStubLogin}
           onSwitchUser={(next) => void store.changeSubject(next)}
           onImported={refreshPages}
           onClose={() => setIsSettingsOpen(false)}

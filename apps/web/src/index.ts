@@ -46,6 +46,19 @@ export { SLASH_COMMANDS, filterSlashCommands, parseSlashTrigger } from './slash-
 export type { SlashCommand, SlashCommandId, SlashTrigger } from './slash-menu.js';
 export type { PageAppearance, PageDto, PageKind, TrashedPageDto, WorkspaceDto } from './types.js';
 export { App } from './app.js';
+export type { AppProps } from './app.js';
+export { createWebAuthClient } from './auth-client.js';
+export type {
+  AuthConfig,
+  SessionProfile,
+  SessionUser,
+  WebAuthClient,
+  WebAuthClientOptions,
+} from './auth-client.js';
+export { AuthGate } from './components/auth-gate.js';
+export type { AuthGateProps } from './components/auth-gate.js';
+export { SignInScreen } from './components/sign-in-screen.js';
+export type { SignInScreenProps } from './components/sign-in-screen.js';
 export { focusTreeItem, PageTree } from './components/page-tree.js';
 export type { PageTreeProps } from './components/page-tree.js';
 export { WorkspaceSwitcher } from './components/workspace-switcher.js';

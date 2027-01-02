@@ -94,6 +94,8 @@ export async function openShare(page: Page): Promise<void> {
 /** Shows the database view with nothing selected yet, or keeps the view that is already open. */
 export async function openDatabases(page: Page): Promise<void> {
   const panel = page.locator('section[aria-label="Databases"]');
+  // The shell renders after the auth check, so wait for it before reading the panel.
+  await page.getByRole('button', { name: 'New database', exact: true }).waitFor();
   if (!(await panel.isVisible())) {
     await page.getByRole('button', { name: 'New database', exact: true }).click();
   }
