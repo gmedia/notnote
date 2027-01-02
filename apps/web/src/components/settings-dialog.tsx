@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
-import { isValidStubSubject } from '../api.js';
+import { formatRequestError, isValidStubSubject } from '../api.js';
+import type { SessionProfile } from '../auth-client.js';
+import { useAction } from '../use-action.js';
 import type { WorkspaceMember } from '../workspace-admin-client.js';
 import { Icon } from './icons.js';
 import { ImportPanel } from './import-panel.js';
@@ -45,6 +47,40 @@ function SubjectForm(props: {
   );
 }
 
+function AccountSection(props: {
+  readonly user: SessionProfile;
+  readonly onSignOut?: (() => Promise<void>) | undefined;
+}): ReactElement {
+  const { user, onSignOut } = props;
+  const signingOut = useAction(formatRequestError, '[data-testid="sign-out"]');
+  return (
+    <section aria-labelledby="nn-account-title" className="nn-admin nn-account">
+      <h3 id="nn-account-title">Account</h3>
+      <div className="nn-member-row">
+        <span className="nn-member-label">
+          <span className="nn-member-name">{user.displayName}</span>
+          {user.email === null ? null : <span className="nn-member-id">{user.email}</span>}
+        </span>
+        {onSignOut === undefined ? null : (
+          <button
+            type="button"
+            data-testid="sign-out"
+            disabled={signingOut.isPending}
+            onClick={() => void signingOut.run(onSignOut)}
+          >
+            Sign out
+          </button>
+        )}
+      </div>
+      {signingOut.error !== null ? (
+        <div role="alert" data-testid="sign-out-error">
+          {signingOut.error}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 /** One list of members for both sections, so that a new member can join a group at once. */
 function WorkspaceAdmin(props: {
   readonly isOpen: boolean;
@@ -64,12 +100,17 @@ export interface SettingsDialogProps {
   readonly isOpen: boolean;
   readonly workspaceId: string | null;
   readonly subject: string;
+  readonly sessionUser?: SessionProfile | null;
+  readonly onSignOut?: () => Promise<void>;
+  /** `true` unless it is set. A session decides who the user is, so the form has no use then. */
+  readonly showStubLogin?: boolean;
   readonly onSwitchUser: (subject: string) => void;
   readonly onImported: () => void;
   readonly onClose: () => void;
 }
 
 export function SettingsDialog(props: SettingsDialogProps): ReactElement {
+  const sessionUser = props.sessionUser ?? null;
   return (
     <Modal
       isOpen={props.isOpen}
@@ -88,14 +129,19 @@ export function SettingsDialog(props: SettingsDialogProps): ReactElement {
           <Icon name="close" />
         </button>
       </header>
-      <SubjectForm
-        key={props.subject}
-        initialSubject={props.subject}
-        onSwitch={(subject) => {
-          props.onClose();
-          props.onSwitchUser(subject);
-        }}
-      />
+      {sessionUser !== null ? (
+        <AccountSection user={sessionUser} onSignOut={props.onSignOut} />
+      ) : null}
+      {props.showStubLogin !== false ? (
+        <SubjectForm
+          key={props.subject}
+          initialSubject={props.subject}
+          onSwitch={(subject) => {
+            props.onClose();
+            props.onSwitchUser(subject);
+          }}
+        />
+      ) : null}
       {props.workspaceId !== null ? (
         <>
           <WorkspaceAdmin

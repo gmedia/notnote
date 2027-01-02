@@ -1,5 +1,6 @@
 import { ADMIN_CSS } from './styles/admin-styles.js';
 import { APPEARANCE_CSS } from './styles/appearance-styles.js';
+import { AUTH_CSS } from './styles/auth-styles.js';
 import { BASE_CSS } from './styles/base-styles.js';
 import { COMMENT_CSS } from './styles/comment-styles.js';
 import { DATABASE_CSS } from './styles/database-styles.js';
@@ -21,6 +22,7 @@ export const SHELL_CSS =
   PAGE_CSS +
   OVERLAY_CSS +
   ADMIN_CSS +
+  AUTH_CSS +
   APPEARANCE_CSS +
   TRASH_CSS +
   COMMENT_CSS +
