@@ -243,6 +243,32 @@ export type {
 export { ApiTokensSection } from './components/api-tokens-section.js';
 export type { ApiTokensSectionProps } from './components/api-tokens-section.js';
 export { PageSharingPanel } from './components/page-sharing-panel.js';
+export { createPageVersionsClient } from './page-versions-client.js';
+export type {
+  CreatePageVersionsClient,
+  PageVersionItem,
+  PageVersionList,
+  PageVersionSnapshot,
+  PageVersionsClient,
+  PageVersionsClientOptions,
+} from './page-versions-client.js';
+export {
+  RESTORE_ORIGIN,
+  SNAPSHOT_INTERVAL_MS,
+  VersionSnapshotScheduler,
+  changedBlocks,
+  countBlocks,
+  diffDocuments,
+  documentFromSnapshot,
+  editorDocOf,
+  nodeText,
+  rememberEditorDoc,
+  restoreVersion,
+  snapshotOfDoc,
+} from './page-history.js';
+export type { VersionSnapshotSchedulerOptions } from './page-history.js';
+export { PageHistoryDialog } from './components/page-history-dialog.js';
+export type { PageHistoryDialogProps } from './components/page-history-dialog.js';
 export { createHttpImportClient } from './import-client.js';
 export type {
   HttpImportClientOptions,

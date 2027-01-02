@@ -83,6 +83,7 @@ export function TopBar(props: TopBarProps): ReactElement {
                 onRename={page.onRename}
                 onMove={page.onMove}
                 onAddDatabase={page.onAddDatabase}
+                onOpenHistory={page.onOpenHistory}
                 onTrash={page.onTrash}
                 exports={exports}
               />

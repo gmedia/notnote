@@ -25,6 +25,7 @@ export interface PageMenuProps {
   readonly onMove: () => void;
   /** `null` for the page of a row, which cannot contain a database. */
   readonly onAddDatabase: (() => void) | null;
+  readonly onOpenHistory: () => void;
   readonly onTrash: () => void;
   readonly exports: ExportControls;
 }
@@ -83,6 +84,9 @@ export function PageMenu(props: PageMenuProps): ReactElement {
                 disabled: usable === null,
               }),
             ]),
+        menuItem('history', 'history', 'Version history', props.onOpenHistory, {
+          disabled: usable === null,
+        }),
         ...EXPORT_FORMATS.map((format, index) =>
           menuItem(
             `export-${format}`,

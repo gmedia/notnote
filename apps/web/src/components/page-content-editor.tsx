@@ -47,6 +47,7 @@ import type { ContentStatus, ReadOnlyState } from './page-content-status.js';
 import { registerContentFlush } from '../content-flush.js';
 import type { PageExportSource } from '../page-export.js';
 import { rememberEditorScope } from '../editor-scope.js';
+import { rememberEditorDoc } from '../page-history.js';
 import { createSearchTextClient, searchTextOf } from '../search-text-client.js';
 import { SearchTextSync } from '../search-text-sync.js';
 
@@ -372,6 +373,7 @@ export function PageContentEditor({
         });
         const instance = editor;
         rememberEditorScope(instance, `${workspaceId}:${pageId}:${subject}`);
+        rememberEditorDoc(instance, ydoc);
         instance.on('beforeTransaction', ({ transaction }) => {
           editorOnlyChange = !transaction.docChanged || isChangeOrigin(transaction);
         });
