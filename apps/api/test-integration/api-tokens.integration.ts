@@ -5,7 +5,7 @@ import test from 'node:test';
 import { applyMigrations } from '@notnote/db-engine';
 import { Pool } from 'pg';
 import {
-  API_TOKEN_PATTERN,
+  PERSONAL_TOKEN_PATTERN,
   resolveStubUserId,
   runServer,
   type Environment,
@@ -171,7 +171,7 @@ test('personal API tokens over migrated Postgres RLS', { timeout: 120_000 }, asy
         lastUsedAt: string | null;
       };
     };
-    assert.match(created.token, API_TOKEN_PATTERN);
+    assert.match(created.token, PERSONAL_TOKEN_PATTERN);
     assert.equal(created.token.length, 47);
     assert.equal(created.apiToken.name, 'CLI token');
     assert.equal(created.apiToken.prefix, created.token.slice(0, 12));

@@ -4,26 +4,26 @@ import type { Pool } from 'pg';
 import { isPlainObject } from './database-rows.js';
 import { isUuid } from './repository.js';
 
-export const API_TOKEN_PREFIX = 'ntn_';
-export const API_TOKEN_PATTERN = /^ntn_[A-Za-z0-9_-]{43}$/;
+export const PERSONAL_TOKEN_PREFIX = 'ntn_';
+export const PERSONAL_TOKEN_PATTERN = /^ntn_[A-Za-z0-9_-]{43}$/;
 
-const API_TOKEN_RANDOM_BYTES = 32;
-const API_TOKEN_DISPLAY_PREFIX_LENGTH = 12;
-const API_TOKEN_NAME_MAX_LENGTH = 100;
-const API_TOKEN_NAME_MESSAGE = 'name must be 1 to 100 characters without control characters';
+const PERSONAL_TOKEN_RANDOM_BYTES = 32;
+const PERSONAL_TOKEN_DISPLAY_PREFIX_LENGTH = 12;
+const PERSONAL_TOKEN_NAME_MAX_LENGTH = 100;
+const PERSONAL_TOKEN_NAME_MESSAGE = 'name must be 1 to 100 characters without control characters';
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/;
 
-export const LIST_API_TOKENS_SQL =
+export const LIST_PERSONAL_TOKENS_SQL =
   'SELECT id, name, token_prefix, created_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at DESC, id ASC';
-export const INSERT_API_TOKEN_SQL =
+export const INSERT_PERSONAL_TOKEN_SQL =
   'INSERT INTO api_tokens (id, user_id, name, token_hash, token_prefix) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, token_prefix, created_at, last_used_at';
-export const DELETE_API_TOKEN_SQL =
+export const DELETE_PERSONAL_TOKEN_SQL =
   'DELETE FROM api_tokens WHERE id = $1 AND user_id = $2 RETURNING id';
-export const FIND_API_TOKEN_BY_HASH_SQL =
+export const FIND_PERSONAL_TOKEN_BY_HASH_SQL =
   'SELECT id, user_id FROM api_tokens WHERE token_hash = $1';
-export const TOUCH_API_TOKEN_SQL = 'UPDATE api_tokens SET last_used_at = now() WHERE id = $1';
+export const TOUCH_PERSONAL_TOKEN_SQL = 'UPDATE api_tokens SET last_used_at = now() WHERE id = $1';
 
-export interface ApiTokenDto {
+export interface PersonalTokenDto {
   readonly id: string;
   readonly name: string;
   readonly prefix: string;
@@ -31,58 +31,62 @@ export interface ApiTokenDto {
   readonly lastUsedAt: string | null;
 }
 
-export interface CreatedApiToken {
+export interface CreatedPersonalToken {
   readonly token: string;
-  readonly apiToken: ApiTokenDto;
+  readonly apiToken: PersonalTokenDto;
 }
 
-export interface ApiTokenStore {
-  list(userId: string): Promise<readonly ApiTokenDto[]>;
-  create(userId: string, name: string): Promise<CreatedApiToken>;
+export interface PersonalTokenStore {
+  list(userId: string): Promise<readonly PersonalTokenDto[]>;
+  create(userId: string, name: string): Promise<CreatedPersonalToken>;
   revoke(userId: string, tokenId: string): Promise<boolean>;
   resolve(token: string): Promise<string | null>;
 }
 
-export interface InMemoryApiTokenStoreOptions {
+export interface InMemoryPersonalTokenStoreOptions {
   readonly now?: () => Date;
   readonly createId?: () => string;
 }
 
-export interface PostgresApiTokenStoreOptions {
+export interface PostgresPersonalTokenStoreOptions {
   readonly adminPool: Pool;
   /** Accepted for parity with the in-memory store; SQL timestamps use the database clock. */
   readonly now?: () => Date;
 }
 
-function generateApiToken(): string {
-  return `${API_TOKEN_PREFIX}${randomBytes(API_TOKEN_RANDOM_BYTES).toString('base64url')}`;
+function generatePersonalToken(): string {
+  return `${PERSONAL_TOKEN_PREFIX}${randomBytes(PERSONAL_TOKEN_RANDOM_BYTES).toString('base64url')}`;
 }
 
-function apiTokenPrefixOf(token: string): string {
-  return token.slice(0, API_TOKEN_DISPLAY_PREFIX_LENGTH);
+function personalTokenPrefixOf(token: string): string {
+  return token.slice(0, PERSONAL_TOKEN_DISPLAY_PREFIX_LENGTH);
 }
 
-export function hashApiToken(token: string): string {
+export function hashPersonalToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-export function parseApiTokenName(body: unknown): string {
+export function parsePersonalTokenName(body: unknown): string {
   if (
     !isPlainObject(body) ||
     Object.keys(body).length !== 1 ||
     !Object.hasOwn(body, 'name') ||
     typeof body['name'] !== 'string'
   ) {
-    throw new NotNoteError('invalid_body', API_TOKEN_NAME_MESSAGE);
+    throw new NotNoteError('invalid_body', PERSONAL_TOKEN_NAME_MESSAGE);
   }
   const name = body['name'].trim();
-  if (name.length < 1 || name.length > API_TOKEN_NAME_MAX_LENGTH || CONTROL_CHARACTERS.test(name)) {
-    throw new NotNoteError('invalid_body', API_TOKEN_NAME_MESSAGE);
+  if (
+    name.length < 1 ||
+    name.length > PERSONAL_TOKEN_NAME_MAX_LENGTH ||
+    CONTROL_CHARACTERS.test(name)
+  ) {
+    throw new NotNoteError('invalid_body', PERSONAL_TOKEN_NAME_MESSAGE);
   }
   return name;
 }
 
-export function parseBearerApiToken(
+export function parseBearerPersonalToken(
   authorization: string | undefined,
   headerLineCount = 1,
 ): string | null {
@@ -101,13 +105,13 @@ export function parseBearerApiToken(
   if (scheme.toLowerCase() !== 'bearer') {
     return null;
   }
-  if (!credential.startsWith(API_TOKEN_PREFIX) || !API_TOKEN_PATTERN.test(credential)) {
+  if (!credential.startsWith(PERSONAL_TOKEN_PREFIX) || !PERSONAL_TOKEN_PATTERN.test(credential)) {
     return null;
   }
   return credential;
 }
 
-interface MemoryApiToken {
+interface MemoryPersonalToken {
   readonly id: string;
   readonly userId: string;
   readonly name: string;
@@ -117,7 +121,7 @@ interface MemoryApiToken {
   lastUsedAt: string | null;
 }
 
-function toMemoryDto(token: MemoryApiToken): ApiTokenDto {
+function toMemoryDto(token: MemoryPersonalToken): PersonalTokenDto {
   return {
     id: token.id,
     name: token.name,
@@ -127,7 +131,7 @@ function toMemoryDto(token: MemoryApiToken): ApiTokenDto {
   };
 }
 
-function compareNewestFirst(a: MemoryApiToken, b: MemoryApiToken): number {
+function compareNewestFirst(a: MemoryPersonalToken, b: MemoryPersonalToken): number {
   if (a.createdAt !== b.createdAt) {
     return a.createdAt < b.createdAt ? 1 : -1;
   }
@@ -137,32 +141,32 @@ function compareNewestFirst(a: MemoryApiToken, b: MemoryApiToken): number {
   return 0;
 }
 
-export function createInMemoryApiTokenStore(
-  options: InMemoryApiTokenStoreOptions = {},
-): ApiTokenStore {
+export function createInMemoryPersonalTokenStore(
+  options: InMemoryPersonalTokenStoreOptions = {},
+): PersonalTokenStore {
   const now = options.now ?? (() => new Date());
   const createId = options.createId ?? randomUUID;
-  const tokensById = new Map<string, MemoryApiToken>();
+  const tokensById = new Map<string, MemoryPersonalToken>();
   const idByHash = new Map<string, string>();
 
   return {
-    async list(userId: string): Promise<readonly ApiTokenDto[]> {
+    async list(userId: string): Promise<readonly PersonalTokenDto[]> {
       return [...tokensById.values()]
         .filter((token) => token.userId === userId)
         .sort(compareNewestFirst)
         .map(toMemoryDto);
     },
 
-    async create(userId: string, name: string): Promise<CreatedApiToken> {
-      const token = generateApiToken();
-      const tokenHash = hashApiToken(token);
+    async create(userId: string, name: string): Promise<CreatedPersonalToken> {
+      const token = generatePersonalToken();
+      const tokenHash = hashPersonalToken(token);
       const id = createId();
-      const stored: MemoryApiToken = {
+      const stored: MemoryPersonalToken = {
         id,
         userId,
         name,
         tokenHash,
-        prefix: apiTokenPrefixOf(token),
+        prefix: personalTokenPrefixOf(token),
         createdAt: now().toISOString(),
         lastUsedAt: null,
       };
@@ -182,10 +186,10 @@ export function createInMemoryApiTokenStore(
     },
 
     async resolve(token: string): Promise<string | null> {
-      if (!API_TOKEN_PATTERN.test(token)) {
+      if (!PERSONAL_TOKEN_PATTERN.test(token)) {
         return null;
       }
-      const id = idByHash.get(hashApiToken(token));
+      const id = idByHash.get(hashPersonalToken(token));
       if (id === undefined) {
         return null;
       }
@@ -199,7 +203,7 @@ export function createInMemoryApiTokenStore(
   };
 }
 
-type ApiTokenRow = {
+type PersonalTokenRow = {
   readonly id?: unknown;
   readonly name?: unknown;
   readonly token_prefix?: unknown;
@@ -207,37 +211,37 @@ type ApiTokenRow = {
   readonly last_used_at?: unknown;
 };
 
-function unexpectedApiTokenRow(): Error {
+function unexpectedPersonalTokenRow(): Error {
   return new Error('Unexpected API token row in database result');
 }
 
 function toIsoTimestamp(value: unknown): string {
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) {
-      throw unexpectedApiTokenRow();
+      throw unexpectedPersonalTokenRow();
     }
     return value.toISOString();
   }
   if (typeof value === 'string') {
     const parsed = new Date(value);
     if (Number.isNaN(parsed.getTime())) {
-      throw unexpectedApiTokenRow();
+      throw unexpectedPersonalTokenRow();
     }
     return parsed.toISOString();
   }
-  throw unexpectedApiTokenRow();
+  throw unexpectedPersonalTokenRow();
 }
 
-function toApiTokenDto(row: ApiTokenRow | undefined): ApiTokenDto {
+function toPersonalTokenDto(row: PersonalTokenRow | undefined): PersonalTokenDto {
   if (row === undefined) {
-    throw unexpectedApiTokenRow();
+    throw unexpectedPersonalTokenRow();
   }
   const { id, name, token_prefix: prefix, created_at: createdAt, last_used_at: lastUsedAt } = row;
   if (typeof id !== 'string' || typeof name !== 'string' || typeof prefix !== 'string') {
-    throw unexpectedApiTokenRow();
+    throw unexpectedPersonalTokenRow();
   }
   if (lastUsedAt === undefined) {
-    throw unexpectedApiTokenRow();
+    throw unexpectedPersonalTokenRow();
   }
   return {
     id: id.toLowerCase(),
@@ -255,27 +259,29 @@ function requireUserId(userId: string): string {
   return userId.toLowerCase();
 }
 
-export function createPostgresApiTokenStore(options: PostgresApiTokenStoreOptions): ApiTokenStore {
+export function createPostgresPersonalTokenStore(
+  options: PostgresPersonalTokenStoreOptions,
+): PersonalTokenStore {
   const adminPool = options.adminPool;
 
   return {
-    async list(userId: string): Promise<readonly ApiTokenDto[]> {
+    async list(userId: string): Promise<readonly PersonalTokenDto[]> {
       const uid = requireUserId(userId);
-      const result = await adminPool.query<ApiTokenRow>(LIST_API_TOKENS_SQL, [uid]);
-      return result.rows.map(toApiTokenDto);
+      const result = await adminPool.query<PersonalTokenRow>(LIST_PERSONAL_TOKENS_SQL, [uid]);
+      return result.rows.map(toPersonalTokenDto);
     },
 
-    async create(userId: string, name: string): Promise<CreatedApiToken> {
+    async create(userId: string, name: string): Promise<CreatedPersonalToken> {
       const uid = requireUserId(userId);
-      const token = generateApiToken();
-      const result = await adminPool.query<ApiTokenRow>(INSERT_API_TOKEN_SQL, [
+      const token = generatePersonalToken();
+      const result = await adminPool.query<PersonalTokenRow>(INSERT_PERSONAL_TOKEN_SQL, [
         randomUUID(),
         uid,
         name,
-        hashApiToken(token),
-        apiTokenPrefixOf(token),
+        hashPersonalToken(token),
+        personalTokenPrefixOf(token),
       ]);
-      return { token, apiToken: toApiTokenDto(result.rows[0]) };
+      return { token, apiToken: toPersonalTokenDto(result.rows[0]) };
     },
 
     async revoke(userId: string, tokenId: string): Promise<boolean> {
@@ -283,7 +289,7 @@ export function createPostgresApiTokenStore(options: PostgresApiTokenStoreOption
       if (!isUuid(tokenId)) {
         return false;
       }
-      const result = await adminPool.query<{ readonly id?: unknown }>(DELETE_API_TOKEN_SQL, [
+      const result = await adminPool.query<{ readonly id?: unknown }>(DELETE_PERSONAL_TOKEN_SQL, [
         tokenId.toLowerCase(),
         uid,
       ]);
@@ -292,27 +298,27 @@ export function createPostgresApiTokenStore(options: PostgresApiTokenStoreOption
         return false;
       }
       if (typeof row.id !== 'string') {
-        throw unexpectedApiTokenRow();
+        throw unexpectedPersonalTokenRow();
       }
       return true;
     },
 
     async resolve(token: string): Promise<string | null> {
-      if (!API_TOKEN_PATTERN.test(token)) {
+      if (!PERSONAL_TOKEN_PATTERN.test(token)) {
         return null;
       }
       const result = await adminPool.query<{ readonly id?: unknown; readonly user_id?: unknown }>(
-        FIND_API_TOKEN_BY_HASH_SQL,
-        [hashApiToken(token)],
+        FIND_PERSONAL_TOKEN_BY_HASH_SQL,
+        [hashPersonalToken(token)],
       );
       const row = result.rows[0];
       if (row === undefined) {
         return null;
       }
       if (typeof row.id !== 'string' || typeof row.user_id !== 'string') {
-        throw unexpectedApiTokenRow();
+        throw unexpectedPersonalTokenRow();
       }
-      await adminPool.query(TOUCH_API_TOKEN_SQL, [row.id]);
+      await adminPool.query(TOUCH_PERSONAL_TOKEN_SQL, [row.id]);
       return row.user_id.toLowerCase();
     },
   };

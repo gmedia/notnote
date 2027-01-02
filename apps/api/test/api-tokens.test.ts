@@ -3,13 +3,13 @@ import { once } from 'node:events';
 import type { Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  API_TOKEN_PATTERN,
-  API_TOKEN_PREFIX,
-  createInMemoryApiTokenStore,
-  hashApiToken,
-  parseApiTokenName,
-  parseBearerApiToken,
-  type ApiTokenDto,
+  PERSONAL_TOKEN_PATTERN,
+  PERSONAL_TOKEN_PREFIX,
+  createInMemoryPersonalTokenStore,
+  hashPersonalToken,
+  parsePersonalTokenName,
+  parseBearerPersonalToken,
+  type PersonalTokenDto,
 } from '../src/api-tokens';
 import { resolveStubUserId } from '../src/auth';
 import type { OidcConfig } from '../src/oidc';
@@ -133,22 +133,22 @@ function oidcConfig(): OidcConfig {
 
 describe('API token helpers', () => {
   it('generates ntn_ tokens with 32 random bytes and hashes them with lowercase SHA-256', async () => {
-    const store = createInMemoryApiTokenStore({
+    const store = createInMemoryPersonalTokenStore({
       now: () => new Date('2026-01-01T00:00:00.000Z'),
       createId: () => '11111111-1111-4111-8111-111111111111',
     });
     const created = await store.create('user-1', 'CLI');
-    expect(API_TOKEN_PREFIX).toBe('ntn_');
+    expect(PERSONAL_TOKEN_PREFIX).toBe('ntn_');
     expect(created.token.length).toBe(47);
-    expect(created.token).toMatch(API_TOKEN_PATTERN);
+    expect(created.token).toMatch(PERSONAL_TOKEN_PATTERN);
     expect(created.token.startsWith('ntn_')).toBe(true);
     expect(created.token.slice(4)).toHaveLength(43);
     expect(created.apiToken.prefix).toBe(created.token.slice(0, 12));
-    expect(hashApiToken(created.token)).toBe(
+    expect(hashPersonalToken(created.token)).toBe(
       createHash('sha256').update(created.token).digest('hex'),
     );
-    expect(hashApiToken(created.token)).toMatch(/^[0-9a-f]{64}$/);
-    expect(hashApiToken('abc')).toBe(
+    expect(hashPersonalToken(created.token)).toMatch(/^[0-9a-f]{64}$/);
+    expect(hashPersonalToken('abc')).toBe(
       'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
     );
     expect(Object.keys(created.apiToken).sort()).toEqual([
@@ -161,9 +161,9 @@ describe('API token helpers', () => {
   });
 
   it('parses token names strictly and trims them', () => {
-    expect(parseApiTokenName({ name: '  CLI token  ' })).toBe('CLI token');
-    expect(parseApiTokenName({ name: 'a'.repeat(100) })).toBe('a'.repeat(100));
-    expect(parseApiTokenName({ name: `${'a'.repeat(100)} ` })).toBe('a'.repeat(100));
+    expect(parsePersonalTokenName({ name: '  CLI token  ' })).toBe('CLI token');
+    expect(parsePersonalTokenName({ name: 'a'.repeat(100) })).toBe('a'.repeat(100));
+    expect(parsePersonalTokenName({ name: `${'a'.repeat(100)} ` })).toBe('a'.repeat(100));
     const invalid: unknown[] = [
       null,
       [],
@@ -181,7 +181,7 @@ describe('API token helpers', () => {
     for (const body of invalid) {
       let caught: unknown;
       try {
-        parseApiTokenName(body);
+        parsePersonalTokenName(body);
       } catch (error) {
         caught = error;
       }
@@ -193,20 +193,20 @@ describe('API token helpers', () => {
   });
 
   it('parses bearer API tokens with the stub header grammar', () => {
-    const token = `${API_TOKEN_PREFIX}${'A'.repeat(43)}`;
-    expect(parseBearerApiToken(`Bearer ${token}`)).toBe(token);
-    expect(parseBearerApiToken(`bearer ${token}`)).toBe(token);
-    expect(parseBearerApiToken(`Bearer   ${token}`)).toBe(token);
-    expect(parseBearerApiToken(`Bearer ${token}`, 2)).toBeNull();
-    expect(parseBearerApiToken(undefined)).toBeNull();
-    expect(parseBearerApiToken(`Bearer stub:alice`)).toBeNull();
-    expect(parseBearerApiToken(`Basic ${token}`)).toBeNull();
-    expect(parseBearerApiToken(`Bearer ntn_`)).toBeNull();
-    expect(parseBearerApiToken(`Bearer ${API_TOKEN_PREFIX}${'A'.repeat(42)}`)).toBeNull();
-    expect(parseBearerApiToken(`Bearer ${API_TOKEN_PREFIX}${'A'.repeat(44)}`)).toBeNull();
-    expect(parseBearerApiToken(`Bearer Ntn_${'A'.repeat(43)}`)).toBeNull();
-    expect(parseBearerApiToken(` Bearer ${token}`)).toBeNull();
-    expect(parseBearerApiToken(`Bearer ${token} `)).toBeNull();
+    const token = `${PERSONAL_TOKEN_PREFIX}${'A'.repeat(43)}`;
+    expect(parseBearerPersonalToken(`Bearer ${token}`)).toBe(token);
+    expect(parseBearerPersonalToken(`bearer ${token}`)).toBe(token);
+    expect(parseBearerPersonalToken(`Bearer   ${token}`)).toBe(token);
+    expect(parseBearerPersonalToken(`Bearer ${token}`, 2)).toBeNull();
+    expect(parseBearerPersonalToken(undefined)).toBeNull();
+    expect(parseBearerPersonalToken(`Bearer stub:alice`)).toBeNull();
+    expect(parseBearerPersonalToken(`Basic ${token}`)).toBeNull();
+    expect(parseBearerPersonalToken(`Bearer ntn_`)).toBeNull();
+    expect(parseBearerPersonalToken(`Bearer ${PERSONAL_TOKEN_PREFIX}${'A'.repeat(42)}`)).toBeNull();
+    expect(parseBearerPersonalToken(`Bearer ${PERSONAL_TOKEN_PREFIX}${'A'.repeat(44)}`)).toBeNull();
+    expect(parseBearerPersonalToken(`Bearer Ntn_${'A'.repeat(43)}`)).toBeNull();
+    expect(parseBearerPersonalToken(` Bearer ${token}`)).toBeNull();
+    expect(parseBearerPersonalToken(`Bearer ${token} `)).toBeNull();
   });
 });
 
@@ -215,7 +215,7 @@ describe('in-memory API token store', () => {
     let nowMs = Date.parse('2026-05-01T00:00:00.000Z');
     const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
     let nextId = 0;
-    const store = createInMemoryApiTokenStore({
+    const store = createInMemoryPersonalTokenStore({
       now: () => new Date(nowMs),
       createId: () => {
         const id = ids[nextId] ?? '33333333-3333-4333-8333-333333333333';
@@ -240,7 +240,7 @@ describe('in-memory API token store', () => {
     expect(listed.map((token) => token.name)).toEqual(['Second', 'First']);
     expect(JSON.stringify(listed)).not.toContain(first.token);
     expect(JSON.stringify(listed)).not.toContain(second.token);
-    expect(JSON.stringify(listed)).not.toContain(hashApiToken(first.token));
+    expect(JSON.stringify(listed)).not.toContain(hashPersonalToken(first.token));
     expect(await store.list('user-b')).toEqual([]);
 
     nowMs += 5000;
@@ -251,7 +251,7 @@ describe('in-memory API token store', () => {
     );
     expect(afterResolve.find((token) => token.id === ids[1])?.lastUsedAt).toBeNull();
     expect(await store.resolve('not-a-token')).toBeNull();
-    expect(await store.resolve(`${API_TOKEN_PREFIX}${'z'.repeat(43)}`)).toBeNull();
+    expect(await store.resolve(`${PERSONAL_TOKEN_PREFIX}${'z'.repeat(43)}`)).toBeNull();
 
     expect(await store.revoke('user-b', ids[0] ?? '')).toBe(false);
     expect(await store.resolve(first.token)).toBe('user-a');
@@ -264,7 +264,7 @@ describe('in-memory API token store', () => {
   it('orders tokens created at the same time by id ascending', async () => {
     const ids = ['token-b', 'token-a'];
     let nextId = 0;
-    const store = createInMemoryApiTokenStore({
+    const store = createInMemoryPersonalTokenStore({
       now: () => new Date('2026-05-01T00:00:00.000Z'),
       createId: () => {
         const id = ids[nextId] ?? 'token-c';
@@ -345,9 +345,9 @@ describe('API token routes', () => {
     });
     expect(created.status).toBe(201);
     expect(created.headers.get('cache-control')).toBe('no-store');
-    const body = created.json as { token: string; apiToken: ApiTokenDto };
+    const body = created.json as { token: string; apiToken: PersonalTokenDto };
     expect(Object.keys(body).sort()).toEqual(['apiToken', 'token']);
-    expect(body.token).toMatch(API_TOKEN_PATTERN);
+    expect(body.token).toMatch(PERSONAL_TOKEN_PATTERN);
     expect(body.apiToken).toEqual({
       id: expect.any(String),
       name: 'CLI token',
@@ -371,7 +371,7 @@ describe('API token routes', () => {
     expect(listed.headers.get('cache-control')).toBe('no-store');
     expect(listed.json).toEqual({ tokens: [body.apiToken] });
     expect(listed.text).not.toContain(body.token);
-    expect(listed.text).not.toContain(hashApiToken(body.token));
+    expect(listed.text).not.toContain(hashPersonalToken(body.token));
     expect(listed.text).not.toContain('token_hash');
 
     const viaToken = await request(url, 'GET', '/v1/workspaces', {
@@ -383,7 +383,7 @@ describe('API token routes', () => {
     const afterUse = await request(url, 'GET', '/v1/auth/tokens', {
       authorization: stub('alice'),
     });
-    const used = (afterUse.json as { tokens: ApiTokenDto[] }).tokens[0];
+    const used = (afterUse.json as { tokens: PersonalTokenDto[] }).tokens[0];
     expect(used?.lastUsedAt).not.toBeNull();
     expect(typeof used?.lastUsedAt).toBe('string');
 
@@ -450,10 +450,10 @@ describe('API token routes', () => {
     const { url } = await startServer();
     const authorizations = [
       'Bearer ntn_short',
-      `Bearer ${API_TOKEN_PREFIX}${'a'.repeat(42)}`,
-      `Bearer ${API_TOKEN_PREFIX}${'a'.repeat(44)}`,
-      `Bearer ${API_TOKEN_PREFIX}${'!'.repeat(43)}`,
-      `Bearer ${API_TOKEN_PREFIX}${'a'.repeat(43)}`,
+      `Bearer ${PERSONAL_TOKEN_PREFIX}${'a'.repeat(42)}`,
+      `Bearer ${PERSONAL_TOKEN_PREFIX}${'a'.repeat(44)}`,
+      `Bearer ${PERSONAL_TOKEN_PREFIX}${'!'.repeat(43)}`,
+      `Bearer ${PERSONAL_TOKEN_PREFIX}${'a'.repeat(43)}`,
     ];
     for (const authorization of authorizations) {
       const reply = await request(url, 'GET', '/v1/workspaces', { authorization });
@@ -469,7 +469,7 @@ describe('API token routes', () => {
     let nowMs = Date.parse('2026-05-01T00:00:00.000Z');
     const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
     let nextId = 0;
-    const store = createInMemoryApiTokenStore({
+    const store = createInMemoryPersonalTokenStore({
       now: () => new Date(nowMs),
       createId: () => {
         const id = ids[nextId] ?? '33333333-3333-4333-8333-333333333333';
@@ -477,7 +477,7 @@ describe('API token routes', () => {
         return id;
       },
     });
-    const { url } = await startServer({ apiTokenStore: store });
+    const { url } = await startServer({ personalTokenStore: store });
     const first = await request(url, 'POST', '/v1/auth/tokens', {
       authorization: stub('alice'),
       body: { name: 'First' },
@@ -489,26 +489,26 @@ describe('API token routes', () => {
       body: { name: 'Second' },
     });
     expect(second.status).toBe(201);
-    expect((first.json as { apiToken: ApiTokenDto }).apiToken.id).toBe(ids[0]);
-    expect((second.json as { apiToken: ApiTokenDto }).apiToken.id).toBe(ids[1]);
+    expect((first.json as { apiToken: PersonalTokenDto }).apiToken.id).toBe(ids[0]);
+    expect((second.json as { apiToken: PersonalTokenDto }).apiToken.id).toBe(ids[1]);
 
     const listed = await request(url, 'GET', '/v1/auth/tokens', {
       authorization: stub('alice'),
     });
     expect(listed.status).toBe(200);
-    const tokens = (listed.json as { tokens: ApiTokenDto[] }).tokens;
+    const tokens = (listed.json as { tokens: PersonalTokenDto[] }).tokens;
     expect(tokens.map((token) => token.name)).toEqual(['Second', 'First']);
     expect(tokens.map((token) => token.id)).toEqual([ids[1], ids[0]]);
     expect((await store.list(ALICE)).map((token) => token.name)).toEqual(['Second', 'First']);
   });
 
   it('works with stub auth disabled while rejecting stub bearer tokens', async () => {
-    const store = createInMemoryApiTokenStore({
+    const store = createInMemoryPersonalTokenStore({
       now: () => new Date('2026-05-01T00:00:00.000Z'),
       createId: () => '11111111-1111-4111-8111-111111111111',
     });
     const created = await store.create(ALICE, 'Precreated');
-    const { url } = await startServer({ auth: { stubEnabled: false }, apiTokenStore: store });
+    const { url } = await startServer({ auth: { stubEnabled: false }, personalTokenStore: store });
     const viaToken = await request(url, 'GET', '/v1/workspaces', {
       authorization: `Bearer ${created.token}`,
     });
@@ -532,14 +532,14 @@ describe('API token routes', () => {
 
   it('prefers a valid session cookie over an API token and falls back on an invalid cookie', async () => {
     const now = new Date('2026-06-01T00:00:00.000Z');
-    const store = createInMemoryApiTokenStore({
+    const store = createInMemoryPersonalTokenStore({
       now: () => now,
       createId: () => '11111111-1111-4111-8111-111111111111',
     });
     const bobToken = await store.create(BOB, 'Bob CLI');
     const { url } = await startServer({
       auth: { oidc: oidcConfig(), stubEnabled: true, now: () => now },
-      apiTokenStore: store,
+      personalTokenStore: store,
     });
     const createdWorkspace = await request(url, 'POST', '/v1/workspaces', {
       authorization: stub('alice'),

@@ -240,20 +240,20 @@ If any `OIDC_*` variable is set, the error names every missing required variable
 
 Personal API tokens authenticate SDK and CLI clients without an OIDC session or stub token. They are stored hashed in `api_tokens` (migration `0009`).
 
-- **Format:** `ntn_` followed by 43 base64url characters (32 random bytes, 47 characters total; `API_TOKEN_PATTERN = /^ntn_[A-Za-z0-9_-]{43}$/`). The plaintext is returned only once, in the `POST /v1/auth/tokens` response; it is never logged, listed, or included in errors.
-- **Storage:** only the lowercase SHA-256 hex hash (`token_hash`, 64 hex characters) and a display prefix (`token_prefix`, the first 12 characters: `ntn_` plus 8 characters) are stored. `ApiTokenDto` is exactly `{ "id", "name", "prefix", "createdAt", "lastUsedAt" }` with `lastUsedAt` `null` until first use.
+- **Format:** `ntn_` followed by 43 base64url characters (32 random bytes, 47 characters total; `PERSONAL_TOKEN_PATTERN = /^ntn_[A-Za-z0-9_-]{43}$/`). The plaintext is returned only once, in the `POST /v1/auth/tokens` response; it is never logged, listed, or included in errors.
+- **Storage:** only the lowercase SHA-256 hex hash (`token_hash`, 64 hex characters) and a display prefix (`token_prefix`, the first 12 characters: `ntn_` plus 8 characters) are stored. `PersonalTokenDto` is exactly `{ "id", "name", "prefix", "createdAt", "lastUsedAt" }` with `lastUsedAt` `null` until first use.
 - **Endpoints** (normal auth, `cache-control: no-store` on every response; methods other than those listed return `405 method_not_allowed` with `Allow`):
 
-  | Method | Path                       | Result                                                                                                                                                                   |
-  | ------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-  | GET    | `/v1/auth/tokens`          | `200` `{ "tokens": ApiTokenDto[] }`, newest first (`created_at DESC, id ASC`), only the caller's tokens                                                                  |
-  | POST   | `/v1/auth/tokens`          | Body exactly `{ "name": string }` (trimmed 1 to 100 characters, no control characters; else `400 invalid_body`); `201` `{ "token": "ntn_...", "apiToken": ApiTokenDto }` |
-  | DELETE | `/v1/auth/tokens/:tokenId` | `:tokenId` must be a UUID (`400 invalid_token_id`); revokes the caller's token (`204`, hard-deleted); missing or another user's token -> `404 token_not_found`           |
+  | Method | Path                       | Result                                                                                                                                                                        |
+  | ------ | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | GET    | `/v1/auth/tokens`          | `200` `{ "tokens": PersonalTokenDto[] }`, newest first (`created_at DESC, id ASC`), only the caller's tokens                                                                  |
+  | POST   | `/v1/auth/tokens`          | Body exactly `{ "name": string }` (trimmed 1 to 100 characters, no control characters; else `400 invalid_body`); `201` `{ "token": "ntn_...", "apiToken": PersonalTokenDto }` |
+  | DELETE | `/v1/auth/tokens/:tokenId` | `:tokenId` must be a UUID (`400 invalid_token_id`); revokes the caller's token (`204`, hard-deleted); missing or another user's token -> `404 token_not_found`                |
 
 - **Management auth:** `GET`/`POST /v1/auth/tokens` and `DELETE /v1/auth/tokens/:tokenId` require a valid session cookie or stub bearer auth. A request authenticated with an API token gets `403` flat `{ "error": "forbidden" }`, so a leaked token cannot mint or revoke tokens.
 - **Route auth precedence (updated):** normal API routes accept a valid session cookie first, then a bearer API token (`Authorization: Bearer ntn_...`), then (when `AUTH_STUB_DISABLED` is not true) a valid stub bearer token. API token auth works even with `AUTH_STUB_DISABLED=true` (with OIDC settings present, as that flag requires) and never needs an OIDC login or session cookie. Unknown, revoked or malformed `ntn_` tokens return `401 invalid_token` with the same `www-authenticate: Bearer` and `connection: close` headers. An invalid session cookie may still fall back to a bearer API token or stub.
 - **Usage and revocation:** a successful API token auth updates `last_used_at` (visible as `lastUsedAt` in the list). Revoke hard-deletes the row; the token is rejected with `401 invalid_token` on the next request. Tokens belong to one user; another user gets `404 token_not_found` and never sees them.
-- **Postgres and RLS:** `createPostgresApiTokenStore({ adminPool })` runs on the admin pool with explicit `user_id` predicates on list/create/revoke and looks up by `token_hash` on resolve; `runServer` wires it when `DATABASE_URL` is set, otherwise `createInMemoryApiTokenStore()` (an injected `apiTokenStore` always wins). `api_tokens` has RLS enabled and forced with policy `user_isolation` on `app.user_id` (`user_id = NULLIF(current_setting('app.user_id', true), '')::uuid`), so `notnote_app` sees zero rows without the GUC even though it has `SELECT, INSERT, UPDATE, DELETE`; the API token store does not use the RLS pool.
+- **Postgres and RLS:** `createPostgresPersonalTokenStore({ adminPool })` runs on the admin pool with explicit `user_id` predicates on list/create/revoke and looks up by `token_hash` on resolve; `runServer` wires it when `DATABASE_URL` is set, otherwise `createInMemoryPersonalTokenStore()` (an injected `personalTokenStore` always wins). `api_tokens` has RLS enabled and forced with policy `user_isolation` on `app.user_id` (`user_id = NULLIF(current_setting('app.user_id', true), '')::uuid`), so `notnote_app` sees zero rows without the GUC even though it has `SELECT, INSERT, UPDATE, DELETE`; the API token store does not use the RLS pool.
 - **SDK:** `packages/sdk` already sends `Authorization: Bearer <token>`; pass the plaintext once as `createClient({ baseUrl, token: 'ntn_...' })`.
 
 ## Endpoints
@@ -902,7 +902,7 @@ The API uses two `pg.Pool` instances and **only** the schema v0 tables from `pac
 
 ### 2. Admin/bootstrap pool (`DATABASE_ADMIN_URL`, default `postgresql://notnote:notnote@127.0.0.1:5432/notnote`)
 
-Used **only** for the following five parameterized queries on schema v0 tables and the `api_tokens` queries of `createPostgresApiTokenStore` (never page content reads or writes, and never used by database and row endpoints):
+Used **only** for the following five parameterized queries on schema v0 tables and the `api_tokens` queries of `createPostgresPersonalTokenStore` (never page content reads or writes, and never used by database and row endpoints):
 
 1. User bootstrap (after token validation, before the FK-dependent membership insert, in `POST /v1/workspaces`):
    `INSERT INTO users (id, oidc_subject, display_name) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING` with `[userId, 'stub:' + userId, userId]` for the authenticated stub user only.

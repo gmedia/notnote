@@ -10,12 +10,12 @@ import {
   sessionUserIdFromCookie,
 } from './auth-routes.js';
 import {
-  API_TOKEN_PREFIX,
-  createInMemoryApiTokenStore,
-  createPostgresApiTokenStore,
-  parseApiTokenName,
-  parseBearerApiToken,
-  type ApiTokenStore,
+  PERSONAL_TOKEN_PREFIX,
+  createInMemoryPersonalTokenStore,
+  createPostgresPersonalTokenStore,
+  parsePersonalTokenName,
+  parseBearerPersonalToken,
+  type PersonalTokenStore,
 } from './api-tokens.js';
 import { readAuthSettings, type AuthOptions, type AuthSettings } from './oidc.js';
 import { parseBulkMoveBody } from './bulk-move.js';
@@ -292,7 +292,7 @@ export interface ApiServerOptions {
   readonly files?: PageFiles;
   /** OIDC and signed-session settings. Without it the server uses the stub bearer only. */
   readonly auth?: AuthOptions;
-  readonly apiTokenStore?: ApiTokenStore;
+  readonly personalTokenStore?: PersonalTokenStore;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -315,7 +315,7 @@ export interface RunServerOptions {
   readonly pageUpdatesStore?: PageUpdatesStore;
   readonly databaseRowsStore?: DatabaseRowsStore;
   readonly syntheticImportService?: SyntheticImportService;
-  readonly apiTokenStore?: ApiTokenStore;
+  readonly personalTokenStore?: PersonalTokenStore;
   readonly createPool?: (config: {
     readonly connectionString: string;
     readonly connectionTimeoutMillis: number;
@@ -1077,12 +1077,12 @@ function decodeRouteParam(raw: string, code: string): string {
   return decoded.toLowerCase();
 }
 
-function isApiTokenCandidate(authorization: string | undefined): boolean {
+function isPersonalTokenCandidate(authorization: string | undefined): boolean {
   if (authorization === undefined) {
     return false;
   }
   const match = /^[^\s]+ +([^\s]+)$/.exec(authorization);
-  return match?.[1]?.startsWith(API_TOKEN_PREFIX) === true;
+  return match?.[1]?.startsWith(PERSONAL_TOKEN_PREFIX) === true;
 }
 
 function readJsonObject(
@@ -1437,7 +1437,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
   const corsOrigin = options.corsOrigin;
   const store = options.store ?? createInMemoryWorkspacePageStore();
   const auth = resolveAuthOptions(options.auth);
-  const apiTokenStore = options.apiTokenStore ?? createInMemoryApiTokenStore();
+  const personalTokenStore = options.personalTokenStore ?? createInMemoryPersonalTokenStore();
   const authHandler = createAuthRouteHandler({ auth, store });
   const databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
   const pageUpdatesStore =
@@ -1568,9 +1568,9 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
       } else {
         const distinctAuthLines = request.headersDistinct?.authorization?.length ?? 1;
         const authorization = request.headers.authorization;
-        if (isApiTokenCandidate(authorization)) {
-          const token = parseBearerApiToken(authorization, distinctAuthLines);
-          const tokenUserId = token === null ? null : await apiTokenStore.resolve(token);
+        if (isPersonalTokenCandidate(authorization)) {
+          const token = parseBearerPersonalToken(authorization, distinctAuthLines);
+          const tokenUserId = token === null ? null : await personalTokenStore.resolve(token);
           if (tokenUserId === null) {
             request.resume();
             sendErrorEnvelope(response, 401, 'invalid_token', 'Invalid API token', {
@@ -1624,19 +1624,19 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         if (route.shape === 'authTokens') {
           if (method === 'GET') {
             request.resume();
-            const tokens = await apiTokenStore.list(userId);
+            const tokens = await personalTokenStore.list(userId);
             sendJson(response, 200, { tokens: [...tokens] });
             return;
           }
           const body = await readJsonObject(request);
-          const name = parseApiTokenName(body);
-          const created = await apiTokenStore.create(userId, name);
+          const name = parsePersonalTokenName(body);
+          const created = await personalTokenStore.create(userId, name);
           sendJson(response, 201, { token: created.token, apiToken: created.apiToken });
           return;
         }
         request.resume();
         const tokenId = decodeRouteParam(route.param ?? '', 'invalid_token_id');
-        const revoked = await apiTokenStore.revoke(userId, tokenId);
+        const revoked = await personalTokenStore.revoke(userId, tokenId);
         if (!revoked) {
           throw new NotNoteError('token_not_found', 'Token not found');
         }
@@ -3006,7 +3006,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   let store: WorkspacePageStore;
   let pageUpdatesStore: PageUpdatesStore;
   let databaseRowsStore: DatabaseRowsStore;
-  let apiTokenStore: ApiTokenStore;
+  let personalTokenStore: PersonalTokenStore;
   let syntheticImportService = options.syntheticImportService;
   let files: PageFiles | undefined;
   let startCleanup: (() => () => Promise<void>) | undefined;
@@ -3016,7 +3016,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
     pageUpdatesStore =
       options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
-    apiTokenStore = options.apiTokenStore ?? createInMemoryApiTokenStore();
+    personalTokenStore = options.personalTokenStore ?? createInMemoryPersonalTokenStore();
   } else if (typeof databaseUrl === 'string' && databaseUrl.trim() !== '') {
     const adminUrlRaw = env['DATABASE_ADMIN_URL'];
     const adminDatabaseUrl =
@@ -3043,7 +3043,8 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     store = createPostgresWorkspacePageStore({ pool, adminPool, workspaceIds });
     pageUpdatesStore = options.pageUpdatesStore ?? createPostgresPageUpdatesStore({ pool });
     databaseRowsStore = options.databaseRowsStore ?? createPostgresDatabaseRowsStore({ pool });
-    apiTokenStore = options.apiTokenStore ?? createPostgresApiTokenStore({ adminPool });
+    personalTokenStore =
+      options.personalTokenStore ?? createPostgresPersonalTokenStore({ adminPool });
     syntheticImportService =
       options.syntheticImportService ?? createPostgresSyntheticImportService({ pool });
     const { storage: s3, maxBytes, cleanupSeconds } = fileSettings;
@@ -3062,7 +3063,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
     pageUpdatesStore =
       options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
-    apiTokenStore = options.apiTokenStore ?? createInMemoryApiTokenStore();
+    personalTokenStore = options.personalTokenStore ?? createInMemoryPersonalTokenStore();
   }
 
   const server = createApiServer({
@@ -3071,7 +3072,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     auth: authSettings,
     pageUpdatesStore,
     databaseRowsStore,
-    apiTokenStore,
+    personalTokenStore,
     ...(syntheticImportService === undefined ? {} : { syntheticImportService }),
     ...(files === undefined ? {} : { files }),
   });
