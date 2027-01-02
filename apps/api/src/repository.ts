@@ -170,11 +170,27 @@ export interface AddWorkspaceMemberResult {
   readonly added: boolean;
 }
 
+export interface ProvisionOidcUserInput {
+  readonly userId: string;
+  readonly oidcSubject: string;
+  readonly displayName: string;
+  readonly email: string | null;
+}
+
+export interface UserProfile {
+  readonly userId: string;
+  readonly displayName: string;
+  readonly email: string | null;
+}
+
 export interface WorkspacePageStore {
   /** Set only by the in-memory store, so the in-memory database store shares its group members. */
   readonly groupDirectory?: InMemoryGroupDirectory;
   listWorkspaces(userId: string): Promise<readonly WorkspaceDto[]>;
   createWorkspace(userId: string, input: CreateWorkspaceInput): Promise<WorkspaceDto>;
+  /** Creates or refreshes an OIDC user row and returns the stored profile. */
+  provisionOidcUser?(input: ProvisionOidcUserInput): Promise<UserProfile>;
+  getUserProfile?(userId: string): Promise<UserProfile | null>;
   getWorkspace?(userId: string, workspaceId: string): Promise<WorkspaceDto>;
   renameWorkspace?(userId: string, workspaceId: string, body: unknown): Promise<WorkspaceDto>;
   listWorkspaceMembers?(

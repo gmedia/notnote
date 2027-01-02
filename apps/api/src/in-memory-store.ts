@@ -58,9 +58,11 @@ import {
   type PageGrantDto,
   type PageGroupGrantDto,
   type PageKind,
+  type ProvisionOidcUserInput,
   type SearchPageDto,
   type UpdatePageInput,
   type UpdatePageOptions,
+  type UserProfile,
   type WorkspaceDto,
   type WorkspaceGroupDto,
   type WorkspaceMemberDto,
@@ -160,6 +162,8 @@ export function createInMemoryWorkspacePageStore(
   const slugsInUse = new Set<string>();
   // Stands in for the `users` table: only these users can be added to a workspace.
   const knownUsers = new Set((options.knownUserIds ?? []).map((id) => id.toLowerCase()));
+  const userProfiles = new Map<string, UserProfile>();
+  const userIdByOidcSubject = new Map<string, string>();
 
   for (const seed of options.workspaces ?? []) {
     if (!isUuid(seed.id)) {
@@ -488,6 +492,35 @@ export function createInMemoryWorkspacePageStore(
       workspaces.set(id, workspace);
       slugsInUse.add(input.slug);
       return toWorkspaceDto(workspace);
+    },
+
+    async provisionOidcUser(input: ProvisionOidcUserInput): Promise<UserProfile> {
+      const requestedId = input.userId.toLowerCase();
+      if (!isUuid(requestedId)) {
+        throw new NotNoteError('invalid_body', 'userId must be a valid UUID');
+      }
+      const userId = userIdByOidcSubject.get(input.oidcSubject) ?? requestedId;
+      const profile: UserProfile = {
+        userId,
+        displayName: input.displayName,
+        email: input.email,
+      };
+      userIdByOidcSubject.set(input.oidcSubject, userId);
+      userProfiles.set(userId, profile);
+      knownUsers.add(userId);
+      return profile;
+    },
+
+    async getUserProfile(userId: string): Promise<UserProfile | null> {
+      const id = userId.toLowerCase();
+      const profile = userProfiles.get(id);
+      if (profile !== undefined) {
+        return profile;
+      }
+      if (knownUsers.has(id)) {
+        return { userId: id, displayName: id, email: null };
+      }
+      return null;
     },
 
     async getWorkspace(userId: string, workspaceId: string): Promise<WorkspaceDto> {
