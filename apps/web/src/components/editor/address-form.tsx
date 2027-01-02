@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
 
 interface Field {
@@ -13,28 +13,36 @@ interface AddressFormProps {
   /** Without it, only the text can change. */
   readonly address?: Field;
   readonly text?: Field;
+  /** A second text, which is only there beside an address. */
+  readonly description?: Field;
   readonly submitLabel: string;
   readonly error: string;
   /** Another way to answer, shown above the fields. */
   readonly children?: ReactNode;
   /** Returns false if the address cannot be used. */
-  readonly onSubmit: (address: string, text: string) => boolean;
+  readonly onSubmit: (address: string, text: string, description: string) => boolean;
   readonly onClose: () => void;
 }
 
-/** Asks for an address, and for a text if there is a second field. */
+/** Asks for an address, and for texts if there are more fields. */
 export function AddressForm(props: AddressFormProps): ReactElement {
-  const { label, testId, address, text, submitLabel, error, onSubmit, onClose } = props;
+  const { label, testId, address, text, description, submitLabel, error } = props;
+  const { onSubmit, onClose } = props;
   const id = useId();
   const [addressValue, setAddress] = useState(address?.value ?? '');
   const [textValue, setText] = useState(text?.value ?? '');
+  const [descriptionValue, setDescription] = useState(description?.value ?? '');
   const [isWrong, setWrong] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
+  // `autoFocus` comes too early: the form is hidden until its place was measured.
+  useEffect(() => form.current?.querySelector('input')?.focus(), []);
   const submit = (event: FormEvent): void => {
     event.preventDefault();
-    if (!onSubmit(addressValue, textValue)) setWrong(true);
+    if (!onSubmit(addressValue, textValue, descriptionValue)) setWrong(true);
   };
   return (
     <form
+      ref={form}
       className="nn-address-form"
       aria-label={label}
       data-testid={testId}
@@ -54,7 +62,6 @@ export function AddressForm(props: AddressFormProps): ReactElement {
           <input
             id={`${id}-address`}
             type="url"
-            autoFocus
             value={addressValue}
             placeholder={address.placeholder}
             aria-invalid={isWrong}
@@ -72,10 +79,21 @@ export function AddressForm(props: AddressFormProps): ReactElement {
           <input
             id={`${id}-text`}
             type="text"
-            autoFocus={address === undefined}
             value={textValue}
             placeholder={text.placeholder}
             onChange={(event) => setText(event.target.value)}
+          />
+        </>
+      )}
+      {description === undefined ? null : (
+        <>
+          <label htmlFor={`${id}-description`}>{description.label}</label>
+          <input
+            id={`${id}-description`}
+            type="text"
+            value={descriptionValue}
+            placeholder={description.placeholder}
+            onChange={(event) => setDescription(event.target.value)}
           />
         </>
       )}

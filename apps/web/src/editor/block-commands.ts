@@ -80,6 +80,9 @@ export function turnIntoCommand(editor: Editor, block: Block, kind: BlockKind): 
 export function deleteBlockCommand(editor: Editor, block: Block): boolean {
   if (editor.isDestroyed || !editor.isEditable) return false;
   if (editor.state.doc.nodeAt(block.pos) !== block.node) return false;
+  // The collaboration extension takes a page that is empty after the first transaction for one that
+  // is not loaded yet, and would not store that its last block was deleted.
+  editor.view.dispatch(editor.state.tr);
   const { tr } = editor.state;
   removeBlock(tr, block);
   const pos = Math.min(block.pos, tr.doc.content.size);

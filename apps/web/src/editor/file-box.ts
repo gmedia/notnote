@@ -198,7 +198,7 @@ export function createLeafView(
     },
     ignoreMutation: () => true,
     stopEvent: (event) =>
-      event.target instanceof Element && event.target.closest('button') !== null,
+      event.target instanceof Element && event.target.closest('a, button') !== null,
     destroy,
   };
   return { view, renderAgain: () => render(node) };

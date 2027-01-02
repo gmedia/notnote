@@ -6,6 +6,8 @@ import type { NodeView } from '@tiptap/pm/view';
 import { INACTIVE_MENTION_TRIGGER, MentionState, parseMentionTrigger } from '../page-mentions.js';
 import type { MentionTrigger } from '../page-mentions.js';
 import { pageDisplayTitle } from '../tree-model.js';
+import { bookmarkText } from './bookmark.js';
+import { childPageDisplay } from './child-page.js';
 import type { PageDto } from '../types.js';
 
 /** The `@` or `[[` before the cursor with the text after it. */
@@ -41,6 +43,8 @@ export function insertPageMention(editor: Editor, trigger: MentionTrigger, page:
 function mentionText(slice: Slice, state: MentionState): string {
   return slice.content.textBetween(0, slice.content.size, '\n\n', (leaf) => {
     if (leaf.type.name === 'mention') return state.display(leaf.attrs).text;
+    if (leaf.type.name === 'childPage') return childPageDisplay(leaf.attrs, state).title;
+    if (leaf.type.name === 'bookmark') return bookmarkText(leaf.attrs);
     if (leaf.type.name === 'hardBreak') return '\n';
     return leaf.textContent;
   });

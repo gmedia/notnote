@@ -1,5 +1,14 @@
 import { notionColorCss } from '@notnote/ui';
 
+/** The space between two columns. The handle of a block in the right one fits into it. */
+const COLUMN_GAP = '32px';
+
+/** Columns below each other, with a line between them. */
+const STACKED_COLUMNS = `
+  .ProseMirror .nn-columns { grid-auto-flow: row; gap: 0; }
+  .ProseMirror .nn-column + .nn-column { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--nn-border); }
+  .ProseMirror .nn-column + .nn-column::before { content: none; }`;
+
 /** The text of a page and everything that floats over it. The colors come from the theme. */
 export const EDITOR_CSS = `
 .nn-editor-area { position: relative; }
@@ -69,6 +78,53 @@ export const EDITOR_CSS = `
 .ProseMirror .nn-file-actions button:hover:enabled { background: var(--nn-gray-background); }
 .nn-file-notice { display: flex; align-items: center; gap: 10px; margin-left: 32px; }
 .nn-file-notice > span { flex: 1; }
+
+/* The width of the text decides too: a row beside its table has little room on a wide screen. */
+.ProseMirror { container: nn-page-text / inline-size; }
+.ProseMirror .nn-columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: ${COLUMN_GAP}; margin: 6px 0; }
+.ProseMirror .nn-column { position: relative; min-width: 0; overflow-wrap: anywhere; }
+.ProseMirror .nn-column > * + * { margin-top: 6px; }
+.ProseMirror .nn-column > :is(p, ul, ol, hr) { margin-bottom: 0; padding-top: 3px; padding-bottom: 3px; }
+.ProseMirror .nn-column > :first-child { margin-top: 0; }
+/* The gap belongs to the column on its right, so the pointer can go from a block to its handle. */
+.ProseMirror .nn-column + .nn-column::before { content: ''; position: absolute; inset: 0 100% 0 auto; width: ${COLUMN_GAP}; background: linear-gradient(var(--nn-border), var(--nn-border)) center / 0 100% no-repeat; }
+.ProseMirror .nn-columns:is(.nn-columns-active, :hover) > .nn-column + .nn-column::before { background-size: 1px 100%; }
+@media (max-width: 640px) {${STACKED_COLUMNS}
+}
+@container nn-page-text (max-width: 400px) {${STACKED_COLUMNS}
+}
+
+.ProseMirror .nn-child-page { margin: 2px -4px; padding: 3px 4px; border-radius: 4px; }
+.ProseMirror .nn-child-page, .ProseMirror .nn-child-page > button { display: flex; align-items: flex-start; gap: 8px; }
+.ProseMirror .nn-child-page[data-available='true'] { padding: 0; }
+.ProseMirror .nn-child-page > button { width: 100%; min-height: 30px; margin: 0; padding: 3px 4px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; white-space: normal; cursor: pointer; }
+.ProseMirror .nn-child-page > button:hover { background: var(--nn-hover); }
+.ProseMirror .nn-child-page :is(.nn-icon, .nn-page-emoji) { margin-top: 5px; }
+.ProseMirror .nn-child-page .nn-icon { color: var(--nn-text-muted); }
+.nn-child-page-title { min-width: 0; overflow-wrap: anywhere; }
+.nn-child-page > button > .nn-child-page-title { font-weight: 500; text-decoration: underline; text-decoration-color: var(--nn-border); text-underline-offset: 4px; }
+.nn-child-page[data-available='false'] { color: var(--nn-text-muted); }
+
+.ProseMirror .nn-bookmark { position: relative; margin: 6px 0; border: 1px solid var(--nn-border); border-radius: 6px; line-height: 1.5; overflow-wrap: anywhere; }
+.ProseMirror .nn-bookmark[data-state='broken'] { border-style: dashed; }
+.ProseMirror .nn-bookmark-body { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border-radius: 5px; color: inherit; text-decoration: none; }
+.ProseMirror a.nn-bookmark-body:hover { background: var(--nn-hover); }
+.nn-bookmark-title { font-weight: 500; }
+.nn-bookmark-description { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--nn-text-muted); font-size: 0.9em; }
+.nn-bookmark-place { display: flex; align-items: center; gap: 6px; margin-top: 2px; color: var(--nn-text-muted); font-size: 0.85em; }
+.nn-bookmark-place .nn-icon { width: 13px; height: 13px; }
+.nn-bookmark[data-state='link'] .nn-bookmark-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nn-bookmark[data-state='broken'] .nn-bookmark-place { color: var(--nn-danger); }
+.nn-bookmark-actions { position: absolute; top: 7px; right: 7px; display: flex; gap: 2px; padding: 2px; border-radius: 6px; background: var(--nn-background); opacity: 0; }
+.nn-bookmark:is(:hover, :focus-within, .ProseMirror-selectednode) > .nn-bookmark-actions { opacity: 1; }
+.ProseMirror .nn-bookmark-actions > button { min-height: 26px; margin: 0; padding: 2px 8px; border: 0; border-radius: 4px; background: none; color: var(--nn-text-muted); font: inherit; font-size: 13px; cursor: pointer; }
+.ProseMirror .nn-bookmark-actions > button:hover { background: var(--nn-hover); color: var(--nn-text); }
+.ProseMirror[contenteditable='false'] .nn-bookmark-actions { display: none; }
+@media (hover: none) {
+  .nn-bookmark > .nn-bookmark-actions { position: static; padding: 0 6px 6px; opacity: 1; }
+  .ProseMirror .nn-bookmark-actions > button { min-height: 40px; }
+}
+
 .ProseMirror .nn-planned { padding: 8px 12px; border: 1px dashed var(--nn-border); border-radius: 6px; color: var(--nn-text-muted); overflow-wrap: anywhere; }
 .nn-planned[data-label] { color: var(--nn-text); }
 .nn-planned[data-label]::before { content: attr(data-label); display: block; color: var(--nn-text-muted); font-size: 12px; }
@@ -123,5 +179,10 @@ export const EDITOR_CSS = `
 .nn-drop-line { position: absolute; z-index: 15; height: 3px; margin-top: -1px; border-radius: 2px; background: var(--nn-accent); pointer-events: none; }
 .nn-notice { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--nn-border); border-radius: 6px; background: var(--nn-yellow-background); color: var(--nn-text); }
 .nn-editor-area button:focus-visible, .nn-editor-area select:focus-visible, .nn-editor-area input:focus-visible, .nn-history button:focus-visible { outline: 2px solid var(--nn-accent); outline-offset: 1px; }
-@media print { .nn-floating, .nn-block-handle, .nn-history { display: none; } }
+.nn-page-status { padding: 8px 12px; border: 1px solid var(--nn-border); border-radius: 8px; background: var(--nn-background); color: var(--nn-text); font-size: 13px; box-shadow: 0 4px 14px rgb(0 0 0 / 0.15); }
+/* Most pages are there before anybody can read this. */
+.nn-page-status[data-state='creating'] { animation: nn-late 120ms 400ms both; }
+@keyframes nn-late { from { opacity: 0; } }
+
+@media print { .nn-floating, .nn-block-handle, .nn-history, .nn-bookmark-actions { display: none; } }
 ${notionColorCss()}`;

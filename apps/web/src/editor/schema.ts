@@ -10,9 +10,16 @@ import { TaskList } from '@tiptap/extension-task-list';
 import StarterKit from '@tiptap/starter-kit';
 import { ColorMark } from './color-mark.js';
 import { Callout, Toggle } from './container-blocks.js';
+import { Column, Columns } from './columns.js';
 import { isAllowedLink } from './links.js';
-import { CodeBlockWithLanguage, FileBlock, ImageBlock } from './media-blocks.js';
-import { Bookmark, ChildPage, Column, Columns, Mention, SyncedBlock } from './planned-blocks.js';
+import {
+  Bookmark,
+  ChildPage,
+  CodeBlockWithLanguage,
+  FileBlock,
+  ImageBlock,
+} from './media-blocks.js';
+import { Mention, SyncedBlock } from './planned-blocks.js';
 
 /**
  * The complete schema of a page, in one place.
@@ -53,7 +60,7 @@ export const NODE_NAMES = [
   'tableRow',
   'tableHeader',
   'tableCell',
-  // Planned. They are kept and shown, but cannot be created yet.
+  // The first schema with these had no way to create them. A `syncedBlock` still has none.
   'bookmark',
   'mention',
   'columns',

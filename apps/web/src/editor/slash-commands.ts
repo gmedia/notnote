@@ -5,6 +5,7 @@ import { parseSlashTrigger } from '../slash-menu.js';
 import type { SlashCommandId, SlashTrigger } from '../slash-menu.js';
 import { kindOf } from './block-kinds.js';
 import { selectedBlock } from './block-tree.js';
+import { insertColumnsCommand } from './columns.js';
 import { chooseFiles, insertFiles } from './file-handling.js';
 import { insertBlocks } from './insert-blocks.js';
 import { turnIntoCommand } from './block-commands.js';
@@ -48,8 +49,15 @@ function insertTable(editor: Editor): void {
   chain.insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
 }
 
-/** Runs a command of the slash menu. An image needs an address first, so `askForImage` is called. */
-export function runSlashCommand(editor: Editor, id: SlashCommandId, askForImage: () => void): void {
+/** Commands that need an answer first, from the user or the server. */
+export type SlashRequest = 'image' | 'bookmark' | 'childPage';
+
+/** Runs a command of the slash menu. Calls `onRequest` for one that needs an answer first. */
+export function runSlashCommand(
+  editor: Editor,
+  id: SlashCommandId,
+  onRequest: (request: SlashRequest) => void,
+): void {
   if (editor.isDestroyed || !editor.isEditable) return;
   deleteTrigger(editor);
   switch (id) {
@@ -59,8 +67,16 @@ export function runSlashCommand(editor: Editor, id: SlashCommandId, askForImage:
     case 'table':
       insertTable(editor);
       return;
+    case 'columns2':
+      insertColumnsCommand(editor, 2);
+      return;
+    case 'columns3':
+      insertColumnsCommand(editor, 3);
+      return;
     case 'image':
-      askForImage();
+    case 'bookmark':
+    case 'childPage':
+      onRequest(id);
       return;
     case 'file':
       chooseFiles((files) => void insertFiles(editor, files));

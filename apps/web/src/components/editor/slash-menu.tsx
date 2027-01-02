@@ -4,14 +4,17 @@ import type { Editor } from '@tiptap/core';
 import { isInTable } from '@tiptap/pm/tables';
 import { SLASH_GROUPS, filterSlashCommands } from '../../slash-menu.js';
 import type { SlashCommand, SlashCommandId } from '../../slash-menu.js';
+import { columnAround } from '../../editor/columns.js';
 import { filesOf } from '../../editor/file-handling.js';
 import { readTrigger, runSlashCommand } from '../../editor/slash-commands.js';
+import type { SlashRequest } from '../../editor/slash-commands.js';
 import { Icon } from './icons.js';
 import { textBox, useFloating } from './use-editor.js';
 
 interface SlashMenuProps {
   readonly editor: Editor;
-  readonly onAskForImage: () => void;
+  readonly canCreatePage: boolean;
+  readonly onRequest: (request: SlashRequest) => void;
 }
 
 interface Trigger {
@@ -30,18 +33,20 @@ const sameTrigger = (a: Trigger | null, b: Trigger | null): boolean =>
 const itemId = (id: SlashCommandId): string => `nn-slash-${id}`;
 
 /** The focus stays in the text, so the keys are taken before the editor gets them. */
-export function SlashMenu({ editor, onAskForImage }: SlashMenuProps): ReactElement | null {
+export function SlashMenu(props: SlashMenuProps): ReactElement | null {
+  const { editor, canCreatePage, onRequest } = props;
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const dismissed = useRef<Trigger | null>(null);
   const commands =
     trigger === null
       ? []
-      : filterSlashCommands(
-          trigger.query,
-          isInTable(editor.state),
-          filesOf(editor)?.canUpload ?? false,
-        );
+      : filterSlashCommands(trigger.query, {
+          inTable: isInTable(editor.state),
+          inColumn: columnAround(editor.state.selection.$from) !== null,
+          canUpload: filesOf(editor)?.canUpload ?? false,
+          canCreatePage,
+        });
   const isOpen = commands.length > 0;
   const active = commands[activeIndex] ?? commands[0];
 
@@ -51,7 +56,7 @@ export function SlashMenu({ editor, onAskForImage }: SlashMenuProps): ReactEleme
   };
   const run = (id: SlashCommandId): void => {
     setTrigger(null);
-    runSlashCommand(editor, id, onAskForImage);
+    runSlashCommand(editor, id, onRequest);
   };
 
   useEffect(() => {

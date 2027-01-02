@@ -1,11 +1,6 @@
 import { Node, mergeAttributes } from '@tiptap/core';
 import type { Attribute } from '@tiptap/core';
 
-/**
- * Blocks that a later version will create. They are in the schema already, so that this version
- * keeps them when it meets them. They say what they are, and no menu offers them.
- */
-
 /** Attributes that are null in old pages, and that keep their value when a block is copied. */
 export function storedAttributes(names: readonly string[]): Record<string, Partial<Attribute>> {
   return Object.fromEntries(
@@ -23,92 +18,27 @@ export function storedAttributes(names: readonly string[]): Record<string, Parti
   );
 }
 
-function firstText(...values: readonly unknown[]): string | null {
-  const text = values.find((value) => typeof value === 'string' && value !== '');
-  return typeof text === 'string' ? text : null;
-}
-
-interface PlannedLeaf {
-  readonly name: string;
-  readonly label: string;
-  readonly attributes: readonly string[];
-  /** The attributes that a reader wants to see, the best one first. */
-  readonly shown: readonly string[];
-}
-
-function plannedLeaf({ name, label, attributes, shown }: PlannedLeaf) {
-  return Node.create({
-    name,
-    group: 'block',
-    atom: true,
-    addAttributes: () => storedAttributes(attributes),
-    parseHTML: () => [{ tag: `div[data-type="${name}"]` }],
-    renderHTML: ({ node, HTMLAttributes }) => {
-      const text = firstText(...shown.map((attribute) => node.attrs[attribute]));
-      const own = { 'data-type': name, class: 'nn-planned' };
-      const content = `${label} (not supported yet)${text === null ? '' : `: ${text}`}`;
-      return ['div', mergeAttributes(HTMLAttributes, own), content];
-    },
-  });
-}
-
-interface PlannedContainer {
-  readonly name: string;
-  readonly group?: string;
-  readonly content: string;
-  /** Shown above the content, which stays readable and editable. */
-  readonly label?: string;
-  readonly attributes?: readonly string[];
-}
-
-function plannedContainer({ name, group, content, label, attributes = [] }: PlannedContainer) {
-  return Node.create({
-    name,
-    ...(group === undefined ? {} : { group }),
-    content,
-    defining: true,
-    isolating: true,
-    addAttributes: () => storedAttributes(attributes),
-    parseHTML: () => [{ tag: `div[data-type="${name}"]` }],
-    renderHTML: ({ HTMLAttributes }) => {
-      const own = {
-        'data-type': name,
-        ...(label === undefined ? {} : { 'data-label': label, class: 'nn-planned' }),
-      };
-      return ['div', mergeAttributes(HTMLAttributes, own), 0];
-    },
-  });
-}
-
-export const Bookmark = plannedLeaf({
-  name: 'bookmark',
-  label: 'Bookmark',
-  attributes: ['url', 'title', 'description'],
-  shown: ['title', 'url'],
-});
-
-export const ChildPage = plannedLeaf({
-  name: 'childPage',
-  label: 'Page',
-  attributes: ['pageId', 'title'],
-  shown: ['title'],
-});
-
-export const Columns = plannedContainer({
-  name: 'columns',
-  group: 'block',
-  content: 'column+',
-  label: 'Columns (shown below each other)',
-});
-
-export const Column = plannedContainer({ name: 'column', content: 'block+' });
-
-export const SyncedBlock = plannedContainer({
+/**
+ * A later version will create this block. It is in the schema already, so that this version keeps it
+ * when it meets it. It says what it is, its content stays readable and editable, and no menu offers
+ * it.
+ */
+export const SyncedBlock = Node.create({
   name: 'syncedBlock',
   group: 'block',
   content: 'block+',
-  label: 'Synced block (not synchronized yet)',
-  attributes: ['sourceId'],
+  defining: true,
+  isolating: true,
+  addAttributes: () => storedAttributes(['sourceId']),
+  parseHTML: () => [{ tag: 'div[data-type="syncedBlock"]' }],
+  renderHTML: ({ HTMLAttributes }) => {
+    const own = {
+      'data-type': 'syncedBlock',
+      'data-label': 'Synced block (not synchronized yet)',
+      class: 'nn-planned',
+    };
+    return ['div', mergeAttributes(HTMLAttributes, own), 0];
+  },
 });
 
 export const Mention = Node.create({
@@ -121,7 +51,12 @@ export const Mention = Node.create({
   renderHTML: ({ node, HTMLAttributes }) => [
     'span',
     mergeAttributes(HTMLAttributes, { 'data-type': 'mention', class: 'nn-mention' }),
-    firstText(node.attrs['label']) ?? 'Mention (not supported yet)',
+    labelOf(node.attrs) ?? 'Mention (not supported yet)',
   ],
-  renderText: ({ node }) => firstText(node.attrs['label']) ?? '',
+  renderText: ({ node }) => labelOf(node.attrs) ?? '',
 });
+
+function labelOf(attrs: Readonly<Record<string, unknown>>): string | null {
+  const label = attrs['label'];
+  return typeof label === 'string' && label !== '' ? label : null;
+}

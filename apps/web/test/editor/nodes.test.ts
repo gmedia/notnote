@@ -188,17 +188,12 @@ describe('image', () => {
 describe('planned blocks', () => {
   it('say what they are, and show their text', () => {
     const { textContent, innerHTML } = openPage(pageOf(FULL_DOCUMENT)).view.dom;
-    for (const text of [
-      'Bookmark (not supported yet): Example',
-      'Page (not supported yet): Child',
-      '@Bob',
-      'left',
-      'right',
-      'synced',
-    ]) {
-      expect(textContent).toContain(text);
-    }
-    expect(innerHTML).toContain('data-label="Columns (shown below each other)"');
+    expect(textContent).toContain('@Bob');
+    expect(textContent).toContain('synced');
+    expect(innerHTML).toContain('data-label="Synced block (not synchronized yet)"');
+    // The others are real blocks now.
+    expect(innerHTML.match(/nn-planned/g)).toHaveLength(1);
+    expect(textContent).not.toContain('not supported yet');
     const nameless = openPage(pageOf(doc(p(other('mention')()))));
     expect(nameless.view.dom.textContent).toContain('Mention (not supported yet)');
   });

@@ -6,6 +6,7 @@ import type * as Y from 'yjs';
 import { CONTENT_FIELD } from '../page-content-sync.js';
 import type { PageFileAccess } from '../page-file-access.js';
 import { BlockKeys } from './block-keys.js';
+import { ChildPageViews } from './child-page.js';
 import { CommentHighlights } from './comment-highlights.js';
 import { FileHandling } from './file-handling.js';
 import { PageMentionViews } from './page-mentions.js';
@@ -52,6 +53,11 @@ function collaboration(doc: Y.Doc): Extensions {
   ];
 }
 
+function pageViews(pages: MentionState | undefined): Extensions {
+  if (pages === undefined) return [];
+  return [PageMentionViews.configure({ state: pages }), ChildPageViews.configure({ pages })];
+}
+
 export interface PageEditorOptions {
   readonly element: HTMLElement;
   readonly doc: Y.Doc;
@@ -59,7 +65,7 @@ export interface PageEditorOptions {
   /** The uploaded files of the page. Without it they are only named. */
   readonly files?: PageFileAccess;
   readonly onExitStart?: () => void;
-  /** Titles, opening and clipboard text of page mentions. */
+  /** Titles, access and opening of the pages that mentions and child page blocks name. */
   readonly mentions?: MentionState;
 }
 
@@ -76,7 +82,7 @@ export function createPageEditor(options: PageEditorOptions): Editor {
       RemoteChanges,
       ...collaboration(doc),
       ...documentExtensions,
-      ...(mentions === undefined ? [] : [PageMentionViews.configure({ state: mentions })]),
+      ...pageViews(mentions),
       TrailingParagraph,
       PlaceholderText,
       FileHandling.configure({ files }),
@@ -107,7 +113,7 @@ export function createPageReader(
     editable: false,
     extensions: [
       ...readableExtensions,
-      ...(mentions === undefined ? [] : [PageMentionViews.configure({ state: mentions })]),
+      ...pageViews(mentions),
       FileHandling.configure({ files }),
       ReadOnlyControls,
     ],

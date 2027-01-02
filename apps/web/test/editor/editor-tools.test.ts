@@ -89,8 +89,8 @@ describe('slash menu', () => {
       [...(menu?.querySelectorAll('[role="group"]') ?? [])].map((group) =>
         group.getAttribute('aria-label'),
       ),
-    ).toEqual(['Text', 'Lists', 'Containers', 'Media']);
-    expect(menu?.querySelectorAll('svg')).toHaveLength(14);
+    ).toEqual(['Text', 'Lists', 'Containers', 'Layout', 'Media']);
+    expect(menu?.querySelectorAll('svg')).toHaveLength(17);
     const { dom } = editor.view;
     expect(highlighted()).toBe('paragraph');
     press(dom, 'ArrowUp');
@@ -135,6 +135,71 @@ describe('slash menu', () => {
       uploadId: null,
     });
     expect(find('image-form')).toBeNull();
+  });
+});
+
+describe('bookmark form', () => {
+  const url = 'https://example.com/a';
+
+  it('asks for an address, refuses a wrong one and inserts the block', () => {
+    const editor = show(p());
+    change(() => editor.commands.insertContent('/bookmark'));
+    press(editor.view.dom, 'Enter');
+    fill('Web address', 'javascript:alert(1)');
+    fill('Title (optional)', 'Example');
+    click('Insert bookmark');
+    expect(find('bookmark-form')?.querySelector('[role="alert"]')?.textContent).toContain(
+      'https://',
+    );
+    expect(outline(editor.state.doc)).toEqual(['paragraph']);
+    fill('Web address', url);
+    click('Insert bookmark');
+    expect(outline(editor.state.doc)).toEqual(['bookmark', 'paragraph']);
+    expect(editor.state.doc.child(0).attrs).toEqual({ url, title: 'Example', description: null });
+    expect(find('bookmark-form')).toBeNull();
+  });
+
+  it('edits a bookmark, and keeps it when the form is cancelled or wrong', () => {
+    const attrs = { url, title: 'Example', description: 'Text' };
+    const editor = show(other('bookmark', attrs)(), p('x'));
+    const edit = (): void =>
+      act(() =>
+        editor.view.dom.querySelector<HTMLElement>('[aria-label^="Edit bookmark"]')?.click(),
+      );
+    edit();
+    fill('Title (optional)', 'Other');
+    click('Cancel');
+    expect(editor.state.doc.child(0).attrs).toEqual(attrs);
+    edit();
+    fill('Web address', 'data:text/html,x');
+    click('Save bookmark');
+    expect(find('bookmark-form')?.querySelector('[role="alert"]')).not.toBeNull();
+    expect(editor.state.doc.child(0).attrs).toEqual(attrs);
+    fill('Web address', 'https://example.org/');
+    fill('Description (optional)', '');
+    click('Save bookmark');
+    expect(editor.state.doc.child(0).attrs).toEqual({
+      url: 'https://example.org/',
+      title: 'Example',
+      description: null,
+    });
+  });
+});
+
+describe('columns toolbar', () => {
+  it('shows in a column only, and is gone in a page that is read-only', () => {
+    const editor = show(other('columns')(other('column')(p('a')), other('column')(p('b'))), p('x'));
+    change(() => editor.commands.setTextSelection(3));
+    click('Add column to the right');
+    expect(editor.state.doc.child(0).childCount).toBe(3);
+    click('Delete column');
+    expect(editor.state.doc.child(0).childCount).toBe(2);
+    change(() => editor.setEditable(false));
+    expect(find('columns-toolbar')).toBeNull();
+    change(() => editor.setEditable(true));
+    expect(find('columns-toolbar')).not.toBeNull();
+    change(() => editor.commands.setTextSelection(editor.state.doc.content.size - 1));
+    expect(find('columns-toolbar')).toBeNull();
   });
 });
 
