@@ -180,6 +180,34 @@ export type { PageContentCopy } from './page-duplicate.js';
 export type { InMemoryPageUpdatesStoreOptions } from './in-memory-page-updates-store.js';
 export { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
 export type { PostgresPageUpdatesStoreOptions } from './postgres-page-updates-store.js';
+export {
+  DEFAULT_PAGE_VERSION_LIMIT,
+  INSERT_PAGE_VERSION_BASE64_MESSAGE,
+  MAX_PAGE_VERSION_BASE64_CHARS,
+  MAX_PAGE_VERSION_LIMIT,
+  MAX_PAGE_VERSION_SNAPSHOT_BYTES,
+  assertPageVersionId,
+  assertPageVersionIds,
+  assertPageVersionLimit,
+  assertPageVersionSnapshotBuffer,
+  decodePageVersionSnapshotBase64,
+  parsePageVersionLimit,
+  type CreatePageVersionResult,
+  type PageVersionAccessAction,
+  type PageVersionAccessChecker,
+  type PageVersionDto,
+  type PageVersionList,
+  type PageVersionSnapshotDto,
+  type PageVersionsStore,
+} from './page-versions.js';
+export {
+  createInMemoryPageVersionsStore,
+  type InMemoryPageVersionsStoreOptions,
+} from './in-memory-page-versions-store.js';
+export {
+  createPostgresPageVersionsStore,
+  type PostgresPageVersionsStoreOptions,
+} from './postgres-page-versions-store.js';
 export { DATABASE_PROPERTY_TYPES, ROW_FILTER_OPS, buildListRowsSql } from './database-rows.js';
 export {
   DUPLICATE_DATABASE_LIMIT_MESSAGE,

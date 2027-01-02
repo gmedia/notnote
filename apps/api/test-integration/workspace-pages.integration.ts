@@ -2075,6 +2075,7 @@ test('page breadcrumbs ACL and ordering over Postgres RLS', { timeout: 120_000 }
       '0007',
       '0008',
       '0009',
+      '0010',
     ]);
 
     srvDone = runServer({
@@ -2384,6 +2385,7 @@ test('workspace detail and rename over Postgres RLS', { timeout: 120_000 }, asyn
       '0007',
       '0008',
       '0009',
+      '0010',
     ]);
 
     srvDone = runServer({
@@ -2541,6 +2543,7 @@ test('workspace members over Postgres RLS', { timeout: 120_000 }, async () => {
       '0007',
       '0008',
       '0009',
+      '0010',
     ]);
 
     srvDone = runServer({
@@ -2876,6 +2879,7 @@ test(
         '0007',
         '0008',
         '0009',
+        '0010',
       ]);
 
       srvDone = runServer({
