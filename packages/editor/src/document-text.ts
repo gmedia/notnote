@@ -81,9 +81,11 @@ const HIDDEN_CONTROLS =
  * order of the page. The row of a table is one line.
  *
  * - A line break, a tab or many spaces in a block become one space, also in code.
- * - An image gives its alternative text, a bookmark its title and description, a file its name and
- *   a child page its title. The address is only there for a bookmark or file without a label,
- *   because the page shows it then. The icon of a callout and the state of a task are not text.
+ * - An image gives its alternative text, a bookmark its title and description, a file its name,
+ *   a child page its title, a video and an audio their caption and a PDF its name. The address is
+ *   only there for a bookmark or file without a label, because the page shows it then. An equation
+ *   gives its formula. The icon of a callout, the state of a task, a table of contents and a
+ *   breadcrumb are not text.
  * - An unknown node leaves the text in it.
  *
  * Throws `invalid_document` for the same values as `documentToBlocks`, but does not look at what
@@ -162,6 +164,13 @@ function ownText({ type, text, attrs }: DocumentNode, inline: boolean): string {
       return textOf(attrs.name) || textOf(attrs.url);
     case 'childPage':
       return textOf(attrs.title);
+    case 'equation':
+      return textOf(attrs.expression);
+    case 'video':
+    case 'audio':
+      return textOf(attrs.caption);
+    case 'pdf':
+      return textOf(attrs.name);
     case 'bookmark':
       return `${textOf(attrs.title) || textOf(attrs.url)} ${textOf(attrs.description)}`;
     default:

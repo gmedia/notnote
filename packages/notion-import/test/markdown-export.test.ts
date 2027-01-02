@@ -1,8 +1,15 @@
+import { blocksToDocument, markdownToDocument } from '@notnote/editor';
 import type { EditorNode } from '@notnote/editor';
 import { NotNoteError } from '@notnote/shared';
-import { describe, expect, it } from 'vitest';
-import { exportReferenceId, planMarkdownExport } from '../src/index.js';
-import type { MarkdownExportFile, MarkdownExportPlan } from '../src/index.js';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { exportReferenceId, importMarkdownExport, planMarkdownExport } from '../src/index.js';
+import type { ImportTarget, MarkdownExportFile, MarkdownExportPlan } from '../src/index.js';
+
+/** Every test reads Markdown with the real function, except for one that replaces it itself. */
+vi.mock('@notnote/editor', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@notnote/editor')>();
+  return { ...actual, markdownToDocument: vi.fn(actual.markdownToDocument) };
+});
 
 /** An invented ID, as Notion puts it at the end of a file name. */
 const hex = (number: number): string => number.toString(16).padStart(32, '0');
@@ -351,8 +358,42 @@ describe('links', () => {
   });
 
   it('reports blocks that the editor cannot show', () => {
-    const { losses } = link('$$', 'x^2', '$$');
-    expect(losses).toMatchObject([{ id: D, part: 'equation', reason: 'no_editor_node' }]);
+    // The editor has a node for everything in Markdown, so the block comes from its real mapping.
+    const read = vi.mocked(markdownToDocument);
+    const original = read.getMockImplementation() ?? markdownToDocument;
+    onTestFinished(() => void read.mockImplementation(original));
+    const url = 'https://example.com/a';
+    read.mockImplementation((markdown) =>
+      markdown.includes('EMBED')
+        ? blocksToDocument([{ type: 'embed', text: [], url }])
+        : original(markdown),
+    );
+    const { content, losses } = link('EMBED');
+    expect(content).toEqual([paragraph(url, url)]);
+    expect(losses).toMatchObject([{ id: D, part: 'embed', reason: 'no_editor_node' }]);
+  });
+
+  it('keeps an equation as its own block up to the target, and reports no loss', async () => {
+    const equation = { type: 'equation', attrs: { expression: 'x^2' } };
+    const { content, losses } = link('$$', 'x^2', '$$');
+    expect(content).toEqual([equation]);
+    expect(losses).toEqual([]);
+
+    const written: unknown[] = [];
+    const unused = () => Promise.reject(new Error('not used'));
+    const target: ImportTarget = {
+      createPage: ({ key }) => Promise.resolve({ id: key }),
+      createDatabase: unused,
+      addProperty: unused,
+      addRow: unused,
+      updateRow: unused,
+      writePageDocument: ({ document }) => Promise.resolve(written.push(document)),
+      urlOf: ({ id }) => `https://example.com/${id}`,
+    };
+    const plan = planMarkdownExport([text(`Page ${A}.md`, '# Page', '', '$$', 'x^2', '$$')]);
+    const result = await importMarkdownExport(plan, target);
+    expect(written).toEqual([{ type: 'doc', content: [equation] }]);
+    expect([result.failures, result.losses]).toEqual([[], []]);
   });
 
   it('does not turn local links in code spans or code blocks into references', () => {

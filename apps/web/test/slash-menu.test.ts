@@ -24,17 +24,23 @@ const EXPECTED_ORDER: ReadonlyArray<{ id: SlashCommandId; label: string }> = [
   { id: 'columns3', label: '3 columns' },
   { id: 'childPage', label: 'Page' },
   { id: 'image', label: 'Image' },
+  { id: 'video', label: 'Video' },
+  { id: 'audio', label: 'Audio' },
+  { id: 'pdf', label: 'PDF' },
   { id: 'file', label: 'File' },
   { id: 'bookmark', label: 'Bookmark' },
   { id: 'table', label: 'Table' },
+  { id: 'equation', label: 'Equation' },
+  { id: 'tableOfContents', label: 'Table of contents' },
+  { id: 'breadcrumb', label: 'Breadcrumb' },
 ];
 
 const labelsOf = (items: ReadonlyArray<{ label: string }>): string[] =>
   items.map((item) => item.label);
 
 describe('SLASH_COMMANDS and filterSlashCommands', () => {
-  it('defines the 19 commands in exact id and label order', () => {
-    expect(SLASH_COMMANDS).toHaveLength(19);
+  it('defines the 25 commands in exact id and label order', () => {
+    expect(SLASH_COMMANDS).toHaveLength(25);
     expect(SLASH_COMMANDS.map((c) => ({ id: c.id, label: c.label }))).toEqual(EXPECTED_ORDER);
     for (const item of SLASH_COMMANDS) {
       expect(item.keywords.length).toBeGreaterThan(0);
@@ -42,7 +48,7 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
     }
   });
 
-  it('returns all 19 commands in order as a fresh array for an empty query', () => {
+  it('returns all 25 commands in order as a fresh array for an empty query', () => {
     const all = filterSlashCommands('');
     expect(all).not.toBe(SLASH_COMMANDS);
     expect(labelsOf(all)).toEqual(EXPECTED_ORDER.map((c) => c.label));
@@ -61,8 +67,9 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
   });
 
   it('offers no table in a table', () => {
-    expect(filterSlashCommands('tab').map(({ id }) => id)).toEqual(['table']);
-    expect(filterSlashCommands('tab', { inTable: true })).toEqual([]);
+    const ids = (inTable: boolean) => filterSlashCommands('tab', { inTable }).map(({ id }) => id);
+    expect(ids(false)).toEqual(['table', 'tableOfContents']);
+    expect(ids(true)).toEqual(['tableOfContents']);
   });
 
   it('offers columns where they have room', () => {
@@ -70,7 +77,7 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
     expect(filterSlashCommands('3col').map(({ id }) => id)).toEqual(['columns3']);
     expect(filterSlashCommands('colu', { inTable: true })).toEqual([]);
     expect(filterSlashCommands('colu', { inColumn: true })).toEqual([]);
-    expect(filterSlashCommands('tab', { inColumn: true }).map(({ id }) => id)).toEqual(['table']);
+    expect(filterSlashCommands('grid', { inColumn: true }).map(({ id }) => id)).toEqual(['table']);
   });
 
   it('offers a page only where one can be created', () => {
@@ -78,10 +85,27 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
     expect(filterSlashCommands('page', { canCreatePage: false })).toEqual([]);
   });
 
+  it('offers a breadcrumb only where the pages are known', () => {
+    expect(filterSlashCommands('bread').map(({ id }) => id)).toEqual(['breadcrumb']);
+    expect(filterSlashCommands('bread', { canCreatePage: false })).toEqual([]);
+  });
+
+  it.each([
+    ['toc', 'tableOfContents'],
+    ['path', 'breadcrumb'],
+    ['math', 'equation'],
+    ['latex', 'equation'],
+    ['mp4', 'video'],
+    ['music', 'audio'],
+    ['pdf', 'pdf'],
+  ])('finds the block for "%s" first', (query, id) => {
+    expect(filterSlashCommands(query)[0]?.id).toBe(id);
+  });
+
   it('offers files only where they can be uploaded', () => {
     expect(filterSlashCommands('upload').map(({ id }) => id)).toEqual(['file']);
     expect(filterSlashCommands('upload', { canUpload: false })).toEqual([]);
-    expect(filterSlashCommands('', { canUpload: false })).toHaveLength(18);
+    expect(filterSlashCommands('', { canUpload: false })).toHaveLength(24);
   });
 
   it('matches headings for hea and code block for cod', () => {
@@ -91,7 +115,8 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
 
   it('matches case-insensitively via lowercase keywords (UL -> Bullet list)', () => {
     const result = filterSlashCommands('UL');
-    expect(labelsOf(result)).toEqual(['Bullet list']);
+    // `formula` has these letters too, but comes later.
+    expect(labelsOf(result)).toEqual(['Bullet list', 'Equation']);
     expect(result[0]?.id).toBe('bulletList');
     expect(result[0]?.keywords).toContain('ul');
     expect(labelsOf(filterSlashCommands('HR'))).toEqual(['Divider']);

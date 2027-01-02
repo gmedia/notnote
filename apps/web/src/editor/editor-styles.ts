@@ -1,4 +1,5 @@
 import { notionColorCss } from '@notnote/ui';
+import { CONTENT_BLOCKS_CSS } from './content-styles.js';
 
 /** The space between two columns. The handle of a block in the right one fits into it. */
 const COLUMN_GAP = '32px';
@@ -115,16 +116,6 @@ export const EDITOR_CSS = `
 .nn-bookmark-place .nn-icon { width: 13px; height: 13px; }
 .nn-bookmark[data-state='link'] .nn-bookmark-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nn-bookmark[data-state='broken'] .nn-bookmark-place { color: var(--nn-danger); }
-.nn-bookmark-actions { position: absolute; top: 7px; right: 7px; display: flex; gap: 2px; padding: 2px; border-radius: 6px; background: var(--nn-background); opacity: 0; }
-.nn-bookmark:is(:hover, :focus-within, .ProseMirror-selectednode) > .nn-bookmark-actions { opacity: 1; }
-.ProseMirror .nn-bookmark-actions > button { min-height: 26px; margin: 0; padding: 2px 8px; border: 0; border-radius: 4px; background: none; color: var(--nn-text-muted); font: inherit; font-size: 13px; cursor: pointer; }
-.ProseMirror .nn-bookmark-actions > button:hover { background: var(--nn-hover); color: var(--nn-text); }
-.ProseMirror[contenteditable='false'] .nn-bookmark-actions { display: none; }
-@media (hover: none) {
-  .nn-bookmark > .nn-bookmark-actions { position: static; padding: 0 6px 6px; opacity: 1; }
-  .ProseMirror .nn-bookmark-actions > button { min-height: 40px; }
-}
-
 .ProseMirror .nn-planned { padding: 8px 12px; border: 1px dashed var(--nn-border); border-radius: 6px; color: var(--nn-text-muted); overflow-wrap: anywhere; }
 .nn-planned[data-label] { color: var(--nn-text); }
 .nn-planned[data-label]::before { content: attr(data-label); display: block; color: var(--nn-text-muted); font-size: 12px; }
@@ -184,5 +175,5 @@ export const EDITOR_CSS = `
 .nn-page-status[data-state='creating'] { animation: nn-late 120ms 400ms both; }
 @keyframes nn-late { from { opacity: 0; } }
 
-@media print { .nn-floating, .nn-block-handle, .nn-history, .nn-bookmark-actions { display: none; } }
-${notionColorCss()}`;
+@media print { .nn-floating, .nn-block-handle, .nn-history { display: none; } }
+${CONTENT_BLOCKS_CSS}${notionColorCss()}`;

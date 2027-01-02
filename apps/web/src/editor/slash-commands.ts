@@ -7,7 +7,8 @@ import { kindOf } from './block-kinds.js';
 import { selectedBlock } from './block-tree.js';
 import { insertColumnsCommand } from './columns.js';
 import { chooseFiles, insertFiles } from './file-handling.js';
-import { insertBlocks } from './insert-blocks.js';
+import { insertBlocks, insertLeaf } from './insert-blocks.js';
+import type { MediaType } from './media.js';
 import { turnIntoCommand } from './block-commands.js';
 
 const INACTIVE: SlashTrigger = { active: false, query: '', triggerLength: 0 };
@@ -50,7 +51,7 @@ function insertTable(editor: Editor): void {
 }
 
 /** Commands that need an answer first, from the user or the server. */
-export type SlashRequest = 'image' | 'bookmark' | 'childPage';
+export type SlashRequest = 'image' | 'bookmark' | 'childPage' | 'equation' | MediaType;
 
 /** Runs a command of the slash menu. Calls `onRequest` for one that needs an answer first. */
 export function runSlashCommand(
@@ -76,7 +77,15 @@ export function runSlashCommand(
     case 'image':
     case 'bookmark':
     case 'childPage':
+    case 'equation':
+    case 'video':
+    case 'audio':
+    case 'pdf':
       onRequest(id);
+      return;
+    case 'tableOfContents':
+    case 'breadcrumb':
+      insertLeaf(editor, editor.state.selection.from, id);
       return;
     case 'file':
       chooseFiles((files) => void insertFiles(editor, files));

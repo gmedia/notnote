@@ -1,9 +1,10 @@
 import type { Editor, MappablePosition } from '@tiptap/core';
 import { Fragment, Slice } from '@tiptap/pm/model';
-import type { Node as ProseMirrorNode, NodeType } from '@tiptap/pm/model';
-import { Selection, TextSelection } from '@tiptap/pm/state';
+import type { Attrs, Node as ProseMirrorNode, NodeType } from '@tiptap/pm/model';
+import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state';
 import type { Transaction } from '@tiptap/pm/state';
 import { hasLead } from './block-tree.js';
+import type { Block } from './block-tree.js';
 
 /**
  * Puts blocks without text at a position, or at the cursor: in place of an empty line, and below a
@@ -95,6 +96,23 @@ export function insertLeafAt(editor: Editor, pos: number, node: ProseMirrorNode)
   }
   moveCursorBelow(tr, placed, node);
   editor.view.dispatch(tr.scrollIntoView());
+  editor.view.focus();
+  return true;
+}
+
+/** Makes a block without text and puts it at a place, like `insertLeafAt`. */
+export function insertLeaf(editor: Editor, pos: number, name: string, attrs?: Attrs): boolean {
+  const type = editor.schema.nodes[name];
+  return type !== undefined && insertLeafAt(editor, pos, type.create(attrs));
+}
+
+/** Changes a block without text that is still the same as when the user began to edit it. */
+export function updateLeaf(editor: Editor, { pos, node }: Block, attrs: Attrs): boolean {
+  if (editor.isDestroyed || !editor.isEditable) return false;
+  if (editor.state.doc.nodeAt(pos) !== node) return false;
+  const { tr } = editor.state;
+  tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...attrs });
+  editor.view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, pos)));
   editor.view.focus();
   return true;
 }

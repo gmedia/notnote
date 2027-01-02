@@ -56,7 +56,17 @@ const shown = (before: readonly JsonNode[], after: readonly JsonNode[]): readonl
 
 type Blocks = readonly JsonNode[];
 
+const equation = (expression: string): JsonNode => withAttrs({ expression }, { type: 'equation' });
+const video = (src: string, caption: string | null): JsonNode =>
+  withAttrs({ src, caption }, { type: 'video' });
+
 const BLOCK_CASES: readonly (readonly [string, Blocks, Blocks, readonly string[]])[] = [
+  [
+    'the formula of an equation and the caption of a video',
+    [{ type: 'tableOfContents' }, equation('x'), video('https://example.com/a', null), p('end')],
+    [{ type: 'tableOfContents' }, equation('y'), video('https://example.com/a', 'A'), p('end')],
+    ['=0 tableOfContents', '~0 equation attributes', '~0 video attributes', '=0 paragraph'],
+  ],
   ['an added block', [p('a')], [p('a'), p('b')], ['=0 paragraph', '+0 paragraph']],
   ['a removed block', [p('a'), p('b')], [p('b')], ['-0 paragraph', '=0 paragraph']],
   [

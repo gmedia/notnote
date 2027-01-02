@@ -21,7 +21,22 @@ describe('document schema', () => {
     const schema = documentSchema();
     expect(Object.keys(schema.nodes).sort()).toEqual([...NODE_NAMES].sort());
     expect(Object.keys(schema.marks).sort()).toEqual([...MARK_NAMES].sort());
-    expect(SCHEMA_VERSION).toBe(3);
+    expect(SCHEMA_VERSION).toBe(4);
+  });
+
+  it.each([
+    ['tableOfContents', []],
+    ['breadcrumb', []],
+    ['equation', ['expression']],
+    ['video', ['src', 'caption']],
+    ['audio', ['src', 'caption']],
+    ['pdf', ['src', 'name']],
+  ])('has the block %s without content, and with null where nothing is stored', (name, attrs) => {
+    const type = documentSchema().nodes[name];
+    expect(type?.isBlock).toBe(true);
+    expect(type?.isAtom).toBe(true);
+    expect(type?.isLeaf).toBe(true);
+    expect(type?.create().attrs).toEqual(Object.fromEntries(attrs.map((attr) => [attr, null])));
   });
 
   it('keeps every node of the first version with the same content and attributes', () => {

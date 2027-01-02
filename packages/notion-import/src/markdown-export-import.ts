@@ -858,6 +858,8 @@ function toBlock(node: EditorNode, context: LinkContext): ImportEditorNode {
           title: nullableAttr(node.attrs, 'title'),
         },
       };
+    case 'equation':
+      return { type: 'equation', attrs: { expression: nullableAttr(node.attrs, 'expression') } };
     case 'horizontalRule':
       return { type: 'horizontalRule' };
     default:

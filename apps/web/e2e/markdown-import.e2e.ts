@@ -181,7 +181,7 @@ test('imports three Markdown files inside the open page, reports losses, and sur
     },
     {
       name: 'loss.md',
-      text: '# Losses\n\n$$x^2$$\n\n[bad](javascript:alert(1))\n',
+      text: '# Losses\n\n$$x^2$$\n\n**`code`**\n\n[bad](javascript:alert(1))\n',
     },
   ]);
   await waitFinished(page);
@@ -192,7 +192,8 @@ test('imports three Markdown files inside the open page, reports losses, and sur
   await expect(results.nth(0)).toContainText('Created page "Project plan"');
   await expect(results.nth(1)).toContainText('Created page "notes"');
   await expect(results.nth(2)).toContainText('Created page "Losses"');
-  await expect(results.nth(2)).toContainText('equation (1)');
+  await expect(results.nth(2)).toContainText('bold (1)');
+  await expect(results.nth(2)).not.toContainText('equation');
   await expect(results.nth(2)).toContainText('link (1)');
   await expect(page.locator(`#treeitem-${parentId}`)).toHaveAttribute('aria-selected', 'true');
 

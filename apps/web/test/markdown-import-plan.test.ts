@@ -108,14 +108,27 @@ describe('planMarkdownImport titles and content', () => {
 
   it('lists what the editor cannot keep', () => {
     const plan = planMarkdownImport([
-      file('loss.md', '# Losses\n\n$$x^2$$\n\n[bad](javascript:alert(1))\n'),
+      file('loss.md', '# Losses\n\nA **`b`** c\n\n[bad](javascript:alert(1))\n'),
     ]);
     const planned = ready(plan.files[0]);
     expect(planned.title).toBe('Losses');
     expect(planned.unsupported).toEqual([
-      { kind: 'equation', count: 1 },
+      { kind: 'bold', count: 1 },
       { kind: 'link', count: 1 },
     ]);
+  });
+
+  it('reads an equation as its own block, and loses nothing', () => {
+    const plan = planMarkdownImport([
+      file('math.md', '# Math\n\n$$x^2$$\n\n$$\n\\frac{a}{b}\n+ c\n$$\n\nEnd\n'),
+    ]);
+    const planned = ready(plan.files[0]);
+    expect(planned.document.content.map(({ type, attrs }) => ({ type, attrs }))).toEqual([
+      { type: 'equation', attrs: { expression: 'x^2' } },
+      { type: 'equation', attrs: { expression: '\\frac{a}{b}\n+ c' } },
+      { type: 'paragraph', attrs: undefined },
+    ]);
+    expect(planned.unsupported).toEqual([]);
   });
 
   it('reports a dropped unsafe link even when its label is the same address', () => {

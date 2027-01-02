@@ -104,5 +104,11 @@ export const FULL_DOCUMENT = doc(
   other('columns')(other('column')(p('left')), other('column')(p('right'))),
   other('syncedBlock', { sourceId: 'x' })(p('synced')),
   other('childPage', { pageId: 'y', title: 'Child' })(),
+  other('tableOfContents')(),
+  other('breadcrumb')(),
+  other('equation', { expression: 'E = mc^2' })(),
+  other('video', { src: 'https://example.com/a.mp4', caption: 'Tour' })(),
+  other('audio', { src: 'https://example.com/a.mp3', caption: 'Talk' })(),
+  other('pdf', { src: 'https://example.com/b.pdf', name: 'b.pdf' })(),
   p('end'),
 );

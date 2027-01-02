@@ -27,7 +27,21 @@ const UnknownInline = Node.create({
   renderHTML: ({ node }) => ['span', { class: 'nn-mention' }, `[${String(node.attrs['name'])}]`],
 });
 
-export const readableExtensions: Extensions = [...documentExtensions, UnknownBlock, UnknownInline];
+/**
+ * A reader shows these as their text or as a link. This version may not know everything in the page,
+ * so nothing in it may load by itself or open a viewer.
+ */
+const TEXT_ONLY: ReadonlySet<string> = new Set(['equation', 'video', 'audio', 'pdf']);
+
+export const readableExtensions: Extensions = [
+  ...documentExtensions.map((extension) =>
+    extension instanceof Node && TEXT_ONLY.has(extension.name)
+      ? extension.extend({ addNodeView: () => null })
+      : extension,
+  ),
+  UnknownBlock,
+  UnknownInline,
+];
 
 function readText(text: Y.XmlText, schema: Schema): JSONContent[] {
   const parts: readonly { insert?: unknown; attributes?: Record<string, unknown> }[] =

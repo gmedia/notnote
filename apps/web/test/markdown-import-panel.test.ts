@@ -187,7 +187,7 @@ describe('MarkdownImportPanel', () => {
     act(() => {
       setFiles(input, [
         new File(['# Good\n\nHello **world**'], 'good.md', { type: 'text/markdown' }),
-        new File(['# Loss\n\n$$x$$'], 'loss.md', { type: 'text/markdown' }),
+        new File(['# Loss\n\n**`x`**'], 'loss.md', { type: 'text/markdown' }),
       ]);
     });
     await flushUntil(
@@ -198,7 +198,7 @@ describe('MarkdownImportPanel', () => {
     expect(results).toHaveLength(2);
     expect(results[0]?.getAttribute('data-status')).toBe('created');
     expect(results[0]?.textContent).toContain('Created page "Good"');
-    expect(results[1]?.textContent).toContain('equation (1)');
+    expect(results[1]?.textContent).toContain('bold (1)');
     expect(imported).toBe(1);
     expect(
       fake.calls.filter((call) => call.path.endsWith('/pages')).map((call) => call.title),

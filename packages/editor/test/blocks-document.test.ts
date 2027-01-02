@@ -75,6 +75,8 @@ const p = (...content: (string | EditorNode)[]): EditorNode =>
 const linkTo = (href: string) => ({ type: 'link', attrs: { href } });
 const colored = (color: string) => ({ type: 'color', attrs: { color } });
 const lineBreak = node('hardBreak');
+const equation = (expression: string | null): EditorNode =>
+  withAttrs(node('equation'), { expression });
 
 interface Case {
   readonly name: string;
@@ -236,30 +238,81 @@ const CASES: readonly Case[] = [
     ],
   },
 
-  textOnly({ type: 'equation', expression: 'x^2' }, span('x^2')),
+  native('equation', { type: 'equation', expression: 'x^2' }, equation('x^2')),
+  native('equation without a formula', { type: 'equation', expression: '' }, equation(null)),
   {
     name: 'equation with a text',
     blocks: [leaf('equation', 'a', { expression: 'x^2' })],
-    nodes: [p('x^2', lineBreak, 'a')],
-    unsupported: [['equation', 1]],
-    back: [paragraph('x^2\na')],
+    nodes: [equation('x^2'), p('a')],
+    back: [{ type: 'equation', expression: 'x^2' }, paragraph('a')],
   },
-  textOnly(leaf('equation', 'x^2', { expression: 'x^2' }), span('x^2')),
-  textOnly(leaf('video', 'a', { url: ADDRESS }), linked),
-  textOnly(leaf('audio', '', { url: ADDRESS }), span(ADDRESS, {}, ADDRESS)),
+  ...[leaf('equation', 'x^2', { expression: 'x^2' }), leaf('equation', 'x^2')].map((block) => ({
+    ...native('equation with its formula as text', block, equation('x^2')),
+    back: [{ type: 'equation', expression: 'x^2' } as const],
+  })),
+  {
+    name: 'equation with its formula as text and a format',
+    blocks: [leaf('equation', [span('x^2', { bold: true })], { expression: 'x^2' })],
+    nodes: [equation('x^2')],
+    unsupported: [['bold', 1]],
+    back: [{ type: 'equation', expression: 'x^2' }],
+  },
+  {
+    name: 'equation without a formula and a formatted text',
+    blocks: [leaf('equation', [span('a', { bold: true })])],
+    nodes: [equation('a')],
+    unsupported: [['bold', 1]],
+    back: [{ type: 'equation', expression: 'a' }],
+  },
+  native(
+    'video',
+    leaf('video', 'a', { url: ADDRESS }),
+    withAttrs(node('video'), { src: ADDRESS, caption: 'a' }),
+  ),
+  native(
+    'audio',
+    leaf('audio', '', { url: ADDRESS }),
+    withAttrs(node('audio'), { src: ADDRESS, caption: null }),
+  ),
+  native(
+    'pdf',
+    leaf('pdf', 'a.pdf', { url: ADDRESS }),
+    withAttrs(node('pdf'), { src: ADDRESS, name: 'a.pdf' }),
+  ),
+  // The address stays as it is: the page shows it as text, and somebody can correct it.
+  native(
+    'video with an address that is not safe',
+    leaf('video', '', { url: 'javascript:b' }),
+    withAttrs(node('video'), { src: 'javascript:b', caption: null }),
+  ),
+  textOnly(leaf('video', 'a', { url: ' ' }), span('a')),
+  textOnly(leaf('audio', 'a'), span('a')),
+  textOnly({ type: 'pdf' }),
+  native('table_of_contents', { type: 'table_of_contents' }, node('tableOfContents')),
+  native('breadcrumb', { type: 'breadcrumb' }, node('breadcrumb')),
+  {
+    name: 'table_of_contents and breadcrumb with a text and children',
+    blocks: [parent('table_of_contents', 'a', [paragraph('b')]), leaf('breadcrumb', 'c')],
+    nodes: [p('a'), node('tableOfContents'), p('b'), p('c'), node('breadcrumb')],
+    back: [
+      ...[paragraph('a'), { type: 'table_of_contents' } as const, paragraph('b')],
+      ...[paragraph('c'), { type: 'breadcrumb' } as const],
+    ],
+  },
+  textOnly(leaf('embed', 'a', { url: ADDRESS }), linked),
   textOnly(
-    leaf('pdf', [linked], { url: '/b' }),
+    leaf('link_preview', [linked], { url: '/b' }),
     linked,
     span(' ('),
     span('/b', {}, '/b'),
     span(')'),
   ),
+  textOnly(leaf('embed', '', { url: ADDRESS }), span(ADDRESS, {}, ADDRESS)),
   textOnly(leaf('embed', 'a', { url: 'javascript:b' }), span('a (javascript:b)')),
   textOnly(leaf('link_preview', 'a', { url: '' }), span('a')),
   ...(['child_database', 'template', 'link_to_page', 'unsupported'] as const).map((type) =>
     textOnly(leaf(type, 'a'), span('a')),
   ),
-  ...(['table_of_contents', 'breadcrumb'] as const).map((type) => textOnly({ type })),
   ...(['tabs', 'tab', 'meeting_notes'] as const).map((type): Case => ({
     name: type,
     blocks: [parent(type, 'a', [paragraph('b')])],
@@ -341,7 +394,7 @@ const EXCEPTIONS: readonly Case[] = [
         parent('column', 'f', [paragraph('g')]),
       ]),
       group('columns'),
-      group('synced_block', { type: 'breadcrumb' }),
+      group('synced_block', { type: 'link_to_page' }),
     ],
     nodes: [
       node('columns', node('column', p('a')), node('column', p())),
@@ -354,7 +407,7 @@ const EXCEPTIONS: readonly Case[] = [
       node('columns', node('column', p())),
       node('syncedBlock', p()),
     ],
-    unsupported: [['breadcrumb', 1]],
+    unsupported: [['link_to_page', 1]],
     back: [
       group('columns', group('column', paragraph('a')), group('column', paragraph(''))),
       ...[paragraph('b'), paragraph('c')],
@@ -402,7 +455,8 @@ const EXCEPTIONS: readonly Case[] = [
 
 const BLOCK =
   'paragraph heading codeBlock horizontalRule blockquote bulletList orderedList taskList toggle ' +
-  'callout table columns syncedBlock image file bookmark childPage';
+  'callout table columns syncedBlock image file bookmark childPage video audio pdf equation ' +
+  'tableOfContents breadcrumb';
 
 /** The allowed children of each node. Only a node with `*` may be empty. */
 const CONTENT: ReadonlyMap<string, string> = new Map([
@@ -418,6 +472,9 @@ const CONTENT: ReadonlyMap<string, string> = new Map([
   ['columns', 'column'],
   ['codeBlock', '* text'],
   ...['text', 'hardBreak', 'horizontalRule', 'image', 'file', 'bookmark', 'childPage'].map(
+    (type) => [type, '*'] as const,
+  ),
+  ...['video', 'audio', 'pdf', 'equation', 'tableOfContents', 'breadcrumb'].map(
     (type) => [type, '*'] as const,
   ),
 ]);
@@ -437,6 +494,10 @@ const ATTRIBUTES: ReadonlyMap<
   ['file', { url: isLabel, name: isLabel }],
   ['bookmark', { url: isLabel, title: isLabel, description: isLabel }],
   ['childPage', { pageId: isLabel, title: isLabel }],
+  ['video', { src: isLabel, caption: isLabel }],
+  ['audio', { src: isLabel, caption: isLabel }],
+  ['pdf', { src: isLabel, name: isLabel }],
+  ['equation', { expression: isLabel }],
   ['link', { href: (value: unknown) => typeof value === 'string' && value !== '' }],
   ['color', { color: isInlineColor }],
 ]);
@@ -549,7 +610,8 @@ function randomOf(seed: number): (limit: number) => number {
 
 const NATIVE_TYPES = [
   ...['paragraph', 'heading1', 'heading2', 'heading3', 'heading4', 'code', 'divider'],
-  ...['image', 'file', 'bookmark', 'child_page', 'bulleted_list_item', 'numbered_list_item'],
+  ...['image', 'file', 'bookmark', 'child_page', 'video', 'audio', 'pdf', 'equation'],
+  ...['table_of_contents', 'breadcrumb', 'bulleted_list_item', 'numbered_list_item'],
   ...['task', 'toggle', 'quote', 'callout', 'table', 'columns', 'synced_block'],
 ] as readonly BlockType[];
 
@@ -604,12 +666,20 @@ class Generator {
 
   /** Only blocks that `documentToBlocks` can return. */
   private block(depth: number): MarkdownBlock {
-    const type = this.pick(depth > 0 ? NATIVE_TYPES : NATIVE_TYPES.slice(0, 11));
+    const type = this.pick(depth > 0 ? NATIVE_TYPES : NATIVE_TYPES.slice(0, 17));
     this.types.add(type);
     const url = this.pick(['', ADDRESS, 'not safe:']);
     switch (type) {
       case 'divider':
+      case 'table_of_contents':
+      case 'breadcrumb':
         return { type };
+      case 'equation':
+        return { type, expression: this.pick(['', 'x^2', '\\frac{a}{b}\n& <c>']) };
+      case 'video':
+      case 'audio':
+      case 'pdf':
+        return leaf(type, this.caption(), { url: this.pick([ADDRESS, 'not safe:']) });
       case 'code':
         return leaf(type, this.caption(), this.pick([{}, { language: 'c++' }]));
       case 'image':
@@ -740,12 +810,9 @@ describe('markdownToDocument', () => {
         node('tableRow', node('tableHeader', p('A')), node('tableHeader', p('B'))),
         node('tableRow', node('tableCell', p('1')), node('tableCell', p('2'))),
       ),
-      p('x^2'),
+      equation('x^2'),
     ]);
-    expect([...unsupported]).toEqual([
-      ['code', 1],
-      ['equation', 1],
-    ]);
+    expect([...unsupported]).toEqual([['code', 1]]);
   });
 
   it('reads an empty file as an empty paragraph', () => {
@@ -757,7 +824,9 @@ describe('the schema of the web app', () => {
   const read = (name: string): string =>
     readFileSync(new URL(`../../../apps/web/src/editor/${name}`, import.meta.url), 'utf8');
   const schema = read('schema.ts');
-  const definitions = ['planned-blocks', 'container-blocks', 'media-blocks', 'color-mark']
+  const definitions = [
+    ...['planned-blocks', 'container-blocks', 'media-blocks', 'content-blocks', 'color-mark'],
+  ]
     .map((name) => read(`${name}.ts`))
     .join('\nexport const ');
   /** Attributes from the packages of TipTap, and what adds them to the schema. */
@@ -853,10 +922,12 @@ describe('the schema of the web app', () => {
   });
 
   it('does not have other names', () => {
-    expect(isListed('NODE_NAMES', 'video')).toBe(false);
+    expect(isListed('NODE_NAMES', 'widget')).toBe(false);
     expect(isListed('MARK_NAMES', 'highlight')).toBe(false);
     expect(hasAttribute('image', 'width')).toBe(false);
     expect(hasAttribute('bookmark', 'name')).toBe(false);
+    expect(hasAttribute('video', 'name')).toBe(false);
+    expect(hasAttribute('tableOfContents', 'src')).toBe(false);
     expect(hasAttribute('heading', 'color')).toBe(false);
   });
 });

@@ -218,6 +218,12 @@ const ALL_BLOCKS: readonly JsonNode[] = [
     content: [{ type: 'column', content: [{ type: 'paragraph', content: ['left'] }] }],
   },
   { type: 'childPage', attrs: { pageId: 'x', title: 'Child' } },
+  { type: 'tableOfContents' },
+  { type: 'breadcrumb' },
+  { type: 'equation', attrs: { expression: 'x^2' } },
+  { type: 'video', attrs: { src: 'https://media.example/a.mp4', caption: 'Tour' } },
+  { type: 'audio', attrs: { src: 'https://media.example/a.mp3' } },
+  { type: 'pdf', attrs: { src: 'https://media.example/a.pdf', name: 'Report' } },
   {
     type: 'syncedBlock',
     attrs: { sourceId: 'x' },
@@ -229,6 +235,7 @@ test('a page with every block stays the same, except for what is edited', async 
   page,
   request,
 }) => {
+  await page.route('https://media.example/**', (route) => route.abort());
   await storeDoc(request, seed, docOf(...ALL_BLOCKS));
   const before = Y.encodeStateAsUpdate(await storedDoc(request, seed));
   const editor = await openEditor(page, seed);
@@ -243,6 +250,9 @@ test('a page with every block stays the same, except for what is edited', async 
   );
   await expect(editor.locator('[data-type="syncedBlock"]')).toHaveText('synced');
   await expect(editor).not.toContainText('not supported yet');
+  await expect(editor.locator('.nn-toc button')).toHaveText(['Title']);
+  await expect(editor.locator('.nn-equation .katex')).toBeVisible();
+  await expect(editor.locator('.nn-media')).toHaveCount(3);
   await editor.locator('h1').click();
   await page.keyboard.press('ArrowRight');
   await openEditor(page, seed);
@@ -260,6 +270,7 @@ test('a page with every block stays the same, except for what is edited', async 
 });
 
 test('every control stops when the user may only read the page', async ({ page, request }) => {
+  await page.route('https://media.example/**', (route) => route.abort());
   await storeDoc(request, seed, docOf(...ALL_BLOCKS));
   const member = await addMember(request, seed);
   await member.setLevel('edit');
@@ -281,7 +292,9 @@ test('every control stops when the user may only read the page', async ({ page, 
   await expect(editor.getByLabel('Code language')).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Change icon 🔥', exact: true })).toBeDisabled();
   await expect(editor.getByRole('link', { name: 'Example' })).toBeVisible();
-  await expect(editor.locator('.nn-bookmark-actions')).toBeHidden();
+  for (const block of ['.nn-bookmark', '.nn-equation', '.nn-media[data-type="pdf"]']) {
+    await expect(editor.locator(`${block} .nn-block-actions`)).toBeHidden();
+  }
   await expectPageOptionDisabled(page, 'Undo');
   // Reading needs this one.
   await page.getByRole('button', { name: 'Expand toggle', exact: true }).click();
