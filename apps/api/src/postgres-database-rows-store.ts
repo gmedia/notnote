@@ -1,4 +1,4 @@
-import { livePageSql, withWorkspaceTransaction } from '@notnote/db-engine';
+import { databaseGrantLevelSql, livePageSql, withWorkspaceTransaction } from '@notnote/db-engine';
 import type { AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool, PoolClient } from 'pg';
@@ -92,6 +92,7 @@ import type {
   CsvImportOptions,
   CreatedDatabaseDto,
   DatabaseGrantDto,
+  DatabaseGroupGrantDto,
   DatabasePropertyDto,
   DatabasePropertyType,
   DatabaseRowDto,
@@ -117,6 +118,8 @@ import {
   CHAIN_GRANTS_CTE_SQL,
   CHILD_PAGE_SQL,
   DELETE_PAGE_SQL,
+  GROUP_EXISTS_SQL,
+  GROUP_MEMBER_SQL,
   LOCK_WORKSPACE_SQL,
   MEMBERSHIP_SQL,
   chainGrantsInTx,
@@ -130,8 +133,7 @@ import type { ChainGrantRow } from './postgres-store.js';
 // It also turns JIT and sequential scans off until the end of the transaction. The planner expects far
 // too many hidden pages in the row queries that follow: compiling them would take longer than running
 // them, and if most pages share one parent, it would read all pages again for every hidden page.
-export const DATA_SOURCE_ID_SQL =
-  "SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = data_sources.database_id AND g.user_id = $3) AS access_level, set_config('jit', 'off', true) AS jit, set_config('enable_seqscan', 'off', true) AS seqscan FROM data_sources WHERE workspace_id = $1 AND id = $2";
+export const DATA_SOURCE_ID_SQL = `SELECT id, ${databaseGrantLevelSql('$1', 'data_sources.database_id', '$3')} AS access_level, set_config('jit', 'off', true) AS jit, set_config('enable_seqscan', 'off', true) AS seqscan FROM data_sources WHERE workspace_id = $1 AND id = $2`;
 export const DATA_SOURCE_PROPERTIES_SQL =
   'SELECT name, type FROM properties WHERE workspace_id = $1 AND data_source_id = $2';
 export const EXPORT_DATABASE_TITLE_SQL =
@@ -173,21 +175,17 @@ export const UPDATE_ROW_VALUES_SQL =
   'UPDATE rows SET values = $4::jsonb, updated_at = now() WHERE workspace_id = $1 AND data_source_id = $2 AND id = $3 RETURNING id, page_id, values';
 export const SYNC_ROW_PAGE_TITLE_SQL =
   "UPDATE pages SET title = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2 AND kind = 'database_row'";
-export const LIST_DATABASES_SQL =
-  'SELECT id, title, parent_page_id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $2) AS access_level FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
+export const LIST_DATABASES_SQL = `SELECT id, title, parent_page_id, ${databaseGrantLevelSql('$1', 'databases.id', '$2')} AS access_level FROM databases WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC`;
 export const LIST_DATA_SOURCES_SQL =
   'SELECT id, database_id FROM data_sources WHERE workspace_id = $1 ORDER BY created_at ASC, id ASC';
 export const LIST_PROPERTIES_SQL =
   'SELECT data_source_id, name, type, position FROM properties WHERE workspace_id = $1 ORDER BY position ASC';
 export const LIST_DATA_SOURCE_PROPERTIES_SQL =
   'SELECT name, type, position FROM properties WHERE workspace_id = $1 AND data_source_id = $2 ORDER BY position ASC, id ASC';
-export const SELECT_DATABASE_SQL =
-  'SELECT id, title, parent_page_id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2';
-export const SELECT_DATABASE_FOR_UPDATE_SQL =
-  'SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
+export const SELECT_DATABASE_SQL = `SELECT id, title, parent_page_id, ${databaseGrantLevelSql('$1', 'databases.id', '$3')} AS access_level FROM databases WHERE workspace_id = $1 AND id = $2`;
+export const SELECT_DATABASE_FOR_UPDATE_SQL = `SELECT id, ${databaseGrantLevelSql('$1', 'databases.id', '$3')} AS access_level FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE`;
 export const SELECT_DATABASE_PARENT_SQL = `SELECT kind FROM pages WHERE workspace_id = $1 AND id = $2 AND ${livePageSql('pages')}`;
-export const SELECT_DATABASE_DUPLICATE_SOURCE_SQL =
-  'SELECT id, title, parent_page_id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
+export const SELECT_DATABASE_DUPLICATE_SOURCE_SQL = `SELECT id, title, parent_page_id, ${databaseGrantLevelSql('$1', 'databases.id', '$3')} AS access_level FROM databases WHERE workspace_id = $1 AND id = $2 FOR UPDATE`;
 export const COUNT_DATA_SOURCE_ROWS_SQL =
   'SELECT count(*)::int AS count FROM rows WHERE workspace_id = $1 AND data_source_id = $2';
 export const DATA_SOURCE_PROPERTY_IDS_SQL =
@@ -265,8 +263,7 @@ export const SHARE_DATA_SOURCE_SQL =
   'SELECT id FROM data_sources WHERE workspace_id = $1 AND id = $2 FOR KEY SHARE';
 export const LOCK_DATA_SOURCE_SQL =
   'SELECT id FROM data_sources WHERE workspace_id = $1 AND id = $2 FOR UPDATE';
-export const SELECT_DATABASE_ID_SQL =
-  'SELECT id, (SELECT g.level FROM grants g WHERE g.workspace_id = $1 AND g.database_id = databases.id AND g.user_id = $3) AS access_level FROM databases WHERE workspace_id = $1 AND id = $2';
+export const SELECT_DATABASE_ID_SQL = `SELECT id, ${databaseGrantLevelSql('$1', 'databases.id', '$3')} AS access_level FROM databases WHERE workspace_id = $1 AND id = $2`;
 export const DATABASE_TARGET_MEMBERSHIP_SQL =
   'SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2';
 export const UPSERT_DATABASE_GRANT_SQL =
@@ -275,6 +272,12 @@ export const LIST_DATABASE_GRANTS_SQL =
   'SELECT database_id, user_id, level FROM grants WHERE workspace_id = $1 AND database_id = $2 AND user_id IS NOT NULL ORDER BY user_id ASC';
 export const DELETE_DATABASE_GRANT_SQL =
   'DELETE FROM grants WHERE workspace_id = $1 AND database_id = $2 AND user_id = $3';
+export const UPSERT_DATABASE_GROUP_GRANT_SQL =
+  'INSERT INTO grants (workspace_id, database_id, group_id, level) VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, database_id, group_id) WHERE database_id IS NOT NULL AND group_id IS NOT NULL DO UPDATE SET level = EXCLUDED.level, updated_at = now() RETURNING database_id, group_id, level';
+export const LIST_DATABASE_GROUP_GRANTS_SQL =
+  'SELECT database_id, group_id, level FROM grants WHERE workspace_id = $1 AND database_id = $2 AND group_id IS NOT NULL ORDER BY group_id ASC';
+export const DELETE_DATABASE_GROUP_GRANT_SQL =
+  'DELETE FROM grants WHERE workspace_id = $1 AND database_id = $2 AND group_id = $3';
 
 export type PostgresDatabaseRowsStoreOptions = {
   readonly pool: Pool;
@@ -290,6 +293,7 @@ type DbRow = {
   kind?: unknown;
   parent_page_id?: unknown;
   database_id?: unknown;
+  group_id?: unknown;
   data_source_id?: unknown;
   title?: unknown;
   position?: unknown;
@@ -383,6 +387,21 @@ function toDatabaseGrantDto(row: DbRow | undefined): DatabaseGrantDto {
   return {
     databaseId: row.database_id.toLowerCase(),
     userId: row.user_id.toLowerCase(),
+    level: parseDatabaseGrantLevel(row.level),
+  };
+}
+
+function toDatabaseGroupGrantDto(row: DbRow | undefined): DatabaseGroupGrantDto {
+  if (
+    row === undefined ||
+    typeof row.database_id !== 'string' ||
+    typeof row.group_id !== 'string'
+  ) {
+    throw new Error('Unexpected database group grant row');
+  }
+  return {
+    databaseId: row.database_id.toLowerCase(),
+    groupId: row.group_id.toLowerCase(),
     level: parseDatabaseGrantLevel(row.level),
   };
 }
@@ -1865,8 +1884,70 @@ export function createPostgresDatabaseRowsStore(
         // Grant changes run one at a time, so a revoked caller cannot write their grant back.
         await client.query(LOCK_WORKSPACE_SQL, [ws]);
         await findDatabase(client, SELECT_DATABASE_ID_SQL, [ws, db, callerId], 'manage');
-        // A member without a grant has `manage`, so removing their own grant locks nobody out.
         await client.query(DELETE_DATABASE_GRANT_SQL, [ws, db, target]);
+        if (target !== callerId) return;
+        const left = await client.query<DbRow>(SELECT_DATABASE_ID_SQL, [ws, db, callerId]);
+        requireManagerKept(databaseAccessLevel(left.rows[0]?.access_level));
+      });
+    },
+
+    async putDatabaseGroupGrant(userId, wsId, databaseId, groupId, level) {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const db = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      const group = requireUuid(groupId, 'invalid_body', 'Group ID');
+      if (!isDatabaseGrantLevel(level))
+        throw new NotNoteError('invalid_body', 'level must be none, read, comment, edit, manage');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, callerId);
+        // Grant changes run one at a time, so a revoked caller cannot write their grant back.
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        await findDatabase(client, SELECT_DATABASE_ID_SQL, [ws, db, callerId], 'manage');
+        const exists = await client.query(GROUP_EXISTS_SQL, [ws, group]);
+        if (exists.rows.length === 0) throw new NotNoteError('group_not_found', 'Group not found');
+        const callerInGroup = await client.query(GROUP_MEMBER_SQL, [ws, group, callerId]);
+        if (callerInGroup.rows.length > 0) requireManagerKept(level);
+        const upserted = await client.query<DbRow>(UPSERT_DATABASE_GROUP_GRANT_SQL, [
+          ws,
+          db,
+          group,
+          level,
+        ]);
+        const row = upserted.rows[0];
+        if (row === undefined) throw new Error('Grant upsert returned no row');
+        return toDatabaseGroupGrantDto(row);
+      });
+    },
+
+    async listDatabaseGroupGrants(userId, wsId, databaseId) {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const db = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      return withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, callerId);
+        await findDatabase(client, SELECT_DATABASE_ID_SQL, [ws, db, callerId], 'manage');
+        const listed = await client.query<DbRow>(LIST_DATABASE_GROUP_GRANTS_SQL, [ws, db]);
+        return listed.rows.map((row) => toDatabaseGroupGrantDto(row));
+      });
+    },
+
+    async deleteDatabaseGroupGrant(userId, wsId, databaseId, groupId) {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const ws = requireUuid(wsId, 'invalid_workspace_id', 'Workspace ID');
+      const db = requireUuid(databaseId, 'invalid_body', 'Database ID');
+      const group = requireUuid(groupId, 'invalid_body', 'Group ID');
+      await withWorkspaceTransaction(pool, ws, async (client) => {
+        await member(client, ws, callerId);
+        // Grant changes run one at a time, so a revoked caller cannot write their grant back.
+        await client.query(LOCK_WORKSPACE_SQL, [ws]);
+        await findDatabase(client, SELECT_DATABASE_ID_SQL, [ws, db, callerId], 'manage');
+        const exists = await client.query(GROUP_EXISTS_SQL, [ws, group]);
+        if (exists.rows.length === 0) throw new NotNoteError('group_not_found', 'Group not found');
+        const callerInGroup = await client.query(GROUP_MEMBER_SQL, [ws, group, callerId]);
+        await client.query(DELETE_DATABASE_GROUP_GRANT_SQL, [ws, db, group]);
+        if (callerInGroup.rows.length === 0) return;
+        const left = await client.query<DbRow>(SELECT_DATABASE_ID_SQL, [ws, db, callerId]);
+        requireManagerKept(databaseAccessLevel(left.rows[0]?.access_level));
       });
     },
   };

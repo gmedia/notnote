@@ -480,7 +480,7 @@ describe('page grants', () => {
     ]);
     const listGrantsRes = await api(ctx, U_M, 'GET', `/v1/workspaces/${W_A}/pages/${pid}/grants`);
     expect(listGrantsRes.status).toBe(200);
-    expect(listGrantsRes.json()).toEqual({ grants: [] });
+    expect(listGrantsRes.json()).toEqual({ grants: [], groupGrants: [] });
     const extraSuffix = await api(
       ctx,
       U_M,

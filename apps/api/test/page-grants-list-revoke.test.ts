@@ -99,7 +99,7 @@ async function listAsManager(ctx: { url: string }, ws: string, pid: string): Pro
   const r = await api(ctx, M, 'GET', collectionPath(ws, pid));
   expect(r.status, r.text).toBe(200);
   const body = r.json() as { grants: GrantItem[] };
-  expect(Object.keys(body)).toEqual(['grants']);
+  expect(Object.keys(body)).toEqual(['grants', 'groupGrants']);
   expect(Array.isArray(body.grants)).toBe(true);
   for (const item of body.grants) {
     expect(Object.keys(item).sort()).toEqual(['level', 'pageId', 'userId']);
@@ -133,7 +133,7 @@ describe('page grant list and revoke (in-memory over runServer)', () => {
 
     const emptyBefore = await api(ctx, M, 'GET', collectionPath(W_A, pid));
     expect(emptyBefore.status).toBe(200);
-    expect(emptyBefore.json()).toEqual({ grants: [] });
+    expect(emptyBefore.json()).toEqual({ grants: [], groupGrants: [] });
 
     const putA = await api(ctx, M, 'PUT', itemPath(W_A, pid, A), { level: 'read' });
     const putB = await api(ctx, M, 'PUT', itemPath(W_A, pid, B), { level: 'edit' });
@@ -260,6 +260,7 @@ describe('page grant list and revoke (in-memory over runServer)', () => {
         { pageId: pid, userId: B, level: 'edit' },
         { pageId: pid, userId: A, level: 'comment' },
       ],
+      groupGrants: [],
     });
     expect(fx.stderr.text).toBe('');
   });

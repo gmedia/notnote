@@ -9,8 +9,17 @@ import {
   type SdkReadOptions,
   type SdkWriteOptions,
   type SendRequest,
+  type WorkspaceReadOptions,
   type WorkspaceWriteOptions,
 } from './api-call.js';
+import {
+  readPageGrants,
+  removePageGroupGrant,
+  writePageGroupGrant,
+  type AccessLevel,
+  type PageGrantList,
+  type PageGroupGrant,
+} from './grants.js';
 
 export const PAGE_KINDS = ['page', 'database_row'] as const;
 export type PageKind = (typeof PAGE_KINDS)[number];
@@ -184,6 +193,21 @@ export interface PagesApi {
    * removed (`deleted`) and how many stayed (`skipped`). Cannot be undone and is never repeated.
    */
   readonly emptyTrash: (options: WorkspaceWriteOptions) => Promise<EmptyTrashResult>;
+  /** Lists the user grants and group grants of a page. `workspaceId` is required in `options`. */
+  readonly listGrants: (pageId: string, options: WorkspaceReadOptions) => Promise<PageGrantList>;
+  /** Sets the grant of a group on a page. `workspaceId` is required in `options`. */
+  readonly setGroupGrant: (
+    pageId: string,
+    groupId: string,
+    level: AccessLevel,
+    options: WorkspaceWriteOptions,
+  ) => Promise<PageGroupGrant>;
+  /** Removes the grant of a group from a page. `workspaceId` is required in `options`. */
+  readonly removeGroupGrant: (
+    pageId: string,
+    groupId: string,
+    options: WorkspaceWriteOptions,
+  ) => Promise<void>;
 }
 
 export function createPagesApi(send: SendRequest): PagesApi {
@@ -408,6 +432,24 @@ export function createPagesApi(send: SendRequest): PagesApi {
         },
         { signal, timeoutMs },
       );
+    },
+    async listGrants(pageId, options) {
+      if (typeof options !== 'object' || options === null) {
+        throw new NotNoteError('invalid_input', 'options must be an object');
+      }
+      return readPageGrants(send, pageId, options);
+    },
+    async setGroupGrant(pageId, groupId, level, options) {
+      if (typeof options !== 'object' || options === null) {
+        throw new NotNoteError('invalid_input', 'options must be an object');
+      }
+      return writePageGroupGrant(send, pageId, groupId, level, options);
+    },
+    async removeGroupGrant(pageId, groupId, options) {
+      if (typeof options !== 'object' || options === null) {
+        throw new NotNoteError('invalid_input', 'options must be an object');
+      }
+      return removePageGroupGrant(send, pageId, groupId, options);
     },
   };
 }

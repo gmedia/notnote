@@ -1,4 +1,4 @@
-import { livePageSql } from '@notnote/db-engine';
+import { databaseGrantLevelSql, livePageSql, pageGrantLevelSql } from '@notnote/db-engine';
 import { atLeast, chainLevelsWithDatabases, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import type { PoolClient } from 'pg';
@@ -20,20 +20,29 @@ export const PAGE_TREE_SQL = 'SELECT id, parent_id FROM pages WHERE workspace_id
 /** A page that was put in the trash itself, not a page that is hidden inside one. */
 export const trashEntrySql = (alias: string): string => `${alias}.trash_root_id = ${alias}.id`;
 const chainSql = (page: string, user: string, start: string, level: string): string =>
-  `WITH RECURSIVE page_chain AS (SELECT id, parent_id, trash_root_id, 0 AS depth FROM pages WHERE workspace_id = $1 AND id = ${page}${start} UNION ALL SELECT p.id, p.parent_id, p.trash_root_id, pc.depth + 1 FROM pages p INNER JOIN page_chain pc ON p.id = pc.parent_id WHERE p.workspace_id = $1) SELECT pc.id AS page_id, pc.depth, ${level} AS level, dg.level AS database_level FROM page_chain pc LEFT JOIN grants g ON g.workspace_id = $1 AND g.page_id = pc.id AND g.user_id = ${user} AND g.page_id IS NOT NULL LEFT JOIN rows r ON r.workspace_id = $1 AND r.page_id = pc.id LEFT JOIN data_sources ds ON ds.workspace_id = $1 AND ds.id = r.data_source_id LEFT JOIN grants dg ON dg.workspace_id = $1 AND dg.database_id = ds.database_id AND dg.user_id = ${user} ORDER BY pc.depth ASC`;
+  `WITH RECURSIVE page_chain AS (SELECT id, parent_id, trash_root_id, 0 AS depth FROM pages WHERE workspace_id = $1 AND id = ${page}${start} UNION ALL SELECT p.id, p.parent_id, p.trash_root_id, pc.depth + 1 FROM pages p INNER JOIN page_chain pc ON p.id = pc.parent_id WHERE p.workspace_id = $1) SELECT pc.id AS page_id, pc.depth, ${level} AS level, ${databaseGrantLevelSql('$1', 'ds.database_id', user)} AS database_level FROM page_chain pc LEFT JOIN rows r ON r.workspace_id = $1 AND r.page_id = pc.id LEFT JOIN data_sources ds ON ds.workspace_id = $1 AND ds.id = r.data_source_id ORDER BY pc.depth ASC`;
 /**
  * The page and its ancestors with the grants of one user. A page in the trash has the level `none`,
  * whatever grants it has, so every check that knows denied pages also refuses it.
  * `database_level` is the caller's grant on the database of a row page; see chainLevelsWithDatabases.
  */
 export const chainGrantsSql = (page: string, user: string): string =>
-  chainSql(page, user, '', `CASE WHEN ${livePageSql('pc')} THEN g.level ELSE 'none' END`);
+  chainSql(
+    page,
+    user,
+    '',
+    `CASE WHEN ${livePageSql('pc')} THEN ${pageGrantLevelSql('$1', 'pc.id', user)} ELSE 'none' END`,
+  );
 /** The same with the real grants, for a trash entry only. Any other page gives no rows. */
 export const trashEntryChainSql = (page: string, user: string): string =>
-  chainSql(page, user, ` AND ${trashEntrySql('pages')}`, 'g.level');
+  chainSql(page, user, ` AND ${trashEntrySql('pages')}`, pageGrantLevelSql('$1', 'pc.id', user));
 export const CHAIN_GRANTS_CTE_SQL = chainGrantsSql('$2', '$3');
-export const WORKSPACE_USER_GRANTS_SQL =
-  'SELECT page_id, level FROM grants WHERE workspace_id = $1 AND user_id = $2 AND page_id IS NOT NULL UNION ALL SELECT r.page_id, dg.level FROM grants dg JOIN data_sources ds ON ds.workspace_id = $1 AND ds.database_id = dg.database_id JOIN rows r ON r.workspace_id = $1 AND r.data_source_id = ds.id WHERE dg.workspace_id = $1 AND dg.user_id = $2 AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.workspace_id = $1 AND g.page_id = r.page_id AND g.user_id = $2)';
+const LEVEL_RANK_SQL =
+  "CASE g.level WHEN 'manage' THEN 4 WHEN 'edit' THEN 3 WHEN 'comment' THEN 2 WHEN 'read' THEN 1 ELSE 0 END";
+const SUBJECT_GRANTS_FILTER_SQL =
+  'g.workspace_id = $1 AND (g.user_id = $2 OR g.group_id IN (SELECT gm.group_id FROM group_members gm WHERE gm.workspace_id = $1 AND gm.user_id = $2))';
+const MERGED_LEVEL_SQL = `COALESCE(max(g.level) FILTER (WHERE g.user_id = $2), (array_agg(g.level ORDER BY ${LEVEL_RANK_SQL} DESC) FILTER (WHERE g.group_id IS NOT NULL))[1])`;
+export const WORKSPACE_USER_GRANTS_SQL = `WITH page_levels AS (SELECT g.page_id, ${MERGED_LEVEL_SQL} AS level FROM grants g WHERE ${SUBJECT_GRANTS_FILTER_SQL} AND g.page_id IS NOT NULL GROUP BY g.page_id), database_levels AS (SELECT g.database_id, ${MERGED_LEVEL_SQL} AS level FROM grants g WHERE ${SUBJECT_GRANTS_FILTER_SQL} AND g.database_id IS NOT NULL GROUP BY g.database_id) SELECT page_id, level FROM page_levels UNION ALL SELECT r.page_id, dl.level FROM database_levels dl JOIN data_sources ds ON ds.workspace_id = $1 AND ds.database_id = dl.database_id JOIN rows r ON r.workspace_id = $1 AND r.data_source_id = ds.id WHERE NOT EXISTS (SELECT 1 FROM page_levels pl WHERE pl.page_id = r.page_id)`;
 // Pages and grants must come from one statement and so from one snapshot. Deleting a page also deletes
 // its grants, so two statements could read the page and then no longer find the grant that hides it.
 export const PAGES_WITH_LEVELS_SQL = `WITH levels AS (${WORKSPACE_USER_GRANTS_SQL}) SELECT p.id, p.title, p.parent_id, p.kind, p.icon, p.cover, l.level FROM pages p LEFT JOIN levels l ON l.page_id = p.id WHERE p.workspace_id = $1 AND ${livePageSql('p')} ORDER BY p.created_at ASC, p.id ASC`;

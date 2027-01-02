@@ -72,6 +72,7 @@ test('comments over Postgres RLS', { timeout: 300_000 }, async (t) => {
     '0005',
     '0006',
     '0007',
+    '0008',
   ]);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

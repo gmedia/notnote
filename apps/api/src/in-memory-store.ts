@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { atLeast, type AccessLevel } from '@notnote/permissions';
+import { atLeast, mergeSubjectGrants, type AccessLevel } from '@notnote/permissions';
 import { NotNoteError } from '@notnote/shared';
 import {
   isValidRowPageTitle,
@@ -44,20 +44,25 @@ import {
   isValidWorkspaceField,
   isValidWorkspaceInput,
   sortByCreatedThenId,
+  validateGroupName,
   type AddWorkspaceMemberResult,
   type BulkMovePagesInput,
   type BulkMovePagesResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
   type DuplicatePageOptions,
+  type InMemoryDatabaseGroupHooks,
+  type InMemoryGroupDirectory,
   type PageCopyBatch,
   type PageDto,
   type PageGrantDto,
+  type PageGroupGrantDto,
   type PageKind,
   type SearchPageDto,
   type UpdatePageInput,
   type UpdatePageOptions,
   type WorkspaceDto,
+  type WorkspaceGroupDto,
   type WorkspaceMemberDto,
   type WorkspacePageStore,
 } from './repository.js';
@@ -102,6 +107,17 @@ interface MemoryWorkspace {
   readonly members: Map<string, string>;
 }
 
+interface MemoryGroup {
+  readonly id: string;
+  name: string;
+  readonly createdAt: string;
+  updatedAt: string;
+}
+
+export interface InMemoryWorkspacePageStore extends WorkspacePageStore {
+  readonly groupDirectory: InMemoryGroupDirectory;
+}
+
 function toWorkspaceDto(workspace: MemoryWorkspace): WorkspaceDto {
   return {
     id: workspace.id,
@@ -130,12 +146,16 @@ function normalizePageParent(value: string | null | undefined): string | null {
 
 export function createInMemoryWorkspacePageStore(
   options: InMemoryStoreOptions = {},
-): WorkspacePageStore {
+): InMemoryWorkspacePageStore {
   const now = options.now ?? (() => new Date());
   const createId = options.createId ?? randomUUID;
   const workspaces = new Map<string, MemoryWorkspace>();
   const pages = new Map<string, MemoryPage>();
   const grantsByWorkspace = new Map<string, Map<string, Map<string, AccessLevel>>>();
+  const pageGroupGrantsByWorkspace = new Map<string, Map<string, Map<string, AccessLevel>>>();
+  const groupsByWorkspace = new Map<string, Map<string, MemoryGroup>>();
+  const groupMembersByWorkspace = new Map<string, Map<string, Set<string>>>();
+  let databaseGroupHooks: InMemoryDatabaseGroupHooks | undefined;
 
   const slugsInUse = new Set<string>();
   // Stands in for the `users` table: only these users can be added to a workspace.
@@ -227,6 +247,99 @@ export function createInMemoryWorkspacePageStore(
     byPage.set(pageId, m);
     return m;
   }
+  function groupIdsForUser(wsId: string, userId: string): readonly string[] {
+    const uid = userId.toLowerCase();
+    const byGroup = groupMembersByWorkspace.get(wsId.toLowerCase());
+    if (byGroup === undefined) return [];
+    const ids: string[] = [];
+    for (const [groupId, members] of byGroup) if (members.has(uid)) ids.push(groupId);
+    return ids.sort();
+  }
+  function mutableGroupMembers(wsId: string, groupId: string): Set<string> {
+    let byGroup = groupMembersByWorkspace.get(wsId);
+    if (byGroup === undefined) {
+      byGroup = new Map<string, Set<string>>();
+      groupMembersByWorkspace.set(wsId, byGroup);
+    }
+    let members = byGroup.get(groupId);
+    if (members === undefined) {
+      members = new Set<string>();
+      byGroup.set(groupId, members);
+    }
+    return members;
+  }
+  function mutableGroups(wsId: string): Map<string, MemoryGroup> {
+    let groups = groupsByWorkspace.get(wsId);
+    if (groups === undefined) {
+      groups = new Map<string, MemoryGroup>();
+      groupsByWorkspace.set(wsId, groups);
+    }
+    return groups;
+  }
+  function mutablePageGroupGrants(wsId: string, pageId: string): Map<string, AccessLevel> {
+    let byPage = pageGroupGrantsByWorkspace.get(wsId);
+    if (byPage === undefined) {
+      byPage = new Map<string, Map<string, AccessLevel>>();
+      pageGroupGrantsByWorkspace.set(wsId, byPage);
+    }
+    let grants = byPage.get(pageId);
+    if (grants === undefined) {
+      grants = new Map<string, AccessLevel>();
+      byPage.set(pageId, grants);
+    }
+    return grants;
+  }
+  /** The merged grant of one user at each page, as `effectivePageAccess` takes them. */
+  function mergedGrantsFor(wsId: string, userId: string): GrantsByPageId {
+    const uid = userId.toLowerCase();
+    const userGrants = grantsForWorkspace(wsId);
+    const groupGrants = pageGroupGrantsByWorkspace.get(wsId);
+    const groupIds = new Set(groupIdsForUser(wsId, uid));
+    const merged = new Map<string, Map<string, AccessLevel>>();
+    const pageIds = new Set<string>([...userGrants.keys(), ...(groupGrants?.keys() ?? [])]);
+    for (const pageId of pageIds) {
+      const userLevel = userGrants.get(pageId)?.get(uid);
+      const levels: AccessLevel[] = [];
+      for (const [groupId, level] of groupGrants?.get(pageId) ?? []) {
+        if (groupIds.has(groupId)) levels.push(level);
+      }
+      const level = mergeSubjectGrants(userLevel, levels);
+      if (level !== undefined) merged.set(pageId, new Map([[uid, level]]));
+    }
+    return merged;
+  }
+  function groupExists(wsId: string, groupId: string): boolean {
+    return groupsByWorkspace.get(wsId)?.has(groupId) === true;
+  }
+  function requireGroup(wsId: string, groupId: string): MemoryGroup {
+    const group = groupsByWorkspace.get(wsId)?.get(groupId);
+    if (group === undefined) throw new NotNoteError('group_not_found', 'Group not found');
+    return group;
+  }
+  function toGroupDto(wsId: string, group: MemoryGroup): WorkspaceGroupDto {
+    const members = groupMembersByWorkspace.get(wsId)?.get(group.id) ?? new Set<string>();
+    return {
+      id: group.id,
+      name: group.name,
+      members: [...members].sort().map((userId) => ({ userId, displayName: userId })),
+    };
+  }
+  function isRestrictedInWorkspace(wsId: string, userId: string): boolean {
+    const uid = userId.toLowerCase();
+    for (const levels of mergedGrantsFor(wsId, uid).values()) {
+      const level = levels.get(uid);
+      if (level !== undefined && level !== 'manage') return true;
+    }
+    return databaseGroupHooks?.isRestricted(wsId, uid) === true;
+  }
+  const groupDirectory: InMemoryGroupDirectory = {
+    groupIdsForUser: (workspaceId, userId) => groupIdsForUser(workspaceId, userId),
+    hasGroup: (workspaceId, groupId) =>
+      groupExists(workspaceId.toLowerCase(), groupId.toLowerCase()),
+    setDatabaseGroupHooks(hooks) {
+      databaseGroupHooks = hooks;
+    },
+  };
   function assertPageLevel(
     wsId: string,
     beforeMap: ReadonlyMap<string, string | null>,
@@ -244,7 +357,8 @@ export function createInMemoryWorkspacePageStore(
     userId: string,
   ): AccessLevel {
     const chain = pageChainFromParents(parents, pageId);
-    return effectivePageAccess(grantsForWorkspace(wsId), chain, userId.toLowerCase());
+    const uid = userId.toLowerCase();
+    return effectivePageAccess(mergedGrantsFor(wsId, uid), chain, uid);
   }
   function requireMembership(userId: string, workspaceId: string): MemoryWorkspace {
     const workspace = workspaces.get(workspaceId);
@@ -280,6 +394,7 @@ export function createInMemoryWorkspacePageStore(
     if (page === undefined) return;
     pages.delete(pageId);
     grantsByWorkspace.get(page.workspaceId)?.delete(pageId);
+    pageGroupGrantsByWorkspace.get(page.workspaceId)?.delete(pageId);
     forgetPage(pageId);
     comments.forgetPage(pageId);
   }
@@ -300,7 +415,7 @@ export function createInMemoryWorkspacePageStore(
       }
     }
     const beforeMap = workspaceParentMap(normalizedWorkspaceId);
-    const grants = grantsForWorkspace(normalizedWorkspaceId);
+    const grants = mergedGrantsFor(normalizedWorkspaceId, userId);
     const visible = visiblePageIds(grants, beforeMap, userId.toLowerCase());
     return sortByCreatedThenId(result.filter((page) => visible.has(page.id))).map(toPageDto);
   }
@@ -324,13 +439,14 @@ export function createInMemoryWorkspacePageStore(
     now,
     isMember,
     listVisiblePages,
-    grantsFor: grantsForWorkspace,
+    grantsFor: (workspaceId, userId) => mergedGrantsFor(workspaceId, userId),
     parentsWithTrash: (workspaceId) => parentMap(workspaceId, () => true),
     pageLevel,
     removePage,
   });
 
-  const store: WorkspacePageStore = {
+  const store: InMemoryWorkspacePageStore = {
+    groupDirectory,
     ...favoriteMethods,
     ...trashMethods,
     comments,
@@ -417,12 +533,8 @@ export function createInMemoryWorkspacePageStore(
       const workspace = requireMembership(userId, workspaceId.toLowerCase());
       const targetId = validateAddMemberUserId(body);
       // The same rule as in Postgres. This store has no database grants.
-      const caller = userId.toLowerCase();
-      for (const levels of grantsForWorkspace(workspace.id).values()) {
-        const level = levels.get(caller);
-        if (level !== undefined && level !== 'manage')
-          throw new NotNoteError('forbidden', 'Forbidden');
-      }
+      if (isRestrictedInWorkspace(workspace.id, userId))
+        throw new NotNoteError('forbidden', 'Forbidden');
       const existing = workspace.members.get(targetId);
       if (existing !== undefined) {
         return { member: toMemberDto(targetId, existing), added: false };
@@ -435,6 +547,113 @@ export function createInMemoryWorkspacePageStore(
       return { member: toMemberDto(targetId, createdAt), added: true };
     },
 
+    async listGroups(userId: string, workspaceId: string): Promise<readonly WorkspaceGroupDto[]> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      const wsId = workspaceId.toLowerCase();
+      requireMembership(userId, wsId);
+      return [...(groupsByWorkspace.get(wsId)?.values() ?? [])]
+        .sort((a, b) =>
+          a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+        )
+        .map((group) => toGroupDto(wsId, group));
+    },
+    async createGroup(userId, workspaceId, body): Promise<WorkspaceGroupDto> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      const wsId = workspaceId.toLowerCase();
+      requireMembership(userId, wsId);
+      const name = validateGroupName(body);
+      if (isRestrictedInWorkspace(wsId, userId)) throw new NotNoteError('forbidden', 'Forbidden');
+      const groups = mutableGroups(wsId);
+      for (const group of groups.values()) {
+        if (group.name === name)
+          throw new NotNoteError('group_name_conflict', 'Group name already exists');
+      }
+      const id = createId().toLowerCase();
+      if (!isUuid(id)) throw new NotNoteError('invalid_body', 'Group ID must be a valid UUID');
+      if (groups.has(id)) throw new NotNoteError('invalid_body', 'Group ID collision');
+      const createdAt = now().toISOString();
+      const group: MemoryGroup = { id, name, createdAt, updatedAt: createdAt };
+      groups.set(id, group);
+      return toGroupDto(wsId, group);
+    },
+    async renameGroup(userId, workspaceId, groupId, body): Promise<WorkspaceGroupDto> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      if (!isUuid(groupId)) throw new NotNoteError('invalid_body', 'Group ID must be a valid UUID');
+      const wsId = workspaceId.toLowerCase();
+      const gid = groupId.toLowerCase();
+      requireMembership(userId, wsId);
+      const name = validateGroupName(body);
+      if (isRestrictedInWorkspace(wsId, userId)) throw new NotNoteError('forbidden', 'Forbidden');
+      const group = requireGroup(wsId, gid);
+      for (const other of groupsByWorkspace.get(wsId)?.values() ?? []) {
+        if (other.id !== gid && other.name === name)
+          throw new NotNoteError('group_name_conflict', 'Group name already exists');
+      }
+      group.name = name;
+      group.updatedAt = now().toISOString();
+      return toGroupDto(wsId, group);
+    },
+    async deleteGroup(userId, workspaceId, groupId): Promise<void> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      if (!isUuid(groupId)) throw new NotNoteError('invalid_body', 'Group ID must be a valid UUID');
+      const wsId = workspaceId.toLowerCase();
+      const gid = groupId.toLowerCase();
+      requireMembership(userId, wsId);
+      if (isRestrictedInWorkspace(wsId, userId)) throw new NotNoteError('forbidden', 'Forbidden');
+      requireGroup(wsId, gid);
+      groupsByWorkspace.get(wsId)?.delete(gid);
+      groupMembersByWorkspace.get(wsId)?.delete(gid);
+      for (const byPage of pageGroupGrantsByWorkspace.get(wsId)?.values() ?? []) {
+        byPage.delete(gid);
+      }
+      databaseGroupHooks?.forgetGroup(wsId, gid);
+    },
+    async addGroupMember(userId, workspaceId, groupId, targetUserId): Promise<void> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      if (!isUuid(groupId)) throw new NotNoteError('invalid_body', 'Group ID must be a valid UUID');
+      if (!isUuid(targetUserId))
+        throw new NotNoteError('invalid_body', 'userId must be a valid UUID');
+      const wsId = workspaceId.toLowerCase();
+      const gid = groupId.toLowerCase();
+      const targetId = targetUserId.toLowerCase();
+      const workspace = requireMembership(userId, wsId);
+      if (isRestrictedInWorkspace(wsId, userId)) throw new NotNoteError('forbidden', 'Forbidden');
+      requireGroup(wsId, gid);
+      if (!workspace.members.has(targetId))
+        throw new NotNoteError('user_not_found', 'User not found');
+      const members = mutableGroupMembers(wsId, gid);
+      const wasMember = members.has(targetId);
+      members.add(targetId);
+      if (targetId === userId.toLowerCase() && isRestrictedInWorkspace(wsId, targetId)) {
+        if (!wasMember) members.delete(targetId);
+        throw new NotNoteError('manager_required', 'You cannot give up your own manage access');
+      }
+    },
+    async removeGroupMember(userId, workspaceId, groupId, targetUserId): Promise<void> {
+      if (!isUuid(workspaceId)) {
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      }
+      if (!isUuid(groupId)) throw new NotNoteError('invalid_body', 'Group ID must be a valid UUID');
+      if (!isUuid(targetUserId))
+        throw new NotNoteError('invalid_body', 'userId must be a valid UUID');
+      const wsId = workspaceId.toLowerCase();
+      const gid = groupId.toLowerCase();
+      const targetId = targetUserId.toLowerCase();
+      requireMembership(userId, wsId);
+      if (isRestrictedInWorkspace(wsId, userId)) throw new NotNoteError('forbidden', 'Forbidden');
+      requireGroup(wsId, gid);
+      groupMembersByWorkspace.get(wsId)?.get(gid)?.delete(targetId);
+    },
     async listPages(userId: string, workspaceId: string): Promise<readonly PageDto[]> {
       return listVisiblePages(userId, workspaceId);
     },
@@ -453,7 +672,7 @@ export function createInMemoryWorkspacePageStore(
       const normalizedPageId = pageId.toLowerCase();
       requireMembership(userId, normalizedWorkspaceId);
       const beforeMap = workspaceParentMap(normalizedWorkspaceId);
-      const grants = grantsForWorkspace(normalizedWorkspaceId);
+      const grants = mergedGrantsFor(normalizedWorkspaceId, userId);
       const visible = visiblePageIds(grants, beforeMap, userId.toLowerCase());
       const isVisible = (id: string): boolean => visible.has(id);
       const target = findPage(normalizedPageId);
@@ -539,7 +758,7 @@ export function createInMemoryWorkspacePageStore(
       if (page?.workspaceId !== ws) throw new NotNoteError('page_not_found', 'Page not found');
       const beforeMap = workspaceParentMap(ws);
       return effectivePageAccess(
-        grantsForWorkspace(ws),
+        mergedGrantsFor(ws, userId),
         pageChainFromParents(beforeMap, pid),
         userId.toLowerCase(),
       );
@@ -566,7 +785,7 @@ export function createInMemoryWorkspacePageStore(
       }
       if (parentId !== null) {
         const parentChain = pageChainFromParents(beforeMap, parentId);
-        const grants = grantsForWorkspace(normalizedWorkspaceId);
+        const grants = mergedGrantsFor(normalizedWorkspaceId, userId);
         if (!canWriteUnderParent(grants, parentChain, userId.toLowerCase(), 'manage'))
           throw new NotNoteError('forbidden', 'Forbidden');
       }
@@ -614,8 +833,8 @@ export function createInMemoryWorkspacePageStore(
       if (source === undefined || source.workspaceId !== normalizedWorkspaceId) {
         throw new NotNoteError('page_not_found', 'Page not found');
       }
-      const grants = grantsForWorkspace(normalizedWorkspaceId);
       const uid = userId.toLowerCase();
+      const grants = mergedGrantsFor(normalizedWorkspaceId, uid);
       const visible = visiblePageIds(grants, beforeMap, uid);
       if (!visible.has(rootId)) {
         throw new NotNoteError('page_not_found', 'Page not found');
@@ -732,7 +951,7 @@ export function createInMemoryWorkspacePageStore(
       }
       if (nextParent !== null && nextParent !== page.parentId && nextParent !== normalizedPageId) {
         const destChain = pageChainFromParents(beforeMap, nextParent);
-        const grants = grantsForWorkspace(page.workspaceId);
+        const grants = mergedGrantsFor(page.workspaceId, userId);
         if (!canWriteUnderParent(grants, destChain, userId.toLowerCase(), 'manage'))
           throw new NotNoteError('forbidden', 'Forbidden');
       }
@@ -753,7 +972,7 @@ export function createInMemoryWorkspacePageStore(
       if (appearance.icon !== undefined) page.icon = appearance.icon;
       if (appearance.cover !== undefined) page.cover = appearance.cover;
       const chain = pageChainFromParents(afterMap, normalizedPageId);
-      const grants = grantsForWorkspace(page.workspaceId);
+      const grants = mergedGrantsFor(page.workspaceId, userId);
       const dto = toPageDto(page);
       updateOptions?.onParentChanged?.(parentChanged);
       return isParentHidden(grants, chain, userId.toLowerCase()) ? { ...dto, parentId: null } : dto;
@@ -773,7 +992,11 @@ export function createInMemoryWorkspacePageStore(
       requireMembership(userId, ws);
       const allParents = parentMap(ws, () => true);
       const liveParents = workspaceParentMap(ws);
-      const readableIds = visiblePageIds(grantsForWorkspace(ws), liveParents, userId.toLowerCase());
+      const readableIds = visiblePageIds(
+        mergedGrantsFor(ws, userId),
+        liveParents,
+        userId.toLowerCase(),
+      );
       const plan = planBulkMove(pageIds, parentId, allParents, liveParents, readableIds);
       return executeBulkMove(plan, pageIds.length, async (id) => {
         let parentChanged = true;
@@ -877,6 +1100,76 @@ export function createInMemoryWorkspacePageStore(
         requireManagerKept(pageLevel(wsId, workspaceParentMap(wsId), pid, userId));
       } catch (error) {
         pageGrants.set(targetId, removed);
+        throw error;
+      }
+    },
+    async putPageGroupGrant(
+      userId,
+      workspaceId,
+      pageId,
+      groupId,
+      level,
+    ): Promise<PageGroupGrantDto> {
+      if (!isUuid(workspaceId))
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      if (!isUuid(pageId)) throw new NotNoteError('invalid_page_id', 'Page ID must be a UUID');
+      if (!isUuid(groupId)) throw new NotNoteError('invalid_body', 'Group ID must be a valid UUID');
+      if (!isAccessLevel(level))
+        throw new NotNoteError('invalid_body', 'level must be none, read, comment, edit, manage');
+      const wsId = workspaceId.toLowerCase();
+      const pid = pageId.toLowerCase();
+      const gid = groupId.toLowerCase();
+      const workspace = workspaces.get(wsId);
+      if (!workspace?.members.has(userId)) throw new NotNoteError('forbidden', 'Forbidden');
+      const page = findPage(pid);
+      if (page?.workspaceId !== wsId) throw new NotNoteError('page_not_found', 'Page not found');
+      assertPageLevel(wsId, workspaceParentMap(wsId), pid, userId, 'manage');
+      requireGroup(wsId, gid);
+      if (groupIdsForUser(wsId, userId).includes(gid)) requireManagerKept(level);
+      mutablePageGroupGrants(wsId, pid).set(gid, level);
+      return { pageId: pid, groupId: gid, level };
+    },
+    async listPageGroupGrants(userId, workspaceId, pageId): Promise<readonly PageGroupGrantDto[]> {
+      if (!isUuid(workspaceId))
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      if (!isUuid(pageId)) throw new NotNoteError('invalid_page_id', 'Page ID must be a UUID');
+      const wsId = workspaceId.toLowerCase();
+      const pid = pageId.toLowerCase();
+      const workspace = workspaces.get(wsId);
+      if (!workspace?.members.has(userId)) throw new NotNoteError('forbidden', 'Forbidden');
+      const page = findPage(pid);
+      if (page?.workspaceId !== wsId) throw new NotNoteError('page_not_found', 'Page not found');
+      assertPageLevel(wsId, workspaceParentMap(wsId), pid, userId, 'manage');
+      const grants = pageGroupGrantsByWorkspace.get(wsId)?.get(pid);
+      if (grants === undefined) return [];
+      return [...grants.entries()]
+        .map(([groupId, level]): PageGroupGrantDto => ({ pageId: pid, groupId, level }))
+        .sort((a, b) => (a.groupId < b.groupId ? -1 : a.groupId > b.groupId ? 1 : 0));
+    },
+    async deletePageGroupGrant(userId, workspaceId, pageId, groupId): Promise<void> {
+      if (!isUuid(workspaceId))
+        throw new NotNoteError('invalid_workspace_id', 'Workspace ID must be a valid UUID');
+      if (!isUuid(pageId)) throw new NotNoteError('invalid_page_id', 'Page ID must be a UUID');
+      if (!isUuid(groupId)) throw new NotNoteError('invalid_body', 'Group ID must be a valid UUID');
+      const wsId = workspaceId.toLowerCase();
+      const pid = pageId.toLowerCase();
+      const gid = groupId.toLowerCase();
+      const workspace = workspaces.get(wsId);
+      if (!workspace?.members.has(userId)) throw new NotNoteError('forbidden', 'Forbidden');
+      const page = findPage(pid);
+      if (page?.workspaceId !== wsId) throw new NotNoteError('page_not_found', 'Page not found');
+      assertPageLevel(wsId, workspaceParentMap(wsId), pid, userId, 'manage');
+      requireGroup(wsId, gid);
+      const inGroup = groupIdsForUser(wsId, userId).includes(gid);
+      const grants = pageGroupGrantsByWorkspace.get(wsId)?.get(pid);
+      const removed = grants?.get(gid);
+      if (grants === undefined || removed === undefined) return;
+      grants.delete(gid);
+      if (!inGroup) return;
+      try {
+        requireManagerKept(pageLevel(wsId, workspaceParentMap(wsId), pid, userId));
+      } catch (error) {
+        grants.set(gid, removed);
         throw error;
       }
     },

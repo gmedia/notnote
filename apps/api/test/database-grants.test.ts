@@ -151,7 +151,7 @@ it('PUT upserts in place and GET lists exact three-key DTOs in userId ascending 
 
     const list = await api(base, 'GET', grantsPath(wsA, dbA), TOK_A);
     expect(list.status, list.text).toBe(200);
-    expect(Object.keys(list.json as object)).toEqual(['grants']);
+    expect(Object.keys(list.json as object)).toEqual(['grants', 'groupGrants']);
     const grants = grantsOf(list.json);
     expect(grants).toHaveLength(2);
     const expectedUsers = [USER_B, USER_C].sort();

@@ -512,7 +512,7 @@ test('page grant list and revoke over Postgres RLS', { timeout: 120_000 }, async
   try {
     await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006', '0007']);
+    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008']);
     const srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     try {
       let base = '';
@@ -557,12 +557,20 @@ test('page grant list and revoke over Postgres RLS', { timeout: 120_000 }, async
         );
       const listGrants = async () => {
         const r = await st(api(mTok, 'GET', grantsUrl), 200);
-        const body = r.json() as { grants: { pageId: string; userId: string; level: string }[] };
-        assert.deepEqual(Object.keys(body), ['grants']);
+        const body = r.json() as {
+          grants: { pageId: string; userId: string; level: string }[];
+          groupGrants: { pageId: string; groupId: string; level: string }[];
+        };
+        assert.deepEqual(Object.keys(body), ['grants', 'groupGrants']);
         for (const item of body.grants) {
           assert.deepEqual(Object.keys(item).sort(), ['level', 'pageId', 'userId']);
           assert.equal(item.pageId, pageId);
           assert.equal(item.userId, item.userId.toLowerCase());
+        }
+        for (const item of body.groupGrants) {
+          assert.deepEqual(Object.keys(item).sort(), ['groupId', 'level', 'pageId']);
+          assert.equal(item.pageId, pageId);
+          assert.equal(item.groupId, item.groupId.toLowerCase());
         }
         const ids = body.grants.map((g) => g.userId);
         assert.deepEqual(ids, [...ids].sort());
@@ -685,7 +693,7 @@ test('database user grants over Postgres RLS', { timeout: 120_000 }, async () =>
   try {
     await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
     const applied = await applyMigrations(adminPool);
-    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006', '0007']);
+    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008']);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
 
     let base = '';
@@ -748,8 +756,9 @@ test('database user grants over Postgres RLS', { timeout: 120_000 }, async () =>
       [...list].sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
     const listGrants = async (ws: string, db: string) => {
       const r = await st(api(aTok, 'GET', collUrl(ws, db)), 200);
-      const body = r.json() as { grants: GrantDto[] };
-      assert.deepEqual(Object.keys(body), ['grants']);
+      const body = r.json() as { grants: GrantDto[]; groupGrants: unknown[] };
+      assert.deepEqual(Object.keys(body), ['grants', 'groupGrants']);
+      assert.ok(Array.isArray(body.groupGrants));
       for (const item of body.grants) {
         assert.deepEqual(Object.keys(item).sort(), ['databaseId', 'level', 'userId']);
         assert.equal(item.databaseId, db);
@@ -913,6 +922,7 @@ test('database grant revoke over Postgres RLS', { timeout: 120_000 }, async () =
       '0005',
       '0006',
       '0007',
+      '0008',
     ]);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     let base = '';
@@ -971,8 +981,8 @@ test('database grant revoke over Postgres RLS', { timeout: 120_000 }, async () =
       [ws2, dbOther, uB, 'edit'],
     ] as const)
       await st(api(aTok, 'PUT', itemUrl(ws, db, u), { level }), 200);
+    const groupId = randomUUID();
     await withWorkspaceTransaction(appPool, ws1, async (client) => {
-      const groupId = randomUUID();
       await client.query('INSERT INTO groups (workspace_id, id, name) VALUES ($1,$2,$3)', [
         ws1,
         groupId,
@@ -1013,7 +1023,10 @@ test('database grant revoke over Postgres RLS', { timeout: 120_000 }, async () =
       assert.deepEqual(await allGrants(), afterB);
     }
     const listed = await st(api(aTok, 'GET', `/v1/workspaces/${ws1}/databases/${db1}/grants`), 200);
-    assert.deepEqual(listed.json(), { grants: [{ databaseId: db1, userId: uC, level: 'edit' }] });
+    assert.deepEqual(listed.json(), {
+      grants: [{ databaseId: db1, userId: uC, level: 'edit' }],
+      groupGrants: [{ databaseId: db1, groupId, level: 'manage' }],
+    });
 
     await adminPool.query('DELETE FROM memberships WHERE workspace_id=$1 AND user_id=$2', [
       ws1,
@@ -1218,7 +1231,7 @@ test('page access rules over Postgres RLS', { timeout: 180_000 }, async (t) => {
       const refused = await st(call(uA, 'PUT', own, { level: 'none' }), 409);
       assert.equal(codeOf(refused), 'manager_required');
       const list = await st(call(uA, 'GET', `/v1/workspaces/${ws}/databases/${id}/grants`), 200);
-      assert.deepEqual(list.json(), { grants: [] });
+      assert.deepEqual(list.json(), { grants: [], groupGrants: [] });
       await st(call(uB, 'PUT', own, { level: 'read' }), 200);
       await forbid(call(uA, 'PUT', own, { level: 'manage' }));
     });
@@ -1276,6 +1289,478 @@ test('page access rules over Postgres RLS', { timeout: 180_000 }, async (t) => {
       assert.equal(await bounded(srvDone, 10_000), 0);
     }
     await adminPool.end();
+    await maint.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
+    await maint.end();
+  }
+});
+
+test('workspace groups and group grants over Postgres', { timeout: 180_000 }, async () => {
+  const baseApp = requireEnv('DATABASE_URL');
+  const baseAdmin = requireEnv('DATABASE_ADMIN_URL');
+  const testDb = `notnote_api_groups_it_${randomBytes(6).toString('hex')}`;
+  const maint = new Pool({ connectionString: baseAdmin, max: 1 });
+  const appU = dbUrl(baseApp, testDb);
+  const admU = dbUrl(baseAdmin, testDb);
+  const adminPool = new Pool({ connectionString: admU, max: 4 });
+  const appPool = new Pool({ connectionString: appU, max: 6 });
+  const poolErrors: Error[] = [];
+  for (const p of [maint, adminPool, appPool]) p.on('error', (e: Error) => poolErrors.push(e));
+  const signals = new EventEmitter();
+  const stdout = new Out();
+  const errOut = new Out();
+  const env = {
+    API_HOST: '127.0.0.1',
+    API_PORT: '0',
+    DATABASE_URL: appU,
+    DATABASE_ADMIN_URL: admU,
+  };
+  let srvDone: Promise<number> | undefined;
+  try {
+    await maint.query(`CREATE DATABASE "${testDb}" TEMPLATE template0`);
+    const applied = await applyMigrations(adminPool);
+    assert.deepEqual(applied, ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008']);
+    srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
+    let base = '';
+    for (let i = 0; i < 200 && base === ''; i += 1) {
+      base = /Listening on (http:\/\/[^\s]+)/.exec(stdout.text)?.[1] ?? '';
+      if (base === '') await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.notEqual(base, '', 'server must print Listening URL');
+
+    const [uA, uB, uD, uX] = Array.from({ length: 4 }, () => randomUUID());
+    assert.ok(uA && uB && uD && uX);
+    const ws = randomUUID();
+    const otherWs = randomUUID();
+    const userSql = 'INSERT INTO users (id, oidc_subject, display_name) VALUES ($1,$2,$3)';
+    await adminPool.query(userSql, [uA, `stub:${uA}`, 'Admin']);
+    await adminPool.query(userSql, [uB, `stub:${uB}`, 'Member B']);
+    await adminPool.query(userSql, [uD, `stub:${uD}`, 'Member D']);
+    await adminPool.query(userSql, [uX, `stub:${uX}`, 'Outsider']);
+    const wsSql = 'INSERT INTO workspaces (id, name, slug) VALUES ($1,$2,$3)';
+    await adminPool.query(wsSql, [ws, 'Groups', `groups-${ws.slice(0, 8)}`]);
+    await adminPool.query(wsSql, [otherWs, 'Other', `other-${otherWs.slice(0, 8)}`]);
+    const memSql = 'INSERT INTO memberships (workspace_id, user_id) VALUES ($1,$2)';
+    for (const u of [uA, uB]) await adminPool.query(memSql, [ws, u]);
+    await adminPool.query(memSql, [otherWs, uX]);
+
+    const aTok = `Bearer stub:${uA}`;
+    const bTok = `Bearer stub:${uB}`;
+    const xTok = `Bearer stub:${uX}`;
+    const api = (tok: string, m: string, p: string, body?: unknown) => req(base, tok, m, p, body);
+    const errorCode = (r: Res) => {
+      const error = (r.json() as { error?: { code?: string } | string } | null)?.error;
+      return typeof error === 'string' ? error : error?.code;
+    };
+    const groupsUrl = `/v1/workspaces/${ws}/groups`;
+    const groupUrl = (g: string) => `${groupsUrl}/${g}`;
+    const groupMemberUrl = (g: string, u: string) => `${groupUrl(g)}/members/${u}`;
+    const pageGrantsUrl = (p: string) => `/v1/workspaces/${ws}/pages/${p}/grants`;
+    const pageGroupGrantUrl = (p: string, g: string) => `${pageGrantsUrl(p)}/group/${g}`;
+    const dbGrantsUrl = (d: string) => `/v1/workspaces/${ws}/databases/${d}/grants`;
+    const dbGroupGrantUrl = (d: string, g: string) => `${dbGrantsUrl(d)}/group/${g}`;
+    const mkPage = async (title: string, parentId: string | null = null) => {
+      const r = await st(api(aTok, 'POST', pagesUrl(ws), { title, parentId }), 201);
+      return (r.json() as PageShape).id;
+    };
+    const pageIds = async (tok: string) => {
+      const list = (await st(api(tok, 'GET', pagesUrl(ws)), 200)).json() as PageShape[];
+      return list.map((p) => p.id);
+    };
+    const createGroup = async (name: string) => {
+      const r = await st(api(aTok, 'POST', groupsUrl, { name }), 201);
+      return (r.json() as { id: string }).id;
+    };
+
+    // Group CRUD, validation, admin-only rule and membership cascade.
+    assert.deepEqual((await st(api(bTok, 'GET', groupsUrl), 200)).json(), { groups: [] });
+    const group = await createGroup('  Editors  ');
+    const listedGroup = (await st(api(bTok, 'GET', groupsUrl), 200)).json() as {
+      groups: { id: string; name: string; members: unknown[] }[];
+    };
+    assert.deepEqual(listedGroup, { groups: [{ id: group, name: 'Editors', members: [] }] });
+    const duplicate = await api(aTok, 'POST', groupsUrl, { name: 'Editors' });
+    assert.deepEqual(
+      [duplicate.status, (duplicate.json() as { error: { code: string } }).error.code],
+      [409, 'group_name_conflict'],
+    );
+    for (const body of [{}, { name: '   ' }, { name: 'x'.repeat(101) }, { name: 'a\u0007b' }]) {
+      const bad = await api(aTok, 'POST', groupsUrl, body);
+      assert.deepEqual(
+        [bad.status, (bad.json() as { error: { code: string } }).error.code],
+        [400, 'invalid_body'],
+      );
+    }
+    await st(api(aTok, 'PATCH', groupUrl(group), { name: 'Writers' }), 200);
+    assert.equal((await api(aTok, 'PATCH', groupUrl(group), { name: 'Writers' })).status, 200);
+    assert.equal((await api(aTok, 'PATCH', groupUrl(randomUUID()), { name: 'X' })).status, 404);
+    assert.equal((await api(xTok, 'GET', groupsUrl)).status, 404);
+    assert.equal((await api(xTok, 'POST', groupsUrl, { name: 'X' })).status, 404);
+    await st(api(aTok, 'PUT', groupMemberUrl(group, uB)), 204);
+    await st(api(aTok, 'PUT', groupMemberUrl(group, uB)), 204);
+    assert.equal((await api(aTok, 'PUT', groupMemberUrl(group, uX))).status, 404);
+    const withMember = (await st(api(aTok, 'GET', groupsUrl), 200)).json() as {
+      groups: { id: string; name: string; members: { userId: string; displayName: string }[] }[];
+    };
+    assert.deepEqual(withMember, {
+      groups: [
+        {
+          id: group,
+          name: 'Writers',
+          members: [{ userId: uB, displayName: 'Member B' }],
+        },
+      ],
+    });
+    await adminPool.query('DELETE FROM memberships WHERE workspace_id=$1 AND user_id=$2', [ws, uB]);
+    assert.equal(
+      Number(
+        (
+          await adminPool.query(
+            'SELECT count(*)::int AS n FROM group_members WHERE workspace_id=$1 AND group_id=$2',
+            [ws, group],
+          )
+        ).rows[0]?.n,
+      ),
+      0,
+      'deleting a membership cascades group_members',
+    );
+    await adminPool.query(memSql, [ws, uB]);
+    await st(api(aTok, 'PUT', groupMemberUrl(group, uB)), 204);
+
+    // Page grants: group read/edit/none, user override, ancestor none, list, search, trash, comments.
+    const parent = await mkPage('Parent');
+    const child = await mkPage('Findable child', parent);
+    const sibling = await mkPage('Sibling');
+    const putPageGroupGrant = (page: string, g: string, level: string) =>
+      api(aTok, 'PUT', pageGroupGrantUrl(page, g), { level });
+    await st(putPageGroupGrant(parent, group, 'edit'), 200);
+    assert.deepEqual((await st(api(aTok, 'GET', pageGrantsUrl(parent)), 200)).json(), {
+      grants: [],
+      groupGrants: [{ pageId: parent, groupId: group, level: 'edit' }],
+    });
+    assert.ok((await pageIds(bTok)).includes(parent));
+    await st(api(bTok, 'PATCH', pgUrl(parent), { title: 'Renamed by B' }), 200);
+    await st(putPageGroupGrant(parent, group, 'read'), 200);
+    assert.equal((await api(bTok, 'PATCH', pgUrl(parent), { title: 'No' })).status, 403);
+    assert.equal(
+      (await api(bTok, 'PUT', pageGroupGrantUrl(parent, group), { level: 'manage' })).status,
+      403,
+    );
+    assert.equal((await api(bTok, 'GET', pageGrantsUrl(parent))).status, 403);
+    await st(putPageGroupGrant(parent, group, 'none'), 200);
+    assert.ok(!(await pageIds(bTok)).includes(parent));
+    assert.ok(!(await pageIds(bTok)).includes(child));
+    assert.deepEqual(
+      (await st(api(bTok, 'GET', `/v1/workspaces/${ws}/search?q=Findable`), 200)).json(),
+      { pages: [] },
+    );
+    await st(api(aTok, 'DELETE', pageGroupGrantUrl(parent, group)), 204);
+    assert.ok((await pageIds(bTok)).includes(parent));
+    assert.equal((await api(aTok, 'DELETE', pageGroupGrantUrl(parent, group))).status, 204);
+
+    await st(putPageGroupGrant(parent, group, 'none'), 200);
+    await st(putPageGroupGrant(child, group, 'edit'), 200);
+    assert.ok(!(await pageIds(bTok)).includes(child));
+    await st(api(bTok, 'PATCH', pgUrl(child), { title: 'Edited under none' }), 200);
+    assert.deepEqual(
+      (await st(api(bTok, 'GET', `/v1/workspaces/${ws}/search?q=Edited`), 200)).json(),
+      { pages: [] },
+    );
+
+    await st(putPageGroupGrant(sibling, group, 'edit'), 200);
+    await st(api(aTok, 'PUT', putUrl(ws, sibling, uB), { level: 'read' }), 200);
+    assert.equal((await api(bTok, 'PATCH', pgUrl(sibling), { title: 'No' })).status, 403);
+    await st(api(aTok, 'PUT', putUrl(ws, sibling, uB), { level: 'none' }), 200);
+    assert.ok(!(await pageIds(bTok)).includes(sibling));
+    await st(api(aTok, 'DELETE', putUrl(ws, sibling, uB)), 204);
+    await st(api(bTok, 'PATCH', pgUrl(sibling), { title: 'Group edit again' }), 200);
+
+    const trashable = await mkPage('Trash me');
+    await st(putPageGroupGrant(trashable, group, 'edit'), 200);
+    assert.equal((await api(bTok, 'POST', `/v1/pages/${trashable}/trash`)).status, 403);
+    await st(putPageGroupGrant(trashable, group, 'manage'), 200);
+    await st(api(bTok, 'POST', `/v1/pages/${trashable}/trash`), 204);
+    const trash = (await st(api(bTok, 'GET', `/v1/workspaces/${ws}/trash`), 200)).json() as {
+      pages: { id: string }[];
+    };
+    assert.ok(trash.pages.some((p) => p.id === trashable));
+    await st(api(bTok, 'POST', `/v1/pages/${trashable}/restore`), 200);
+
+    const discussed = await mkPage('Discuss');
+    const threadsUrl = `/v1/workspaces/${ws}/pages/${discussed}/threads`;
+    const threadBody = { parts: [{ type: 'text', text: 'hello' }], anchor: null };
+    await st(putPageGroupGrant(discussed, group, 'comment'), 200);
+    await st(api(bTok, 'POST', threadsUrl, threadBody), 201);
+    await st(api(bTok, 'GET', threadsUrl), 200);
+    await st(putPageGroupGrant(discussed, group, 'read'), 200);
+    assert.equal((await api(bTok, 'POST', threadsUrl, threadBody)).status, 403);
+    await st(putPageGroupGrant(discussed, group, 'none'), 200);
+    assert.equal((await api(bTok, 'GET', threadsUrl)).status, 404);
+
+    // Database grants, rows, user override and group deletion cascade.
+    const madeDb = await st(
+      api(aTok, 'POST', `/v1/workspaces/${ws}/databases`, {
+        title: 'Tasks',
+        properties: [{ name: 'Name', type: 'title' }],
+      }),
+      201,
+    );
+    const { id: dbId, dataSourceId } = madeDb.json() as { id: string; dataSourceId: string };
+    const madeRow = await st(
+      api(aTok, 'POST', `/v1/workspaces/${ws}/data-sources/${dataSourceId}/rows`, {
+        values: { Name: 'Row 1' },
+      }),
+      201,
+    );
+    const rowId = (madeRow.json() as { id: string }).id;
+    const putDbGroupGrant = (level: string) =>
+      api(aTok, 'PUT', dbGroupGrantUrl(dbId, group), { level });
+    await st(putDbGroupGrant('edit'), 200);
+    assert.deepEqual((await st(api(aTok, 'GET', dbGrantsUrl(dbId)), 200)).json(), {
+      grants: [],
+      groupGrants: [{ databaseId: dbId, groupId: group, level: 'edit' }],
+    });
+    await st(api(bTok, 'GET', `/v1/workspaces/${ws}/databases/${dbId}`), 200);
+    await st(
+      api(bTok, 'PATCH', `/v1/workspaces/${ws}/databases/${dbId}`, { title: 'Renamed' }),
+      200,
+    );
+    await st(api(bTok, 'GET', `/v1/workspaces/${ws}/data-sources/${dataSourceId}/rows`), 200);
+    await st(
+      api(bTok, 'PATCH', `/v1/workspaces/${ws}/data-sources/${dataSourceId}/rows/${rowId}`, {
+        values: { Name: 'Changed' },
+      }),
+      200,
+    );
+    await st(putDbGroupGrant('read'), 200);
+    assert.equal(
+      (await api(bTok, 'PATCH', `/v1/workspaces/${ws}/databases/${dbId}`, { title: 'No' })).status,
+      403,
+    );
+    assert.equal(
+      (
+        await api(
+          bTok,
+          'PATCH',
+          `/v1/workspaces/${ws}/data-sources/${dataSourceId}/rows/${rowId}`,
+          { values: { Name: 'No' } },
+        )
+      ).status,
+      403,
+    );
+    assert.equal((await api(bTok, 'GET', dbGrantsUrl(dbId))).status, 403);
+    await st(putDbGroupGrant('none'), 200);
+    assert.equal((await api(bTok, 'GET', `/v1/workspaces/${ws}/databases/${dbId}`)).status, 404);
+    assert.equal(
+      (await api(bTok, 'GET', `/v1/workspaces/${ws}/data-sources/${dataSourceId}/rows`)).status,
+      404,
+    );
+    await st(putDbGroupGrant('edit'), 200);
+    await st(api(aTok, 'PUT', `${dbGrantsUrl(dbId)}/${uB}`, { level: 'read' }), 200);
+    assert.equal(
+      (await api(bTok, 'PATCH', `/v1/workspaces/${ws}/databases/${dbId}`, { title: 'No' })).status,
+      403,
+    );
+    await st(api(aTok, 'PUT', `${dbGrantsUrl(dbId)}/${uB}`, { level: 'none' }), 200);
+    assert.equal((await api(bTok, 'GET', `/v1/workspaces/${ws}/databases/${dbId}`)).status, 404);
+    await st(api(aTok, 'DELETE', `${dbGrantsUrl(dbId)}/${uB}`), 204);
+    await st(api(bTok, 'GET', `/v1/workspaces/${ws}/databases/${dbId}`), 200);
+
+    assert.equal(
+      (await api(aTok, 'PUT', dbGroupGrantUrl(dbId, randomUUID()), { level: 'read' })).status,
+      404,
+    );
+    assert.equal(
+      (await api(aTok, 'PUT', dbGroupGrantUrl(dbId, group), { level: 'admin' })).status,
+      400,
+    );
+    assert.equal(
+      (await api(xTok, 'PUT', dbGroupGrantUrl(dbId, group), { level: 'read' })).status,
+      404,
+    );
+    await st(putDbGroupGrant('none'), 200);
+    assert.equal((await api(bTok, 'GET', `/v1/workspaces/${ws}/databases/${dbId}`)).status, 404);
+    await st(api(aTok, 'DELETE', groupUrl(group)), 204);
+    assert.equal((await api(aTok, 'GET', dbGrantsUrl(dbId))).status, 200);
+    assert.deepEqual((await st(api(aTok, 'GET', dbGrantsUrl(dbId)), 200)).json(), {
+      grants: [],
+      groupGrants: [],
+    });
+    assert.deepEqual((await st(api(aTok, 'GET', pageGrantsUrl(parent)), 200)).json(), {
+      grants: [],
+      groupGrants: [],
+    });
+    await st(api(bTok, 'GET', `/v1/workspaces/${ws}/databases/${dbId}`), 200);
+
+    // A member restricted only through a group cannot manage groups or add members.
+    const restrictedGroup = await createGroup('Restricted');
+    await st(api(aTok, 'PUT', groupMemberUrl(restrictedGroup, uB)), 204);
+    const restrictedPage = await mkPage('Restricted page');
+    await st(
+      api(aTok, 'PUT', pageGroupGrantUrl(restrictedPage, restrictedGroup), { level: 'read' }),
+      200,
+    );
+    for (const [method, path, body] of [
+      ['POST', groupsUrl, { name: 'Blocked' }],
+      ['PATCH', groupUrl(restrictedGroup), { name: 'Blocked' }],
+      ['DELETE', groupUrl(restrictedGroup), undefined],
+      ['PUT', groupMemberUrl(restrictedGroup, uD), undefined],
+      ['POST', `/v1/workspaces/${ws}/members`, { userId: uD }],
+    ] as const) {
+      const res = await api(bTok, method, path, body);
+      assert.deepEqual(
+        [res.status, (res.json() as { error?: string | { code: string } }).error],
+        [403, 'forbidden'],
+      );
+    }
+    assert.equal((await api(bTok, 'GET', groupsUrl)).status, 200);
+    await st(api(aTok, 'POST', `/v1/workspaces/${ws}/members`, { userId: uD }), 201);
+
+    // A group from another workspace is never accepted in this workspace.
+    const otherGroup = (
+      await st(api(xTok, 'POST', `/v1/workspaces/${otherWs}/groups`, { name: 'Other' }), 201)
+    ).json() as { id: string };
+    const otherPage = await mkPage('Other group page');
+    const otherDb = (
+      await st(
+        api(aTok, 'POST', `/v1/workspaces/${ws}/databases`, {
+          title: 'Other group db',
+          properties: [{ name: 'Name', type: 'title' }],
+        }),
+        201,
+      )
+    ).json() as { id: string };
+    for (const [method, path, body] of [
+      ['PUT', pageGroupGrantUrl(otherPage, otherGroup.id), { level: 'read' }],
+      ['DELETE', pageGroupGrantUrl(otherPage, otherGroup.id), undefined],
+      ['PUT', dbGroupGrantUrl(otherDb.id, otherGroup.id), { level: 'read' }],
+      ['DELETE', dbGroupGrantUrl(otherDb.id, otherGroup.id), undefined],
+      ['PUT', groupMemberUrl(otherGroup.id, uB), undefined],
+      ['DELETE', groupMemberUrl(otherGroup.id, uB), undefined],
+    ] as const) {
+      const res = await api(aTok, method, path, body);
+      assert.deepEqual([res.status, errorCode(res)], [404, 'group_not_found']);
+      assert.ok(!res.text.includes(otherWs));
+    }
+    assert.deepEqual((await st(api(aTok, 'GET', pageGrantsUrl(otherPage)), 200)).json(), {
+      grants: [],
+      groupGrants: [],
+    });
+    assert.deepEqual((await st(api(aTok, 'GET', dbGrantsUrl(otherDb.id)), 200)).json(), {
+      grants: [],
+      groupGrants: [],
+    });
+
+    // A member restricted only by a database group grant cannot manage groups or add members.
+    const dTok = `Bearer stub:${uD}`;
+    const dbRestrictedGroup = await createGroup('Database restricted');
+    await st(api(aTok, 'PUT', groupMemberUrl(dbRestrictedGroup, uD)), 204);
+    const dbRestricted = (
+      await st(
+        api(aTok, 'POST', `/v1/workspaces/${ws}/databases`, {
+          title: 'Restricted database',
+          properties: [{ name: 'Name', type: 'title' }],
+        }),
+        201,
+      )
+    ).json() as { id: string };
+    await st(
+      api(aTok, 'PUT', dbGroupGrantUrl(dbRestricted.id, dbRestrictedGroup), { level: 'read' }),
+      200,
+    );
+    for (const [method, path, body] of [
+      ['POST', groupsUrl, { name: 'Blocked db' }],
+      ['PATCH', groupUrl(dbRestrictedGroup), { name: 'Blocked db' }],
+      ['DELETE', groupUrl(dbRestrictedGroup), undefined],
+      ['PUT', groupMemberUrl(dbRestrictedGroup, uB), undefined],
+      ['DELETE', groupMemberUrl(dbRestrictedGroup, uB), undefined],
+      ['POST', `/v1/workspaces/${ws}/members`, { userId: uB }],
+    ] as const) {
+      const res = await api(dTok, method, path, body);
+      assert.deepEqual([res.status, errorCode(res)], [403, 'forbidden']);
+    }
+    assert.equal((await api(dTok, 'GET', groupsUrl)).status, 200);
+    await st(
+      api(aTok, 'PUT', dbGroupGrantUrl(dbRestricted.id, dbRestrictedGroup), { level: 'manage' }),
+      200,
+    );
+    assert.equal((await api(dTok, 'POST', groupsUrl, { name: 'Allowed again' })).status, 201);
+
+    // Removing the own database grant must keep the caller at manage through their groups.
+    await st(
+      api(aTok, 'PUT', dbGroupGrantUrl(dbRestricted.id, dbRestrictedGroup), { level: 'none' }),
+      200,
+    );
+    await st(api(aTok, 'PUT', `${dbGrantsUrl(dbRestricted.id)}/${uD}`, { level: 'manage' }), 200);
+    const ownGrant = await api(dTok, 'DELETE', `${dbGrantsUrl(dbRestricted.id)}/${uD}`);
+    assert.deepEqual([ownGrant.status, errorCode(ownGrant)], [409, 'manager_required']);
+    assert.deepEqual((await st(api(aTok, 'GET', dbGrantsUrl(dbRestricted.id)), 200)).json(), {
+      grants: [{ databaseId: dbRestricted.id, userId: uD, level: 'manage' }],
+      groupGrants: [{ databaseId: dbRestricted.id, groupId: dbRestrictedGroup, level: 'none' }],
+    });
+    await st(
+      api(aTok, 'PUT', dbGroupGrantUrl(dbRestricted.id, dbRestrictedGroup), { level: 'manage' }),
+      200,
+    );
+    await st(api(dTok, 'DELETE', `${dbGrantsUrl(dbRestricted.id)}/${uD}`), 204);
+    assert.deepEqual((await st(api(aTok, 'GET', dbGrantsUrl(dbRestricted.id)), 200)).json(), {
+      grants: [],
+      groupGrants: [{ databaseId: dbRestricted.id, groupId: dbRestrictedGroup, level: 'manage' }],
+    });
+
+    // An administrator cannot add themselves to a restrictive group and lose group management.
+    const lockWs = randomUUID();
+    await adminPool.query(wsSql, [lockWs, 'Lockout', `lockout-${lockWs.slice(0, 8)}`]);
+    await adminPool.query(memSql, [lockWs, uA]);
+    const lockGroupsUrl = `/v1/workspaces/${lockWs}/groups`;
+    const lockGroup = (
+      await st(api(aTok, 'POST', lockGroupsUrl, { name: 'Lockout' }), 201)
+    ).json() as { id: string };
+    const lockPage = (
+      await st(api(aTok, 'POST', pagesUrl(lockWs), { title: 'Private' }), 201)
+    ).json() as PageShape;
+    await st(
+      api(
+        aTok,
+        'PUT',
+        `/v1/workspaces/${lockWs}/pages/${lockPage.id}/grants/group/${lockGroup.id}`,
+        { level: 'none' },
+      ),
+      200,
+    );
+    const selfAdd = await api(
+      aTok,
+      'PUT',
+      `/v1/workspaces/${lockWs}/groups/${lockGroup.id}/members/${uA}`,
+    );
+    assert.deepEqual([selfAdd.status, errorCode(selfAdd)], [409, 'manager_required']);
+    assert.deepEqual((await st(api(aTok, 'GET', lockGroupsUrl), 200)).json(), {
+      groups: [{ id: lockGroup.id, name: 'Lockout', members: [] }],
+    });
+    await st(
+      api(aTok, 'PATCH', `/v1/workspaces/${lockWs}/groups/${lockGroup.id}`, {
+        name: 'Still manageable',
+      }),
+      200,
+    );
+    await st(api(aTok, 'POST', lockGroupsUrl, { name: 'Second' }), 201);
+    await adminPool.query(memSql, [lockWs, uD]);
+    await st(
+      api(aTok, 'PUT', `/v1/workspaces/${lockWs}/groups/${lockGroup.id}/members/${uD}`),
+      204,
+    );
+    await st(
+      api(aTok, 'DELETE', `/v1/workspaces/${lockWs}/groups/${lockGroup.id}/members/${uD}`),
+      204,
+    );
+
+    assert.equal(errOut.text, '');
+    assert.deepEqual(poolErrors, []);
+  } finally {
+    if (srvDone !== undefined) {
+      signals.emit('SIGTERM');
+      assert.equal(await bounded(srvDone, 10_000), 0);
+    }
+    await Promise.allSettled([appPool.end(), adminPool.end()]);
     await maint.query(`DROP DATABASE IF EXISTS "${testDb}" WITH (FORCE)`);
     await maint.end();
   }

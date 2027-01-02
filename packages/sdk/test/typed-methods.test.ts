@@ -20,6 +20,7 @@ const DATABASE_ID = '44444444-4444-4444-8444-444444444444';
 const SOURCE_ID = '55555555-5555-4555-8555-555555555555';
 const ROW_ID = '66666666-6666-4666-8666-666666666666';
 const VIEW_ID = '77777777-7777-4777-8777-777777777777';
+const GROUP_ID = '99999999-9999-4999-8999-999999999999';
 const USER_ID = '88888888-8888-4888-8888-888888888888';
 const PROPERTY_NAME = 'Due date';
 const MARKER = 'private-response-content';
@@ -125,6 +126,82 @@ const WRONG_WORKSPACES: readonly unknown[] = [
   { ...WORKSPACE, slug: [MARKER] },
   { ...WORKSPACE, createdAt: 1_700_000_000 },
   { id: WORKSPACE_ID, name: MARKER, slug: MARKER },
+];
+const GROUP_MEMBER = { userId: USER_ID, displayName: 'Alice' };
+const GROUP = { id: GROUP_ID, name: 'Editors', members: [GROUP_MEMBER] };
+const PAGE_GRANT = { pageId: PAGE_ID, userId: USER_ID, level: 'read' };
+const PAGE_GROUP_GRANT = { pageId: PAGE_ID, groupId: GROUP_ID, level: 'read' };
+const DATABASE_GRANT = { databaseId: DATABASE_ID, userId: USER_ID, level: 'edit' };
+const DATABASE_GROUP_GRANT = { databaseId: DATABASE_ID, groupId: GROUP_ID, level: 'edit' };
+const WRONG_GROUPS: readonly unknown[] = [
+  null,
+  MARKER,
+  [GROUP],
+  {},
+  { ...GROUP, id: 1 },
+  { ...GROUP, name: null },
+  { ...GROUP, members: [null] },
+  { ...GROUP, members: [{ ...GROUP_MEMBER, userId: 1 }] },
+  { ...GROUP, members: [{ ...GROUP_MEMBER, displayName: null }] },
+  { id: GROUP_ID, name: MARKER },
+];
+const WRONG_GROUP_LISTS: readonly unknown[] = [
+  null,
+  MARKER,
+  [GROUP],
+  {},
+  { groups: MARKER },
+  ...WRONG_GROUPS.map((item) => ({ groups: [GROUP, item] })),
+];
+const WRONG_PAGE_GRANT_LISTS: readonly unknown[] = [
+  null,
+  MARKER,
+  [],
+  {},
+  { grants: MARKER },
+  { grants: [null] },
+  { grants: [{ ...PAGE_GRANT, userId: 1 }] },
+  { grants: [{ ...PAGE_GRANT, level: 'admin' }] },
+  { grants: [PAGE_GRANT], groupGrants: MARKER },
+  { grants: [PAGE_GRANT], groupGrants: [null] },
+  { grants: [PAGE_GRANT], groupGrants: [{ ...PAGE_GROUP_GRANT, groupId: 1 }] },
+  { grants: [PAGE_GRANT], groupGrants: [{ ...PAGE_GROUP_GRANT, level: 'admin' }] },
+  { grants: [PAGE_GRANT], groupGrants: [{ ...PAGE_GROUP_GRANT, pageId: undefined }] },
+];
+const WRONG_PAGE_GROUP_GRANTS: readonly unknown[] = [
+  null,
+  MARKER,
+  [],
+  {},
+  { ...PAGE_GROUP_GRANT, pageId: 1 },
+  { ...PAGE_GROUP_GRANT, groupId: null },
+  { ...PAGE_GROUP_GRANT, level: 'admin' },
+  { pageId: PAGE_ID, groupId: GROUP_ID },
+];
+const WRONG_DATABASE_GRANT_LISTS: readonly unknown[] = [
+  null,
+  MARKER,
+  [],
+  {},
+  { grants: MARKER },
+  { grants: [null] },
+  { grants: [{ ...DATABASE_GRANT, userId: 1 }] },
+  { grants: [{ ...DATABASE_GRANT, level: 'admin' }] },
+  { grants: [DATABASE_GRANT], groupGrants: MARKER },
+  { grants: [DATABASE_GRANT], groupGrants: [null] },
+  { grants: [DATABASE_GRANT], groupGrants: [{ ...DATABASE_GROUP_GRANT, groupId: 1 }] },
+  { grants: [DATABASE_GRANT], groupGrants: [{ ...DATABASE_GROUP_GRANT, level: 'admin' }] },
+  { grants: [DATABASE_GRANT], groupGrants: [{ ...DATABASE_GROUP_GRANT, databaseId: undefined }] },
+];
+const WRONG_DATABASE_GROUP_GRANTS: readonly unknown[] = [
+  null,
+  MARKER,
+  [],
+  {},
+  { ...DATABASE_GROUP_GRANT, databaseId: 1 },
+  { ...DATABASE_GROUP_GRANT, groupId: null },
+  { ...DATABASE_GROUP_GRANT, level: 'admin' },
+  { databaseId: DATABASE_ID, groupId: GROUP_ID },
 ];
 const WRONG_MEMBERS: readonly unknown[] = [
   null,
@@ -242,6 +319,7 @@ interface Ids {
   readonly rowId: string;
   readonly viewId: string;
   readonly userId: string;
+  readonly groupId: string;
 }
 
 interface MethodCase {
@@ -274,6 +352,7 @@ const IDS: Ids = {
   rowId: ROW_ID,
   viewId: VIEW_ID,
   userId: USER_ID,
+  groupId: GROUP_ID,
 };
 
 const METHODS: readonly MethodCase[] = [
@@ -1068,6 +1147,140 @@ const METHODS: readonly MethodCase[] = [
     call: (client, ids, options) =>
       client.views.countRows(ids.workspaceId, ids.dataSourceId, ids.viewId, options),
   },
+  {
+    name: 'groups.list',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/groups`,
+    status: 200,
+    answer: { groups: [GROUP] },
+    wrong: WRONG_GROUP_LISTS,
+    ids: ['workspaceId'],
+    call: (client, ids, options) => client.groups.list(ids.workspaceId, options),
+  },
+  {
+    name: 'groups.create',
+    verb: 'POST',
+    path: `/v1/workspaces/${WORKSPACE_ID}/groups`,
+    body: { name: 'Editors' },
+    status: 201,
+    answer: GROUP,
+    wrong: WRONG_GROUPS,
+    ids: ['workspaceId'],
+    call: (client, ids, options) => client.groups.create(ids.workspaceId, 'Editors', options),
+  },
+  {
+    name: 'groups.rename',
+    verb: 'PATCH',
+    path: `/v1/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}`,
+    body: { name: 'Editors' },
+    status: 200,
+    answer: GROUP,
+    wrong: WRONG_GROUPS,
+    ids: ['workspaceId', 'groupId'],
+    call: (client, ids, options) =>
+      client.groups.rename(ids.workspaceId, ids.groupId, 'Editors', options),
+  },
+  {
+    name: 'groups.remove',
+    verb: 'DELETE',
+    path: `/v1/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}`,
+    status: 204,
+    wrong: [null, { removed: MARKER }],
+    ids: ['workspaceId', 'groupId'],
+    call: (client, ids, options) => client.groups.remove(ids.workspaceId, ids.groupId, options),
+  },
+  {
+    name: 'groups.addMember',
+    verb: 'PUT',
+    path: `/v1/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/members/${USER_ID}`,
+    status: 204,
+    wrong: [null, { added: MARKER }],
+    ids: ['workspaceId', 'groupId', 'userId'],
+    call: (client, ids, options) =>
+      client.groups.addMember(ids.workspaceId, ids.groupId, ids.userId, options),
+  },
+  {
+    name: 'groups.removeMember',
+    verb: 'DELETE',
+    path: `/v1/workspaces/${WORKSPACE_ID}/groups/${GROUP_ID}/members/${USER_ID}`,
+    status: 204,
+    wrong: [null, { removed: MARKER }],
+    ids: ['workspaceId', 'groupId', 'userId'],
+    call: (client, ids, options) =>
+      client.groups.removeMember(ids.workspaceId, ids.groupId, ids.userId, options),
+  },
+  {
+    name: 'pages.listGrants',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/pages/${PAGE_ID}/grants`,
+    status: 200,
+    answer: { grants: [PAGE_GRANT], groupGrants: [PAGE_GROUP_GRANT] },
+    wrong: WRONG_PAGE_GRANT_LISTS,
+    ids: ['workspaceId', 'pageId'],
+    call: (client, ids, options) =>
+      client.pages.listGrants(ids.pageId, { ...options, workspaceId: ids.workspaceId }),
+  },
+  {
+    name: 'pages.setGroupGrant',
+    verb: 'PUT',
+    path: `/v1/workspaces/${WORKSPACE_ID}/pages/${PAGE_ID}/grants/group/${GROUP_ID}`,
+    body: { level: 'read' },
+    status: 200,
+    answer: PAGE_GROUP_GRANT,
+    wrong: WRONG_PAGE_GROUP_GRANTS,
+    ids: ['workspaceId', 'pageId', 'groupId'],
+    call: (client, ids, options) =>
+      client.pages.setGroupGrant(ids.pageId, ids.groupId, 'read', {
+        ...options,
+        workspaceId: ids.workspaceId,
+      }),
+  },
+  {
+    name: 'pages.removeGroupGrant',
+    verb: 'DELETE',
+    path: `/v1/workspaces/${WORKSPACE_ID}/pages/${PAGE_ID}/grants/group/${GROUP_ID}`,
+    status: 204,
+    wrong: [null, { removed: MARKER }],
+    ids: ['workspaceId', 'pageId', 'groupId'],
+    call: (client, ids, options) =>
+      client.pages.removeGroupGrant(ids.pageId, ids.groupId, {
+        ...options,
+        workspaceId: ids.workspaceId,
+      }),
+  },
+  {
+    name: 'databases.listGrants',
+    verb: 'GET',
+    path: `/v1/workspaces/${WORKSPACE_ID}/databases/${DATABASE_ID}/grants`,
+    status: 200,
+    answer: { grants: [DATABASE_GRANT], groupGrants: [DATABASE_GROUP_GRANT] },
+    wrong: WRONG_DATABASE_GRANT_LISTS,
+    ids: ['workspaceId', 'databaseId'],
+    call: (client, ids, options) =>
+      client.databases.listGrants(ids.workspaceId, ids.databaseId, options),
+  },
+  {
+    name: 'databases.setGroupGrant',
+    verb: 'PUT',
+    path: `/v1/workspaces/${WORKSPACE_ID}/databases/${DATABASE_ID}/grants/group/${GROUP_ID}`,
+    body: { level: 'edit' },
+    status: 200,
+    answer: DATABASE_GROUP_GRANT,
+    wrong: WRONG_DATABASE_GROUP_GRANTS,
+    ids: ['workspaceId', 'databaseId', 'groupId'],
+    call: (client, ids, options) =>
+      client.databases.setGroupGrant(ids.workspaceId, ids.databaseId, ids.groupId, 'edit', options),
+  },
+  {
+    name: 'databases.removeGroupGrant',
+    verb: 'DELETE',
+    path: `/v1/workspaces/${WORKSPACE_ID}/databases/${DATABASE_ID}/grants/group/${GROUP_ID}`,
+    status: 204,
+    wrong: [null, { removed: MARKER }],
+    ids: ['workspaceId', 'databaseId', 'groupId'],
+    call: (client, ids, options) =>
+      client.databases.removeGroupGrant(ids.workspaceId, ids.databaseId, ids.groupId, options),
+  },
 ];
 
 const READS = METHODS.filter(({ verb, onlyReads }) => verb === 'GET' || onlyReads);
@@ -1509,6 +1722,8 @@ describe('routes of typed methods', () => {
           .replace(SOURCE_ID, ':dataSourceId')
           .replace(ROW_ID, ':rowId')
           .replace(VIEW_ID, ':viewId')
+          .replace(GROUP_ID, ':groupId')
+          .replace(USER_ID, ':userId')
           .replace(encodeURIComponent(PROPERTY_NAME), ':propertyName');
         sent.add(`${request.method} ${path}`);
       }
@@ -1528,10 +1743,11 @@ describe('routes of typed methods', () => {
 
   it('are covered for every method of the client', () => {
     const client = clientWith(answering());
-    const { workspaces, members, pages, favorites, databases, rows, views } = client;
+    const { workspaces, members, groups, pages, favorites, databases, rows, views } = client;
     const names = [
       ...Object.keys(workspaces).map((key) => `workspaces.${key}`),
       ...Object.keys(members).map((key) => `members.${key}`),
+      ...Object.keys(groups).map((key) => `groups.${key}`),
       ...Object.keys(pages).map((key) => `pages.${key}`),
       ...Object.keys(favorites).map((key) => `favorites.${key}`),
       ...Object.keys(databases).map((key) => `databases.${key}`),

@@ -64,6 +64,7 @@ export function canComment(level: AccessLevel): boolean {
 
 export { chainLevelsWithDatabases, resolveChainAccess } from './chain.js';
 export type { ChainGrants, PageGrantLevels } from './chain.js';
+export { mergeSubjectGrants } from './groups.js';
 export {
   ACL_DECISION_TTL_DEFAULT_MS,
   ACL_DECISION_TTL_MAX_MS,

@@ -55,19 +55,23 @@ import {
   isValidTitle,
   isValidWorkspaceInput,
   sortByCreatedThenId,
+  validateGroupName,
   type AddWorkspaceMemberResult,
   type BulkMovePagesInput,
   type BulkMovePagesResult,
   type CreatePageInput,
   type CreateWorkspaceInput,
   type DuplicatePageOptions,
+  type GroupMemberDto,
   type PageCopyBatch,
   type PageDto,
   type PageGrantDto,
+  type PageGroupGrantDto,
   type SearchPageDto,
   type UpdatePageInput,
   type UpdatePageOptions,
   type WorkspaceDto,
+  type WorkspaceGroupDto,
   type WorkspaceMemberDto,
   type WorkspacePageStore,
 } from './repository.js';
@@ -105,8 +109,7 @@ export const MEMBER_BY_ID_SQL =
   'SELECT m.user_id, u.display_name, m.created_at FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 AND m.user_id = $2';
 export const ADD_MEMBER_SQL =
   'INSERT INTO memberships (workspace_id, user_id) VALUES ($1, $2) ON CONFLICT (workspace_id, user_id) DO NOTHING RETURNING user_id';
-export const RESTRICTED_MEMBER_SQL =
-  "SELECT 1 FROM grants WHERE workspace_id = $1 AND user_id = $2 AND level <> 'manage' LIMIT 1";
+export const RESTRICTED_MEMBER_SQL = `SELECT 1 FROM grants g WHERE g.workspace_id = $1 AND (g.user_id = $2 OR g.group_id IN (SELECT gm.group_id FROM group_members gm WHERE gm.workspace_id = $1 AND gm.user_id = $2)) GROUP BY g.page_id, g.database_id HAVING COALESCE(max(g.level) FILTER (WHERE g.user_id = $2), (array_agg(g.level ORDER BY CASE g.level WHEN 'manage' THEN 4 WHEN 'edit' THEN 3 WHEN 'comment' THEN 2 WHEN 'read' THEN 1 ELSE 0 END DESC) FILTER (WHERE g.group_id IS NOT NULL))[1]) <> 'manage' LIMIT 1`;
 // Counts children in the trash too: the foreign key keeps their parent, and they can be restored.
 export const CHILD_PAGE_SQL =
   'SELECT id FROM pages WHERE workspace_id = $1 AND parent_id = $2 LIMIT 1';
@@ -142,6 +145,34 @@ export const LIST_PAGE_GRANTS_SQL =
   'SELECT page_id, user_id, level FROM grants WHERE workspace_id = $1 AND page_id = $2 AND user_id IS NOT NULL ORDER BY user_id ASC';
 export const DELETE_PAGE_GRANT_SQL =
   'DELETE FROM grants WHERE workspace_id = $1 AND page_id = $2 AND user_id = $3';
+export const UPSERT_PAGE_GROUP_GRANT_SQL =
+  'INSERT INTO grants (workspace_id, page_id, group_id, level) VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, page_id, group_id) WHERE page_id IS NOT NULL AND group_id IS NOT NULL DO UPDATE SET level = EXCLUDED.level, updated_at = now() RETURNING page_id, group_id, level';
+export const LIST_PAGE_GROUP_GRANTS_SQL =
+  'SELECT page_id, group_id, level FROM grants WHERE workspace_id = $1 AND page_id = $2 AND group_id IS NOT NULL ORDER BY group_id ASC';
+export const DELETE_PAGE_GROUP_GRANT_SQL =
+  'DELETE FROM grants WHERE workspace_id = $1 AND page_id = $2 AND group_id = $3';
+export const LIST_GROUPS_SQL =
+  'SELECT g.id, g.name, gm.user_id, u.display_name FROM groups g LEFT JOIN group_members gm ON gm.workspace_id = g.workspace_id AND gm.group_id = g.id LEFT JOIN users u ON u.id = gm.user_id WHERE g.workspace_id = $1 ORDER BY g.name ASC, g.id ASC, gm.user_id ASC';
+export const GROUP_WITH_MEMBERS_SQL =
+  'SELECT g.id, g.name, gm.user_id, u.display_name FROM groups g LEFT JOIN group_members gm ON gm.workspace_id = g.workspace_id AND gm.group_id = g.id LEFT JOIN users u ON u.id = gm.user_id WHERE g.workspace_id = $1 AND g.id = $2 ORDER BY gm.user_id ASC';
+export const INSERT_GROUP_SQL =
+  'INSERT INTO groups (workspace_id, name) VALUES ($1, $2) RETURNING id, name';
+export const RENAME_GROUP_SQL =
+  'UPDATE groups SET name = $3, updated_at = now() WHERE workspace_id = $1 AND id = $2 RETURNING id, name';
+export const DELETE_GROUP_SQL =
+  'DELETE FROM groups WHERE workspace_id = $1 AND id = $2 RETURNING id';
+export const GROUP_NAME_CONFLICT_SQL = 'SELECT 1 FROM groups WHERE workspace_id = $1 AND name = $2';
+export const GROUP_NAME_CONFLICT_EXCEPT_SQL =
+  'SELECT 1 FROM groups WHERE workspace_id = $1 AND name = $2 AND id <> $3';
+export const GROUP_EXISTS_SQL = 'SELECT 1 FROM groups WHERE workspace_id = $1 AND id = $2';
+export const GROUP_MEMBER_SQL =
+  'SELECT 1 FROM group_members WHERE workspace_id = $1 AND group_id = $2 AND user_id = $3';
+export const INSERT_GROUP_MEMBER_SQL =
+  'INSERT INTO group_members (workspace_id, group_id, user_id) VALUES ($1, $2, $3) ON CONFLICT (workspace_id, group_id, user_id) DO NOTHING RETURNING user_id';
+export const DELETE_GROUP_MEMBER_SQL =
+  'DELETE FROM group_members WHERE workspace_id = $1 AND group_id = $2 AND user_id = $3';
+export const GROUP_TARGET_MEMBERSHIP_SQL =
+  'SELECT 1 FROM memberships WHERE workspace_id = $1 AND user_id = $2';
 export const UPDATE_PAGE_SEARCH_TEXT_SQL =
   'UPDATE pages SET search_text = $3 WHERE workspace_id = $1 AND id = $2';
 
@@ -177,6 +208,8 @@ type PageWorkspaceRow = {
 };
 
 type PageGrantListRow = { page_id: unknown; user_id: unknown; level: unknown };
+type PageGroupGrantListRow = { page_id: unknown; group_id: unknown; level: unknown };
+type GroupRow = { id: unknown; name: unknown; user_id?: unknown; display_name?: unknown };
 export function isPgCode(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
@@ -201,6 +234,27 @@ function toMemberDto(row: MemberRow): WorkspaceMemberDto {
     displayName: row.display_name,
     createdAt: toIsoString(row.created_at),
   };
+}
+
+function groupsFromRows(rows: readonly GroupRow[]): WorkspaceGroupDto[] {
+  const groups = new Map<string, { id: string; name: string; members: GroupMemberDto[] }>();
+  for (const row of rows) {
+    if (typeof row.id !== 'string' || typeof row.name !== 'string') {
+      throw new Error('Unexpected group row in database result');
+    }
+    const id = row.id.toLowerCase();
+    let group = groups.get(id);
+    if (group === undefined) {
+      group = { id, name: row.name, members: [] };
+      groups.set(id, group);
+    }
+    if (row.user_id === null || row.user_id === undefined) continue;
+    if (typeof row.user_id !== 'string' || typeof row.display_name !== 'string') {
+      throw new Error('Unexpected group member row in database result');
+    }
+    group.members.push({ userId: row.user_id.toLowerCase(), displayName: row.display_name });
+  }
+  return [...groups.values()];
 }
 
 function toWorkspaceDto(row: WorkspaceRow): WorkspaceDto {
@@ -247,6 +301,27 @@ export function createPostgresWorkspacePageStore(
     const l = await chainGrantsInTx(client, ws, pid, uid);
     if (!canWriteUnderParent(l.grantsByPageId, l.pageIdChain, uid))
       throw new NotNoteError('forbidden', 'Forbidden');
+  }
+  async function requireUnrestricted(client: PoolClient, wsId: string, uid: string): Promise<void> {
+    const restricted = await client.query(RESTRICTED_MEMBER_SQL, [wsId, uid]);
+    if (restricted.rows.length > 0) throw new NotNoteError('forbidden', 'Forbidden');
+  }
+  async function requireGroupExists(
+    client: PoolClient,
+    wsId: string,
+    groupId: string,
+  ): Promise<void> {
+    const found = await client.query(GROUP_EXISTS_SQL, [wsId, groupId]);
+    if (found.rows.length === 0) throw new NotNoteError('group_not_found', 'Group not found');
+  }
+  async function callerInGroup(
+    client: PoolClient,
+    wsId: string,
+    groupId: string,
+    uid: string,
+  ): Promise<boolean> {
+    const found = await client.query(GROUP_MEMBER_SQL, [wsId, groupId, uid]);
+    return found.rows.length > 0;
   }
   async function lockAndLoadPages(client: PoolClient, workspaceId: string): Promise<PageRow[]> {
     await client.query(LOCK_WORKSPACE_SQL, [workspaceId]);
@@ -452,6 +527,141 @@ export function createPostgresWorkspacePageStore(
       });
     },
 
+    async listGroups(userId: string, workspaceId: string): Promise<readonly WorkspaceGroupDto[]> {
+      const uid = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, uid))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const result = await client.query<GroupRow>(LIST_GROUPS_SQL, [wsId]);
+        return groupsFromRows(result.rows);
+      });
+    },
+    async createGroup(
+      userId: string,
+      workspaceId: string,
+      body: unknown,
+    ): Promise<WorkspaceGroupDto> {
+      const uid = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, uid))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const name = validateGroupName(body);
+        await client.query(LOCK_WORKSPACE_SQL, [wsId]);
+        await requireUnrestricted(client, wsId, uid);
+        const conflict = await client.query(GROUP_NAME_CONFLICT_SQL, [wsId, name]);
+        if (conflict.rows.length > 0) {
+          throw new NotNoteError('group_name_conflict', 'Group name already exists');
+        }
+        const inserted = await client.query<GroupRow>(INSERT_GROUP_SQL, [wsId, name]);
+        const row = inserted.rows[0];
+        if (row === undefined || typeof row.id !== 'string' || typeof row.name !== 'string') {
+          throw new Error('Group insert returned no row');
+        }
+        return { id: row.id.toLowerCase(), name: row.name, members: [] };
+      });
+    },
+    async renameGroup(
+      userId: string,
+      workspaceId: string,
+      groupId: string,
+      body: unknown,
+    ): Promise<WorkspaceGroupDto> {
+      const uid = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const gid = requireUuid(groupId, 'invalid_body', 'Group ID');
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, uid))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        const name = validateGroupName(body);
+        await client.query(LOCK_WORKSPACE_SQL, [wsId]);
+        await requireUnrestricted(client, wsId, uid);
+        await requireGroupExists(client, wsId, gid);
+        const conflict = await client.query(GROUP_NAME_CONFLICT_EXCEPT_SQL, [wsId, name, gid]);
+        if (conflict.rows.length > 0) {
+          throw new NotNoteError('group_name_conflict', 'Group name already exists');
+        }
+        const renamed = await client.query<GroupRow>(RENAME_GROUP_SQL, [wsId, gid, name]);
+        if (renamed.rows.length === 0) throw new NotNoteError('group_not_found', 'Group not found');
+        const listed = await client.query<GroupRow>(GROUP_WITH_MEMBERS_SQL, [wsId, gid]);
+        const [group] = groupsFromRows(listed.rows);
+        if (group === undefined) throw new Error('Renamed group lookup returned no row');
+        return group;
+      });
+    },
+    async deleteGroup(userId: string, workspaceId: string, groupId: string): Promise<void> {
+      const uid = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const gid = requireUuid(groupId, 'invalid_body', 'Group ID');
+      await withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, uid))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        await client.query(LOCK_WORKSPACE_SQL, [wsId]);
+        await requireUnrestricted(client, wsId, uid);
+        await requireGroupExists(client, wsId, gid);
+        await client.query(DELETE_GROUP_SQL, [wsId, gid]);
+      });
+    },
+    async addGroupMember(
+      userId: string,
+      workspaceId: string,
+      groupId: string,
+      targetUserId: string,
+    ): Promise<void> {
+      const uid = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const gid = requireUuid(groupId, 'invalid_body', 'Group ID');
+      const targetId = requireUuid(targetUserId, 'invalid_body', 'userId');
+      await withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, uid))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        await client.query(LOCK_WORKSPACE_SQL, [wsId]);
+        await requireUnrestricted(client, wsId, uid);
+        await requireGroupExists(client, wsId, gid);
+        const member = await client.query(GROUP_TARGET_MEMBERSHIP_SQL, [wsId, targetId]);
+        if (member.rows.length === 0) throw new NotNoteError('user_not_found', 'User not found');
+        try {
+          await client.query(INSERT_GROUP_MEMBER_SQL, [wsId, gid, targetId]);
+        } catch (error) {
+          if (isPgCode(error, '23503')) {
+            throw new NotNoteError('user_not_found', 'User not found');
+          }
+          throw error;
+        }
+        if (targetId === uid) {
+          const restricted = await client.query(RESTRICTED_MEMBER_SQL, [wsId, uid]);
+          if (restricted.rows.length > 0) {
+            throw new NotNoteError('manager_required', 'You cannot give up your own manage access');
+          }
+        }
+      });
+    },
+    async removeGroupMember(
+      userId: string,
+      workspaceId: string,
+      groupId: string,
+      targetUserId: string,
+    ): Promise<void> {
+      const uid = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const gid = requireUuid(groupId, 'invalid_body', 'Group ID');
+      const targetId = requireUuid(targetUserId, 'invalid_body', 'userId');
+      await withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, uid))) {
+          throw new NotNoteError('workspace_not_found', 'Workspace not found');
+        }
+        await client.query(LOCK_WORKSPACE_SQL, [wsId]);
+        await requireUnrestricted(client, wsId, uid);
+        await requireGroupExists(client, wsId, gid);
+        await client.query(DELETE_GROUP_MEMBER_SQL, [wsId, gid, targetId]);
+      });
+    },
     async listPages(userId: string, workspaceId: string): Promise<readonly PageDto[]> {
       const normalizedWorkspaceId = requireUuid(
         workspaceId,
@@ -1056,6 +1266,100 @@ export function createPostgresWorkspacePageStore(
         await client.query(DELETE_PAGE_GRANT_SQL, [wsId, pid, targetId]);
         if (targetId !== callerId) return;
         // Without their own grant the caller has the level of the parent pages or of the database.
+        const left = await chainGrantsInTx(client, wsId, pid, callerId);
+        requireManagerKept(effectivePageAccess(left.grantsByPageId, left.pageIdChain, callerId));
+      });
+    },
+    async putPageGroupGrant(
+      userId,
+      workspaceId,
+      pageId,
+      groupId,
+      level,
+    ): Promise<PageGroupGrantDto> {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const pid = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      const gid = requireUuid(groupId, 'invalid_body', 'Group ID');
+      if (!isAccessLevel(level))
+        throw new NotNoteError('invalid_body', 'level must be none, read, comment, edit, manage');
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, callerId)))
+          throw new NotNoteError('forbidden', 'Forbidden');
+        // Grant changes run one at a time, so a revoked caller cannot write their grant back.
+        await client.query(LOCK_WORKSPACE_SQL, [wsId]);
+        const existing = await client.query(PAGE_ID_SQL, [wsId, pid]);
+        if (existing.rows.length === 0) throw new NotNoteError('page_not_found', 'Page not found');
+        await requirePageLevel(client, [wsId, pid, callerId], 'manage');
+        await requireGroupExists(client, wsId, gid);
+        if (await callerInGroup(client, wsId, gid, callerId)) requireManagerKept(level);
+        const upserted = await client.query<PageGroupGrantListRow>(UPSERT_PAGE_GROUP_GRANT_SQL, [
+          wsId,
+          pid,
+          gid,
+          level,
+        ]);
+        const row = upserted.rows[0];
+        if (row === undefined) throw new Error('Grant upsert returned no row');
+        if (typeof row.page_id !== 'string' || typeof row.group_id !== 'string') {
+          throw new Error('Unexpected group grant row in database result');
+        }
+        return {
+          pageId: row.page_id.toLowerCase(),
+          groupId: row.group_id.toLowerCase(),
+          level: parseGrantLevel(String(row.level)),
+        };
+      });
+    },
+    async listPageGroupGrants(userId, workspaceId, pageId): Promise<readonly PageGroupGrantDto[]> {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const pid = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      return withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, callerId)))
+          throw new NotNoteError('forbidden', 'Forbidden');
+        const existing = await client.query(PAGE_ID_SQL, [wsId, pid]);
+        if (existing.rows.length === 0) throw new NotNoteError('page_not_found', 'Page not found');
+        await requirePageLevel(client, [wsId, pid, callerId], 'manage');
+        const listed = await client.query<PageGroupGrantListRow>(LIST_PAGE_GROUP_GRANTS_SQL, [
+          wsId,
+          pid,
+        ]);
+        const grants: PageGroupGrantDto[] = [];
+        for (const row of listed.rows) {
+          if (
+            typeof row.page_id !== 'string' ||
+            typeof row.group_id !== 'string' ||
+            typeof row.level !== 'string'
+          ) {
+            throw new Error('Unexpected group grant row in database result');
+          }
+          grants.push({
+            pageId: row.page_id.toLowerCase(),
+            groupId: row.group_id.toLowerCase(),
+            level: parseGrantLevel(row.level),
+          });
+        }
+        return grants;
+      });
+    },
+    async deletePageGroupGrant(userId, workspaceId, pageId, groupId): Promise<void> {
+      const callerId = requireUuid(userId, 'invalid_body', 'userId');
+      const wsId = requireUuid(workspaceId, 'invalid_workspace_id', 'Workspace ID');
+      const pid = requireUuid(pageId, 'invalid_page_id', 'Page ID');
+      const gid = requireUuid(groupId, 'invalid_body', 'Group ID');
+      await withWorkspaceTransaction(pool, wsId, async (client) => {
+        if (!(await hasMembership(client, wsId, callerId)))
+          throw new NotNoteError('forbidden', 'Forbidden');
+        // Grant changes run one at a time, so a revoked caller cannot write their grant back.
+        await client.query(LOCK_WORKSPACE_SQL, [wsId]);
+        const existing = await client.query(PAGE_ID_SQL, [wsId, pid]);
+        if (existing.rows.length === 0) throw new NotNoteError('page_not_found', 'Page not found');
+        await requirePageLevel(client, [wsId, pid, callerId], 'manage');
+        await requireGroupExists(client, wsId, gid);
+        const member = await callerInGroup(client, wsId, gid, callerId);
+        await client.query(DELETE_PAGE_GROUP_GRANT_SQL, [wsId, pid, gid]);
+        if (!member) return;
         const left = await chainGrantsInTx(client, wsId, pid, callerId);
         requireManagerKept(effectivePageAccess(left.grantsByPageId, left.pageIdChain, callerId));
       });
