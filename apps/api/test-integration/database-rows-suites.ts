@@ -369,6 +369,7 @@ export async function listDatabasesTypesSuite(): Promise<void> {
       '0007',
       '0008',
       '0009',
+      '0010',
     ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
@@ -566,6 +567,7 @@ export async function getSingleRowSuite(): Promise<void> {
       '0007',
       '0008',
       '0009',
+      '0010',
     ]);
     const roleRes = await appPool.query(
       'SELECT current_user AS u, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
@@ -1477,6 +1479,7 @@ export async function databaseParentSuite(): Promise<void> {
       '0007',
       '0008',
       '0009',
+      '0010',
     ]);
     const aq = (sql: string, params: unknown[]) => adminPool.query(sql, params);
     const alice = resolveStubUserId('dbparent-alice');

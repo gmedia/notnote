@@ -113,6 +113,7 @@ test('personal API tokens over migrated Postgres RLS', { timeout: 120_000 }, asy
       '0007',
       '0008',
       '0009',
+      '0010',
     ]);
 
     const outChunks: string[] = [];

@@ -522,6 +522,7 @@ test('page grant list and revoke over Postgres RLS', { timeout: 120_000 }, async
       '0007',
       '0008',
       '0009',
+      '0010',
     ]);
     const srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     try {
@@ -713,6 +714,7 @@ test('database user grants over Postgres RLS', { timeout: 120_000 }, async () =>
       '0007',
       '0008',
       '0009',
+      '0010',
     ]);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
 
@@ -944,6 +946,7 @@ test('database grant revoke over Postgres RLS', { timeout: 120_000 }, async () =
       '0007',
       '0008',
       '0009',
+      '0010',
     ]);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     let base = '';
@@ -1349,6 +1352,7 @@ test('workspace groups and group grants over Postgres', { timeout: 180_000 }, as
       '0007',
       '0008',
       '0009',
+      '0010',
     ]);
     srvDone = runServer({ env, signals, stdout, stderr: errOut, stopLimitMs: 2_000 });
     let base = '';

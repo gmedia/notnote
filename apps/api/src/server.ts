@@ -50,6 +50,7 @@ import {
   proxyNotionRequest,
 } from './notion-proxy.js';
 import { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.js';
+import { createInMemoryPageVersionsStore } from './in-memory-page-versions-store.js';
 import { createInMemoryWorkspacePageStore } from './in-memory-store.js';
 import {
   createInMemorySyntheticImportService,
@@ -63,11 +64,18 @@ import {
   parsePageUpdateLimit,
   parsePageUpdatePartial,
   toReplayReply,
+  type PageAccessChecker,
   type PageUpdatesStore,
 } from './page-updates.js';
+import {
+  decodePageVersionSnapshotBase64,
+  parsePageVersionLimit,
+  type PageVersionsStore,
+} from './page-versions.js';
 import { createPostgresDatabaseRowsStore } from './postgres-database-rows-store.js';
 import { createPostgresPageFilesStore } from './postgres-page-files-store.js';
 import { createPostgresPageUpdatesStore } from './postgres-page-updates-store.js';
+import { createPostgresPageVersionsStore } from './postgres-page-versions-store.js';
 import { createPostgresWorkspacePageStore } from './postgres-store.js';
 import { parsePageAppearance } from './page-features.js';
 import { MAX_SEARCH_TEXT_JSON_BODY_BYTES, parsePageSearchTextBody } from './page-search.js';
@@ -125,6 +133,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   forbidden: 403,
   invalid_workspace_id: 400,
   invalid_page_id: 400,
+  invalid_page_version_id: 400,
   invalid_data_source_id: 400,
   invalid_body: 400,
   invalid_json: 400,
@@ -143,6 +152,7 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   method_not_allowed: 405,
   workspace_not_found: 404,
   page_not_found: 404,
+  page_version_not_found: 404,
   data_source_not_found: 404,
   invalid_parent: 400,
   duplicate_limit_exceeded: 400,
@@ -206,6 +216,8 @@ type RouteShape =
   | 'search'
   | 'pageSearchText'
   | 'pageUpdates'
+  | 'pageVersions'
+  | 'pageVersion'
   | 'pageDuplicate'
   | 'pageBreadcrumbs'
   | 'pageTrash'
@@ -282,6 +294,7 @@ export interface ApiServerOptions {
   readonly corsOrigin?: string;
   readonly store?: WorkspacePageStore;
   readonly pageUpdatesStore?: PageUpdatesStore;
+  readonly pageVersionsStore?: PageVersionsStore;
   readonly databaseRowsStore?: DatabaseRowsStore;
   readonly syntheticImportService?: SyntheticImportService;
   /** Overrides the global fetch used by the Notion API proxy. For tests. */
@@ -313,6 +326,7 @@ export interface RunServerOptions {
   readonly stopLimitMs?: number;
   readonly store?: WorkspacePageStore;
   readonly pageUpdatesStore?: PageUpdatesStore;
+  readonly pageVersionsStore?: PageVersionsStore;
   readonly databaseRowsStore?: DatabaseRowsStore;
   readonly syntheticImportService?: SyntheticImportService;
   readonly personalTokenStore?: PersonalTokenStore;
@@ -532,6 +546,38 @@ function matchRoute(pathname: string): MatchedRoute | null {
         secondParam: p,
         allow: 'PUT',
         methods: ['PUT'],
+      };
+    }
+  }
+  const pageVersionsMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/versions$/.exec(pathname);
+  if (pageVersionsMatch !== null) {
+    const workspaceParam = pageVersionsMatch[1];
+    const pageParam = pageVersionsMatch[2];
+    if (workspaceParam !== undefined && pageParam !== undefined) {
+      return {
+        shape: 'pageVersions',
+        param: workspaceParam,
+        secondParam: pageParam,
+        allow: 'GET, POST',
+        methods: ['GET', 'POST'],
+      };
+    }
+  }
+  const pageVersionMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/([^/]+)\/versions\/([^/]+)$/.exec(
+    pathname,
+  );
+  if (pageVersionMatch !== null) {
+    const workspaceParam = pageVersionMatch[1];
+    const pageParam = pageVersionMatch[2];
+    const versionParam = pageVersionMatch[3];
+    if (workspaceParam !== undefined && pageParam !== undefined && versionParam !== undefined) {
+      return {
+        shape: 'pageVersion',
+        param: workspaceParam,
+        secondParam: pageParam,
+        thirdParam: versionParam,
+        allow: 'GET',
+        methods: ['GET'],
       };
     }
   }
@@ -1281,59 +1327,77 @@ function parseSearchQuery(searchParams: URLSearchParams): string {
   return q;
 }
 
+function workspacePageAccessChecker(
+  store: WorkspacePageStore,
+  databaseRowsStore?: DatabaseRowsStore,
+): PageAccessChecker {
+  return async (userId, workspaceId, pageId, action) => {
+    let fallbackError: unknown;
+    if (store.pageAccessLevel !== undefined) {
+      let level:
+        Awaited<ReturnType<NonNullable<WorkspacePageStore['pageAccessLevel']>>> | undefined;
+      try {
+        level = await store.pageAccessLevel(userId, workspaceId, pageId);
+      } catch (error) {
+        if (
+          !(error instanceof NotNoteError) ||
+          (error.code !== 'page_not_found' && error.code !== 'workspace_not_found')
+        ) {
+          throw error;
+        }
+        fallbackError = error;
+      }
+      if (level !== undefined) {
+        assertPageUpdateAccess(level, action);
+        return;
+      }
+    } else {
+      try {
+        const pages = await store.listPages(userId, workspaceId);
+        if (pages.some((page) => page.id.toLowerCase() === pageId.toLowerCase())) return;
+        fallbackError = new NotNoteError('page_not_found', 'Page not found');
+      } catch (error) {
+        if (
+          !(error instanceof NotNoteError) ||
+          (error.code !== 'page_not_found' && error.code !== 'workspace_not_found')
+        ) {
+          throw error;
+        }
+        fallbackError = error;
+      }
+    }
+    if (databaseRowsStore?.pageAccessLevel !== undefined) {
+      try {
+        const level = await databaseRowsStore.pageAccessLevel(userId, workspaceId, pageId);
+        assertPageUpdateAccess(level, action);
+        return;
+      } catch (error) {
+        if (fallbackError !== undefined) throw fallbackError;
+        throw error;
+      }
+    }
+    if (fallbackError !== undefined) throw fallbackError;
+    throw new NotNoteError('page_not_found', 'Page not found');
+  };
+}
+
 function createInMemoryUpdatesForWorkspaceStore(
   store: WorkspacePageStore,
   databaseRowsStore?: DatabaseRowsStore,
 ): PageUpdatesStore {
   return createInMemoryPageUpdatesStore({
-    checkPageAccess: async (userId, workspaceId, pageId, action) => {
-      let fallbackError: unknown;
-      if (store.pageAccessLevel !== undefined) {
-        let level:
-          Awaited<ReturnType<NonNullable<WorkspacePageStore['pageAccessLevel']>>> | undefined;
-        try {
-          level = await store.pageAccessLevel(userId, workspaceId, pageId);
-        } catch (error) {
-          if (
-            !(error instanceof NotNoteError) ||
-            (error.code !== 'page_not_found' && error.code !== 'workspace_not_found')
-          ) {
-            throw error;
-          }
-          fallbackError = error;
-        }
-        if (level !== undefined) {
-          assertPageUpdateAccess(level, action);
-          return;
-        }
-      } else {
-        try {
-          const pages = await store.listPages(userId, workspaceId);
-          if (pages.some((page) => page.id.toLowerCase() === pageId.toLowerCase())) return;
-          fallbackError = new NotNoteError('page_not_found', 'Page not found');
-        } catch (error) {
-          if (
-            !(error instanceof NotNoteError) ||
-            (error.code !== 'page_not_found' && error.code !== 'workspace_not_found')
-          ) {
-            throw error;
-          }
-          fallbackError = error;
-        }
-      }
-      if (databaseRowsStore?.pageAccessLevel !== undefined) {
-        try {
-          const level = await databaseRowsStore.pageAccessLevel(userId, workspaceId, pageId);
-          assertPageUpdateAccess(level, action);
-          return;
-        } catch (error) {
-          if (fallbackError !== undefined) throw fallbackError;
-          throw error;
-        }
-      }
-      if (fallbackError !== undefined) throw fallbackError;
-      throw new NotNoteError('page_not_found', 'Page not found');
-    },
+    checkPageAccess: workspacePageAccessChecker(store, databaseRowsStore),
+  });
+}
+
+function createInMemoryVersionsForWorkspaceStore(
+  store: WorkspacePageStore,
+  databaseRowsStore?: DatabaseRowsStore,
+): PageVersionsStore {
+  const checkPageAccess = workspacePageAccessChecker(store, databaseRowsStore);
+  return createInMemoryPageVersionsStore({
+    checkPageAccess: async (userId, workspaceId, pageId, action) =>
+      checkPageAccess(userId, workspaceId, pageId, action === 'create' ? 'append' : 'replay'),
   });
 }
 
@@ -1442,6 +1506,8 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
   const databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
   const pageUpdatesStore =
     options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
+  const pageVersionsStore =
+    options.pageVersionsStore ?? createInMemoryVersionsForWorkspaceStore(store, databaseRowsStore);
   const syntheticImportService =
     options.syntheticImportService ?? inMemorySyntheticImportFor(store);
   const { files, onError, notionFetch, notionTimeoutMs } = options;
@@ -1861,6 +1927,39 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
           await setRowPageSearchText.call(databaseRowsStore, userId, workspaceId, pageId, text);
         }
         sendNoContent(response);
+        return;
+      }
+
+      if (route.shape === 'pageVersions') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
+        if (method === 'GET') {
+          request.resume();
+          const searchParams = new URL(request.url ?? '/', 'http://localhost').searchParams;
+          const limit = parsePageVersionLimit(searchParams.get('limit'));
+          const listed = await pageVersionsStore.list(userId, workspaceId, pageId, limit);
+          sendJson(response, 200, { versions: [...listed.versions], hasMore: listed.hasMore });
+          return;
+        }
+        const body = await readJsonObject(
+          request,
+          MAX_UPDATE_JSON_BODY_BYTES,
+          'invalid_body',
+          'Request body is too large for a page version',
+        );
+        const snapshot = decodePageVersionSnapshotBase64(body['snapshot']);
+        const created = await pageVersionsStore.create(userId, workspaceId, pageId, snapshot);
+        sendJson(response, created.created ? 201 : 200, created.version);
+        return;
+      }
+
+      if (route.shape === 'pageVersion') {
+        request.resume();
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const pageId = decodeRouteParam(route.secondParam ?? '', 'invalid_page_id');
+        const versionId = decodeRouteParam(route.thirdParam ?? '', 'invalid_page_version_id');
+        const version = await pageVersionsStore.get(userId, workspaceId, pageId, versionId);
+        sendJson(response, 200, version);
         return;
       }
 
@@ -3005,6 +3104,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
   const ownedPools: Pool[] = [];
   let store: WorkspacePageStore;
   let pageUpdatesStore: PageUpdatesStore;
+  let pageVersionsStore: PageVersionsStore;
   let databaseRowsStore: DatabaseRowsStore;
   let personalTokenStore: PersonalTokenStore;
   let syntheticImportService = options.syntheticImportService;
@@ -3016,6 +3116,9 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
     pageUpdatesStore =
       options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
+    pageVersionsStore =
+      options.pageVersionsStore ??
+      createInMemoryVersionsForWorkspaceStore(store, databaseRowsStore);
     personalTokenStore = options.personalTokenStore ?? createInMemoryPersonalTokenStore();
   } else if (typeof databaseUrl === 'string' && databaseUrl.trim() !== '') {
     const adminUrlRaw = env['DATABASE_ADMIN_URL'];
@@ -3042,6 +3145,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     }
     store = createPostgresWorkspacePageStore({ pool, adminPool, workspaceIds });
     pageUpdatesStore = options.pageUpdatesStore ?? createPostgresPageUpdatesStore({ pool });
+    pageVersionsStore = options.pageVersionsStore ?? createPostgresPageVersionsStore({ pool });
     databaseRowsStore = options.databaseRowsStore ?? createPostgresDatabaseRowsStore({ pool });
     personalTokenStore =
       options.personalTokenStore ?? createPostgresPersonalTokenStore({ adminPool });
@@ -3063,6 +3167,9 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     databaseRowsStore = options.databaseRowsStore ?? inMemoryRowsFor(store);
     pageUpdatesStore =
       options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
+    pageVersionsStore =
+      options.pageVersionsStore ??
+      createInMemoryVersionsForWorkspaceStore(store, databaseRowsStore);
     personalTokenStore = options.personalTokenStore ?? createInMemoryPersonalTokenStore();
   }
 
@@ -3071,6 +3178,7 @@ export async function runServer(options: RunServerOptions): Promise<number> {
     store,
     auth: authSettings,
     pageUpdatesStore,
+    pageVersionsStore,
     databaseRowsStore,
     personalTokenStore,
     ...(syntheticImportService === undefined ? {} : { syntheticImportService }),
