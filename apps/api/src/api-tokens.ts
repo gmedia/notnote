@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { NotNoteError } from '@notnote/shared';
 import type { Pool } from 'pg';
 import { isPlainObject } from './database-rows.js';
+import { PROVISION_USER_SQL } from './postgres-store.js';
 import { isUuid } from './repository.js';
 
 export const PERSONAL_TOKEN_PREFIX = 'ntn_';
@@ -273,6 +274,8 @@ export function createPostgresPersonalTokenStore(
 
     async create(userId: string, name: string): Promise<CreatedPersonalToken> {
       const uid = requireUserId(userId);
+      // A stub user is stored with their first workspace; a token can be the first thing they create.
+      await adminPool.query(PROVISION_USER_SQL, [uid, `stub:${uid}`, uid]);
       const token = generatePersonalToken();
       const result = await adminPool.query<PersonalTokenRow>(INSERT_PERSONAL_TOKEN_SQL, [
         randomUUID(),

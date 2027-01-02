@@ -305,6 +305,35 @@ test('personal API tokens over migrated Postgres RLS', { timeout: 120_000 }, asy
     assert.equal(errorCode(afterRevoke.json), 'invalid_token');
     assert.equal(afterRevoke.text.includes(created.token), false);
 
+    const carol = resolveStubUserId('carol');
+    const carolBefore = await adminPool.query('SELECT 1 FROM users WHERE id = $1', [carol]);
+    assert.equal(carolBefore.rows.length, 0);
+    const firstTokenReply = await request(baseUrl, 'POST', '/v1/auth/tokens', {
+      authorization: stub('carol'),
+      body: { name: 'First token' },
+    });
+    assert.equal(firstTokenReply.status, 201);
+    const carolToken = firstTokenReply.json as { token: string; apiToken: { id: string } };
+    const carolUser = await adminPool.query<{ oidc_subject: string; display_name: string }>(
+      'SELECT oidc_subject, display_name FROM users WHERE id = $1',
+      [carol],
+    );
+    assert.deepEqual(carolUser.rows, [{ oidc_subject: `stub:${carol}`, display_name: carol }]);
+    const carolWorkspaces = await request(baseUrl, 'GET', '/v1/workspaces', {
+      authorization: `Bearer ${carolToken.token}`,
+    });
+    assert.equal(carolWorkspaces.status, 200);
+    assert.deepEqual(carolWorkspaces.json, []);
+    const carolRevoke = await request(
+      baseUrl,
+      'DELETE',
+      `/v1/auth/tokens/${carolToken.apiToken.id}`,
+      {
+        authorization: stub('carol'),
+      },
+    );
+    assert.equal(carolRevoke.status, 204);
+
     assert.equal(errChunks.join(''), '');
     assert.ok(outChunks.join('').includes(`Listening on ${baseUrl}`));
 
