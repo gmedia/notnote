@@ -1,4 +1,21 @@
 export { API_VERSION, health, type HealthResponse } from './health.js';
+export {
+  MAX_NOTION_PROXY_JSON_BODY_BYTES,
+  MAX_NOTION_RESPONSE_BYTES,
+  MAX_NOTION_TOKEN_LENGTH,
+  NOTION_API_BASE_URL,
+  NOTION_API_VERSION,
+  NOTION_PROXY_METHODS,
+  NOTION_PROXY_TIMEOUT_MS,
+  parseNotionProxyBody,
+  parseNotionTokenHeader,
+  proxyNotionRequest,
+  validateNotionPath,
+  type NotionProxyMethod,
+  type NotionProxyRequestBody,
+  type NotionProxyRequestOptions,
+  type NotionProxyResponse,
+} from './notion-proxy.js';
 export { resolveStubUserId, uuidV8 } from './auth.js';
 export { createInMemoryWorkspacePageStore } from './in-memory-store.js';
 export type { InMemoryStoreOptions, InMemoryWorkspaceSeed } from './in-memory-store.js';

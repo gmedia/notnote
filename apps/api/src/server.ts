@@ -28,6 +28,12 @@ import { startFileCleanup } from './file-cleanup.js';
 import { downloadFile, fileDetails, removeFile, uploadFile } from './file-routes.js';
 import { health } from './health.js';
 import { createInMemoryDatabaseRowsStore } from './in-memory-database-rows-store.js';
+import {
+  MAX_NOTION_PROXY_JSON_BODY_BYTES,
+  parseNotionProxyBody,
+  parseNotionTokenHeader,
+  proxyNotionRequest,
+} from './notion-proxy.js';
 import { createInMemoryPageUpdatesStore } from './in-memory-page-updates-store.js';
 import { createInMemoryWorkspacePageStore } from './in-memory-store.js';
 import {
@@ -106,6 +112,12 @@ const DOMAIN_STATUS: Readonly<Record<string, number>> = {
   invalid_body: 400,
   invalid_json: 400,
   invalid_query: 400,
+  invalid_notion_token: 400,
+  invalid_notion_path: 400,
+  invalid_notion_method: 400,
+  notion_unreachable: 502,
+  notion_timeout: 504,
+  notion_response_too_large: 502,
   invalid_csv: 400,
   unsupported_media_type: 415,
   payload_too_large: 413,
@@ -160,6 +172,7 @@ type RouteShape =
   | 'workspaces'
   | 'workspaceDetail'
   | 'workspaceMembers'
+  | 'workspaceNotionApi'
   | 'workspacePages'
   | 'workspaceBulkMovePages'
   | 'search'
@@ -241,6 +254,10 @@ export interface ApiServerOptions {
   readonly pageUpdatesStore?: PageUpdatesStore;
   readonly databaseRowsStore?: DatabaseRowsStore;
   readonly syntheticImportService?: SyntheticImportService;
+  /** Overrides the global fetch used by the Notion API proxy. For tests. */
+  readonly notionFetch?: typeof fetch;
+  /** Overrides the 20-second Notion API proxy timeout. For tests. */
+  readonly notionTimeoutMs?: number;
   /** Without it the server has no file storage and says so. */
   readonly files?: PageFiles;
   readonly onError?: (error: unknown) => void;
@@ -383,6 +400,15 @@ function matchRoute(pathname: string): MatchedRoute | null {
       param: membersMatch[1],
       allow: 'GET, POST',
       methods: ['GET', 'POST'],
+    };
+  }
+  const notionApiMatch = /^\/v1\/workspaces\/([^/]+)\/notion-api$/.exec(pathname);
+  if (notionApiMatch?.[1] !== undefined) {
+    return {
+      shape: 'workspaceNotionApi',
+      param: notionApiMatch[1],
+      allow: 'POST',
+      methods: ['POST'],
     };
   }
   const bulkMovePagesMatch = /^\/v1\/workspaces\/([^/]+)\/pages\/bulk-move$/.exec(pathname);
@@ -1291,7 +1317,7 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
     options.pageUpdatesStore ?? createInMemoryUpdatesForWorkspaceStore(store, databaseRowsStore);
   const syntheticImportService =
     options.syntheticImportService ?? inMemorySyntheticImportFor(store);
-  const { files, onError } = options;
+  const { files, onError, notionFetch, notionTimeoutMs } = options;
 
   const handleError = (response: ServerResponse, error: unknown): void => {
     if (response.writableEnded || response.destroyed) {
@@ -1380,7 +1406,12 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         ) {
           response.statusCode = 204;
           response.setHeader('access-control-allow-methods', route.allow);
-          response.setHeader('access-control-allow-headers', 'authorization, content-type');
+          response.setHeader(
+            'access-control-allow-headers',
+            route.shape === 'workspaceNotionApi'
+              ? 'authorization, content-type, x-notion-token'
+              : 'authorization, content-type',
+          );
           response.setHeader('content-length', '0');
           response.end();
           return;
@@ -1473,6 +1504,34 @@ export function createApiServer(options: ApiServerOptions = {}): Server {
         }
         const { member, added } = await addWorkspaceMember.call(store, userId, workspaceId, body);
         sendJson(response, added ? 201 : 200, member);
+        return;
+      }
+
+      if (route.shape === 'workspaceNotionApi') {
+        const workspaceId = decodeRouteParam(route.param ?? '', 'invalid_workspace_id');
+        const getWorkspace = store.getWorkspace;
+        if (getWorkspace !== undefined) {
+          await getWorkspace.call(store, userId, workspaceId);
+        } else {
+          await store.listPages(userId, workspaceId);
+        }
+        const body = await readJsonObject(
+          request,
+          MAX_NOTION_PROXY_JSON_BODY_BYTES,
+          'payload_too_large',
+          'Request body exceeds the 64 KiB JSON limit',
+        );
+        const input = parseNotionProxyBody(body);
+        const token = parseNotionTokenHeader(request.headersDistinct?.['x-notion-token']);
+        const result = await proxyNotionRequest({
+          token,
+          method: input.method,
+          path: input.path,
+          ...(input.body === undefined ? {} : { body: input.body }),
+          ...(notionFetch === undefined ? {} : { fetchImpl: notionFetch }),
+          ...(notionTimeoutMs === undefined ? {} : { timeoutMs: notionTimeoutMs }),
+        });
+        sendJson(response, 200, result);
         return;
       }
 
