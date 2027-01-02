@@ -7,6 +7,7 @@ import type { SyntheticImportResponse } from '../import-client.js';
 import { collectExportFiles } from '../import/input-files.js';
 import { defaultPageUrl, runNotionExportImport } from '../import/runner.js';
 import type { NotionExportImportLimits, NotionExportImportSummary } from '../import/runner.js';
+import { NotionApiImportSection } from './notion-api-import-section.js';
 
 export interface ImportPanelProps {
   readonly workspaceId: string;
@@ -224,6 +225,12 @@ export function ImportPanel({
 
   return (
     <section aria-label="Import Notion">
+      <NotionApiImportSection
+        workspaceId={workspaceId}
+        subject={subject}
+        onImported={onImported}
+        {...(fetchImpl !== undefined ? { fetchImpl } : {})}
+      />
       <section
         aria-label="Import a Notion export (Markdown and CSV)"
         className="nn-notion-import"

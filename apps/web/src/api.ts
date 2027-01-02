@@ -6,7 +6,12 @@ export interface WorkspacePageApi {
   listPages(workspaceId: string): Promise<readonly PageDto[]>;
   createPage(
     workspaceId: string,
-    input: { readonly title: string; readonly parentId: string | null },
+    input: {
+      readonly title: string;
+      readonly parentId: string | null;
+      readonly icon?: string | null;
+      readonly cover?: string | null;
+    },
   ): Promise<PageDto>;
   renamePage(pageId: string, title: string): Promise<PageDto>;
   movePage(pageId: string, parentId: string | null): Promise<PageDto>;
@@ -201,6 +206,8 @@ export function createHttpApiClient(options: HttpApiClientOptions): WorkspacePag
       requestJson<PageDto>(`/v1/workspaces/${encodeURIComponent(workspaceId)}/pages`, 'POST', {
         title: input.title,
         parentId: input.parentId,
+        ...(input.icon === undefined ? {} : { icon: input.icon }),
+        ...(input.cover === undefined ? {} : { cover: input.cover }),
       }),
     renamePage: (pageId, title) =>
       requestJson<PageDto>(`/v1/pages/${encodeURIComponent(pageId)}`, 'PATCH', { title }),

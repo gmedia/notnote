@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@notnote/editor": "workspace:*",
+    "@notnote/notion-import": "workspace:*",
     "@notnote/shared": "workspace:*",
     "@notnote/ui": "workspace:*",
     "@tiptap/core": "^3.35.3",

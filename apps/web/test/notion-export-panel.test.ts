@@ -168,7 +168,7 @@ describe('ImportPanel Notion export section', () => {
     expect(input.type).toBe('file');
     expect(input.getAttribute('accept')).toBe('.zip,.md,.csv');
     expect(input.hasAttribute('multiple')).toBe(true);
-    expect(query(`label[for]`).getAttribute('for')).toBe(input.id);
+    expect(query(`label[for="${input.id}"]`).textContent).toContain('Notion export files');
     expect(host?.textContent).toContain('Export all workspace content');
     expect(host?.textContent).toContain('Markdown & CSV');
     expect(host?.textContent).toContain('zip');

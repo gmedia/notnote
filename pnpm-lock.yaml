@@ -277,6 +277,9 @@ importers:
       '@notnote/editor':
         specifier: workspace:*
         version: link:../../packages/editor
+      '@notnote/notion-import':
+        specifier: workspace:*
+        version: link:../../packages/notion-import
       '@notnote/shared':
         specifier: workspace:*
         version: link:../../packages/shared
