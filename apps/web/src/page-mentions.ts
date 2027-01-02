@@ -365,6 +365,11 @@ export class MentionState {
     return this.unavailableIds.has(pageId);
   }
 
+  /** Whether the answer of the server about this page is still missing. */
+  isVerifying(pageId: string): boolean {
+    return this.pendingVerifications.get(pageId) === this.generation;
+  }
+
   display(attrs: MentionAttrs): MentionDisplay {
     const id = textAttribute(attrs.id);
     const kind = textAttribute(attrs.kind);
@@ -442,22 +447,16 @@ export class MentionState {
     const token = this.captureAccessToken();
     this.pendingVerifications.set(pageId, generation);
     this.attemptedVerifications.set(pageId, generation);
+    const settle = (result: MentionPageAvailability): void => {
+      const wasPending = this.pendingVerifications.get(pageId) === generation;
+      if (wasPending) this.pendingVerifications.delete(pageId);
+      if (result === 'accessible') this.confirmAccessible(pageId, token);
+      else if (result === 'unavailable') this.denyAccess(pageId, token);
+      else if (wasPending) this.notify();
+    };
     void Promise.resolve()
       .then(() => verify(pageId))
-      .then(
-        (result) => {
-          if (this.pendingVerifications.get(pageId) === generation) {
-            this.pendingVerifications.delete(pageId);
-          }
-          if (result === 'accessible') this.confirmAccessible(pageId, token);
-          else if (result === 'unavailable') this.denyAccess(pageId, token);
-        },
-        () => {
-          if (this.pendingVerifications.get(pageId) === generation) {
-            this.pendingVerifications.delete(pageId);
-          }
-        },
-      );
+      .then(settle, () => settle('unknown'));
   }
 
   private notify(): void {

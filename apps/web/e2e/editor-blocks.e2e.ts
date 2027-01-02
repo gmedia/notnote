@@ -218,6 +218,11 @@ const ALL_BLOCKS: readonly JsonNode[] = [
     content: [{ type: 'column', content: [{ type: 'paragraph', content: ['left'] }] }],
   },
   { type: 'childPage', attrs: { pageId: 'x', title: 'Child' } },
+  {
+    type: 'syncedBlock',
+    attrs: { sourceId: 'x' },
+    content: [{ type: 'paragraph', content: ['synced'] }],
+  },
 ];
 
 test('a page with every block stays the same, except for what is edited', async ({
@@ -227,8 +232,17 @@ test('a page with every block stays the same, except for what is edited', async 
   await storeDoc(request, seed, docOf(...ALL_BLOCKS));
   const before = Y.encodeStateAsUpdate(await storedDoc(request, seed));
   const editor = await openEditor(page, seed);
-  await expect(editor).toContainText('Bookmark (not supported yet): Example');
-  await expect(editor).toContainText('Page (not supported yet): Child');
+  const bookmark = editor.getByRole('link', { name: 'Example' });
+  await expect(bookmark).toHaveAttribute('href', 'https://example.com/');
+  await expect(bookmark).toContainText('example.com');
+  await expect(editor.getByRole('button', { name: 'Open page Child', exact: true })).toBeVisible();
+  await expect(editor.locator('.nn-columns > .nn-column')).toHaveText(['left']);
+  await expect(editor.locator('[data-type="syncedBlock"]')).toHaveAttribute(
+    'data-label',
+    'Synced block (not synchronized yet)',
+  );
+  await expect(editor.locator('[data-type="syncedBlock"]')).toHaveText('synced');
+  await expect(editor).not.toContainText('not supported yet');
   await editor.locator('h1').click();
   await page.keyboard.press('ArrowRight');
   await openEditor(page, seed);
@@ -266,6 +280,8 @@ test('every control stops when the user may only read the page', async ({ page, 
   await expect(editor.getByRole('checkbox')).toBeDisabled();
   await expect(editor.getByLabel('Code language')).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Change icon 🔥', exact: true })).toBeDisabled();
+  await expect(editor.getByRole('link', { name: 'Example' })).toBeVisible();
+  await expect(editor.locator('.nn-bookmark-actions')).toBeHidden();
   await expectPageOptionDisabled(page, 'Undo');
   // Reading needs this one.
   await page.getByRole('button', { name: 'Expand toggle', exact: true }).click();

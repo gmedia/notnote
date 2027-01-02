@@ -32,6 +32,7 @@ import {
   image,
   li,
   link,
+  other,
   outline,
   p,
   quote,
@@ -45,7 +46,7 @@ import {
   toggle,
   ul,
 } from './documents.js';
-import { closePages, openPage, pageOf } from './yjs-pages.js';
+import { closePages, openPage, pageOf, xmlOf } from './yjs-pages.js';
 
 afterEach(closePages);
 
@@ -363,6 +364,15 @@ describe('blocks at the cursor', () => {
     expect(deleteBlockCommand(editor, block)).toBe(true);
     expect(lines(editor)).toEqual(['paragraph a', 'horizontalRule']);
   });
+
+  it('are gone from the stored page too when nothing else was in it', () => {
+    const page = pageOf(doc(image(`${URL}a.png`), p()));
+    const editor = openPage(page);
+    deleteBlockCommand(editor, { pos: 0, node: editor.state.doc.child(0) });
+    expect(xmlOf(page)).toBe('<paragraph></paragraph>');
+    editor.commands.undo();
+    expect(lines(editor)).toEqual(['image']);
+  });
 });
 
 describe('placeholder', () => {
@@ -374,6 +384,7 @@ describe('placeholder', () => {
     [ul(li(p())), 3, 'List'],
     [quote(p()), 2, 'Quote'],
     [callout('💡', p()), 2, "Write something, or press '/' for blocks"],
+    [other('columns')(other('column')(p())), 3, "Press '/' for blocks"],
     [code(null, ''), 1, null],
     [table(row(td(p()))), 4, null],
     [p('a'), 1, null],

@@ -37,7 +37,10 @@ export function placeholderFor({ selection }: EditorState): Placeholder | null {
     case 'tableHeader':
       return null;
     default:
-      return placeholder("Write something, or press '/' for blocks");
+      // A column has no room for a whole sentence.
+      return $from.node(depth - 1).type.name === 'column'
+        ? placeholder("Press '/' for blocks")
+        : placeholder("Write something, or press '/' for blocks");
   }
 }
 

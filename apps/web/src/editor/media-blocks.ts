@@ -3,6 +3,8 @@ import type { Editor } from '@tiptap/core';
 import { CodeBlock } from '@tiptap/extension-code-block';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import type { NodeView } from '@tiptap/pm/view';
+import { pageDisplayTitle } from '../tree-model.js';
+import { LINK_ATTRIBUTES, bookmarkDisplay, bookmarkText, createBookmarkView } from './bookmark.js';
 import { languageChoices } from './code-languages.js';
 import { FILE_ATTRIBUTES } from './file-blocks.js';
 import { createFileView } from './file-view.js';
@@ -66,6 +68,52 @@ export const FileBlock = Node.create({
   addNodeView() {
     return ({ editor, node, getPos }) => createFileView(editor, node, getPos);
   },
+});
+
+const BOOKMARK_BLOCK = {
+  name: 'bookmark',
+  attributes: ['url', 'title', 'description'],
+} as const;
+
+/** A link to a page of the web, shown as a card. Nothing is loaded from that page. */
+export const Bookmark = Node.create({
+  name: BOOKMARK_BLOCK.name,
+  group: 'block',
+  atom: true,
+  addAttributes: () => storedAttributes(BOOKMARK_BLOCK.attributes),
+  parseHTML: () => [{ tag: 'div[data-type="bookmark"]' }],
+  renderHTML: ({ node, HTMLAttributes }) => {
+    const { href, title, place } = bookmarkDisplay(node.attrs);
+    const own = mergeAttributes(HTMLAttributes, { 'data-type': 'bookmark', class: 'nn-bookmark' });
+    if (href === null) return ['div', own, `${title}: ${place}`];
+    return ['div', own, ['a', { href, ...LINK_ATTRIBUTES }, title]];
+  },
+  renderText: ({ node }) => bookmarkText(node.attrs),
+  addNodeView() {
+    return ({ editor, node, getPos }) => createBookmarkView(editor, node, getPos);
+  },
+});
+
+const CHILD_PAGE_BLOCK = {
+  name: 'childPage',
+  attributes: ['pageId', 'title'],
+} as const;
+
+/**
+ * A page inside this one. Without the block the page stays where it is in the page tree. Its view is
+ * in `ChildPageViews`, which knows the pages.
+ */
+export const ChildPage = Node.create({
+  name: CHILD_PAGE_BLOCK.name,
+  group: 'block',
+  atom: true,
+  addAttributes: () => storedAttributes(CHILD_PAGE_BLOCK.attributes),
+  parseHTML: () => [{ tag: 'div[data-type="childPage"]' }],
+  renderHTML: ({ node, HTMLAttributes }) => [
+    'div',
+    mergeAttributes(HTMLAttributes, { 'data-type': 'childPage', class: 'nn-child-page' }),
+    pageDisplayTitle(textAttribute(node, 'title') ?? ''),
+  ],
 });
 
 function createCodeView(

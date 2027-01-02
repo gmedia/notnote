@@ -2,8 +2,13 @@ import { useEffect, useState } from 'react';
 import type { ReactElement, RefObject } from 'react';
 import type { Editor } from '@tiptap/core';
 import { filesOf } from '../../editor/file-handling.js';
+import { TrackedPlace } from '../../editor/insert-blocks.js';
+import type { SlashRequest } from '../../editor/slash-commands.js';
 import { BlockHandle } from './block-handle.js';
+import { BookmarkPanel } from './bookmark-panel.js';
 import { BubbleToolbar } from './bubble-toolbar.js';
+import { ChildPageStatus, useChildPageCreation } from './child-page-status.js';
+import { ColumnsToolbar } from './columns-toolbar.js';
 import { CompactToolbar } from './compact-toolbar.js';
 import { FileNotice } from './file-notice.js';
 import { ImagePanel } from './image-panel.js';
@@ -33,6 +38,9 @@ export function EditorTools({
   mentions,
 }: EditorToolsProps): ReactElement | null {
   const [isInsertingImage, setInsertingImage] = useState(false);
+  /** Where a new bookmark goes, while its form is open. */
+  const [bookmarkPlace, setBookmarkPlace] = useState<TrackedPlace | null>(null);
+  const childPages = useChildPageCreation(editor, mentions);
   // Before the first click the cursor is at the start, but the user did not put it there.
   const [wasFocused, setWasFocused] = useState(false);
   const [blockMenuRequest, setBlockMenuRequest] = useState(0);
@@ -44,6 +52,19 @@ export function EditorTools({
       editor.off('focus', onFocus);
     };
   }, [editor]);
+  useEffect(() => () => bookmarkPlace?.stop(), [bookmarkPlace]);
+  const onRequest = (request: SlashRequest): void => {
+    switch (request) {
+      case 'image':
+        setInsertingImage(true);
+        return;
+      case 'bookmark':
+        setBookmarkPlace(new TrackedPlace(editor));
+        return;
+      case 'childPage':
+        childPages.create(new TrackedPlace(editor));
+    }
+  };
   const files = filesOf(editor);
   if (editor.isDestroyed || !editor.isEditable) return null;
   return (
@@ -58,6 +79,7 @@ export function EditorTools({
         />
       ) : null}
       {wasFocused ? <TableToolbar editor={editor} /> : null}
+      {wasFocused ? <ColumnsToolbar editor={editor} /> : null}
       {/* On a narrow screen the comment button is in the bar below, so that this one keeps one line. */}
       <BubbleToolbar editor={editor} onComment={isCompact ? undefined : onComment} />
       <ImagePanel
@@ -65,7 +87,13 @@ export function EditorTools({
         isInserting={isInsertingImage}
         onInserted={() => setInsertingImage(false)}
       />
-      <SlashMenu editor={editor} onAskForImage={() => setInsertingImage(true)} />
+      <BookmarkPanel
+        editor={editor}
+        place={bookmarkPlace}
+        onInserted={() => setBookmarkPlace(null)}
+      />
+      <ChildPageStatus editor={editor} creation={childPages} />
+      <SlashMenu editor={editor} canCreatePage={mentions !== undefined} onRequest={onRequest} />
       {mentions === undefined ? null : <PageMentionMenu editor={editor} mentions={mentions} />}
     </>
   );

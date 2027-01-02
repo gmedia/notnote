@@ -20,8 +20,12 @@ const EXPECTED_ORDER: ReadonlyArray<{ id: SlashCommandId; label: string }> = [
   { id: 'taskList', label: 'Task list' },
   { id: 'toggle', label: 'Toggle' },
   { id: 'callout', label: 'Callout' },
+  { id: 'columns2', label: '2 columns' },
+  { id: 'columns3', label: '3 columns' },
+  { id: 'childPage', label: 'Page' },
   { id: 'image', label: 'Image' },
   { id: 'file', label: 'File' },
+  { id: 'bookmark', label: 'Bookmark' },
   { id: 'table', label: 'Table' },
 ];
 
@@ -29,8 +33,8 @@ const labelsOf = (items: ReadonlyArray<{ label: string }>): string[] =>
   items.map((item) => item.label);
 
 describe('SLASH_COMMANDS and filterSlashCommands', () => {
-  it('defines the 15 commands in exact id and label order', () => {
-    expect(SLASH_COMMANDS).toHaveLength(15);
+  it('defines the 19 commands in exact id and label order', () => {
+    expect(SLASH_COMMANDS).toHaveLength(19);
     expect(SLASH_COMMANDS.map((c) => ({ id: c.id, label: c.label }))).toEqual(EXPECTED_ORDER);
     for (const item of SLASH_COMMANDS) {
       expect(item.keywords.length).toBeGreaterThan(0);
@@ -38,7 +42,7 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
     }
   });
 
-  it('returns all 15 commands in order as a fresh array for an empty query', () => {
+  it('returns all 19 commands in order as a fresh array for an empty query', () => {
     const all = filterSlashCommands('');
     expect(all).not.toBe(SLASH_COMMANDS);
     expect(labelsOf(all)).toEqual(EXPECTED_ORDER.map((c) => c.label));
@@ -51,22 +55,33 @@ describe('SLASH_COMMANDS and filterSlashCommands', () => {
     expect(starts).toEqual([...SLASH_GROUPS]);
   });
 
-  it('offers no planned block', () => {
+  it('offers no block that cannot be edited yet', () => {
     const ids = SLASH_COMMANDS.map(({ id }) => String(id));
-    for (const planned of ['bookmark', 'mention', 'columns', 'syncedBlock', 'childPage']) {
-      expect(ids).not.toContain(planned);
-    }
+    for (const planned of ['mention', 'syncedBlock']) expect(ids).not.toContain(planned);
   });
 
   it('offers no table in a table', () => {
     expect(filterSlashCommands('tab').map(({ id }) => id)).toEqual(['table']);
-    expect(filterSlashCommands('tab', true)).toEqual([]);
+    expect(filterSlashCommands('tab', { inTable: true })).toEqual([]);
+  });
+
+  it('offers columns where they have room', () => {
+    expect(filterSlashCommands('colu').map(({ id }) => id)).toEqual(['columns2', 'columns3']);
+    expect(filterSlashCommands('3col').map(({ id }) => id)).toEqual(['columns3']);
+    expect(filterSlashCommands('colu', { inTable: true })).toEqual([]);
+    expect(filterSlashCommands('colu', { inColumn: true })).toEqual([]);
+    expect(filterSlashCommands('tab', { inColumn: true }).map(({ id }) => id)).toEqual(['table']);
+  });
+
+  it('offers a page only where one can be created', () => {
+    expect(filterSlashCommands('page').map(({ id }) => id)).toEqual(['childPage']);
+    expect(filterSlashCommands('page', { canCreatePage: false })).toEqual([]);
   });
 
   it('offers files only where they can be uploaded', () => {
     expect(filterSlashCommands('upload').map(({ id }) => id)).toEqual(['file']);
-    expect(filterSlashCommands('upload', false, false)).toEqual([]);
-    expect(filterSlashCommands('', false, false)).toHaveLength(14);
+    expect(filterSlashCommands('upload', { canUpload: false })).toEqual([]);
+    expect(filterSlashCommands('', { canUpload: false })).toHaveLength(18);
   });
 
   it('matches headings for hea and code block for cod', () => {
