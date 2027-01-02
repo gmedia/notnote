@@ -17,6 +17,7 @@ import { MarkdownImportPanel } from './components/markdown-import-panel.js';
 import type { MarkdownImportStartRequest } from './components/markdown-import-panel.js';
 import { PageBreadcrumbs } from './components/page-breadcrumbs.js';
 import { PageDialogs } from './components/page-dialogs.js';
+import { PageHistoryDialog } from './components/page-history-dialog.js';
 import { PageOutline } from './components/page-outline.js';
 import { PageSharingPanel } from './components/page-sharing-panel.js';
 import { PageView } from './components/page-view.js';
@@ -35,6 +36,7 @@ import { WorkspaceSwitcher } from './components/workspace-switcher.js';
 import type { WorkspaceDialog } from './components/workspace-switcher.js';
 import { placeDatabases } from './database-placement.js';
 import { ancestorPages, pagePath } from './destinations.js';
+import { editorScopeOf } from './editor-scope.js';
 import { hasMarkdownFile, markdownFilesFromTransfer } from './import/markdown-input.js';
 import { watchInputModality } from './input-modality.js';
 import type { PageExportSource } from './page-export.js';
@@ -79,6 +81,7 @@ export function App({ store, sessionUser = null, onSignOut, showStubLogin = true
   const [isSearching, setIsSearching] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSharing, setIsSharing] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [workspaceDialog, setWorkspaceDialog] = useState<WorkspaceDialog | null>(null);
   const [databaseRequest, setDatabaseRequest] = useState<DatabaseRequest | null>(null);
   const databaseRef = useRef<HTMLDivElement>(null);
@@ -305,6 +308,8 @@ export function App({ store, sessionUser = null, onSignOut, showStubLogin = true
     setMarkdownImportStart(null);
   }, [workspaceId, subject]);
 
+  useEffect(() => setIsHistoryOpen(false), [pageScopeKey, isPageView]);
+
   // A page that was opened by any way, also by creating it, is what the main area shows.
   useEffect(() => {
     setIsSharing(false);
@@ -431,6 +436,7 @@ export function App({ store, sessionUser = null, onSignOut, showStubLogin = true
                   onMove: () => commands.askMove(selectedId),
                   onAddDatabase:
                     selectedPage?.kind === 'page' ? () => addDatabaseTo(selectedPage) : null,
+                  onOpenHistory: () => setIsHistoryOpen(true),
                   onTrash: () => trash.moveToTrash(selectedId),
                   isFavorite: isFavorite(selectedId),
                   onToggleFavorite: () => toggleFavorite(selectedId),
@@ -629,6 +635,19 @@ export function App({ store, sessionUser = null, onSignOut, showStubLogin = true
           onClose={() => setIsSettingsOpen(false)}
         />
         <PageDialogs state={state} commands={commands} />
+        {hasPage ? (
+          <PageHistoryDialog
+            key={pageScopeKey}
+            isOpen={isHistoryOpen && isPageView}
+            workspaceId={workspaceId}
+            pageId={selectedId}
+            subject={subject}
+            editor={
+              pageEditor !== null && editorScopeOf(pageEditor) === pageScopeKey ? pageEditor : null
+            }
+            onClose={() => setIsHistoryOpen(false)}
+          />
+        ) : null}
         {inbox.inbox === null ? null : (
           <InboxDialog
             key={`${workspaceId}:${subject}`}

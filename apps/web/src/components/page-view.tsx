@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent, ReactElement } from 'react';
 import type { Editor } from '@tiptap/core';
+import { editorScopeOf } from '../editor-scope.js';
 import type { PageExportSource } from '../page-export.js';
+import { VersionSnapshotScheduler, editorDocOf } from '../page-history.js';
+import { createPageVersionsClient } from '../page-versions-client.js';
 import type { ShellStore } from '../shell-store.js';
 import { titleDraftKey } from '../title-drafts.js';
 import type { PlacedDatabase } from '../tree-model.js';
@@ -54,6 +57,20 @@ export function PageView(props: PageViewProps): ReactElement {
   const contentKey = `${workspaceId}:${pageId}:${subject}`;
   const [readOnlyKey, setReadOnlyKey] = useState<string | null>(null);
   useEditorChanges(currentEditor);
+
+  useEffect(() => {
+    // For one render after a page switch this is still the editor of the page before.
+    if (currentEditor === null || editorScopeOf(currentEditor) !== contentKey) return;
+    const doc = editorDocOf(currentEditor);
+    if (doc === null) return;
+    const scheduler = new VersionSnapshotScheduler({
+      client: createPageVersionsClient({ workspaceId, pageId, subject }),
+      doc,
+      isEditable: () => !currentEditor.isDestroyed && currentEditor.isEditable,
+    });
+    scheduler.start();
+    return () => scheduler.stop();
+  }, [currentEditor, contentKey]);
 
   // The next visit of the page asks the server again.
   useEffect(() => () => setReadOnlyKey(null), [contentKey]);

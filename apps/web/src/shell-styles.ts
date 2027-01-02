@@ -6,6 +6,7 @@ import { COMMENT_CSS } from './styles/comment-styles.js';
 import { DATABASE_CSS } from './styles/database-styles.js';
 import { FORMULA_CSS } from './styles/formula-styles.js';
 import { GRID_CSS } from './styles/grid-styles.js';
+import { HISTORY_CSS } from './styles/history-styles.js';
 import { MARKDOWN_IMPORT_CSS } from './styles/markdown-import-styles.js';
 import { OPTION_CSS } from './styles/option-styles.js';
 import { OUTLINE_CSS } from './styles/outline-styles.js';
@@ -25,6 +26,7 @@ export const SHELL_CSS =
   AUTH_CSS +
   APPEARANCE_CSS +
   TRASH_CSS +
+  HISTORY_CSS +
   COMMENT_CSS +
   DATABASE_CSS +
   FORMULA_CSS +
