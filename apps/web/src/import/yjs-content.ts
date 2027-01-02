@@ -5,7 +5,7 @@ import type { EditorDocument } from '@notnote/editor';
 import { documentExtensions } from '../editor/schema.js';
 import { storeSchemaVersion } from '../editor/schema-guard.js';
 import { MAX_UPDATE_BYTES, MAX_UPDATE_PARTS } from '../content-changes.js';
-import { CONTENT_FIELD, encodeBase64 } from '../page-content-sync.js';
+import { CONTENT_FIELD, decodeBase64, encodeBase64 } from '../page-content-sync.js';
 import { createDoc } from '../safe-update.js';
 import { buildPageUpdates } from './yjs-content-builder.js';
 
@@ -27,9 +27,35 @@ export function documentToPageUpdates(
   doc: EditorDocument,
   options: PageUpdateOptions = {},
 ): readonly string[] | null {
+  return buildUpdates(createDoc(), doc, options);
+}
+
+/**
+ * Turns an editor JSON document into base64 Yjs updates that replace content written before.
+ *
+ * `existingUpdates` are the updates already stored for the page, in the order they were appended.
+ * The returned updates change the document from that state to `doc`, including the deletion of
+ * nodes that are not in the new document.
+ */
+export function documentReplacementUpdates(
+  existingUpdates: readonly string[],
+  doc: EditorDocument,
+  options: PageUpdateOptions = {},
+): readonly string[] | null {
+  const ydoc = createDoc();
+  for (const update of existingUpdates) {
+    Y.applyUpdate(ydoc, decodeBase64(update));
+  }
+  return buildUpdates(ydoc, doc, options);
+}
+
+function buildUpdates(
+  ydoc: Y.Doc,
+  doc: EditorDocument,
+  options: PageUpdateOptions,
+): readonly string[] | null {
   const maxBytes = options.maxBytes ?? MAX_UPDATE_BYTES;
   const maxParts = options.maxParts ?? MAX_UPDATE_PARTS;
-  const ydoc = createDoc();
   const vector = Y.encodeStateVector(ydoc);
   const host = globalThis.document.createElement('div');
   globalThis.document.body.append(host);
