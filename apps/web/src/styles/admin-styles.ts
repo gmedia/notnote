@@ -1,6 +1,6 @@
 import { fontSizes, radii, spacing } from '@notnote/ui';
 
-/** The members and groups of a workspace in the settings dialog. */
+/** The API tokens of the user and the members and groups of a workspace in the settings dialog. */
 export const ADMIN_CSS = `
 .nn-admin { display: flex; flex-direction: column; gap: ${spacing[2]}; min-width: 0; }
 .nn-admin :is(h3, h4):focus-visible { outline-offset: 2px; }
@@ -25,4 +25,10 @@ export const ADMIN_CSS = `
 .nn-group-actions { display: flex; flex: none; gap: ${spacing[2]}; }
 .nn-shell .nn-group .nn-quiet-button:not(.nn-button-quiet-danger) { color: var(--nn-text-muted); }
 .nn-shell .nn-group .nn-quiet-button:not(:disabled):hover { color: var(--nn-text); }
+.nn-token-label { flex: 1 1 200px; }
+.nn-token-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.nn-new-token { display: flex; flex-direction: column; gap: ${spacing[2]}; min-width: 0; padding: ${spacing[3]}; border: 1px solid var(--nn-border); border-radius: ${radii.md}; background: var(--nn-surface); }
+.nn-new-token h4 { border-radius: ${radii.sm}; font-size: ${fontSizes.sm}; font-weight: 600; overflow-wrap: anywhere; }
+.nn-new-token-value { padding: ${spacing[2]}; border: 1px solid var(--nn-line); border-radius: ${radii.sm}; background: var(--nn-background); font-size: ${fontSizes.xs}; overflow-wrap: anywhere; user-select: all; }
+.nn-new-token-actions { display: flex; flex-wrap: wrap; align-items: center; gap: ${spacing[2]}; }
 `;

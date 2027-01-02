@@ -233,6 +233,15 @@ export { WorkspaceMembersSection } from './components/workspace-members-section.
 export type { WorkspaceMembersSectionProps } from './components/workspace-members-section.js';
 export { WorkspaceGroupsSection } from './components/workspace-groups-section.js';
 export type { WorkspaceGroupsSectionProps } from './components/workspace-groups-section.js';
+export { createApiTokenClient } from './api-token-client.js';
+export type {
+  ApiTokenClient,
+  ApiTokenClientOptions,
+  ApiTokenItem,
+  CreatedApiToken,
+} from './api-token-client.js';
+export { ApiTokensSection } from './components/api-tokens-section.js';
+export type { ApiTokensSectionProps } from './components/api-tokens-section.js';
 export { PageSharingPanel } from './components/page-sharing-panel.js';
 export { createHttpImportClient } from './import-client.js';
 export type {
